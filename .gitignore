@@ -1,6 +1,8 @@
 /target/
 
-# Research notes stay on the machines they were made on:
-# the repository holds our own design notes and our own tools, never third-party code.
-/research/notes/inventory/
-/research/notes/streamer/
+# Research notes stay on the machines they were made on. The
+# repository holds our own design notes and our own tools, never third-party material:
+# everything else in research is ignored.
+/research/notes/*
+!/research/notes/FINDINGS.md
+!/research/notes/STREAMER_FINDINGS.md
