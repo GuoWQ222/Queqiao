@@ -204,6 +204,25 @@ pub fn can_encode(codec: VideoCodec, _device: &Device) -> bool {
     }
 }
 
+/// Whether NVENC here encodes H.265 4:4:4 at 8 bits (1280x720 opened and closed again; as Windows'
+/// can_encode_hevc444). Not when software encoding is forced.
+pub fn can_encode_hevc444(_device: &Device) -> bool {
+    if crate::EncoderChoice::from_env() == crate::EncoderChoice::Software {
+        return false;
+    }
+    let format = EncodeFormat {
+        codec: crate::Codec::H265,
+        chroma444: true,
+        ten_bit: false,
+    };
+    let config = EncoderConfig {
+        codec: VideoCodec::H265,
+        format,
+        ..EncoderConfig::for_screen(1280, 720, 60)
+    };
+    NvencCuda::open(CUDA_GPU, &config, format).is_ok()
+}
+
 pub struct ScreenEncoder {
     encoder: H264Encoder,
     config: EncoderConfig,

@@ -1037,8 +1037,8 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Twice the bits: sharp text.", "两倍码率：文字清晰。"),
     (
-        "Sharp coloured text; both PCs must handle it.",
-        "彩色文字更清晰；两台电脑都须支持。",
+        "On where both PCs can: text in its true colours.",
+        "两台电脑都支持时自动开启：文字颜色准确。",
     ),
     (
         "Smooth gradients; both PCs must handle it.",

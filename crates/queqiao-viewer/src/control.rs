@@ -244,7 +244,7 @@ fn picture_items() -> Vec<PanelItem> {
     );
     items.push(
         PanelItem::check(MENU_CHROMA444, tr("4:4:4 colour (H.265)"))
-            .detail(tr("Sharp coloured text; both PCs must handle it.")),
+            .detail(tr("On where both PCs can: text in its true colours.")),
     );
     items.push(
         PanelItem::check(MENU_TEN_BIT, tr("10-bit colour (H.265)"))

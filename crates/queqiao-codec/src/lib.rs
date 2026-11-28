@@ -95,7 +95,7 @@ pub use linux_decode::{
     hevc_decode_caps,
 };
 #[cfg(target_os = "linux")]
-pub use linux_screen::{Error, H264Encoder, Result, ScreenEncoder, can_encode};
+pub use linux_screen::{Error, H264Encoder, Result, ScreenEncoder, can_encode, can_encode_hevc444};
 #[cfg(windows)]
 pub use screen::ScreenEncoder;
 
@@ -247,6 +247,27 @@ pub fn hevc_decode_caps(
     } else {
         0
     }
+}
+
+/// Whether this PC's hardware encodes H.265 4:4:4 at 8 bits (1280x720 opened and closed again, and the encoder made
+/// really says 4:4:4): what the session's automatic 4:4:4 needs (2026-11-28: text drawn with ClearType came out
+/// yellow in 4:2:0). Not when software encoding is forced.
+#[cfg(windows)]
+pub fn can_encode_hevc444(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> bool {
+    let choice = EncoderChoice::from_env();
+    if choice == EncoderChoice::Software {
+        return false;
+    }
+    let Ok(context) = (unsafe { device.GetImmediateContext() }) else {
+        return false;
+    };
+    let config = EncoderConfig::for_screen(1280, 720, 60).with_format(EncodeFormat {
+        codec: Codec::H265,
+        chroma444: true,
+        ten_bit: false,
+    });
+    H264Encoder::new(device, &context, &config, choice)
+        .is_ok_and(|encoder| encoder.format().chroma444)
 }
 
 #[cfg(windows)]

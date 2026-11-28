@@ -8,7 +8,8 @@
 #   environment: CARGO_TARGET_DIR, SECONDS_RUN (25), CODEC (the viewer's --codec, h264), BACK (a shape spec for what
 #   the viewer sends, e.g. 100000/1000/0/40 for a round trip on the way back too), AGENT_FORCE (more of the agent's
 #   QUEQIAO_FORCE, e.g. start:8000), AGENT_BIN / VIEWER_BIN (another build's program on one side: an older version
-#   against this one), DISPLAY_BASE (85), BUILD=0 (as built), PAUSE=1 (the drag still every other 5 s), POINTER=1 (the pointer
+#   against this one), DISPLAY_BASE (85), BUILD=0 (as built), PAUSE=1 (the drag still every other 5 s), VIEWER_EXTRA (more of the viewer's options, e.g.
+#   --chroma420), POINTER=1 (the pointer
 #   between a terminal and the bare screen: its shapes).
 # The reports stay in /tmp/qq_narrow_<label>.
 set -u
@@ -47,7 +48,7 @@ if [ -n "${POINTER:-}" ]; then
 fi
 port=$(( 48100 + RANDOM % 80 ))
 DISPLAY=$V QUEQIAO_FORCE=${BACK:+shape:$BACK} ${VIEWER_BIN:-$bin/queqiao-viewer} --listen 127.0.0.1:$port --seconds "$seconds" \
-    --report "$out/viewer.txt" --frame-times "$out/viewer_frames.txt" --codec "${CODEC:-h264}" > "$out/viewer.out" 2>&1 & viewer=$!
+    --report "$out/viewer.txt" --frame-times "$out/viewer_frames.txt" --codec "${CODEC:-h264}" ${VIEWER_EXTRA:-} > "$out/viewer.out" 2>&1 & viewer=$!
 sleep 1
 DISPLAY=$D QUEQIAO_FORCE="shape:$1${AGENT_FORCE:+,$AGENT_FORCE}" timeout $((seconds + 35)) ${AGENT_BIN:-$bin/queqiao-agent} --connect 127.0.0.1:$port \
     --seconds "$seconds" --report "$out/agent.txt" --frame-times "$out/agent_frames.txt" > "$out/agent.out" 2>&1

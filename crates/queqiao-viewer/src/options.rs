@@ -116,8 +116,10 @@ pub(crate) struct Options {
     pub(crate) test_device: Option<String>,
     /// The picture's codec to ask for (as the Picture codec menu does): auto, h264, av1 or h265.
     pub(crate) codec: Option<queqiao_core::protocol::CodecPreference>,
-    /// H.265 in 4:4:4 colour, and in 10 bits (as the menu's toggles).
+    /// H.265 in 4:4:4 colour asked for even where this PC's decoder is not known to do it, and in 10 bits (as the
+    /// menu's toggles). 4:4:4 is asked for anyway where this PC decodes it, unless `chroma420` (tests: as before).
     pub(crate) chroma444: bool,
+    pub(crate) chroma420: bool,
     pub(crate) ten_bit: bool,
     /// Send a test tone as this PC's microphone from the start (tests).
     pub(crate) mic_test: bool,
@@ -279,6 +281,7 @@ pub(crate) fn test_switch(
             });
         }
         "--chroma444" => options.chroma444 = true,
+        "--chroma420" => options.chroma420 = true,
         "--ten-bit" => options.ten_bit = true,
         "--full-screen" => options.full_screen = true,
         "--privacy" => options.privacy = true,

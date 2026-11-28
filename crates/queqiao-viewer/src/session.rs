@@ -415,7 +415,15 @@ pub(crate) fn run_session(
         "H.265 this PC decodes: {}",
         queqiao_core::protocol::hevc::describe(hevc_caps)
     ));
-    let (mut chroma444, mut ten_bit) = (options.chroma444, options.ten_bit);
+    // 4:4:4 colour by default where this PC decodes it: the agent sends H.265 4:4:4 when its encoder makes it too, else
+    // 4:2:0 as before. In 4:2:0 (one colour for each 2x2 pixels) text drawn with ClearType, whose edge pixels are
+    // coloured for the panel's red, green and blue stripes, came out yellow (2026-11-28, the user's laptop). The
+    // control center's switch turns it off.
+    let chroma444_decodes = hevc_caps & queqiao_core::protocol::hevc::CHROMA444 != 0;
+    let (mut chroma444, mut ten_bit) = (
+        options.chroma444 || (chroma444_decodes && !options.chroma420),
+        options.ten_bit,
+    );
     // Which codec to send (and whether this PC can decode AV1): first of all, before the window and the decoders are
     // made (the transport keeps it until the control channel opens). The agent's picture waits for it (our hello says
     // "codec"), so that it starts in this codec instead of starting again with a second keyframe (2026-11-28).
@@ -652,7 +660,7 @@ pub(crate) fn run_session(
     for (item, choice, _) in MENU_CODEC {
         window.check_menu_item(item, choice == options.codec.unwrap_or_default());
     }
-    window.check_menu_item(MENU_CHROMA444, options.chroma444);
+    window.check_menu_item(MENU_CHROMA444, chroma444);
     window.check_menu_item(MENU_TEN_BIT, options.ten_bit);
     // That PC's pointer shape as this window's cursor (the last one, to show again when turned back on).
     let mut pointer_shape_on = true;

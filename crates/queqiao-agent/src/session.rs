@@ -150,6 +150,8 @@ pub(crate) struct GpuEncoders {
     pub(crate) av1: bool,
     /// H.265 4:2:0 at 8 bits (the GPU makers' encoders or Windows' hardware one; 4:4:4 and 10-bit are tried when asked).
     pub(crate) hevc: bool,
+    /// H.265 4:4:4 at 8 bits (NVIDIA's and Intel's encoders; not AMD's).
+    pub(crate) hevc444: bool,
 }
 
 /// The screen's GPU device on each system.
@@ -162,9 +164,11 @@ impl GpuEncoders {
     /// Each encoder opened (1280x720) and closed again: a registered encoder is not enough (`queqiao_codec::can_encode`).
     pub(crate) fn of(device: &GpuDevice) -> Self {
         use queqiao_core::protocol::VideoCodec;
+        let hevc = queqiao_codec::can_encode(VideoCodec::H265, device);
         Self {
             av1: queqiao_codec::can_encode(VideoCodec::Av1, device),
-            hevc: queqiao_codec::can_encode(VideoCodec::H265, device),
+            hevc,
+            hevc444: hevc && queqiao_codec::can_encode_hevc444(device),
         }
     }
 }
@@ -292,10 +296,18 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
 /// The codec "Automatic" picks, the best that both ends do on their GPUs (`av1`, `hevc`: this PC encodes it and the
 /// viewer decodes it there): AV1 (as fast as H.264 and the fewest bits for the same picture: measured 2026-11-22,
 /// 13.8 ms median screen change -> shown against 14.9 ms), else H.265 (fewer bits than H.264 for the same picture),
-/// else H.264. Only the hardware decides: 4:4:4 and 10-bit are separate switches, applied when the picture is H.265.
-pub(crate) fn automatic_codec(av1: bool, hevc: bool) -> queqiao_core::protocol::VideoCodec {
+/// else H.264. But H.265 before AV1 when the viewer wants 4:4:4 colour and both ends do H.265 4:4:4 (`hevc444`): our
+/// AV1 is 4:2:0, one colour for each 2x2 pixels, and text drawn with ClearType (coloured edge pixels made for the
+/// panel's red, green and blue stripes) then came out yellow (2026-11-28, the user's laptop).
+pub(crate) fn automatic_codec(
+    av1: bool,
+    hevc: bool,
+    hevc444: bool,
+) -> queqiao_core::protocol::VideoCodec {
     use queqiao_core::protocol::VideoCodec;
-    if av1 {
+    if hevc444 {
+        VideoCodec::H265
+    } else if av1 {
         VideoCodec::Av1
     } else if hevc {
         VideoCodec::H265
@@ -2074,6 +2086,9 @@ fn session_with(
                         let can_encode_av1 = encoders.av1;
                         // The viewer says it decodes H.265 only where its GPU does (Main at least).
                         let viewer_hevc = can_decode_hevc & hevc::MAIN != 0;
+                        // 4:4:4 colour wanted, and both ends do it (H.265; the viewer's GPU decodes it).
+                        let both_444 =
+                            chroma444 && can_decode_hevc & hevc::CHROMA444 != 0 && encoders.hevc444;
                         let wanted = match prefer {
                             CodecPreference::Av1 if can_decode_av1 && can_encode_av1 => {
                                 VideoCodec::Av1
@@ -2082,6 +2097,7 @@ fn session_with(
                             CodecPreference::Automatic => automatic_codec(
                                 can_decode_av1 && can_encode_av1,
                                 viewer_hevc && encoders.hevc,
+                                both_444,
                             ),
                             _ => VideoCodec::H264,
                         };
@@ -3394,12 +3410,15 @@ mod tests {
     #[test]
     fn automatic_takes_the_best_codec_both_gpus_do() {
         use queqiao_core::protocol::VideoCodec;
-        // (both do AV1, both do H.265) -> the codec.
-        assert_eq!(automatic_codec(true, true), VideoCodec::Av1);
-        assert_eq!(automatic_codec(true, false), VideoCodec::Av1);
+        // (both do AV1, both do H.265, 4:4:4 wanted and both do it) -> the codec.
+        assert_eq!(automatic_codec(true, true, false), VideoCodec::Av1);
+        assert_eq!(automatic_codec(true, false, false), VideoCodec::Av1);
         // the test laptop's Iris Xe makes no AV1, but H.265: the PC controlling it gets H.265, not H.264.
-        assert_eq!(automatic_codec(false, true), VideoCodec::H265);
-        assert_eq!(automatic_codec(false, false), VideoCodec::H264);
+        assert_eq!(automatic_codec(false, true, false), VideoCodec::H265);
+        assert_eq!(automatic_codec(false, false, false), VideoCodec::H264);
+        // 4:4:4 wanted and possible: H.265 4:4:4 before AV1 4:2:0 (sharp coloured text, no yellow ClearType).
+        assert_eq!(automatic_codec(true, true, true), VideoCodec::H265);
+        assert_eq!(automatic_codec(false, true, true), VideoCodec::H265);
     }
 
     #[test]
