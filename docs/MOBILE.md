@@ -24,7 +24,7 @@ repository).
   emulator. A test there starts the account server and a Linux agent on a virtual screen on the same runner, logs the
   app in (the emulator reaches the runner at 10.0.2.2), connects, checks that pictures are decoded and that input
   arrives (`scripts/run_android_e2e.sh`, `.github/workflows/android.yml`). Nothing is installed on the user's machines. The Linux build machine builds the
-  core and the APK too (the NDK, SDK and Gradle in $HOME/android) for quicker checks, and
+  core and the APK too (the NDK, SDK and Gradle in ~/android) for quicker checks, and
   `scripts/run_mobile_core_probe.sh` runs the core against a server and an agent there without a phone.
 - **iOS**: GitHub Actions on macOS runners (the repository is public): the core for the device and the simulator, the
   app with Xcode, its tests in the iPhone Simulator against a test agent that streams a test picture. The user installs

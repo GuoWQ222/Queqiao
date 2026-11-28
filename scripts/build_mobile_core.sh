@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the mobile core (crates/queqiao-mobile) for Android: libqueqiao_mobile.so for arm64-v8a and x86_64 (the
-# emulator), with the NDK (NDK_HOME, default $HOME/android/android-ndk-r27c), API level 26.
+# emulator), with the NDK (NDK_HOME, default ~/android/android-ndk-r27c), API level 26.
 # Usage: scripts/build_mobile_core.sh [out folder, default target/android-libs]. Prints CORE_BUILT <folder> or
 # CORE_FAIL <target>.
 set -u

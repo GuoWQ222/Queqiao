@@ -204,16 +204,16 @@ mod tests {
     #[test]
     fn the_server_goes_direct_only_at_a_public_address() {
         let public = |text: &str| super::public_address(text.parse().unwrap());
-        // The Aliyun server, the PC's campus address, a public IPv6 address.
+        // The Aliyun server, a public address, a public IPv6 address.
         assert!(public("101.201.221.56"));
-        assert!(public("9.9.9.9"));
+        assert!(public("1.2.3.4"));
         assert!(public("2402:f000:4:1008:809:fffc:8a2f:5778"));
         // A LAN, Tailscale, Mihomo's tunnel and fake DNS addresses, this PC, nothing, multicast, IPv6 ULA.
         for text in [
             "192.168.1.10",
             "10.0.2.2",
             "172.24.43.86",
-            "100.69.159.77",
+            "100.64.0.13",
             "198.19.0.1",
             "198.18.0.5",
             "127.0.0.1",

@@ -43,14 +43,14 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(30);
 /// New sockets one session opens at most (all plans together).
 const MAX_SOCKETS: usize = 300;
 /// When the many-sockets and random-ports methods start where a prediction was tried first. Measured 2026-11-27 on
-/// the test laptop's carrier (its STUN answers count up by one, so it looks predictable): the ports it gave towards the PC came
-/// from another block each session (33651-33786, 46407-46503), never the predicted ones; the many sockets met the
-/// PC's random ports 0.3 to 1.6 s after they started, in each of three sessions.
+/// the test laptop's carrier (its STUN answers count up by one, so it looks predictable): the ports it gave towards the
+/// PC came from another block each session (33651-33786, 46407-46503), never the predicted ones; the many sockets met
+/// the PC's random ports 0.3 to 1.6 s after they started, in each of three sessions.
 const FALLBACK: Duration = Duration::from_millis(1500);
 /// How long after the other side's many sockets start (all of them send at once) a sweep of its ports starts. Measured
-/// 2026-11-27 on the test laptop's carrier: a packet that reaches the NAT at a port before a mapping is made there leaves that
-/// port broken for the mapping made after (its packets still come out, nothing gets in): with the sweep and the sockets
-/// starting together, four sessions of four found only such a one-way path.
+/// 2026-11-27 on the test laptop's carrier: a packet that reaches the NAT at a port before a mapping is made there
+/// leaves that port broken for the mapping made after (its packets still come out, nothing gets in): with the sweep and
+/// the sockets starting together, four sessions of four found only such a one-way path.
 const SWEEP_AFTER: Duration = Duration::from_secs(1);
 
 /// What a socket's NAT does, from the public addresses STUN servers at different addresses saw.
@@ -1010,15 +1010,15 @@ mod tests {
                 public: address("122.13.163.201:57659"),
             },
             NatInfo {
-                base: address("192.0.2.10:52960"),
+                base: address("1.2.3.4:52960"),
                 nat: Nat::Open,
-                public: address("192.0.2.10:52960"),
+                public: address("1.2.3.4:52960"),
             },
         ];
         let sdp = add_to_sdp("v=0\r\ns=-\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n", &infos);
         assert!(sdp.contains(
             "a=x-queqiao-nat:33.252.114.161:62664 linear:1 122.13.163.201:57659\r\n\
-             a=x-queqiao-nat:192.0.2.10:52960 open 192.0.2.10:52960\r\nm=video"
+             a=x-queqiao-nat:1.2.3.4:52960 open 1.2.3.4:52960\r\nm=video"
         ));
         assert_eq!(from_sdp(&sdp), infos);
         // Nonsense is left out.
@@ -1064,15 +1064,15 @@ mod tests {
             nat,
             public: address(public),
         };
-        let pc = info("192.0.2.10:52960", Nat::Open, "192.0.2.10:52960");
-        let the test laptop = info(
+        let pc = info("1.2.3.4:52960", Nat::Open, "1.2.3.4:52960");
+        let laptop = info(
             "33.252.114.161:62664",
             Nat::Linear(1),
             "122.13.163.201:57659",
         );
-        // The PC (no NAT, Windows' firewall) for the test laptop: its own address, then the 50 ports the test laptop's carrier hands
-        // out next, then a sweep of every 128th port: any block of 128 ports in a row is met.
-        let plans = plan(&pc, &the test laptop, true, &mut random);
+        // The PC (no NAT, Windows' firewall) for the test laptop: its own address, then the 50 ports the test laptop's
+        // carrier hands out next, then a sweep of every 128th port: any block of 128 ports in a row is met.
+        let plans = plan(&pc, &laptop, true, &mut random);
         assert_eq!(plans[0].targets, vec![address("122.13.163.201:57659")]);
         assert_eq!(plans[1].targets.len(), 50);
         assert_eq!(plans[1].targets[0], address("122.13.163.201:57660"));
@@ -1086,12 +1086,12 @@ mod tests {
         assert_eq!(swept.iter().filter(|port| block.contains(*port)).count(), 1);
         assert_eq!(plans[2].start, FALLBACK + SWEEP_AFTER);
         // the test laptop for the PC: to the PC first, many sockets only after FALLBACK.
-        let plans = plan(&the test laptop, &pc, false, &mut random);
+        let plans = plan(&laptop, &pc, false, &mut random);
         assert_eq!(plans[0].targets, vec![pc.public]);
         assert_eq!((plans[1].sockets, plans[1].start), (150, FALLBACK));
         // Both linear: 30 sockets each to the 30th port after the other's latest.
         let other = info("10.0.0.2:4000", Nat::Linear(2), "5.6.7.8:20000");
-        let plans = plan(&the test laptop, &other, true, &mut random);
+        let plans = plan(&laptop, &other, true, &mut random);
         assert_eq!(plans[1].sockets, 30);
         assert_eq!(plans[1].targets, vec![address("5.6.7.8:20060")]);
         // Random behind one mapping: every 32nd port; the random side: 150 sockets.

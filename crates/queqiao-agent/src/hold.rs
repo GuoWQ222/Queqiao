@@ -227,8 +227,8 @@ mod tests {
 
     #[test]
     fn motion_uses_most_of_the_bitrate_and_an_animated_wallpaper_does_not() {
-        // As measured on the test laptop at 5.8 Mbit/s: its animated wallpaper, 15 frames a second of 11 kB, a quarter of it:
-        // still, not motion.
+        // As measured on the test laptop at 5.8 Mbit/s: its animated wallpaper, 15 frames a second of 11 kB, a quarter
+        // of it: still, not motion.
         let start = Instant::now();
         let bitrate = 5_800_000;
         let mut wallpaper = Motion::default();
