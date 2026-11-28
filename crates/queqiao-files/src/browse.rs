@@ -422,12 +422,13 @@ fn system_folders() -> Vec<PathBuf> {
     .collect()
 }
 
-/// The system's own folders (those this PC has).
+/// The system's own folders (those this PC has). Not /root: root's home is protected as its home, and no other
+/// account can delete it (the name also made the Linux package's check for the build machine's folders refuse it).
 #[cfg(unix)]
 fn system_folders() -> Vec<PathBuf> {
     [
-        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
-        "/run", "/sbin", "/snap", "/srv", "/sys", "/usr", "/var",
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/run",
+        "/sbin", "/snap", "/srv", "/sys", "/usr", "/var",
     ]
     .into_iter()
     .map(PathBuf::from)
