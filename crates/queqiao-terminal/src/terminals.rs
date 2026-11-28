@@ -2,7 +2,7 @@
 //! resized and closed as the viewer says, their output sent in turn; each runs in a [`Pty`] (ConPTY on Windows, a
 //! pseudo terminal on Linux). Moved from pty.rs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::TerminalMessage;
 use crate::pty::Pty;
@@ -13,6 +13,11 @@ const MAX_OPEN: usize = 8;
 /// The command lines of one session, by the viewer's numbers.
 pub struct Terminals {
     allowed: bool,
+    /// While this PC is locked and its password not yet given (why): no command line opens, and keys for those open
+    /// are dropped, as the desktop's input is (the security check of 2026-11-28, H-2).
+    held: Option<String>,
+    /// Command lines told of `held` (once each while it lasts).
+    told: BTreeSet<u32>,
     open: BTreeMap<u32, Pty>,
 }
 
@@ -21,8 +26,19 @@ impl Terminals {
     pub fn new(allowed: bool) -> Terminals {
         Terminals {
             allowed,
+            held: None,
+            told: BTreeSet::new(),
             open: BTreeMap::new(),
         }
+    }
+
+    /// Holds the command lines while `reason` is given (this PC locked, its password not yet given), lets them go on
+    /// with `None`. Output and endings of those open still go to the viewer.
+    pub fn hold(&mut self, reason: Option<String>) {
+        if reason.is_none() {
+            self.told.clear();
+        }
+        self.held = reason;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -39,6 +55,8 @@ impl Terminals {
             TerminalMessage::Open { id, cols, rows } => {
                 let refused = if !self.allowed {
                     Some("the person at that PC does not allow remote command lines".to_string())
+                } else if let Some(reason) = &self.held {
+                    Some(reason.clone())
                 } else if self.open.len() >= MAX_OPEN {
                     Some(format!("at most {MAX_OPEN} command lines at once"))
                 } else if self.open.contains_key(&id) {
@@ -58,6 +76,18 @@ impl Terminals {
                     Err(reason) => vec![TerminalMessage::Failed { id, reason }],
                 }
             }
+            TerminalMessage::Input { id, .. } if self.held.is_some() => {
+                // Dropped; the command line says why, once.
+                match &self.held {
+                    Some(reason) if self.open.contains_key(&id) && self.told.insert(id) => {
+                        vec![TerminalMessage::Output {
+                            id,
+                            data: format!("\r\n[{reason}]\r\n").into_bytes(),
+                        }]
+                    }
+                    _ => Vec::new(),
+                }
+            }
             TerminalMessage::Input { id, data } => {
                 match self.open.get(&id).map(|pty| pty.write(&data)) {
                     Some(Err(reason)) => vec![TerminalMessage::Failed { id, reason }],
@@ -72,6 +102,7 @@ impl Terminals {
             }
             TerminalMessage::Close { id } => {
                 self.open.remove(&id);
+                self.told.remove(&id);
                 Vec::new()
             }
             // Messages for the viewer are not ours.

@@ -5,6 +5,8 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use queqiao_audio::{Capture, TEST_TONE_HZ, Tone};
@@ -443,24 +445,54 @@ pub(crate) fn end_local_block(
 }
 
 /// Starts capturing this PC's sound for the session (None, with a report line, when it cannot).
+/// This PC's sound, sent from its own thread; nothing goes while `held` (this PC locked, its password not yet given).
 pub(crate) fn start_sound(
     peer: &Peer,
     options: &Options,
+    held: &Arc<AtomicBool>,
     lines: &mut Vec<String>,
 ) -> Option<Capture> {
     if options.logon {
         lines.push("sound: none at the sign-in screen".into());
         return None;
     }
+    let held = held.clone();
     match peer.audio_sender() {
         Ok(sender) => Some(Capture::start(
             options.sound_device.clone(),
-            Box::new(move |packet, time| sender.send(packet, time)),
+            Box::new(move |packet, time| {
+                if !held.load(Ordering::Relaxed) {
+                    sender.send(packet, time)
+                }
+            }),
         )),
         Err(error) => {
             lines.push(format!("sound: not sent ({error})"));
             None
         }
+    }
+}
+
+/// Why something waits while the lock gate is closed, as the viewer is told.
+fn locked_reason(gate: &lock_gate::LockGate) -> &'static str {
+    if gate.signed_out_mode() {
+        "nobody is signed in on that PC: give the password of the account that set up Queqiao there first"
+    } else {
+        "that PC is locked: give the password of its account first"
+    }
+}
+
+/// Commands that act on this PC and wait while it is locked and its password not yet given (the security check of
+/// 2026-11-28, H-2): Super Screen and its resolution (they can turn its screens dark), the privacy screen, a restart,
+/// the viewer's microphone. Turning them off stays allowed.
+fn waits_for_gate(command: &Command) -> bool {
+    match *command {
+        Command::SuperScreen { width, height, .. } | Command::DisplayMode { width, height } => {
+            width > 0 && height > 0
+        }
+        Command::PrivacyOn | Command::Restart => true,
+        Command::Microphone(on) => on,
+        _ => false,
     }
 }
 
@@ -1164,7 +1196,9 @@ fn session_with(
         "video parity (FEC): off, the viewer does not use it".to_string()
     });
     // This PC's sound, captured and sent from its own thread (the viewer can turn it off).
-    let mut sound = start_sound(&peer, options, lines);
+    // Held (nothing sent) while this PC is locked and its password not yet given: set with the lock gate below.
+    let sound_held = Arc::new(AtomicBool::new(false));
+    let mut sound = start_sound(&peer, options, &sound_held, lines);
     let _tone = if options.sound_test {
         Tone::start(options.sound_device.clone(), TEST_TONE_HZ)
             .map_err(|error| lines.push(format!("sound test: no tone ({error})")))
@@ -1395,6 +1429,8 @@ fn session_with(
     } else {
         lock_gate::LockGate::new(options.test_locked)
     };
+    // Whether command lines, files, port mapping, the clipboard and sound are held for the gate (synced each pass).
+    let mut held_by_gate = false;
     // Passes of the loop that took long: a note names the slowest stage (at most 8 notes).
     let mut slow_notes = 0u32;
     'session: loop {
@@ -1453,6 +1489,24 @@ fn session_with(
             lines.push(format!(
                 "lock: this PC is locked: its picture and input wait for its account's password ({tries_left} tries)"
             ));
+        }
+        // While the gate is closed, nothing else acts on this PC or leaves it either (the security check of
+        // 2026-11-28, H-2): no command line, file, change or port mapping; the clipboard and sound wait. Those
+        // already going go on (asked for while it was open).
+        if gate.closed() != held_by_gate {
+            held_by_gate = gate.closed();
+            let reason = held_by_gate.then(|| locked_reason(&gate).to_string());
+            terminals.hold(reason.clone());
+            transfers.hold(reason.clone());
+            tunnels.hold(reason);
+            sound_held.store(held_by_gate, Ordering::Relaxed);
+            lines.push(if held_by_gate {
+                "lock: command lines, files, port mapping, the clipboard and sound wait too"
+                    .to_string()
+            } else {
+                "lock: command lines, files, port mapping, the clipboard and sound go on"
+                    .to_string()
+            });
         }
         if end.is_some_and(|end| Instant::now() > end) {
             break;
@@ -1741,6 +1795,15 @@ fn session_with(
                         }
                     }
                     Some(Message::Password(_)) => {}
+                    Some(Message::Command(command))
+                        if gate.closed() && waits_for_gate(&command) =>
+                    {
+                        let notice = locked_reason(&gate).to_string();
+                        lines.push(format!(
+                            "command from the viewer refused, this PC is locked: {command:?}"
+                        ));
+                        peer.send_data(Message::Notice(notice).encode());
+                    }
                     Some(Message::Command(
                         Command::PrivacyOn
                         | Command::Restart
@@ -2377,7 +2440,7 @@ fn session_with(
                     }
                     Some(Message::Command(Command::SoundOn)) => {
                         if sound.is_none() {
-                            sound = start_sound(&peer, options, lines);
+                            sound = start_sound(&peer, options, &sound_held, lines);
                         }
                         lines.push("the viewer turned this PC's sound on".into());
                     }
@@ -2428,6 +2491,8 @@ fn session_with(
                         lines.push(format!("command from the viewer: {command:?}: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());
                     }
+                    // Not onto a locked PC's clipboard (pasted there later).
+                    Some(Message::ClipboardText(_)) if gate.closed() => {}
                     Some(Message::ClipboardText(text)) => {
                         clipboard_stats.received(&text);
                         if let Some(clipboard) = &clipboard
@@ -2503,6 +2568,9 @@ fn session_with(
                 PeerEvent::StreamData(Stream::Clipboard, bytes) => {
                     if let Some(result) = image_in.handle(&bytes) {
                         match result {
+                            Ok(_) if gate.closed() => {
+                                lines.push("clipboard image dropped: this PC is locked".into())
+                            }
                             Ok(image) => {
                                 images_received += 1;
                                 image_test_received |= image == test_picture(1);
@@ -2542,7 +2610,8 @@ fn session_with(
                         peer.send_stream(Stream::Files, reply);
                     }
                 }
-                // The viewer's microphone, into the virtual microphone.
+                // The viewer's microphone, into the virtual microphone (not while this PC is locked).
+                PeerEvent::Audio { .. } if gate.closed() => {}
                 PeerEvent::Audio { data, time_48khz } => {
                     if let Some((player, _)) = &microphone {
                         player.push(data, time_48khz);
@@ -2606,7 +2675,10 @@ fn session_with(
                 lines.push(format!("{} ms: {note}", started.elapsed().as_millis()));
             }
         }
-        if let Some(opened) = channel_open_at {
+        if gate.closed() {
+            // What is copied on a locked PC is not sent, then or later (its password not yet given).
+            let _ = clipboard.as_ref().and_then(Clipboard::changed);
+        } else if let Some(opened) = channel_open_at {
             match clipboard.as_ref().and_then(Clipboard::changed) {
                 Some(ClipContent::Text(text))
                     if clipboard_stats.last_in.as_ref() != Some(&text)

@@ -935,6 +935,8 @@ pub struct Inbox {
     allow: bool,
     /// The other side may name a folder of this PC (`Into`): only on the controlled side, while it allows files.
     allow_into: bool,
+    /// While this PC is locked and its password not yet given (why): every offer is refused (files on their way go on).
+    held: Option<String>,
     files: HashMap<u32, Incoming>,
     outcomes: Vec<Outcome>,
     /// Clipboard copy of each announced file id (Batch messages).
@@ -953,6 +955,7 @@ impl Inbox {
             folder,
             allow,
             allow_into: false,
+            held: None,
             files: HashMap::new(),
             outcomes: Vec::new(),
             batches: HashMap::new(),
@@ -965,6 +968,11 @@ impl Inbox {
     /// Lets the other side name the folder a file goes into (the controlled side, while it allows files).
     pub fn allow_into(&mut self, on: bool) {
         self.allow_into = on;
+    }
+
+    /// Refuses every offer while `reason` is given (this PC locked, its password not yet given).
+    pub fn hold(&mut self, reason: Option<String>) {
+        self.held = reason;
     }
 
     /// The files that answer this side's Fetch `request` go into `folder`.
@@ -1116,6 +1124,9 @@ impl Inbox {
         let base = self.base_for(id);
         if !self.allow {
             return Err("receiving files is turned off on that PC".into());
+        }
+        if let Some(reason) = &self.held {
+            return Err(reason.clone());
         }
         // A number already on its way: the transfer under it goes on (replacing it would lose its part file).
         if self.files.contains_key(&id) {
@@ -1396,6 +1407,9 @@ pub struct Transfers {
     pending: Vec<FileMessage>,
     /// This side answers the other's List and Fetch (the controlled side, while it allows files).
     serving: bool,
+    /// While this PC is locked and its password not yet given (why): the other side's requests and offers are refused
+    /// (the security check of 2026-11-28, H-2). Transfers already going go on.
+    held: Option<String>,
     jobs: Vec<JobEntry>,
     next_job: u32,
     /// Jobs of files the other side sent by itself, by the first part of their names, while they come.
@@ -1431,6 +1445,7 @@ impl Transfers {
             next_work: 0,
             pending: Vec::new(),
             serving: false,
+            held: None,
             jobs: Vec::new(),
             next_job: 0,
             loose: HashMap::new(),
@@ -1450,6 +1465,13 @@ impl Transfers {
     pub fn serve_browsing(&mut self, on: bool) {
         self.serving = on;
         self.inbox.allow_into(on);
+    }
+
+    /// The controlled side: refuses the other side's lists, fetches, changes, counts and files while `reason` is given
+    /// (this PC locked, its password not yet given); `None` lets them through again.
+    pub fn hold(&mut self, reason: Option<String>) {
+        self.inbox.hold(reason.clone());
+        self.held = reason;
     }
 
     fn lister(&mut self) -> &Lister {
@@ -1848,6 +1870,9 @@ impl Transfers {
     fn refusal(&self, path: &str) -> Option<String> {
         if !self.serving {
             return Some("that PC does not share its files in this session".into());
+        }
+        if let Some(reason) = &self.held {
+            return Some(reason.clone());
         }
         if self.work.len() >= MAX_SERVING {
             return Some("that PC is busy: try again in a moment".into());
@@ -3015,6 +3040,65 @@ mod browsing {
         let job = agent.jobs().into_iter().find(|job| job.id == into).unwrap();
         assert!(matches!(job.state, JobState::Failed(_)), "{job:?}");
         assert!(!root.join("folder").join("f.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// This PC locked and its password not given (the security check of 2026-11-28, H-2): every request and file of
+    /// the other side is refused with the reason, nothing is read, changed or written; all works once the hold ends.
+    #[test]
+    fn nothing_is_browsed_changed_or_received_while_held() {
+        let root =
+            std::env::temp_dir().join(format!("queqiao-browsing-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let file = root.join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let folder = root.to_string_lossy().into_owned();
+        let (mut viewer, mut agent) = sides(&root, true);
+        agent.hold(Some("that PC is locked".into()));
+        viewer.list_remote(&folder);
+        let fetched = viewer.fetch(&file.to_string_lossy(), &root.join("folder"));
+        let sent = viewer.send_into(&file, &root.join("folder").to_string_lossy());
+        let deleted = viewer.change_remote(Change::Delete {
+            path: file.to_string_lossy().into_owned(),
+        });
+        let counted = viewer.measure_remote(&folder);
+        pump(&mut viewer, &mut agent);
+        let listings = viewer.listings();
+        assert_eq!(listings[0].1.error, "that PC is locked", "{listings:?}");
+        assert!(listings[0].1.entries.is_empty());
+        let jobs = viewer.jobs();
+        for id in [fetched, sent] {
+            let job = jobs.iter().find(|job| job.id == id).unwrap();
+            assert!(matches!(job.state, JobState::Failed(_)), "{job:?}");
+        }
+        let answers = viewer.answers();
+        assert!(answers.iter().any(|(id, a)| *id == deleted
+            && matches!(a, Answer::Changed(Err(e)) if e == "that PC is locked")));
+        assert!(answers.iter().any(|(id, a)| *id == counted
+            && matches!(a, Answer::Measured(Err(e)) if e == "that PC is locked")));
+        assert!(file.is_file());
+        assert!(!root.join("folder").join("f.txt").exists());
+        assert!(!root.join("agent_downloads").exists());
+        // Files sent by themselves (into the downloads folder) are refused too.
+        viewer.send(&file).unwrap();
+        pump(&mut viewer, &mut agent);
+        assert!(!root.join("agent_downloads").exists());
+        // The hold ends: the same requests work.
+        agent.hold(None);
+        viewer.list_remote(&folder);
+        let sent = viewer.send_into(&file, &root.join("folder").to_string_lossy());
+        pump(&mut viewer, &mut agent);
+        let listings = viewer.listings();
+        assert!(listings[0].1.error.is_empty(), "{listings:?}");
+        assert!(!listings[0].1.entries.is_empty());
+        let job = viewer
+            .jobs()
+            .into_iter()
+            .find(|job| job.id == sent)
+            .unwrap();
+        assert!(matches!(job.state, JobState::Done), "{job:?}");
+        assert!(root.join("folder").join("f.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -305,6 +305,9 @@ struct Listening {
 pub struct Tunnels {
     /// The controlled side opens connections asked for (a device of the same account).
     serving: bool,
+    /// While this PC is locked and its password not yet given (why): no connection is made (the security check of
+    /// 2026-11-28, H-2). Those open already go on.
+    held: Option<String>,
     rules: Vec<Listening>,
     connections: HashMap<u32, Connection>,
     events: Sender<Event>,
@@ -328,6 +331,7 @@ impl Tunnels {
         let (events, incoming) = mpsc::channel();
         Tunnels {
             serving: false,
+            held: None,
             rules: Vec::new(),
             connections: HashMap::new(),
             events,
@@ -343,6 +347,12 @@ impl Tunnels {
     /// helping from another account).
     pub fn serve(&mut self, on: bool) {
         self.serving = on;
+    }
+
+    /// The controlled side: connections asked for are refused while `reason` is given (this PC locked, its password
+    /// not yet given); `None` makes them again.
+    pub fn hold(&mut self, reason: Option<String>) {
+        self.held = reason;
     }
 
     /// The controlling side: programs on this PC connecting to 127.0.0.1:`local_port` reach `host`:`port` as the
@@ -499,6 +509,8 @@ impl Tunnels {
     fn open_asked(&mut self, id: u32, host: String, port: u16) {
         let refusal = if !self.serving {
             Some("port mapping is for devices of the same account".to_string())
+        } else if let Some(reason) = &self.held {
+            Some(reason.clone())
         } else if self.connections.len() >= MAX_CONNECTIONS {
             Some(format!("at most {MAX_CONNECTIONS} connections at once"))
         } else if self.connections.contains_key(&id) {
@@ -991,6 +1003,39 @@ mod tests {
         viewer.remove_rule(rule.id);
         std::thread::sleep(Duration::from_millis(200));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
+    }
+
+    /// This PC locked and its password not given (the security check of 2026-11-28, H-2): no connection is made, the
+    /// viewer is told why; once the hold ends the same mapping connects.
+    #[test]
+    fn no_connection_is_made_while_held() {
+        let target = reversing_server();
+        let mut viewer = Tunnels::new();
+        let mut agent = Tunnels::new();
+        agent.serve(true);
+        agent.hold(Some("that PC is locked".into()));
+        let rule = viewer.add_rule(0, "127.0.0.1", target).unwrap();
+        let local = rule.local;
+        let connect = move || {
+            std::thread::spawn(move || {
+                let mut stream = TcpStream::connect(local).unwrap();
+                stream.write_all(b"abc").unwrap();
+                stream.shutdown(Shutdown::Write).unwrap();
+                let mut back = Vec::new();
+                let _ = stream.read_to_end(&mut back);
+                back
+            })
+        };
+        let client = connect();
+        pump(&mut viewer, &mut agent, |_, _| client.is_finished());
+        assert!(client.join().unwrap().is_empty());
+        assert!(viewer.notes().join("\n").contains("that PC is locked"));
+        assert!(!agent.notes().join("\n").contains("asked"));
+        assert_eq!(agent.connections(), 0);
+        agent.hold(None);
+        let client = connect();
+        pump(&mut viewer, &mut agent, |_, _| client.is_finished());
+        assert_eq!(client.join().unwrap(), b"cba");
     }
 
     #[test]

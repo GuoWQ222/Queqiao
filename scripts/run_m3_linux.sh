@@ -33,7 +33,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 seconds=${SECONDS_RUN:-20}
-sessions=${SESSIONS:-direct allowed declined ui main window h264 h265 h265_10 h265_444 av1 av1_api11}
+sessions=${SESSIONS:-direct allowed declined locked locked_open ui main window h264 h265 h265_10 h265_444 av1 av1_api11}
 out=/tmp/queqiao_m3
 rm -rf "$out"; mkdir -p "$out"
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_RUNTIME_DIR=$out/run
@@ -106,6 +106,20 @@ for label in $sessions; do
         # The same with Super Screen's "Other scaling rates" open.
         panel_scales) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-scales";
                agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
+        # A locked PC (simulated: --test-locked; nothing is locked) whose password the viewer never gives: a command line,
+        # a file sent there, a port mapping, its resolution and the clipboard are all refused. (The browse test waits
+        # for the first picture, which a locked PC never sends: the unit tests hold listings and changes.)
+        locked) printf 'queqiao locked test' > "$out/locked_send.txt"
+                agent_extra="--test-locked --test-password locked-$RANDOM-unused --clipboard-test"
+                viewer_extra="--clipboard-test --terminal-test --send-file $out/locked_send.txt --tunnel-test $tunnel_port --display-mode-test 1280x720 --seconds 14"
+                agent_expects='lock: command lines, files, port mapping, the clipboard and sound wait too'
+                viewer_expects='command line 1 failed: that PC is locked'; both_pass='' ;;
+        # The same with the password given (a wrong one first): the holds end, and the session passes.
+        locked_open) lock_password=locked-$RANDOM-$RANDOM
+                agent_extra="--test-locked --test-password $lock_password"
+                viewer_extra="--test-password wrong-one,$lock_password"
+                agent_expects='lock: command lines, files, port mapping, the clipboard and sound go on'
+                viewer_expects='password: right (4 tries left)'; both_pass=yes ;;
         # The agent's banner and consent prompt pictured.
         allowed) agent_extra="--ask --answer allow --ui-pictures $out"; viewer_extra='';
                  agent_expects='the person at this PC allowed'; viewer_expects='RESULT PASS'; both_pass=yes ;;
@@ -239,6 +253,18 @@ EOF
             "settings test: display language [A-Za-z]* -> English after choosing English, the main window's title: Queqiao"; do
             grep -q "^$line" "$out/agent_$label.txt" 2> /dev/null || why="$why main-settings"
         done
+    fi
+    # The locked session: each request refused with the reason, nothing written or changed in that PC's folder.
+    if [ "$label" = locked ]; then
+        for line in '^command from the viewer refused, this PC is locked: DisplayMode' \
+            'test text from the other side received: no' '^clipboard image dropped: this PC is locked'; do
+            grep -q "$line" "$out/agent_$label.txt" 2> /dev/null || why="$why locked-agent($line)"
+        done
+        for line in '^port mapping: connection [0-9]* refused there: that PC is locked' '^tunnel test: FAIL' \
+            '^file failed: locked_send.txt: that PC is locked' 'test text from the other side received: no'; do
+            grep -q "$line" "$out/viewer_$label.txt" 2> /dev/null || why="$why locked-viewer($line)"
+        done
+        grep -q '^port mapping: connection' "$out/agent_$label.txt" 2> /dev/null && why="$why locked-agent-connected"
     fi
     # The window test's states (see the window session above).
     if [ "$label" = window ]; then

@@ -279,6 +279,55 @@ mod tests {
         ));
         assert!(terminals.is_empty());
     }
+
+    /// This PC locked and its password not given (the security check of 2026-11-28, H-2): no command line opens, keys
+    /// for one open already are dropped (it says why, once), and all goes on when the hold ends.
+    #[test]
+    fn terminals_wait_while_held() {
+        let mut terminals = Terminals::new(true);
+        terminals.hold(Some("that PC is locked".into()));
+        let replies = terminals.handle(TerminalMessage::Open {
+            id: 1,
+            cols: 80,
+            rows: 25,
+        });
+        assert_eq!(
+            replies,
+            [TerminalMessage::Failed {
+                id: 1,
+                reason: "that PC is locked".into()
+            }]
+        );
+        assert!(terminals.is_empty());
+        terminals.hold(None);
+        let replies = terminals.handle(TerminalMessage::Open {
+            id: 2,
+            cols: 80,
+            rows: 25,
+        });
+        // Where no shell can start (a bare test machine) the rest has nothing to hold.
+        if !matches!(replies.as_slice(), [TerminalMessage::Opened { id: 2, .. }]) {
+            return;
+        }
+        terminals.hold(Some("that PC is locked".into()));
+        let key = TerminalMessage::Input {
+            id: 2,
+            data: b"x".to_vec(),
+        };
+        assert_eq!(
+            terminals.handle(key.clone()),
+            [TerminalMessage::Output {
+                id: 2,
+                data: b"\r\n[that PC is locked]\r\n".to_vec()
+            }]
+        );
+        assert_eq!(terminals.handle(key.clone()), []);
+        terminals.hold(None);
+        assert_eq!(terminals.handle(key), []);
+        assert_eq!(terminals.len(), 1);
+        terminals.handle(TerminalMessage::Close { id: 2 });
+        assert!(terminals.is_empty());
+    }
 }
 
 /// Robustness: messages from the other side never panic the decoder, and what is accepted encodes back.
