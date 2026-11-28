@@ -775,15 +775,31 @@ impl Drop for Tunnels {
     }
 }
 
-/// Connects to `host`:`port` (each address it names in turn, within CONNECT_TIMEOUT each).
-/// Addresses a mapping never connects to (the security check of 2026-11-28, M-1): link-local ones (169.254.0.0/16,
-/// fe80::/10), where a cloud machine serves its own credentials (169.254.169.254 on most clouds, 169.254.0.23 on
-/// Tencent's), and Alibaba Cloud's (100.100.100.200).
+/// Addresses a mapping never connects to (the security check of 2026-11-28, M-1, and 2026-11-29, L-4): link-local ones
+/// (169.254.0.0/16, fe80::/10), where a cloud machine serves its own credentials (169.254.169.254 on most clouds,
+/// 169.254.0.23 on Tencent's), Alibaba Cloud's (100.100.100.200), Azure's host agent (168.63.129.16), AWS's over IPv6
+/// (fd00:ec2::254, fd00:ec2::23); also IPv4 in IPv6 (mapped, or NAT64's 64:ff9b::/96).
 fn forbidden(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
+        IpAddr::V4(v4) => {
+            v4.is_link_local()
+                || v4 == Ipv4Addr::new(100, 100, 100, 200)
+                || v4 == Ipv4Addr::new(168, 63, 129, 16)
+        }
         IpAddr::V6(v6) => {
-            (v6.segments()[0] & 0xffc0) == 0xfe80
+            let segments = v6.segments();
+            let aws = segments[..7] == [0xfd00, 0xec2, 0, 0, 0, 0, 0]
+                && matches!(segments[7], 0x254 | 0x23);
+            let nat64 = segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+                && forbidden(IpAddr::V4(Ipv4Addr::new(
+                    (segments[6] >> 8) as u8,
+                    segments[6] as u8,
+                    (segments[7] >> 8) as u8,
+                    segments[7] as u8,
+                )));
+            (segments[0] & 0xffc0) == 0xfe80
+                || aws
+                || nat64
                 || v6
                     .to_ipv4_mapped()
                     .is_some_and(|v4| forbidden(IpAddr::V4(v4)))
@@ -791,6 +807,7 @@ fn forbidden(ip: IpAddr) -> bool {
     }
 }
 
+/// Connects to `host`:`port` (each address it names in turn, within CONNECT_TIMEOUT each).
 fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
     let resolved: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
@@ -1087,8 +1104,12 @@ mod tests {
             "169.254.169.254",
             "169.254.0.23",
             "100.100.100.200",
+            "168.63.129.16",
             "fe80::1",
             "::ffff:169.254.169.254",
+            "fd00:ec2::254",
+            "fd00:ec2::23",
+            "64:ff9b::a9fe:a9fe",
         ] {
             assert!(forbidden(text.parse().unwrap()), "{text}");
         }
@@ -1099,6 +1120,8 @@ mod tests {
             "100.100.100.201",
             "::1",
             "fd00::1",
+            "fd00:ec2::1",
+            "64:ff9b::808:808",
         ] {
             assert!(!forbidden(text.parse().unwrap()), "{text}");
         }

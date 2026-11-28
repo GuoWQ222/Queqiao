@@ -630,6 +630,10 @@ const CHINESE: &[(&str, &str)] = &[
     ("Other resolutions", "其他分辨率"),
     ("Other scaling rates", "其他缩放比例"),
     (
+        "Drawing was turned on again too soon: try again in a moment.",
+        "标注开启得太频繁：请稍后再试。",
+    ),
+    (
         "{device} reaches {target} from this PC through port mapping.",
         "{device} 正通过端口映射从这台电脑访问 {target}。",
     ),

@@ -62,6 +62,12 @@ const PINNED_FILE: &str = include_str!("../../../packaging/windows/signing-certi
 /// Certificates Queqiao was signed with before, no longer trusted: taken out of the machine's stores. 3A30660C...: the
 /// first, self-signed with no Basic Constraints (it could have issued certificates for any name: H-1).
 const RETIRED: &[&str] = &["3A30660C48BAAA489DB1F167C97B73B8CE9138F8"];
+/// Their public parts (in RETIRED's order), put in the machine's Untrusted Certificates store (Disallowed), which wins
+/// over Trusted Root: an installer from before them, which trusts whatever certificate it carries, can no longer make
+/// Windows trust one again (the security check of 2026-11-29, M-C). The old private key is deleted.
+const RETIRED_CERTIFICATES: &[&[u8]] = &[include_bytes!(
+    "../../../packaging/windows/retired/3A30660C48BAAA489DB1F167C97B73B8CE9138F8.cer"
+)];
 
 /// The thumbprint (SHA-1, upper-case hex) of the only certificate the installer trusts.
 fn pinned() -> &'static str {
@@ -587,8 +593,38 @@ fn retired_present() -> bool {
     })
 }
 
-/// Takes the retired certificates out of both machine stores (wherever they are).
+/// Whether every retired certificate is in the machine's Untrusted Certificates store (no administrator needed).
+fn retired_distrusted() -> bool {
+    open_store("Disallowed", false).is_ok_and(|store| {
+        RETIRED_CERTIFICATES.iter().all(|der| {
+            Certificate::parse(der).is_ok_and(|certificate| certificate.find_in(&store).is_some())
+        })
+    })
+}
+
+/// Takes the retired certificates out of both trusting machine stores (wherever they are) and puts them in its
+/// Untrusted Certificates store.
 fn retire(lines: &mut Vec<String>) -> Result<(), String> {
+    let untrusted = open_store("Disallowed", true)?;
+    for der in RETIRED_CERTIFICATES {
+        let certificate = Certificate::parse(der)?;
+        if certificate.find_in(&untrusted).is_none() {
+            unsafe {
+                CertAddEncodedCertificateToStore(
+                    Some(untrusted.0),
+                    X509_ASN_ENCODING,
+                    der,
+                    CERT_STORE_ADD_REPLACE_EXISTING,
+                    None,
+                )
+            }
+            .map_err(|e| format!(r"LocalMachine\Disallowed: {}", e.message()))?;
+            lines.push(format!(
+                r"retired certificate {} put in LocalMachine\Disallowed (untrusted)",
+                certificate.describe()
+            ));
+        }
+    }
     for name in ["Root", "TrustedPublisher"] {
         let store = open_store(name, true)?;
         for thumbprint in RETIRED {
@@ -681,6 +717,7 @@ pub fn is_current(entries: &[Entry]) -> bool {
     };
     trusted(der)
         && !retired_present()
+        && retired_distrusted()
         && inf_version(inf).is_some_and(|version| {
             device_state().is_some_and(|state| state.started && state.version == version)
         })
@@ -738,10 +775,15 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     let inf = file(entries, INF).unwrap_or_default();
     let version = inf_version(inf).ok_or("QueqiaoIdd.inf has no DriverVer")?;
     trust(file(entries, CERTIFICATE).unwrap_or_default(), lines)?;
+    // No driver running: none needs a retired certificate, which goes now, even if this install fails.
+    if !device_state().is_some_and(|state| state.started) {
+        retire_reported(lines);
+    }
     match device_state() {
         Some(state) if state.started && state.version == version => {
             lines.push(format!("{version} is installed already"));
-            return retire(lines);
+            retire_reported(lines);
+            return Ok(());
         }
         Some(state) => lines.push(format!(
             "{} on the device ({}): installing {version}",
@@ -787,7 +829,18 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     ));
     // This driver runs, signed with the pinned certificate: the ones before it go (not earlier: a driver that failed
     // to install leaves the one before running, which may still need its certificate).
-    retire(lines)
+    retire_reported(lines);
+    Ok(())
+}
+
+/// [`retire`]; a failure is reported, and the driver that runs stays available (the check of 2026-11-29, L-9: a
+/// failure made a working install say "Super Screen is unavailable"). The next install tries again.
+fn retire_reported(lines: &mut Vec<String>) {
+    if let Err(error) = retire(lines) {
+        lines.push(format!(
+            "a retired certificate is still trusted here: {error}"
+        ));
+    }
 }
 
 /// [`install`], with what happened also written to Program Files\Queqiao\display-driver.log for the person's install
@@ -865,6 +918,17 @@ pub fn remove(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each retired certificate's public part carried for Untrusted Certificates is the one its thumbprint names.
+    #[test]
+    fn the_retired_certificates_are_the_ones_named() {
+        assert_eq!(RETIRED_CERTIFICATES.len(), RETIRED.len());
+        for (der, thumbprint) in RETIRED_CERTIFICATES.iter().zip(RETIRED) {
+            let certificate = Certificate::parse(der).unwrap();
+            assert!(certificate.thumbprint().eq_ignore_ascii_case(thumbprint));
+            assert!(!certificate.thumbprint().eq_ignore_ascii_case(pinned()));
+        }
+    }
 
     /// The installer trusts one certificate, read from packaging/windows/signing-certificate.txt, never a retired one.
     #[test]

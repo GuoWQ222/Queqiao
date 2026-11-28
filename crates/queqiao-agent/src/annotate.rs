@@ -28,7 +28,14 @@ pub(crate) struct Drawing {
     dropped_told: bool,
     /// Where the window lies against the session banner was told (once a session).
     place_told: bool,
+    /// When a drawing window was last made (or tried): at most one each REMAKE_GAP.
+    made_at: Option<std::time::Instant>,
 }
+
+/// A drawing window is made at most this often. Drawing off and on again thousands of times a second made one each
+/// time, on the session's thread and with its limits new, and the session never got to its other work (the security
+/// check of 2026-11-29, M-B).
+const REMAKE_GAP: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The session's report has a line for each of the first strokes; after them only the totals (report()).
 const STROKE_LINES: u32 = 20;
@@ -101,6 +108,18 @@ impl Drawing {
             return;
         }
         if self.overlay.is_none() {
+            if self.made_at.is_some_and(|at| at.elapsed() < REMAKE_GAP) {
+                if starts {
+                    answer(
+                        false,
+                        0,
+                        tr("Drawing was turned on again too soon: try again in a moment.")
+                            .to_string(),
+                    );
+                }
+                return;
+            }
+            self.made_at = Some(std::time::Instant::now());
             let area = area(screen);
             match DrawingOverlay::show(area) {
                 Ok(overlay) => {

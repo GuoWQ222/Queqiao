@@ -48,9 +48,12 @@ pub(crate) const MIN_BITRATE: u32 = 500_000;
 
 pub(crate) const BITRATE_CHANGE_GAP: Duration = Duration::from_millis(250);
 
-/// The viewer's messages handled in one pass of the session at most (the rest wait for the next pass): a pass with
-/// this many inputs, each injected in about 2 ms on a slow PC, still takes the screen within a second.
+/// The viewer's messages taken in for one pass of the session at most, and the time a pass spends on them at most; the
+/// rest wait, in order, for the next pass. So a flood of them never keeps the screen from being taken, and messages
+/// that cost (a drawing window made, another screen) never keep the session from reading the banner's End, the lock
+/// and the account's checks (the security check of 2026-11-29, M-B).
 const MESSAGES_A_PASS: usize = 512;
+const MESSAGES_TIME: Duration = Duration::from_millis(20);
 
 pub(crate) const BANDWIDTH_SHARE: f64 = 0.85;
 
@@ -487,15 +490,18 @@ fn locked_reason(gate: &lock_gate::LockGate) -> &'static str {
 }
 
 /// Commands that act on this PC and wait while it is locked and its password not yet given (the security check of
-/// 2026-11-28, H-2): Super Screen and its resolution (they can turn its screens dark), the privacy screen, a restart,
-/// the viewer's microphone. Turning them off stays allowed.
+/// 2026-11-28, H-2): Super Screen and its resolution (they can turn its screens dark), the privacy screen, a restart of
+/// the PC or of Queqiao (a new agent once started with new password tries: the check of 2026-11-29, M-A), the viewer's
+/// microphone, muting the speakers, Ctrl+Alt+Del. Turning them off stays allowed.
 fn waits_for_gate(command: &Command) -> bool {
     match *command {
         Command::SuperScreen { width, height, .. } | Command::DisplayMode { width, height } => {
             width > 0 && height > 0
         }
-        Command::PrivacyOn | Command::Restart => true,
-        Command::Microphone(on) => on,
+        Command::PrivacyOn | Command::Restart | Command::RestartQueqiao | Command::CtrlAltDel => {
+            true
+        }
+        Command::Microphone(on) | Command::MuteSpeakers(on) => on,
         _ => false,
     }
 }
@@ -1200,8 +1206,11 @@ fn session_with(
         "video parity (FEC): off, the viewer does not use it".to_string()
     });
     // This PC's sound, captured and sent from its own thread (the viewer can turn it off).
-    // Held (nothing sent) while this PC is locked and its password not yet given: set with the lock gate below.
-    let sound_held = Arc::new(AtomicBool::new(false));
+    // Held (nothing sent) while this PC is locked and its password not yet given: set with the lock gate below each
+    // pass, and from the start when it is locked now (the gate first looks later: the check of 2026-11-29, L-2).
+    let sound_held = Arc::new(AtomicBool::new(
+        options.logon || options.test_locked || lock_gate::locked_now(),
+    ));
     let mut sound = start_sound(&peer, options, &sound_held, lines);
     let _tone = if options.sound_test {
         Tone::start(options.sound_device.clone(), TEST_TONE_HZ)
@@ -1289,6 +1298,8 @@ fn session_with(
     let mut held = crate::narrow::Held::default();
     // Pointer moves waiting behind each other: only the last injected (pointer.rs).
     let mut moves = crate::pointer::Moves::new();
+    // The viewer's messages taken in and not handled yet (MESSAGES_A_PASS).
+    let mut inbox: VecDeque<PeerEvent> = VecDeque::new();
     let mut keyframe_way = crate::narrow::KeyframeWay::default();
     let codec_wait = codec_first
         && GPU_ENCODERS
@@ -1505,13 +1516,13 @@ fn session_with(
         // While the gate is closed, nothing else acts on this PC or leaves it either (the security check of
         // 2026-11-28, H-2): no command line, file, change or port mapping; the clipboard and sound wait. Those
         // already going go on (asked for while it was open).
+        sound_held.store(gate.closed(), Ordering::Relaxed);
         if gate.closed() != held_by_gate {
             held_by_gate = gate.closed();
             let reason = held_by_gate.then(|| locked_reason(&gate).to_string());
             terminals.hold(reason.clone());
             transfers.hold(reason.clone());
             tunnels.hold(reason);
-            sound_held.store(held_by_gate, Ordering::Relaxed);
             lines.push(if held_by_gate {
                 "lock: command lines, files, port mapping, the clipboard and sound wait too"
                     .to_string()
@@ -1682,10 +1693,15 @@ fn session_with(
         // The viewer's messages waiting now, at most MESSAGES_A_PASS: those that come meanwhile wait for the next pass,
         // so a flood of them never keeps the screen from being taken. The one after each tells whether a pointer move
         // is needed at all (pointer.rs).
-        let mut inbox: VecDeque<PeerEvent> = std::iter::from_fn(|| peer.try_event())
-            .take(MESSAGES_A_PASS)
-            .collect();
-        'messages: while let Some(event) = inbox.pop_front() {
+        while inbox.len() < MESSAGES_A_PASS
+            && let Some(event) = peer.try_event()
+        {
+            inbox.push_back(event);
+        }
+        let messages_started = Instant::now();
+        'messages: while messages_started.elapsed() < MESSAGES_TIME
+            && let Some(event) = inbox.pop_front()
+        {
             let event_started = Instant::now();
             let event_name = peer_event_name(&event);
             let kind = match &event {
@@ -2670,7 +2686,8 @@ fn session_with(
                     files.push(top.clone());
                 }
                 clip_files_set += 1;
-                if let Some(clipboard) = &clipboard {
+                // Not onto a locked PC's clipboard (files that finished after it locked: the check of 2026-11-29, L-1).
+                if let Some(clipboard) = clipboard.as_ref().filter(|_| !gate.closed()) {
                     clipboard.set(ClipContent::Files(files.clone()));
                 }
             }

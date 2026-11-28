@@ -10,7 +10,7 @@
 //! is), else by this agent for its own account.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Wrong passwords a session may give.
 pub const SESSION_TRIES: u32 = 5;
@@ -18,8 +18,12 @@ pub const SESSION_TRIES: u32 = 5;
 const PC_TRIES: usize = 5;
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// When wrong passwords were given here (all sessions of this program).
-static FAILURES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+/// When wrong passwords were given here (all sessions), in Unix seconds; loaded from FAILURES_FILE when first needed. The
+/// file keeps them for a new agent too: a restart (one a viewer asked for, a crash) gave five new tries before, so a
+/// device of the account could guess without the limit (the security check of 2026-11-29, M-A). Wrong test passwords
+/// (`check` with `expected`) are counted but not written there.
+static FAILURES: Mutex<Option<Vec<u64>>> = Mutex::new(None);
+const FAILURES_FILE: &str = "lock_failures.txt";
 /// The agent for the sign-in screen: the Windows account ("DOMAIN\user") of the one who set it up.
 static SIGN_IN_OWNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -114,14 +118,27 @@ impl LockGate {
     /// tests' password instead of Windows' check.
     pub fn check(&mut self, password: &str, expected: Option<&str>) -> bool {
         let owner = self.owner.clone();
-        self.check_by(password, |password| match expected {
-            Some(test) => password == test,
-            None => password_ok(password, owner.as_deref()),
-        })
+        self.check_with(
+            password,
+            |password| match expected {
+                Some(test) => password == test,
+                None => password_ok(password, owner.as_deref()),
+            },
+            expected.is_none(),
+        )
     }
 
     /// The same, with the password checked by `verify` (Linux: the Queqiao service's PAM check).
     pub fn check_by(&mut self, password: &str, verify: impl FnOnce(&str) -> bool) -> bool {
+        self.check_with(password, verify, true)
+    }
+
+    fn check_with(
+        &mut self,
+        password: &str,
+        verify: impl FnOnce(&str) -> bool,
+        keep: bool,
+    ) -> bool {
         if self.tries_left() == 0 {
             return false;
         }
@@ -130,19 +147,66 @@ impl LockGate {
             self.verified = true;
         } else {
             self.wrong += 1;
-            if let Ok(mut failures) = FAILURES.lock() {
-                failures.push(Instant::now());
-            }
+            with_failures(|failures| {
+                failures.push(unix_now());
+                if keep {
+                    save_failures(failures);
+                }
+            });
         }
         right
     }
 }
 
+/// Whether this PC is locked now (before a session's gate first looks): its sound waits from the start then.
+pub fn locked_now() -> bool {
+    session_locked().unwrap_or(false)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The recent failures (older ones dropped), loaded from the file the first time.
+fn with_failures<T>(use_them: impl FnOnce(&mut Vec<u64>) -> T) -> Option<T> {
+    let mut failures = FAILURES.lock().ok()?;
+    let failures = failures.get_or_insert_with(load_failures);
+    let now = unix_now();
+    failures.retain(|&at| now.saturating_sub(at) < FAILURE_WINDOW.as_secs() && at <= now);
+    Some(use_them(failures))
+}
+
+fn failures_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    queqiao_account::data_folder()
+        .ok()
+        .map(|folder| folder.join(FAILURES_FILE))
+}
+
+fn load_failures() -> Vec<u64> {
+    failures_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_failures(failures: &[u64]) {
+    if let Some(path) = failures_path() {
+        let text: Vec<String> = failures.iter().map(u64::to_string).collect();
+        let _ = std::fs::write(path, text.join("\n"));
+    }
+}
+
 fn recent_failures() -> usize {
-    FAILURES.lock().map_or(PC_TRIES, |mut failures| {
-        failures.retain(|at| at.elapsed() < FAILURE_WINDOW);
-        failures.len()
-    })
+    with_failures(|failures| failures.len()).unwrap_or(PC_TRIES)
 }
 
 /// Whether this program's Windows session is locked (WTS session flags); None when Windows does not say.
