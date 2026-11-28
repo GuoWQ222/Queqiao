@@ -184,6 +184,8 @@ impl Presence {
         )?;
         form.button(tr("End"), ID_END, false, [346, 6, 84, 28])?;
         form.show();
+        // The drawing on this PC's screen lies below it (annotation.rs).
+        crate::annotation::set_banner_window(Some(form.hwnd.0 as usize));
         self.banner = Some(form);
         self.update_tray();
         Ok(())
@@ -192,6 +194,7 @@ impl Presence {
     pub fn session_ended(&mut self) {
         self.menu.viewer = None;
         self.banner = None;
+        crate::annotation::set_banner_window(None);
         self.update_tray();
     }
 

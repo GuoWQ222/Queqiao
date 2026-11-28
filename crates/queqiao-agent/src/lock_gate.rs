@@ -89,6 +89,11 @@ impl LockGate {
         ask
     }
 
+    /// This PC is locked now (or at its sign-in screen), whether or not the password was given.
+    pub fn locked(&self) -> bool {
+        self.engaged
+    }
+
     /// The picture and input wait (locked, and no password given in this session yet).
     pub fn closed(&self) -> bool {
         self.engaged && !self.verified

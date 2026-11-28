@@ -1512,7 +1512,15 @@ fn session_with(
             break;
         }
         restarter.step(&peer, signal, lines);
-        // The drawing follows the shown screen (another one shown, its resolution changed).
+        // The drawing follows the shown screen (another one shown, its resolution changed), and goes at once where it
+        // cannot be shown now (this PC locked, another desktop), not only when the viewer's next step comes.
+        if drawing.shown() {
+            drawing.recheck(
+                crate::annotate::refusal(&info.adapter, gate.locked(), duplicator.is_none()),
+                &peer,
+                lines,
+            );
+        }
         drawing.follow(injector.screen(), lines);
         // The session card's encoding line (the user, 2026-11-27): once the channel is open, and when the encoder changes.
         if channel_open_at.is_some() {
@@ -1749,7 +1757,7 @@ fn session_with(
                     Some(Message::Annotate(annotation)) => {
                         let refused = crate::annotate::refusal(
                             &info.adapter,
-                            gate.closed(),
+                            gate.locked(),
                             duplicator.is_none(),
                         );
                         drawing.handle(annotation, injector.screen(), refused, &peer, lines);

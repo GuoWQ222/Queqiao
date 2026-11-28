@@ -209,6 +209,9 @@ mod option_tests {
             "--trust-new-key",
             "--ui-pictures",
             "--sessions",
+            "--frame-times",
+            "--test-locked",
+            "--test-password",
         ] {
             assert!(parse(args(&[option, "x"])).is_none(), "{option}");
         }

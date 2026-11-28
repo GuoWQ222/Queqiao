@@ -33,7 +33,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 seconds=${SECONDS_RUN:-20}
-sessions=${SESSIONS:-direct allowed declined locked locked_open ui main window h264 h265 h265_10 h265_444 av1 av1_api11}
+sessions=${SESSIONS:-direct allowed declined locked locked_open flood ui main window h264 h265 h265_10 h265_444 av1 av1_api11}
 out=/tmp/queqiao_m3
 rm -rf "$out"; mkdir -p "$out"
 export XDG_CONFIG_HOME=$out/config XDG_STATE_HOME=$out/state XDG_RUNTIME_DIR=$out/run
@@ -120,6 +120,12 @@ for label in $sessions; do
                 viewer_extra="--test-password wrong-one,$lock_password"
                 agent_expects='lock: command lines, files, port mapping, the clipboard and sound go on'
                 viewer_expects='password: right (4 tries left)'; both_pass=yes ;;
+        # Drawing steps far faster than a person's (a modified viewer: lines across the whole screen at the widest pen,
+        # 5,000 a second, for 6 s), then off: that PC draws only as fast as a person does, takes the drawing down at
+        # once, and the session goes on and ends as usual (the security check of 2026-11-28, M-4).
+        flood) agent_extra=''; viewer_extra='--annotate-flood 6 --seconds 16'
+               agent_expects='drawing: steps came faster than a person draws'
+               viewer_expects='annotate flood: PASS'; both_pass=yes ;;
         # The agent's banner and consent prompt pictured.
         allowed) agent_extra="--ask --answer allow --ui-pictures $out"; viewer_extra='';
                  agent_expects='the person at this PC allowed'; viewer_expects='RESULT PASS'; both_pass=yes ;;
@@ -187,6 +193,38 @@ for label in $sessions; do
     # The direct session's drawing (--annotate-test, a magenta stroke): the agent's screen pictured twice a second
     # meanwhile, its magenta pixels counted; the most of them pictured (agent_annotation.png); none at the end.
     grabber=''
+    # The flood session: the stroke across the top (through the banner, 440 x 40 at the top in the middle) shows
+    # beside the banner, never over it (the security check of 2026-11-28, M-5).
+    if [ "$label" = flood ]; then
+        python3 - "$out" :91 12 > "$out/banner_cut.txt" 2>&1 << 'EOF' &
+import sys, time
+from PIL import ImageChops, ImageGrab
+out, display, seconds = sys.argv[1], sys.argv[2], float(sys.argv[3])
+def magenta(image):
+    r, g, b = image.convert("RGB").split()
+    mask = ImageChops.multiply(ImageChops.multiply(r.point(lambda v: 255 if v > 180 else 0),
+                                                   g.point(lambda v: 255 if v < 90 else 0)),
+                               b.point(lambda v: 255 if v > 180 else 0))
+    return mask.histogram()[255]
+began, over, beside, best = time.time(), 0, 0, None
+while time.time() - began < seconds:
+    try:
+        screen = ImageGrab.grab(xdisplay=display)
+        left = (screen.width - 440) // 2
+        now_over = magenta(screen.crop((left + 4, 4, left + 436, 36)))
+        now_beside = magenta(screen.crop((100, 4, left - 40, 36)))
+        over = max(over, now_over)
+        if now_beside > beside:
+            beside, best = now_beside, screen
+    except Exception as error:
+        print("grab:", error)
+    time.sleep(0.5)
+if best is not None:
+    best.crop((0, 0, best.width, 120)).save(out + "/agent_banner_cut.png")
+print(f"BANNER_CUT magenta over the banner {over}, beside it {beside}")
+EOF
+        grabber=$!
+    fi
     if [ "$label" = direct ]; then
         python3 - "$out" :91 $(( seconds + 4 )) > "$out/annotation_screen.txt" 2>&1 << 'EOF' &
 import sys, time
@@ -253,6 +291,13 @@ EOF
             "settings test: display language [A-Za-z]* -> English after choosing English, the main window's title: Queqiao"; do
             grep -q "^$line" "$out/agent_$label.txt" 2> /dev/null || why="$why main-settings"
         done
+    fi
+    # The flood session: the drawing never over the banner, beside it all the same.
+    if [ "$label" = flood ]; then
+        cat "$out/banner_cut.txt"
+        grep -q '^BANNER_CUT magenta over the banner 0, beside it [1-9]' "$out/banner_cut.txt" || why="$why flood-banner-cut"
+        grep -q '^drawing: off, its window taken down' "$out/agent_$label.txt" 2> /dev/null || why="$why flood-agent-off"
+        grep -q '^drawing: the session banner stays above it: yes' "$out/agent_$label.txt" 2> /dev/null || why="$why flood-agent-banner"
     fi
     # The locked session: each request refused with the reason, nothing written or changed in that PC's folder.
     if [ "$label" = locked ]; then

@@ -43,6 +43,20 @@ impl View for BannerView {
     }
 
     fn draw(&mut self, ctx: &egui::Context) -> bool {
+        // Where it is on the screen, in pixels: the drawing over the screen leaves that out (annotation.rs).
+        let (outer, scale) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.native_pixels_per_point)
+        });
+        if let Some(outer) = outer {
+            let scale = scale.unwrap_or(1.0);
+            crate::annotation::set_banner_rect(Some((
+                (outer.min.x * scale).floor() as i32,
+                (outer.min.y * scale).floor() as i32,
+                (outer.width() * scale).ceil() as u32,
+                (outer.height() * scale).ceil() as u32,
+            )));
+        }
         // Kept above windows opened since, every 2 s (a command each frame would make it draw without end).
         if self
             .raised
@@ -129,6 +143,12 @@ impl SessionBanner {
         if let Ok(mut state) = self.state.lock() {
             state.end_pressed = true;
         }
+    }
+}
+
+impl Drop for SessionBanner {
+    fn drop(&mut self) {
+        crate::annotation::set_banner_rect(None);
     }
 }
 

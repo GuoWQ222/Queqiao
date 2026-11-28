@@ -565,6 +565,114 @@ impl DrawTest {
     }
 }
 
+/// Tests (--annotate-flood <seconds>): what a modified viewer could send, far faster than a person draws: drawing on,
+/// first a stroke across the top of the screen, through the session banner (the script checks none of it shows over
+/// the banner), then the widest pen, points alternating between opposite corners (each a line across the whole screen) at
+/// FLOOD_POINTS a second, a clear each 400,000 points; then drawing off. That PC must take the drawing down within
+/// FLOOD_DOWN of the Off (the security check of 2026-11-28, M-4: before, it drew every step first, for hours, and
+/// its session could not end meanwhile: 30,000 such steps took it about 7 minutes at 1080p). FLOOD_DOWN holds the
+/// Off's own way too, behind the flood's steps still on the link (at 20,000 a second through the server from the test
+/// laptop to itself, 5.8 s, 2026-11-28; hence 5,000: still 20 times what the agent takes).
+pub(crate) struct Flood {
+    seconds: u64,
+    started: Option<Instant>,
+    sent: u64,
+    off_at: Option<Instant>,
+    down_after: Option<Duration>,
+}
+
+const FLOOD_POINTS: u64 = 5_000;
+const FLOOD_DOWN: Duration = Duration::from_secs(15);
+
+impl Flood {
+    pub(crate) fn new(seconds: u64) -> Flood {
+        Flood {
+            seconds,
+            started: None,
+            sent: 0,
+            off_at: None,
+            down_after: None,
+        }
+    }
+
+    /// Each pass once the pictures come: the steps due by now (at most 2,000 at once), then Off when the time is up.
+    pub(crate) fn messages(&mut self) -> Vec<Message> {
+        let widest = Annotation::Begin {
+            colour: TEST_PEN,
+            width: queqiao_core::protocol::MAX_STROKE_WIDTH,
+        };
+        let mut messages = Vec::new();
+        let started = match self.started {
+            Some(started) => started,
+            None => {
+                // y 20 of 1080: through the banner at the top of the screen.
+                let top = |x| Message::Annotate(Annotation::Point { x, y: 1213 });
+                messages.extend([
+                    Message::Annotate(Annotation::On),
+                    Message::Annotate(Annotation::Begin {
+                        colour: TEST_PEN,
+                        width: 30,
+                    }),
+                    top(0),
+                    top(65535),
+                    Message::Annotate(Annotation::End),
+                    Message::Annotate(widest),
+                ]);
+                *self.started.insert(Instant::now())
+            }
+        };
+        if self.off_at.is_some() {
+            return messages;
+        }
+        if started.elapsed() >= Duration::from_secs(self.seconds) {
+            messages.push(Message::Annotate(Annotation::Off));
+            self.off_at = Some(Instant::now());
+            return messages;
+        }
+        let due = (started.elapsed().as_secs_f64() * FLOOD_POINTS as f64) as u64;
+        for _ in 0..due.saturating_sub(self.sent).min(2_000) {
+            if self.sent > 0 && self.sent.is_multiple_of(400_000) {
+                messages.extend([
+                    Message::Annotate(Annotation::Clear),
+                    Message::Annotate(widest),
+                ]);
+            }
+            let (x, y) = if self.sent.is_multiple_of(2) {
+                (0, 0)
+            } else {
+                (65535, 65535)
+            };
+            messages.push(Message::Annotate(Annotation::Point { x, y }));
+            self.sent += 1;
+        }
+        messages
+    }
+
+    /// That PC's answer to a step: the drawing not shown after the Off is what the test waits for.
+    pub(crate) fn answered(&mut self, shown: bool) {
+        if !shown
+            && self.down_after.is_none()
+            && let Some(off) = self.off_at
+        {
+            self.down_after = Some(off.elapsed());
+        }
+    }
+
+    pub(crate) fn result(&self) -> String {
+        let pass = self.down_after.is_some_and(|after| after <= FLOOD_DOWN);
+        format!(
+            "annotate flood: {} ({} points sent in {} s; that PC took the drawing down {} after drawing off)",
+            if pass { "PASS" } else { "FAIL" },
+            self.sent,
+            self.seconds,
+            match self.down_after {
+                Some(after) => format!("{} ms", after.as_millis()),
+                None => "never".into(),
+            }
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

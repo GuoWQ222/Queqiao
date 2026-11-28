@@ -6,7 +6,8 @@
 //! the whole screen. The X server draws the strokes itself (wide lines with round ends) into a pixmap kept for
 //! exposures and into the mask; screen capture (the root window) takes the window in as any other.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection, RequestConnection};
@@ -20,7 +21,9 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::annotation::{Dirty, DrawingArea, Op, pixel_index, screen_width};
+use crate::annotation::{
+    BATCH, BannerPlace, Dirty, DrawingArea, Op, banner_rect, pixel_index, screen_width,
+};
 
 /// The window's shape follows the strokes at most this often (the server makes a region of the whole mask each time).
 const SHAPE_GAP: Duration = Duration::from_millis(30);
@@ -31,22 +34,27 @@ fn x11(error: impl std::fmt::Display) -> String {
     format!("X11: {error}")
 }
 
-/// The window's thread: the steps go to it, it draws them.
+/// The window's thread: the steps go to it (at most `queue` waiting), it draws them.
 pub(crate) struct Painter {
-    steps: Sender<Op>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    steps: SyncSender<Op>,
+    quit: std::sync::Arc<AtomicBool>,
+    place: std::sync::Arc<AtomicU8>,
 }
 
 impl Painter {
-    pub(crate) fn start(area: DrawingArea) -> Result<Painter, String> {
-        let (steps, inbox) = mpsc::channel();
+    pub(crate) fn start(area: DrawingArea, queue: usize) -> Result<Painter, String> {
+        let (steps, inbox) = mpsc::sync_channel(queue);
+        let quit = std::sync::Arc::new(AtomicBool::new(false));
+        let place = std::sync::Arc::new(AtomicU8::new(BannerPlace::Unknown.code()));
         let (ready, made) = mpsc::sync_channel(1);
+        let stop = quit.clone();
+        let found = place.clone();
         let thread = std::thread::Builder::new()
             .name("queqiao-drawing".into())
-            .spawn(move || match Surface::new(area) {
+            .spawn(move || match Surface::new(area, found) {
                 Ok(mut surface) => {
                     let _ = ready.send(Ok(()));
-                    surface.run(&inbox);
+                    surface.run(&inbox, &stop);
                 }
                 Err(error) => {
                     let _ = ready.send(Err(error));
@@ -54,10 +62,7 @@ impl Painter {
             })
             .map_err(|error| format!("the drawing's thread: {error}"))?;
         match made.recv() {
-            Ok(Ok(())) => Ok(Painter {
-                steps,
-                thread: Some(thread),
-            }),
+            Ok(Ok(())) => Ok(Painter { steps, quit, place }),
             Ok(Err(error)) => {
                 let _ = thread.join();
                 Err(error)
@@ -66,17 +71,22 @@ impl Painter {
         }
     }
 
-    pub(crate) fn send(&self, op: Op) {
-        let _ = self.steps.send(op);
+    /// False when the queue is full (the step is not taken).
+    pub(crate) fn send(&self, op: Op) -> bool {
+        self.steps.try_send(op).is_ok()
+    }
+
+    pub(crate) fn banner_place(&self) -> BannerPlace {
+        BannerPlace::from_code(self.place.load(Ordering::Relaxed))
     }
 }
 
 impl Drop for Painter {
+    /// The thread takes its window down and ends by itself, within a step; never waited for, so nothing queued can
+    /// hold the session (the security check of 2026-11-28, M-4).
     fn drop(&mut self) {
-        let _ = self.steps.send(Op::Quit);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.quit.store(true, Ordering::Relaxed);
+        let _ = self.steps.try_send(Op::Quit);
     }
 }
 
@@ -99,10 +109,15 @@ struct Surface {
     /// The mask changed since the shape last followed it; the picture's part to show then.
     shape_due: bool,
     shown: Option<Dirty>,
+    /// The session banner's rectangle on the screen as last cut out of the shape (the drawing never covers it: the
+    /// security check of 2026-11-28, M-5).
+    banner: Option<(i32, i32, u32, u32)>,
+    /// Where it lies against the banner, set at each shape (BannerPlace's code).
+    place: std::sync::Arc<AtomicU8>,
 }
 
 impl Surface {
-    fn new(area: DrawingArea) -> Result<Surface, String> {
+    fn new(area: DrawingArea, place: std::sync::Arc<AtomicU8>) -> Result<Surface, String> {
         let (connection, screen_number) = x11rb::connect(None).map_err(x11)?;
         if connection
             .extension_information(shape::X11_EXTENSION_NAME)
@@ -185,6 +200,8 @@ impl Surface {
             area,
             shape_due: false,
             shown: None,
+            banner: banner_rect(),
+            place,
         };
         surface.allocate(area)?;
         // No clicks taken anywhere (an empty input shape), nothing shown yet (an empty mask), then mapped on top.
@@ -358,7 +375,7 @@ impl Surface {
         self.shape_due = true;
     }
 
-    fn apply(&mut self, op: Op) {
+    fn apply(&mut self, op: Op, quit: &AtomicBool) {
         match op {
             Op::Dot { at, colour, width } => self.stroke(at, at, colour, width),
             Op::Line {
@@ -385,6 +402,9 @@ impl Surface {
                 }
                 self.erase();
                 for stroke in strokes {
+                    if quit.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let mut previous = None;
                     for point in stroke.points {
                         self.stroke(
@@ -406,6 +426,34 @@ impl Surface {
     fn reshape(&mut self) {
         let connection = &self.connection;
         let _ = connection.shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, self.mask);
+        // The banner's rectangle (and a few pixels around it) taken out: nothing drawn shows over it.
+        if let Some((left, top, width, height)) = self.banner {
+            const AROUND: i32 = 4;
+            let (x, y) = (left - self.area.left - AROUND, top - self.area.top - AROUND);
+            let clip = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            let size =
+                |value: u32| (value as i32 + 2 * AROUND).clamp(0, i32::from(u16::MAX)) as u16;
+            let _ = connection.shape_rectangles(
+                SO::SUBTRACT,
+                SK::BOUNDING,
+                ClipOrdering::UNSORTED,
+                self.window,
+                0,
+                0,
+                &[Rectangle {
+                    x: clip(x),
+                    y: clip(y),
+                    width: size(width),
+                    height: size(height),
+                }],
+            );
+        }
+        let place = if self.banner.is_some() {
+            BannerPlace::Below
+        } else {
+            BannerPlace::NoBanner
+        };
+        self.place.store(place.code(), Ordering::Relaxed);
         if let Some(part) = self.shown.take() {
             self.copy(part);
         }
@@ -433,12 +481,15 @@ impl Surface {
         );
     }
 
-    fn run(&mut self, inbox: &Receiver<Op>) {
+    fn run(&mut self, inbox: &Receiver<Op>, quit: &AtomicBool) {
         let mut shaped_at = Instant::now()
             .checked_sub(SHAPE_GAP)
             .unwrap_or_else(Instant::now);
         let mut raised_at = Instant::now();
         'thread: loop {
+            if quit.load(Ordering::Relaxed) {
+                break 'thread;
+            }
             loop {
                 match self.connection.poll_for_event() {
                     Ok(Some(Event::Expose(exposed))) => self.copy(Dirty {
@@ -461,13 +512,18 @@ impl Surface {
             match inbox.recv_timeout(wait) {
                 Ok(Op::Quit) | Err(RecvTimeoutError::Disconnected) => break 'thread,
                 Ok(op) => {
-                    self.apply(op);
-                    // Everything that came meanwhile, then one shape for it all.
-                    while let Ok(op) = inbox.try_recv() {
-                        if op == Op::Quit {
+                    self.apply(op, quit);
+                    // What came meanwhile (a batch at most, so the window still answers the X server), then one
+                    // shape for it all.
+                    for _ in 1..BATCH {
+                        if quit.load(Ordering::Relaxed) {
                             break 'thread;
                         }
-                        self.apply(op);
+                        match inbox.try_recv() {
+                            Ok(Op::Quit) => break 'thread,
+                            Ok(op) => self.apply(op, quit),
+                            Err(_) => break,
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -481,6 +537,12 @@ impl Surface {
                     self.window,
                     &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
                 );
+                // The banner moved, came or went: the shape follows.
+                let banner = banner_rect();
+                if banner != self.banner {
+                    self.banner = banner;
+                    self.shape_due = true;
+                }
                 raised_at = Instant::now();
             }
             if self.connection.flush().is_err() {

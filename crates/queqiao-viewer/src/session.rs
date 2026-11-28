@@ -680,6 +680,7 @@ pub(crate) fn run_session(
     let mut draw_test = options
         .annotate_test
         .then(crate::annotate::DrawTest::default);
+    let mut flood = options.annotate_flood.map(crate::annotate::Flood::new);
     macro_rules! show_drawing {
         () => {
             crate::annotate::show(
@@ -1155,6 +1156,14 @@ pub(crate) fn run_session(
         if !open {
             closed = Some("the window was closed".to_string());
             break;
+        }
+        // Tests (--annotate-flood): drawing steps far faster than a person's, straight to that PC.
+        if let Some(flood) = flood.as_mut()
+            && first_picture_after.is_some()
+        {
+            for message in flood.messages() {
+                peer.send_data(message.encode());
+            }
         }
         // Tests (--annotate-test): drawing through the window's own events, as a person's.
         let mut test_events = Vec::new();
@@ -2472,6 +2481,9 @@ pub(crate) fn run_session(
                         if let Some(test) = draw_test.as_mut() {
                             test.answers.push((shown, strokes));
                         }
+                        if let Some(flood) = flood.as_mut() {
+                            flood.answered(shown);
+                        }
                         if drawing.answered(shown) {
                             status.notice(&note);
                             show_drawing!();
@@ -2643,6 +2655,9 @@ pub(crate) fn run_session(
     lines.extend(drawing.report());
     if let Some(test) = &draw_test {
         lines.push(test.result(&drawing));
+    }
+    if let Some(flood) = &flood {
+        lines.push(flood.result());
     }
     if let Some(microphone) = &microphone {
         let sent = microphone.stats();

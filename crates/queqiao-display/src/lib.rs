@@ -42,7 +42,7 @@ mod window;
 mod yuv;
 
 #[cfg(any(windows, target_os = "linux"))]
-pub use annotation::{DrawingArea, DrawingOverlay};
+pub use annotation::{BannerPlace, DrawingArea, DrawingOverlay, POINTS_A_SECOND, STROKES_A_SECOND};
 #[cfg(windows)]
 pub use cursor::RemoteCursor;
 #[cfg(windows)]

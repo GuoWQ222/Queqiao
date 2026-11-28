@@ -150,6 +150,8 @@ pub(crate) struct Options {
     pub(crate) super_screen_hold: Option<u64>,
     /// Tests: drawing on that PC's screen through the window's own events (annotate.rs's DrawTest), each step answered.
     pub(crate) annotate_test: bool,
+    /// Tests: this many seconds of drawing steps far faster than a person's, then off (annotate.rs's Flood).
+    pub(crate) annotate_flood: Option<u64>,
 }
 
 impl Options {
@@ -262,6 +264,7 @@ pub(crate) fn test_switch(
         "--super-screen-hold" => options.super_screen_hold = Some(args.next()?.parse().ok()?),
         "--super-screen-rescale" => options.super_screen_rescale = Some(args.next()?.parse().ok()?),
         "--annotate-test" => options.annotate_test = true,
+        "--annotate-flood" => options.annotate_flood = Some(args.next()?.parse().ok()?),
         "--picture-at" => options.picture_at = Some(args.next()?.parse().ok()?),
         "--input-test-at" => options.input_test_at = Some(args.next()?.parse().ok()?),
         "--ui-pictures" => options.ui_pictures = Some(PathBuf::from(args.next()?)),
@@ -418,6 +421,8 @@ mod option_tests {
             "--display-mode-test",
             "--super-screen-test",
             "--annotate-test",
+            "--annotate-flood",
+            "--frame-times",
         ] {
             assert!(
                 parse(args(&[option, "x"]).into_iter()).is_none(),
