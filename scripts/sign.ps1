@@ -1,15 +1,18 @@
-# Signs Queqiao's programs (Authenticode, SHA-256, with an RFC 3161 time stamp) with the code-signing certificate
-# in the current user's store whose subject is -Subject. For now that is a self-signed TEST certificate (the user's
-# choice 2026-11-21): a real certificate later replaces it and nothing else changes.
-#   -CreateTest      makes the test certificate if there is none (3072-bit RSA, key not exportable, 2 years)
+# Signs Queqiao's programs (Authenticode, SHA-256, with an RFC 3161 time stamp) with the code-signing certificate in
+# the current user's store whose thumbprint packaging\windows\signing-certificate.txt holds (the only one the installer
+# trusts; -Thumbprint another, for a test). For now that is a self-signed TEST certificate (the user's choice
+# 2026-11-21): a real certificate later replaces it and nothing else changes.
+#   -CreateTest      makes a test certificate if that one is not there (3072-bit RSA, key not exportable, 2 years,
+#                    no authority: Basic Constraints CA:FALSE); its thumbprint then goes into that file
 #   -TrustOnThisPC   adds its public part to this PC's Trusted Root and Trusted Publishers: TEST MACHINES ONLY
 #                    (a PC that trusts it accepts anything signed with it)
 #   -NoTimestamp     signs without the time stamp server (offline)
 # Then checks each signature (signtool verify /pa): "chain trusted" is yes only where the certificate is trusted.
-# Usage: scripts\sign.ps1 [-Files <file>...] [-Subject 'CN=Queqiao Test Signing'] [-CreateTest] [-TrustOnThisPC]
+# Usage: scripts\sign.ps1 [-Files <file>...] [-Thumbprint <SHA-1>] [-CreateTest [-Subject 'CN=Queqiao Test Signing']] [-TrustOnThisPC]
 # Prints SIGN_PASS or SIGN_FAIL <reason>. ASCII only.
 param(
     [string[]]$Files = @(),
+    [string]$Thumbprint = '',
     [string]$Subject = 'CN=Queqiao Test Signing',
     [switch]$CreateTest,
     [switch]$TrustOnThisPC,
@@ -29,16 +32,21 @@ $signtool = Get-ChildItem -LiteralPath $kits -Recurse -Filter 'signtool.exe' -Er
     Where-Object { $_.Directory.Name -eq 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $signtool) { 'SIGN_FAIL signtool.exe not found (Windows SDK)'; return }
 
+if (-not $Thumbprint) {
+    $pinned = Join-Path $root 'packaging\windows\signing-certificate.txt'
+    $Thumbprint = @(Get-Content -LiteralPath $pinned -ErrorAction SilentlyContinue | Where-Object { $_ -match '^[0-9A-Fa-f]{40}$' })[0]
+    if (-not $Thumbprint) { "SIGN_FAIL no thumbprint in $pinned"; return }
+}
 $certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-    Where-Object { $_.Subject -eq $Subject -and $_.NotAfter -gt (Get-Date) -and $_.HasPrivateKey } |
-    Sort-Object NotAfter -Descending | Select-Object -First 1
+    Where-Object { $_.Thumbprint -eq $Thumbprint -and $_.NotAfter -gt (Get-Date) -and $_.HasPrivateKey } |
+    Select-Object -First 1
 if (-not $certificate -and $CreateTest) {
     $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject $Subject -KeyAlgorithm RSA -KeyLength 3072 `
         -HashAlgorithm SHA256 -KeyExportPolicy NonExportable -CertStoreLocation Cert:\CurrentUser\My `
-        -NotAfter (Get-Date).AddYears(2)
-    "made the test certificate $($certificate.Thumbprint) (key not exportable, until $($certificate.NotAfter.ToString('yyyy-MM-dd')))"
+        -NotAfter (Get-Date).AddYears(2) -TextExtension @('2.5.29.19={critical}{text}ca=false')
+    "made the test certificate $($certificate.Thumbprint) (no authority, key not exportable, until $($certificate.NotAfter.ToString('yyyy-MM-dd'))): put its thumbprint into packaging\windows\signing-certificate.txt, the installer trusts only that one"
 }
-if (-not $certificate) { "SIGN_FAIL no code-signing certificate '$Subject' with its key in CurrentUser\My (-CreateTest makes a test one)"; return }
+if (-not $certificate) { "SIGN_FAIL no code-signing certificate $Thumbprint with its key in CurrentUser\My (-CreateTest makes a test one)"; return }
 "certificate: $($certificate.Subject), $($certificate.Thumbprint), until $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
 
 if ($TrustOnThisPC) {

@@ -8,6 +8,10 @@
 //! the package outright (0x800B0109); without Trusted Publishers it asks the person, which a hidden administrator's
 //! step or a service cannot answer (0xE0000242). Tested on Windows Server 2025, 2026-11-28.
 //!
+//! Only the certificate whose thumbprint packaging/windows/signing-certificate.txt holds is trusted, whatever an
+//! installer's folder carries; the ones signed with before (RETIRED) are taken out of both stores once this driver runs,
+//! and by an uninstall (the security check of 2026-11-28, H-1, L-B6 and L-B7).
+//!
 //! A failure here never fails Queqiao's install: Super Screen is then unavailable, and the report says why.
 //! Uninstalling takes the device, every package of the driver, the virtual monitors' device nodes and their records
 //! in Windows' display database, and the certificate away again.
@@ -26,13 +30,14 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 use windows::Win32::Devices::Properties::DEVPROPTYPE;
 use windows::Win32::Foundation::{DEVPROPKEY, HWND};
 use windows::Win32::Security::Cryptography::{
-    CERT_CONTEXT, CERT_FIND_EXISTING, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_OPEN_STORE_FLAGS,
-    CERT_QUERY_ENCODING_TYPE, CERT_SHA1_HASH_PROP_ID, CERT_STORE_ADD_REPLACE_EXISTING,
-    CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG,
-    CERT_SYSTEM_STORE_LOCAL_MACHINE, CertAddEncodedCertificateToStore, CertCloseStore,
-    CertCompareCertificateName, CertCreateCertificateContext, CertDeleteCertificateFromStore,
-    CertFindCertificateInStore, CertFreeCertificateContext, CertGetCertificateContextProperty,
-    CertGetNameStringW, CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
+    CERT_CONTEXT, CERT_FIND_EXISTING, CERT_FIND_SHA1_HASH, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    CERT_OPEN_STORE_FLAGS, CERT_QUERY_ENCODING_TYPE, CERT_SHA1_HASH_PROP_ID,
+    CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_OPEN_EXISTING_FLAG, CERT_STORE_PROV_SYSTEM_W,
+    CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_LOCAL_MACHINE, CRYPT_INTEGER_BLOB,
+    CertAddEncodedCertificateToStore, CertCloseStore, CertCompareCertificateName,
+    CertCreateCertificateContext, CertDeleteCertificateFromStore, CertFindCertificateInStore,
+    CertFreeCertificateContext, CertGetCertificateContextProperty, CertGetNameStringW,
+    CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, RegCloseKey, RegDeleteTreeW, RegEnumKeyExW,
@@ -52,6 +57,20 @@ pub const FILES: [&str; 4] = [
 ];
 const INF: &str = FILES[0];
 const CERTIFICATE: &str = FILES[3];
+/// The signing certificate's file: its thumbprint is the only one trusted (see [`pinned`]).
+const PINNED_FILE: &str = include_str!("../../../packaging/windows/signing-certificate.txt");
+/// Certificates Queqiao was signed with before, no longer trusted: taken out of the machine's stores. 3A30660C...: the
+/// first, self-signed with no Basic Constraints (it could have issued certificates for any name: H-1).
+const RETIRED: &[&str] = &["3A30660C48BAAA489DB1F167C97B73B8CE9138F8"];
+
+/// The thumbprint (SHA-1, upper-case hex) of the only certificate the installer trusts.
+fn pinned() -> &'static str {
+    PINNED_FILE
+        .lines()
+        .map(str::trim)
+        .find(|line| line.len() == 40 && line.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("")
+}
 /// The virtual monitors' id in Windows (EDID manufacturer QQV, product 0001: drivers/queqiao-idd/driver/edid.cpp).
 const MONITOR_ID: &str = "QQV0001";
 /// Windows' display database: the arrangement and scale it keeps per set of monitors.
@@ -412,6 +431,26 @@ impl Certificate {
         }
     }
 
+    /// Its SHA-1 thumbprint, upper-case hex, as certificate tools show it (empty if Windows gives none).
+    fn thumbprint(&self) -> String {
+        let mut hash = [0u8; 20];
+        let mut size = hash.len() as u32;
+        unsafe {
+            CertGetCertificateContextProperty(
+                self.0,
+                CERT_SHA1_HASH_PROP_ID,
+                Some(hash.as_mut_ptr().cast()),
+                &mut size,
+            )
+        }
+        .map(|()| {
+            hash.iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+    }
+
     /// "CN=..., thumbprint <SHA-1>", as certificate tools show it.
     fn describe(&self) -> String {
         let mut name = [0u16; 256];
@@ -425,23 +464,7 @@ impl Certificate {
             )
         } as usize;
         let name = String::from_utf16_lossy(&name[..length.saturating_sub(1).min(name.len())]);
-        let mut hash = [0u8; 20];
-        let mut size = hash.len() as u32;
-        let thumbprint = unsafe {
-            CertGetCertificateContextProperty(
-                self.0,
-                CERT_SHA1_HASH_PROP_ID,
-                Some(hash.as_mut_ptr().cast()),
-                &mut size,
-            )
-        }
-        .map(|()| {
-            hash.iter()
-                .map(|byte| format!("{byte:02X}"))
-                .collect::<String>()
-        })
-        .unwrap_or_default();
-        format!("\"{name}\" (thumbprint {thumbprint})")
+        format!("\"{name}\" (thumbprint {})", self.thumbprint())
     }
 
     /// Its copy in `store`, if there (to be freed, or deleted).
@@ -470,9 +493,17 @@ fn trusted(der: &[u8]) -> bool {
     })
 }
 
-/// Puts the certificate in the machine's stores it must be in.
+/// Puts the certificate in the machine's stores it must be in: only the pinned one ([`pinned`]), whatever a folder or
+/// an installer carries.
 fn trust(der: &[u8], lines: &mut Vec<String>) -> Result<(), String> {
     let certificate = Certificate::parse(der)?;
+    if !certificate.thumbprint().eq_ignore_ascii_case(pinned()) {
+        return Err(format!(
+            "the certificate carried, {}, is not the one Queqiao is signed with ({}): not trusted",
+            certificate.describe(),
+            pinned()
+        ));
+    }
     for name in certificate.stores() {
         let store = open_store(name, true)?;
         if certificate.find_in(&store).is_some() {
@@ -515,6 +546,62 @@ fn distrust(der: &[u8], lines: &mut Vec<String>) -> Result<(), String> {
                 r"certificate {} taken out of LocalMachine\{name}",
                 certificate.describe()
             ));
+        }
+    }
+    Ok(())
+}
+
+/// A retired certificate's copy in `store` (by its thumbprint), if there.
+fn find_retired(store: &Store, thumbprint: &str) -> Option<Certificate> {
+    let hash: Vec<u8> = (0..thumbprint.len() / 2)
+        .filter_map(|at| u8::from_str_radix(thumbprint.get(at * 2..at * 2 + 2)?, 16).ok())
+        .collect();
+    if hash.len() != 20 {
+        return None;
+    }
+    let blob = CRYPT_INTEGER_BLOB {
+        cbData: hash.len() as u32,
+        pbData: hash.as_ptr().cast_mut(),
+    };
+    let found = unsafe {
+        CertFindCertificateInStore(
+            store.0,
+            X509_ASN_ENCODING,
+            0,
+            CERT_FIND_SHA1_HASH,
+            Some((&raw const blob).cast()),
+            None,
+        )
+    };
+    (!found.is_null()).then_some(Certificate(found))
+}
+
+/// Whether a retired certificate is in either machine store (no administrator needed).
+fn retired_present() -> bool {
+    ["Root", "TrustedPublisher"].iter().any(|name| {
+        open_store(name, false).is_ok_and(|store| {
+            RETIRED
+                .iter()
+                .any(|thumbprint| find_retired(&store, thumbprint).is_some())
+        })
+    })
+}
+
+/// Takes the retired certificates out of both machine stores (wherever they are).
+fn retire(lines: &mut Vec<String>) -> Result<(), String> {
+    for name in ["Root", "TrustedPublisher"] {
+        let store = open_store(name, true)?;
+        for thumbprint in RETIRED {
+            while let Some(found) = find_retired(&store, thumbprint) {
+                let described = found.describe();
+                // Deleting frees the found copy's context.
+                let found = std::mem::ManuallyDrop::new(found);
+                unsafe { CertDeleteCertificateFromStore(found.0) }
+                    .map_err(|e| format!(r"LocalMachine\{name}: {}", e.message()))?;
+                lines.push(format!(
+                    r"retired certificate {described} taken out of LocalMachine\{name}"
+                ));
+            }
         }
     }
     Ok(())
@@ -593,6 +680,7 @@ pub fn is_current(entries: &[Entry]) -> bool {
         return false;
     };
     trusted(der)
+        && !retired_present()
         && inf_version(inf).is_some_and(|version| {
             device_state().is_some_and(|state| state.started && state.version == version)
         })
@@ -603,6 +691,7 @@ pub fn is_current(entries: &[Entry]) -> bool {
 pub fn present(entries: &[Entry]) -> bool {
     device_listed()
         || !packages().is_empty()
+        || retired_present()
         || file(entries, CERTIFICATE).is_some_and(|der| {
             Certificate::parse(der).is_ok_and(|certificate| {
                 ["Root", "TrustedPublisher"].iter().any(|name| {
@@ -652,7 +741,7 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     match device_state() {
         Some(state) if state.started && state.version == version => {
             lines.push(format!("{version} is installed already"));
-            return Ok(());
+            return retire(lines);
         }
         Some(state) => lines.push(format!(
             "{} on the device ({}): installing {version}",
@@ -696,7 +785,9 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
         "{version} installed and started in {:.1} s (Super Screen available)",
         started.elapsed().as_secs_f64()
     ));
-    Ok(())
+    // This driver runs, signed with the pinned certificate: the ones before it go (not earlier: a driver that failed
+    // to install leaves the one before running, which may still need its certificate).
+    retire(lines)
 }
 
 /// [`install`], with what happened also written to Program Files\Queqiao\display-driver.log for the person's install
@@ -758,6 +849,9 @@ pub fn remove(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> 
         }
         None => lines.push("no certificate carried: the machine's stores left as they are".into()),
     }
+    if let Err(error) = retire(lines) {
+        left.push(format!("a retired certificate ({error})"));
+    }
     // What the administrator's step reported when it installed the driver.
     let _ = std::fs::remove_file(program_files().join(LOG));
     if left.is_empty() {
@@ -771,6 +865,15 @@ pub fn remove(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installer trusts one certificate, read from packaging/windows/signing-certificate.txt, never a retired one.
+    #[test]
+    fn one_certificate_is_pinned_and_it_is_not_retired() {
+        assert_eq!(pinned().len(), 40);
+        assert!(pinned().chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(!RETIRED.iter().any(|old| old.eq_ignore_ascii_case(pinned())));
+        assert!(RETIRED.iter().all(|old| old.len() == 40));
+    }
 
     #[test]
     fn the_version_comes_from_driver_ver() {

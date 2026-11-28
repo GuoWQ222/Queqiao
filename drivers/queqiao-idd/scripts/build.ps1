@@ -1,14 +1,15 @@
 # Builds Queqiao's virtual display driver (drivers\queqiao-idd: Super Screen) and its test tool with the Visual Studio
 # Build Tools and the Windows Driver Kit (cl/link directly, no WDK MSBuild integration needed), then signs them with
-# Queqiao's code-signing certificate (CurrentUser\My, as scripts\sign.ps1):
+# Queqiao's code-signing certificate (CurrentUser\My, the thumbprint in packaging\windows\signing-certificate.txt, as
+# scripts\sign.ps1; -Thumbprint another, for a test):
 #   <Out>\build\     QueqiaoIdd.dll + .pdb, qqidd.exe + .pdb, objects
 #   <Out>\package\   what the installer carries: QueqiaoIdd.inf, QueqiaoIdd.dll, QueqiaoIdd.cat (signed) and
 #                     queqiao-signing.cer (the certificate's PUBLIC part, which the installer trusts on the machine)
 #   <Out>\qqidd.exe   the test tool (signed; not shipped)
 # scripts\package.ps1 runs this for the installer. Default <Out>: target\queqiao-idd of the repository.
-# Usage: drivers\queqiao-idd\scripts\build.ps1 [-Out <folder>] [-NoSign] [-NoTimestamp] [-Subject 'CN=Queqiao Test Signing']
+# Usage: drivers\queqiao-idd\scripts\build.ps1 [-Out <folder>] [-NoSign] [-NoTimestamp] [-Thumbprint <SHA-1>]
 # Prints DRIVER_VERSION <x.y.z.w>, then BUILD_PASS or BUILD_FAIL <reason>. ASCII only.
-param([string]$Out = '', [switch]$NoSign, [switch]$NoTimestamp, [string]$Subject = 'CN=Queqiao Test Signing',
+param([string]$Out = '', [switch]$NoSign, [switch]$NoTimestamp, [string]$Thumbprint = '',
       [string]$TimestampUrl = 'http://timestamp.digicert.com')
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
@@ -107,10 +108,15 @@ if (Test-Path $infverif) {
 if ($NoSign) { Step 'not signed (-NoSign)'; 'BUILD_PASS'; return }
 
 # ---- signing ----
+if (-not $Thumbprint) {
+    $pinned = Join-Path $repo 'packaging\windows\signing-certificate.txt'
+    $Thumbprint = @(Get-Content -LiteralPath $pinned -ErrorAction SilentlyContinue | Where-Object { $_ -match '^[0-9A-Fa-f]{40}$' })[0]
+    if (-not $Thumbprint) { "BUILD_FAIL no thumbprint in $pinned"; return }
+}
 $certificate = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-    Where-Object { $_.Subject -eq $Subject -and $_.NotAfter -gt (Get-Date) -and $_.HasPrivateKey } |
-    Sort-Object NotAfter -Descending | Select-Object -First 1
-if (-not $certificate) { "BUILD_FAIL no code-signing certificate '$Subject' with its key in CurrentUser\My"; return }
+    Where-Object { $_.Thumbprint -eq $Thumbprint -and $_.NotAfter -gt (Get-Date) -and $_.HasPrivateKey } |
+    Select-Object -First 1
+if (-not $certificate) { "BUILD_FAIL no code-signing certificate $Thumbprint with its key in CurrentUser\My"; return }
 Step "certificate: $($certificate.Subject), $($certificate.Thumbprint), until $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
 function Sign($file) {
     $arguments = @('sign', '/q', '/fd', 'SHA256', '/sha1', $certificate.Thumbprint)

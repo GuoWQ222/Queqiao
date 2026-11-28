@@ -1,7 +1,8 @@
 # Makes the installer from the release build: signs queqiao-viewer.exe, queqiao-agent.exe and queqiao-service.exe
 # (scripts\sign.ps1), builds and signs the virtual display driver (drivers\queqiao-idd\scripts\build.ps1), packs them
 # into queqiao-setup.exe (queqiao-setup pack), signs that too, and prints its SHA-256.
-# Output: target\package\queqiao-setup-<version>.exe. For now the signature is the test certificate's.
+# Output: target\package\queqiao-setup-<version>.exe. For now the signature is the test certificate's: the one whose
+# thumbprint packaging\windows\signing-certificate.txt holds, the only one the installer trusts (checked here).
 # -Ship: a shipping build first (target\ship, a plain cargo build: without the options for the tests, which the test
 # build target\release has), checked to refuse those options; anything meant for people must be made so.
 # -Server host:port -Pin <SHA-256 hex>: the account server the login form offers (built in; the person can still type
@@ -9,9 +10,9 @@
 # but given here rather than kept in the public repository.
 # -NoDriver: an installer without the display driver (a build PC without the Windows Driver Kit): Super Screen is then
 # not available where it is installed.
-# Usage: scripts\package.ps1 [-Ship [-Server <host:port> -Pin <sha256>] | -Bin <release folder, default target\release>] [-Subject 'CN=Queqiao Test Signing'] [-NoTimestamp] [-NoDriver]
+# Usage: scripts\package.ps1 [-Ship [-Server <host:port> -Pin <sha256>] | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver]
 # Prints PACKAGE_PASS <file> <sha256> or PACKAGE_FAIL <reason>. ASCII only.
-param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [string]$Subject = 'CN=Queqiao Test Signing', [switch]$NoTimestamp, [switch]$NoDriver)
+param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoTimestamp, [switch]$NoDriver)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Ship -and $Bin) { 'PACKAGE_FAIL -Ship builds its own programs: no -Bin with it'; return }
@@ -110,7 +111,10 @@ foreach ($text in $texts) {
 }
 $version = ((& (Join-Path $release 'queqiao-agent.exe') --version 2>$null | Select-Object -First 1) -split ' ')[1]
 if (-not $version) { $version = '0.0.0' }
-$signArgs = @{ Subject = $Subject }
+$pinnedFile = Join-Path $root 'packaging\windows\signing-certificate.txt'
+$pinned = @(Get-Content -LiteralPath $pinnedFile -ErrorAction SilentlyContinue | Where-Object { $_ -match '^[0-9A-Fa-f]{40}$' })[0]
+if (-not $pinned) { "PACKAGE_FAIL no thumbprint in $pinnedFile"; return }
+$signArgs = @{ Thumbprint = $pinned }
 if ($NoTimestamp) { $signArgs.NoTimestamp = $true }
 
 $signed = @(& (Join-Path $PSScriptRoot 'sign.ps1') -Files $programs @signArgs)
@@ -126,7 +130,7 @@ if ($NoDriver) {
     'WARNING no display driver (-NoDriver): Super Screen will not be available where this installer installs'
 } else {
     $driverOut = Join-Path $root $(if ($Ship) { 'target\ship\queqiao-idd' } else { 'target\queqiao-idd' })
-    $driverArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'drivers\queqiao-idd\scripts\build.ps1'), '-Out', $driverOut, '-Subject', $Subject)
+    $driverArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'drivers\queqiao-idd\scripts\build.ps1'), '-Out', $driverOut, '-Thumbprint', $pinned)
     if ($NoTimestamp) { $driverArgs += '-NoTimestamp' }
     $driverBuild = @(& powershell.exe @driverArgs 2>&1 | ForEach-Object { "$_" })
     if ($driverBuild[-1] -ne 'BUILD_PASS') { $driverBuild | Select-Object -Last 15; 'PACKAGE_FAIL building the display driver'; return }
@@ -139,6 +143,10 @@ if ($NoDriver) {
     $signer = (Get-AuthenticodeSignature -LiteralPath $programs[0]).SignerCertificate.Thumbprint
     $public = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $driverFiles[3]
     if ($public.HasPrivateKey -or $public.Thumbprint -ne $signer) { 'PACKAGE_FAIL queqiao-signing.cer is not the public part of the certificate the programs are signed with'; return }
+    # The installer trusts only the pinned certificate: one signed with another would install no driver.
+    if ($signer -ne $pinned) { "PACKAGE_FAIL signed with $signer, but the installer trusts only $pinned ($pinnedFile)"; return }
+    $authority = $public.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+    if (-not $authority -or $authority.CertificateAuthority) { 'PACKAGE_FAIL the signing certificate is not marked as no authority (Basic Constraints CA:FALSE)'; return }
     foreach ($file in $driverFiles[1], $driverFiles[2]) {
         if ((Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate.Thumbprint -ne $signer) { "PACKAGE_FAIL $file is not signed with the programs' certificate"; return }
     }

@@ -1,0 +1,7 @@
+# The certificate Queqiao's Windows programs, installer and display driver are signed with: its SHA-1 thumbprint, as
+# certificate tools show it. The signing scripts (scripts\sign.ps1, drivers\queqiao-idd\scripts\build.ps1) sign only
+# with it, and the installer trusts only it (queqiao-setup's display_driver.rs reads this file when it is built).
+# Self-signed for now (the user's choice), marked as no authority (Basic Constraints CA:FALSE), key not exportable, in
+# the build PC's CurrentUser\My; made 2026-11-29, until 2028-11-29. The one before it (3A30660C..., no Basic
+# Constraints) is retired: installers take it out of the machines' stores (the security check of 2026-11-28, H-1).
+8C8326F0CF54DB6C94B06BEACFB367A153E6D7EE
