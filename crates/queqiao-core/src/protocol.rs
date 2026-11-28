@@ -424,6 +424,17 @@ const ANNOTATE_STATE: u8 = 71;
 const SUPER_SCREEN_STATE: u8 = 72;
 const POINTER_SHAPE_AGAIN: u8 = 73;
 
+/// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
+/// of moves waiting behind each other, without decoding the ones it skips.
+pub fn is_pointer_move(bytes: &[u8]) -> bool {
+    bytes.len() == 5 && bytes[0] == INPUT_MOVE
+}
+
+/// Whether an encoded message is a relative pointer move (`InputEvent::MouseDelta`, the game mouse).
+pub fn is_pointer_delta(bytes: &[u8]) -> bool {
+    bytes.len() == 5 && bytes[0] == INPUT_DELTA
+}
+
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(16);
@@ -957,6 +968,21 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_moves_are_told_by_their_bytes() {
+        let at = Message::Input(InputEvent::MouseMove { x: 1, y: 65535 }).encode();
+        let by = Message::Input(InputEvent::MouseDelta { dx: -3, dy: 4 }).encode();
+        let click = Message::Input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down: true,
+        })
+        .encode();
+        assert!(is_pointer_move(&at) && !is_pointer_delta(&at));
+        assert!(is_pointer_delta(&by) && !is_pointer_move(&by));
+        assert!(!is_pointer_move(&click) && !is_pointer_delta(&click));
+        assert!(!is_pointer_move(&[]) && !is_pointer_move(&at[..4]));
+    }
 
     #[test]
     fn password_messages_round_trip_and_long_ones_are_refused() {

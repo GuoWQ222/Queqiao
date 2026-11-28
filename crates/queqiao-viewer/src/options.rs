@@ -152,6 +152,9 @@ pub(crate) struct Options {
     pub(crate) annotate_test: bool,
     /// Tests: this many seconds of drawing steps far faster than a person's, then off (annotate.rs's Flood).
     pub(crate) annotate_flood: Option<u64>,
+    /// Tests: a window on that PC dragged by its title bar for this many seconds, a move each millisecond (pointer.rs's
+    /// DragTest; scripts\drag_window.ps1 -Place puts the window there).
+    pub(crate) drag_test: Option<f64>,
 }
 
 impl Options {
@@ -265,6 +268,7 @@ pub(crate) fn test_switch(
         "--super-screen-rescale" => options.super_screen_rescale = Some(args.next()?.parse().ok()?),
         "--annotate-test" => options.annotate_test = true,
         "--annotate-flood" => options.annotate_flood = Some(args.next()?.parse().ok()?),
+        "--drag-test" => options.drag_test = Some(args.next()?.parse().ok()?),
         "--picture-at" => options.picture_at = Some(args.next()?.parse().ok()?),
         "--input-test-at" => options.input_test_at = Some(args.next()?.parse().ok()?),
         "--ui-pictures" => options.ui_pictures = Some(PathBuf::from(args.next()?)),
@@ -422,6 +426,7 @@ mod option_tests {
             "--super-screen-test",
             "--annotate-test",
             "--annotate-flood",
+            "--drag-test",
             "--frame-times",
         ] {
             assert!(

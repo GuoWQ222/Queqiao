@@ -48,6 +48,10 @@ pub(crate) const MIN_BITRATE: u32 = 500_000;
 
 pub(crate) const BITRATE_CHANGE_GAP: Duration = Duration::from_millis(250);
 
+/// The viewer's messages handled in one pass of the session at most (the rest wait for the next pass): a pass with
+/// this many inputs, each injected in about 2 ms on a slow PC, still takes the screen within a second.
+const MESSAGES_A_PASS: usize = 512;
+
 pub(crate) const BANDWIDTH_SHARE: f64 = 0.85;
 
 /// The encoder bitrate for a bandwidth estimate.
@@ -1283,6 +1287,8 @@ fn session_with(
     // send another codec than H.264: the probe has not said, or found one) and for the estimate's first measurement
     // (`estimates`: those told so far, and the first few for the report).
     let mut held = crate::narrow::Held::default();
+    // Pointer moves waiting behind each other: only the last injected (pointer.rs).
+    let mut moves = crate::pointer::Moves::new();
     let mut keyframe_way = crate::narrow::KeyframeWay::default();
     let codec_wait = codec_first
         && GPU_ENCODERS
@@ -1673,7 +1679,13 @@ fn session_with(
             break;
         }
         watch.mark("the start of the pass (course, gate, trust, UI)");
-        while let Some(event) = peer.try_event() {
+        // The viewer's messages waiting now, at most MESSAGES_A_PASS: those that come meanwhile wait for the next pass,
+        // so a flood of them never keeps the screen from being taken. The one after each tells whether a pointer move
+        // is needed at all (pointer.rs).
+        let mut inbox: VecDeque<PeerEvent> = std::iter::from_fn(|| peer.try_event())
+            .take(MESSAGES_A_PASS)
+            .collect();
+        'messages: while let Some(event) = inbox.pop_front() {
             let event_started = Instant::now();
             let event_name = peer_event_name(&event);
             let kind = match &event {
@@ -1703,8 +1715,15 @@ fn session_with(
                 }
                 PeerEvent::Data(bytes) => match Message::decode(&bytes) {
                     Some(Message::Input(_)) if gate.closed() => {}
-                    Some(Message::Input(event)) => {
+                    Some(Message::Input(event)) => 'input: {
                         stats.inputs += 1;
+                        let next = match inbox.front() {
+                            Some(PeerEvent::Data(bytes)) => Some(bytes.as_slice()),
+                            _ => None,
+                        };
+                        let Some(event) = moves.take(event, next) else {
+                            break 'input;
+                        };
                         // On another desktop (sign-in, lock, Ctrl+Alt+Del, UAC) the desktop helper injects; never for
                         // someone helping from another account: the person at this PC answers those screens.
                         if duplicator.is_none()
@@ -1717,11 +1736,11 @@ fn session_with(
                                     peer.send_data(Message::Notice(notice).encode());
                                     lines.push("helper: input on a secure desktop refused".into());
                                 }
-                                continue;
+                                continue 'messages;
                             }
                             link.input(event, injector.screen());
                             secure_inputs += 1;
-                            continue;
+                            continue 'messages;
                         }
                         secure_refused_told = false;
                         let before = cursor_position();
@@ -3280,14 +3299,15 @@ fn session_with(
         start_estimates.join(", ")
     ));
     lines.push(format!(
-        "input: {} events, {} refused{}",
+        "input: {} events, {} refused{}; {} pointer moves left out (a later one waiting)",
         stats.inputs,
         stats.inject_failures,
         if stats.inject_failures > 0 {
             format!(" ({})", stats.last_inject_error)
         } else {
             String::new()
-        }
+        },
+        moves.skipped
     ));
     if options.verify_input {
         lines.push(format!(

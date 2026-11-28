@@ -25,6 +25,7 @@ mod lock_gate;
 /// the keyframe on its way, the first picture made once the codec and the link are known.
 mod narrow;
 mod options;
+mod pointer;
 /// The Queqiao service's channels (requests, the desktop helper), on both systems.
 mod service_link;
 mod session;

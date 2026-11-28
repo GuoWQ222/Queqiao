@@ -28,6 +28,7 @@ mod files_ui;
 mod link;
 use queqiao_core::hotkeys;
 mod options;
+mod pointer;
 mod session;
 mod system_keys;
 

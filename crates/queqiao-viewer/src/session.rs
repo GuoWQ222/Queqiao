@@ -681,6 +681,9 @@ pub(crate) fn run_session(
         .annotate_test
         .then(crate::annotate::DrawTest::default);
     let mut flood = options.annotate_flood.map(crate::annotate::Flood::new);
+    // Pointer moves at most one each 4 ms, the latest (pointer.rs); tests: a window dragged by input.
+    let mut move_gate = crate::pointer::MoveGate::new();
+    let mut drag_test = options.drag_test.map(crate::pointer::DragTest::new);
     macro_rules! show_drawing {
         () => {
             crate::annotate::show(
@@ -1618,9 +1621,31 @@ pub(crate) fn run_session(
                 other => other,
             };
             for message in translate(event, picture_size, window.client_size(), &mut held_keys) {
-                peer.send_data(message.encode());
-                stats.inputs_sent += 1;
+                for message in move_gate.send(message, Instant::now()) {
+                    peer.send_data(message.encode());
+                    stats.inputs_sent += 1;
+                }
             }
+        }
+        // Tests (--drag-test): a window there dragged by input, through the same translation and gate as the mouse's.
+        if let Some(test) = drag_test.as_mut()
+            && channel_open
+        {
+            let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
+            let window_size = window.client_size();
+            for event in test.events(since_first, picture_size, window_size, Instant::now()) {
+                for message in translate(event, picture_size, window_size, &mut held_keys) {
+                    for message in move_gate.send(message, Instant::now()) {
+                        peer.send_data(message.encode());
+                        stats.inputs_sent += 1;
+                    }
+                }
+            }
+        }
+        // The last position of a move, once its turn has come (no newer one followed).
+        for message in move_gate.due(Instant::now()) {
+            peer.send_data(message.encode());
+            stats.inputs_sent += 1;
         }
         // Drawing mode: points the throttle held back; that PC never answering it (a Queqiao before drawing there).
         let (messages, unanswered) = drawing.poll(Instant::now());
@@ -2651,7 +2676,13 @@ pub(crate) fn run_session(
         "screen change -> shown (agent + half round trip + viewer), ms: {}",
         summary(&mut total)
     ));
-    lines.push(format!("input events sent: {}", stats.inputs_sent));
+    lines.push(format!(
+        "input events sent: {} ({} pointer moves left out, a later one sent in their place)",
+        stats.inputs_sent, move_gate.left_out
+    ));
+    if let Some(test) = &drag_test {
+        lines.push(test.result());
+    }
     lines.extend(drawing.report());
     if let Some(test) = &draw_test {
         lines.push(test.result(&drawing));
