@@ -531,13 +531,18 @@ pub(crate) struct OpenedScreen {
 }
 
 /// Opens screen `index`: capture (on the GPU that drives it), a first picture, an encoder for its size (within
-/// `limit`) and input mapped to it.
+/// `limit`) and input mapped to it. The encoder makes `codec` in `format` as the picture had it (4:4:4, 10-bit:
+/// what the viewer asked for), else the codec's plain format where this encoder cannot make it at the new size.
+/// Before 2026-11-28 only the codec was kept: Super Screen, a lock or UAC screen, another screen or another
+/// resolution quietly brought 4:2:0 back (text drawn with ClearType turned yellow again, the user's report) while the
+/// viewer's 4:4:4 switch still said on.
 pub(crate) fn open_screen(
     index: usize,
     fps: u32,
     fixed_fps: bool,
     limit: Option<(u32, u32)>,
     codec: queqiao_core::protocol::VideoCodec,
+    format: queqiao_codec::EncodeFormat,
 ) -> Result<OpenedScreen, String> {
     let duplicator = Duplicator::new(index).map_err(describe)?;
     let info = duplicator.info().clone();
@@ -545,9 +550,16 @@ pub(crate) fn open_screen(
     let snapshot = duplicator.snapshot_image().map_err(describe)?;
     let latest = upload(&device, &snapshot)?;
     let screen = (snapshot.width, snapshot.height);
-    let encoder =
-        ScreenEncoder::with_codec(&device, &context, screen, fps, fixed_fps, limit, codec)
-            .map_err(|e| format!("encoder: {}", describe(e)))?;
+    let encoder = match ScreenEncoder::with_format(
+        &device, &context, screen, fps, fixed_fps, limit, codec, format,
+    ) {
+        Ok(encoder) => encoder,
+        Err(_) if format.chroma444 || format.ten_bit => {
+            ScreenEncoder::with_codec(&device, &context, screen, fps, fixed_fps, limit, codec)
+                .map_err(|e| format!("encoder: {}", describe(e)))?
+        }
+        Err(e) => return Err(format!("encoder: {}", describe(e))),
+    };
     let injector = Injector::new(ScreenRect {
         left: info.left,
         top: info.top,
@@ -1306,7 +1318,21 @@ fn session_with(
             (device, context) = (opened.device, opened.context);
             latest = opened.latest;
             screen = opened.screen;
+            let before = picture_name(encoder.codec(), encoder.format());
             encoder = opened.encoder;
+            let now = picture_name(encoder.codec(), encoder.format());
+            if now != before {
+                // The encoder for the new screen cannot make the picture as it was (4:4:4, 10-bit at this size): the
+                // viewer is told, so that what it shows of its switches is not taken for what it gets.
+                let notice = format!(
+                    "picture: {now} ({}: {before} not possible at {}x{})",
+                    encoder.encoder().name(),
+                    screen.0,
+                    screen.1
+                );
+                lines.push(format!("the screen opened again: {notice}"));
+                peer.send_data(Message::Notice(notice).encode());
+            }
             injector = opened.injector;
             size_bitrate = encoder.config().bitrate;
             max_bitrate = custom_bitrate
@@ -1330,6 +1356,7 @@ fn session_with(
                     options.fps.is_some(),
                     resolution_limit,
                     encoder.codec(),
+                    encoder.format(),
                 )
                 .map_err(|e| e.to_string());
                 if reopened.is_ok() {
@@ -1997,6 +2024,7 @@ fn session_with(
                                     fixed,
                                     resolution_limit,
                                     encoder.codec(),
+                                    encoder.format(),
                                 )
                                 .map_err(|e| e.to_string());
                                 if reopened.is_ok() {
@@ -2248,6 +2276,7 @@ fn session_with(
                             fixed,
                             resolution_limit,
                             encoder.codec(),
+                            encoder.format(),
                         ) {
                             Ok(opened) => (opened, true),
                             Err(error) => {
@@ -2261,6 +2290,7 @@ fn session_with(
                                     fixed,
                                     resolution_limit,
                                     encoder.codec(),
+                                    encoder.format(),
                                 )
                                 .map_err(|again| {
                                     format!(
@@ -2681,7 +2711,14 @@ fn session_with(
             Some(Err(error)) if needs_restart(&error) => {
                 // The desktop switched (sign-in, lock, Ctrl+Alt+Del or UAC screen) or the display changed.
                 duplicator = None;
-                match open_screen(screen_index, fps, fixed, resolution_limit, encoder.codec()) {
+                match open_screen(
+                    screen_index,
+                    fps,
+                    fixed,
+                    resolution_limit,
+                    encoder.codec(),
+                    encoder.format(),
+                ) {
                     Ok(opened) => {
                         adopt!(opened);
                         lines.push(format!(
@@ -2736,9 +2773,14 @@ fn session_with(
                     || (gap >= Duration::from_secs(3) && !cfg!(target_os = "linux"));
                 if back {
                     last_own_try = Instant::now();
-                    if let Ok(opened) =
-                        open_screen(screen_index, fps, fixed, resolution_limit, encoder.codec())
-                    {
+                    if let Ok(opened) = open_screen(
+                        screen_index,
+                        fps,
+                        fixed,
+                        resolution_limit,
+                        encoder.codec(),
+                        encoder.format(),
+                    ) {
                         link.stop_capture();
                         adopt!(opened);
                         lines.push(format!(

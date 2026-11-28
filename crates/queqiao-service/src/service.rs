@@ -773,7 +773,10 @@ mod outbox_tests {
         let reply = vec![7u8; 100_000];
         let sent = (0..1000).take_while(|_| outbox.send(reply.clone())).count();
         assert!(sent < 1000, "the queue has no end");
-        assert!(sent > MAX_REPLIES, "the pipe's own buffer holds some");
+        // The queue's own places at least; a few more where the writer thread has already moved some into the pipe.
+        // Not more than MAX_REPLIES as such (as before 2026-11-28): when the thread had not run yet, exactly
+        // MAX_REPLIES fit, and the check failed on a busy PC.
+        assert!(sent >= MAX_REPLIES, "the queue holds fewer than its places");
         assert!(started.elapsed() < Duration::from_secs(5), "a send waited");
     }
 }
