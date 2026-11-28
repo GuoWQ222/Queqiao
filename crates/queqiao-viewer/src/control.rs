@@ -191,9 +191,18 @@ pub(crate) fn screen_items(
             "Text and icons on that PC as large in this window as this PC's own.",
         )),
     );
-    items.extend(SUPER_SCALES.iter().enumerate().map(|(index, scale)| {
-        PanelItem::radio(MENU_SUPER_SCALES + 16 * index as u16, &format!("{scale} %"))
-    }));
+    // The fixed rates in a menu of their own, as that PC's resolutions (the user, 2026-11-28).
+    items.push(PanelItem::group(
+        PanelIcon::Screen,
+        tr("Other scaling rates"),
+        SUPER_SCALES
+            .iter()
+            .enumerate()
+            .map(|(index, scale)| {
+                PanelItem::radio(MENU_SUPER_SCALES + 16 * index as u16, &format!("{scale} %"))
+            })
+            .collect(),
+    ));
     if !super_screen.note.is_empty() {
         items.push(
             PanelItem::action(0, tr("Not changed"))
@@ -414,7 +423,8 @@ mod tests {
             items[super::GROUP_PICTURE],
             PanelItem::Group { .. }
         ));
-        // That PC's sizes are in "Other resolutions", a menu inside Screen.
+        // That PC's sizes are in "Other resolutions", Super Screen's fixed scales in "Other scaling rates": menus
+        // inside Screen.
         let PanelItem::Group { items: screen, .. } = &items[0] else {
             panic!()
         };
@@ -423,5 +433,17 @@ mod tests {
             PanelItem::Group { items, .. }
                 if items.len() == 3 && items[0].id() == Some(crate::session::MENU_DISPLAY_MODES)
         )));
+        assert!(screen.iter().any(|item| matches!(
+            item,
+            PanelItem::Group { items, .. }
+                if items.len() == super::SUPER_SCALES.len()
+                    && items[0].id() == Some(crate::session::MENU_SUPER_SCALES)
+        )));
+        // "Automatic" stays in Screen itself.
+        assert!(
+            screen
+                .iter()
+                .any(|item| item.id() == Some(crate::session::MENU_SUPER_SCALE_AUTO))
+        );
     }
 }

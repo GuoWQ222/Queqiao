@@ -941,21 +941,28 @@ pub(crate) fn run_session(
                     "control center open after the click: {}",
                     window.panel_open()
                 ));
-                // Closed, then opened again with the Picture group beside it (or Screen's "Other resolutions").
+                // Closed, then opened again with the Picture group beside it (or a menu inside Screen: its first,
+                // "Other resolutions", or its second, "Other scaling rates").
                 if window.panel_open() {
                     window.open_panel(anchor.unwrap_or((0, 0)), &[]);
                 }
-                let groups: Vec<usize> = if options.ui_panel_resolutions {
-                    let inner = crate::control::screen_items(
-                        &screen_names,
-                        that_resolution.as_ref(),
-                        &super_state,
-                    )
-                    .iter()
-                    .position(|item| matches!(item, queqiao_display::PanelItem::Group { .. }));
-                    std::iter::once(0).chain(inner).collect()
-                } else {
-                    vec![crate::control::GROUP_PICTURE]
+                let groups: Vec<usize> = match options.ui_panel_inner {
+                    Some(nth) => {
+                        let inner = crate::control::screen_items(
+                            &screen_names,
+                            that_resolution.as_ref(),
+                            &super_state,
+                        )
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| {
+                            matches!(item, queqiao_display::PanelItem::Group { .. })
+                        })
+                        .nth(nth)
+                        .map(|(index, _)| index);
+                        std::iter::once(0).chain(inner).collect()
+                    }
+                    None => vec![crate::control::GROUP_PICTURE],
                 };
                 window.open_panel(anchor.unwrap_or((0, 0)), &groups);
                 panel_test = Some((since, 1, anchor));

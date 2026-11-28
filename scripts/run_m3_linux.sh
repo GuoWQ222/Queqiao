@@ -103,6 +103,9 @@ for label in $sessions; do
         # The control center pictured with Screen and its "Other resolutions" open (that PC's sizes).
         panel) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-resolutions";
                agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
+        # The same with Super Screen's "Other scaling rates" open.
+        panel_scales) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-scales";
+               agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
         # The agent's banner and consent prompt pictured.
         allowed) agent_extra="--ask --answer allow --ui-pictures $out"; viewer_extra='';
                  agent_expects='the person at this PC allowed'; viewer_expects='RESULT PASS'; both_pass=yes ;;
