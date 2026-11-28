@@ -149,11 +149,12 @@ impl MfEncoder {
                 &CODECAPI_AVEncMPVDefaultBPictureCount,
                 VARIANT::from(0u32),
             ),
-            // An IDR every 10 s; the viewer asks for one sooner when it loses a frame.
+            // No keyframe by schedule (the longest group): one comes when needed, the viewer asking after a loss.
+            // One each 10 s came in the middle of drags on a narrow link (the user, 2026-11-29).
             (
                 "keyframe interval",
                 &CODECAPI_AVEncMPVGOPSize,
-                VARIANT::from(config.fps * 10),
+                VARIANT::from(u32::from(u16::MAX)),
             ),
         ];
         for (label, api, value) in &settings {

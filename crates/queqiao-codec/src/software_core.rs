@@ -36,7 +36,9 @@ impl SoftwareCore {
             // Not available for screen content: OpenH264 turns them off and warns otherwise.
             .adaptive_quantization(false)
             .background_detection(false)
-            .intra_frame_period(IntraFramePeriod::from_num_frames(config.fps * 10))
+            // No keyframe by schedule (0): the first, and those the viewer asks for after a loss (the user,
+            // 2026-11-29: one each 10 s held drags up on a narrow link).
+            .intra_frame_period(IntraFramePeriod::from_num_frames(0))
             .num_threads(threads as u16)
             .vui(VuiConfig::bt709());
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), settings)

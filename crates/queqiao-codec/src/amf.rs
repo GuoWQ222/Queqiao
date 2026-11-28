@@ -289,9 +289,14 @@ impl AmfEncoder {
                     sys::AMF_VIDEO_ENCODER_HEVC_HEADER_INSERTION_MODE_IDR_ALIGNED,
                 )),
             )?;
+            // No keyframe by schedule: one comes when needed, the viewer asking after a loss (the user, 2026-11-29: one
+            // each 10 s held drags up on a narrow link). A driver without it keeps its own.
+            let _ = self.set(w!("HevcGOPSize"), int(1_000_000));
         } else {
             // No B-frames (they would hold frames back).
             self.set(w!("BPicturesPattern"), int(0))?;
+            // No IDR by schedule (0), as for H.265 above.
+            let _ = self.set(w!("IDRPeriod"), int(0));
         }
         let quality = if hevc {
             sys::AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED

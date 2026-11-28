@@ -1258,7 +1258,21 @@ fn session_with(
     let mut last_keyframe_bytes = 0usize;
     // The encoder's target follows the frames it really makes (RateFit).
     let mut rate_fit = RateFit::new();
-    peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
+    // The estimate kept from collapsing while little is sent, and str0m's probes kept near what the picture needs
+    // (estimate.rs).
+    let mut estimate_guard = crate::estimate::Guard::default();
+    let mut last_desired: u64;
+    macro_rules! set_range {
+        () => {{
+            last_desired = crate::estimate::desired(
+                encoder.bitrate(),
+                queqiao_transport::start_bitrate(),
+                max_bitrate,
+            );
+            peer.set_bitrate_range(u64::from(MIN_BITRATE), last_desired);
+        }};
+    }
+    set_range!();
     let start_bitrate = adapted_bitrate(last_estimate, max_bitrate);
     if start_bitrate != encoder.bitrate()
         && let Err(error) = encoder.set_bitrate(start_bitrate)
@@ -1394,7 +1408,7 @@ fn session_with(
             size_bitrate = encoder.config().bitrate;
             max_bitrate = custom_bitrate
                 .unwrap_or(((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE));
-            peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
+            set_range!();
             let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
             force_keyframe = true;
             waiting = Some((0, qpc_now()));
@@ -1924,7 +1938,7 @@ fn session_with(
                         max_bitrate = custom_bitrate.unwrap_or(
                             ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
                         );
-                        peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
+                        set_range!();
                         let target = rate_fit.target(last_estimate, max_bitrate);
                         let changed = encoder.set_bitrate(target).is_ok();
                         let notice = format!(
@@ -2196,10 +2210,7 @@ fn session_with(
                                     ((f64::from(size_bitrate) * quality_factor) as u32)
                                         .max(MIN_BITRATE),
                                 );
-                                peer.set_bitrate_range(
-                                    u64::from(MIN_BITRATE),
-                                    u64::from(max_bitrate),
-                                );
+                                set_range!();
                                 let _ = encoder
                                     .set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                                 format!(
@@ -2290,10 +2301,7 @@ fn session_with(
                                         ((f64::from(size_bitrate) * quality_factor) as u32)
                                             .max(MIN_BITRATE),
                                     );
-                                    peer.set_bitrate_range(
-                                        u64::from(MIN_BITRATE),
-                                        u64::from(max_bitrate),
-                                    );
+                                    set_range!();
                                     let _ = encoder
                                         .set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                                     lines.push(format!(
@@ -2435,7 +2443,7 @@ fn session_with(
                         max_bitrate = custom_bitrate.unwrap_or(
                             ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
                         );
-                        peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
+                        set_range!();
                         let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                         // The screen's first picture goes at once.
                         force_keyframe = true;
@@ -2465,7 +2473,7 @@ fn session_with(
                         max_bitrate = custom_bitrate.unwrap_or(
                             ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
                         );
-                        peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
+                        set_range!();
                         let changed = encoder
                             .set_bitrate(rate_fit.target(last_estimate, max_bitrate))
                             .is_ok();
@@ -2575,6 +2583,28 @@ fn session_with(
                     lines.push(format!("{} ms: {note}", started.elapsed().as_millis()))
                 }
                 PeerEvent::Bitrate(estimate) => {
+                    // Fallen to a fraction while little was sent (str0m's cut from what was acknowledged, on a
+                    // still screen): started again from most of what it was (estimate.rs).
+                    let estimate = match estimate_guard.estimate(
+                        Instant::now(),
+                        estimate,
+                        encoder.bitrate(),
+                        peer.video_backlog(),
+                    ) {
+                        Some(restart) => {
+                            if estimate_guard.restarts <= 20 {
+                                lines.push(format!(
+                                    "{} ms: the estimate fell to {:.1} Mbit/s while little was sent: started again from {:.1}",
+                                    started.elapsed().as_millis(),
+                                    estimate as f64 / 1e6,
+                                    restart as f64 / 1e6
+                                ));
+                            }
+                            peer.reset_bitrate(restart);
+                            restart
+                        }
+                        None => estimate,
+                    };
                     last_estimate = estimate;
                     estimates += 1;
                     if start_estimates.len() < 10 && started.elapsed() < Duration::from_secs(5) {
@@ -2593,6 +2623,15 @@ fn session_with(
                         bitrate_changes += 1;
                         lowest_bitrate = lowest_bitrate.min(target);
                         last_bitrate_change = Some(Instant::now());
+                        // str0m's probes follow the encoder (estimate.rs's desired), when it moved a tenth.
+                        let desired = crate::estimate::desired(
+                            encoder.bitrate(),
+                            queqiao_transport::start_bitrate(),
+                            max_bitrate,
+                        );
+                        if desired.abs_diff(last_desired) > last_desired / 10 {
+                            set_range!();
+                        }
                     }
                 }
                 PeerEvent::ChannelOpen => {
@@ -2788,6 +2827,24 @@ fn session_with(
         let due = last_encode.map_or(now, |last| last + interval);
         // No frame is made while the send queue is full, nor before the first picture can be made right (narrow.rs).
         let backlog = peer.video_backlog();
+        // A start again of the estimate shortly before, and the video now waits long in the send queue: the link
+        // really narrowed. Back to what str0m had found, the encoder at once too (estimate.rs).
+        if let Some(fallen) = estimate_guard.queue(now, backlog) {
+            lines.push(format!(
+                "{} ms: the video waited {} ms in the send queue after a start again: the estimate back to {:.1} Mbit/s, the guard resting 12 s",
+                started.elapsed().as_millis(),
+                backlog.as_millis(),
+                fallen as f64 / 1e6
+            ));
+            peer.reset_bitrate(fallen);
+            last_estimate = fallen;
+            let target = rate_fit.target(fallen, max_bitrate);
+            if target < encoder.bitrate() && encoder.set_bitrate(target).is_ok() {
+                bitrate_changes += 1;
+                lowest_bitrate = lowest_bitrate.min(target);
+                last_bitrate_change = Some(Instant::now());
+            }
+        }
         let link_full = backlog > crate::narrow::SEND_BACKLOG_LIMIT;
         let start_waits = stats.sent == 0
             && connected_after.is_some_and(|after| {
@@ -3092,6 +3149,7 @@ fn session_with(
                 stats.sent += 1;
                 rate_fit.frame(Instant::now());
                 stats.bytes += frame.data.len();
+                estimate_guard.sent(Instant::now(), frame.data.len());
                 stats.keyframes += u32::from(frame.keyframe);
                 if frame.keyframe {
                     refresh.keyframe();
@@ -3283,6 +3341,12 @@ fn session_with(
         "frame-rate fit: the encoder (made for {} fps) given up to {:.2} times its share, for the frames it really made",
         encoder.config().fps,
         rate_fit.highest
+    ));
+    lines.push(format!(
+        "estimate: started again {} times after falling while little was sent ({} undone: the link had narrowed); str0m's probes toward {:.1} Mbit/s at the end",
+        estimate_guard.restarts,
+        estimate_guard.undone,
+        last_desired as f64 / 1e6
     ));
     lines.push(format!(
         "sharp pictures: the estimate started again from what the link carried {} times (held {} at the end); {} keyframes of the still screen after motion (each only once the link carried it within 250 ms)",

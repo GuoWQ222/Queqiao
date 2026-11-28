@@ -19,6 +19,7 @@ mod account;
 /// Drawing on this PC's screen: the viewer's pen strokes over it (help sessions).
 mod annotate;
 /// Sharp pictures on a narrow link: the bitrate the link carried, held while the screen is still; a keyframe after motion.
+mod estimate;
 mod hold;
 mod lock_gate;
 /// The picture on a link narrower than it: frames held back while the send queue is full, keyframe requests answered by

@@ -1,0 +1,265 @@
+//! The bandwidth estimate while the screen sends little (the user, 2026-11-29: a window dragged over a phone's 5G
+//! hotspot stopped for half a second to a second right when the drag began).
+//!
+//! str0m (Google's congestion control) answers an overuse by setting its estimate to 0.85 of what was acknowledged
+//! lately, at once when that is under half the estimate. On a still screen almost nothing is acknowledged. One delay
+//! spike, its own probe bursts on that uplink (13.5 and 15.7 Mbit/s), took the estimate from 15.7 to 0.3 Mbit/s in
+//! 0.1 s. It then climbed 8 % a second, and only while frames filled it, so the drag started on 0.3-0.7 Mbit/s and its
+//! first frames queued (248 ms, 32 frames held back).
+//!
+//! Two parts here, from outside str0m, so that a fall while little is sent costs a share of the estimate, not nearly
+//! all of it:
+//! - [`Guard`]: an estimate that falls below half the highest of the last second (or the last one before, however
+//!   old: str0m reports only changes), while less than half of that and of the encoder's bitrate was sent and the
+//!   send queue is short, starts again from 0.85 of that highest (`Peer::reset_bitrate`), at most once a second. A
+//!   busy drag (sending its encoder's bitrate) or a full queue is a real overuse, left to str0m. A link that really
+//!   narrowed while the screen was still (emulated: 8 to 1.5 Mbit/s) shows when frames come again: the video waits in
+//!   the send queue. When it waits over UNDO_QUEUE within UNDO_WITHIN of a start again, the guard was wrong: the
+//!   estimate goes back to what str0m had found, and the guard does nothing for SUPPRESS. Without that, the emulated
+//!   link froze for 2.5 s.
+//! - [`desired`]: str0m probes toward the "desired" bitrate, on a still screen in bursts of up to twice it. That was
+//!   the ceiling for the picture's size (18.8 Mbit/s at 2240x1400). Now it is twice the encoder's bitrate, between the
+//!   start and that ceiling. Probes find more as the picture needs it, without bursts many times what the link has
+//!   carried.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How far back the highest estimate and what was sent are looked at, and how often the guard acts at most.
+const WINDOW: Duration = Duration::from_secs(1);
+/// A start again was wrong when the video waits this long in the send queue within this long of it...
+const UNDO_QUEUE: Duration = Duration::from_millis(200);
+const UNDO_WITHIN: Duration = Duration::from_secs(3);
+/// ...from this long after it: the transport times the queue at its pacing rate, which takes the start again only on
+/// its next pass (25 ms after one, the hotspot's queue still read 3.3 s, timed at the collapsed 0.5 Mbit/s).
+const UNDO_GRACE: Duration = Duration::from_millis(150);
+/// ...and the guard then does nothing this long.
+const SUPPRESS: Duration = Duration::from_secs(12);
+/// The video waiting this long in the send queue already: the link is full, no start again.
+const QUIET_QUEUE: Duration = Duration::from_millis(100);
+
+/// The "desired" bitrate for str0m's probes: twice the encoder's bitrate, at least `start`, at most `ceiling`.
+pub(crate) fn desired(encoder_bitrate: u32, start: u64, ceiling: u32) -> u64 {
+    (u64::from(encoder_bitrate) * 2)
+        .max(start)
+        .min(u64::from(ceiling).max(start))
+}
+
+#[derive(Default)]
+pub(crate) struct Guard {
+    /// The estimates of the last WINDOW.
+    estimates: VecDeque<(Instant, u64)>,
+    /// What was sent in the last WINDOW (bytes, frames and parity alike as the session counts them).
+    sent: VecDeque<(Instant, usize)>,
+    last_restart: Option<Instant>,
+    /// The last start again and the estimate str0m had then, until UNDO_WITHIN has passed.
+    undo: Option<(Instant, u64)>,
+    suppressed_until: Option<Instant>,
+    /// Times the estimate was started again, and times that was undone (the report).
+    pub(crate) restarts: u32,
+    pub(crate) undone: u32,
+}
+
+impl Guard {
+    /// Bytes sent now.
+    pub(crate) fn sent(&mut self, now: Instant, bytes: usize) {
+        self.sent.push_back((now, bytes));
+        self.prune(now);
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while self
+            .sent
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > WINDOW)
+        {
+            self.sent.pop_front();
+        }
+        // The last estimate stays, however old: str0m reports only changes.
+        while self.estimates.len() > 1
+            && self
+                .estimates
+                .front()
+                .is_some_and(|(at, _)| now.saturating_duration_since(*at) > WINDOW)
+        {
+            self.estimates.pop_front();
+        }
+    }
+
+    /// A new estimate, the encoder's bitrate and the send queue now: the estimate to start again from, when it
+    /// collapsed while little was sent.
+    pub(crate) fn estimate(
+        &mut self,
+        now: Instant,
+        estimate: u64,
+        encoder_bitrate: u32,
+        backlog: Duration,
+    ) -> Option<u64> {
+        self.prune(now);
+        let highest = self.estimates.iter().map(|(_, value)| *value).max();
+        self.estimates.push_back((now, estimate));
+        let highest = highest?;
+        let sent_bits: u64 = self.sent.iter().map(|(_, bytes)| *bytes as u64 * 8).sum();
+        let collapsed = estimate.saturating_mul(2) < highest;
+        let little_sent = sent_bits.saturating_mul(2) < highest
+            && sent_bits.saturating_mul(2) < u64::from(encoder_bitrate)
+            && backlog < QUIET_QUEUE;
+        let spaced = self
+            .last_restart
+            .is_none_or(|at| now.saturating_duration_since(at) >= WINDOW);
+        let suppressed = self.suppressed_until.is_some_and(|until| now < until);
+        if !(collapsed && little_sent && spaced) || suppressed {
+            return None;
+        }
+        let restart = highest / 100 * 85;
+        self.last_restart = Some(now);
+        self.undo = Some((now, estimate));
+        self.restarts += 1;
+        // The new start counts as the latest estimate (a fall from it is measured from it).
+        self.estimates.clear();
+        self.estimates.push_back((now, restart));
+        Some(restart)
+    }
+}
+
+impl Guard {
+    /// Each pass: how long the video waits in the send queue now. The estimate to go back to, when a start again
+    /// shortly before was wrong (the link really narrowed).
+    pub(crate) fn queue(&mut self, now: Instant, backlog: Duration) -> Option<u64> {
+        let (at, fallen) = self.undo?;
+        let since = now.saturating_duration_since(at);
+        if since > UNDO_WITHIN {
+            self.undo = None;
+            return None;
+        }
+        if since < UNDO_GRACE || backlog < UNDO_QUEUE {
+            return None;
+        }
+        self.undo = None;
+        self.undone += 1;
+        self.suppressed_until = Some(now + SUPPRESS);
+        self.estimates.clear();
+        Some(fallen)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The encoder's bitrate and a short send queue, unless a test says otherwise.
+    const ENCODER: u32 = 5_000_000;
+    const QUIET: Duration = Duration::from_millis(10);
+
+    #[test]
+    fn a_collapse_while_little_is_sent_starts_again_from_most_of_the_estimate() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        // The run of 2026-11-29: 15.7, then 8.0, then 0.3 Mbit/s within 0.1 s, a still screen sending 0.1 Mbit/s.
+        assert_eq!(guard.estimate(at(0), 15_700_000, ENCODER, QUIET), None);
+        guard.sent(at(10), 12_500);
+        assert_eq!(guard.estimate(at(70), 8_000_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(110), 300_000, ENCODER, QUIET),
+            Some(13_345_000)
+        );
+        assert_eq!(guard.restarts, 1);
+        // Not again within a second.
+        assert_eq!(guard.estimate(at(500), 300_000, ENCODER, QUIET), None);
+        // A collapse from an estimate reported long before (str0m reports only changes) counts too.
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 9_900_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(3_000), 300_000, ENCODER, QUIET),
+            Some(8_415_000)
+        );
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 15_700_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(110), 300_000, ENCODER, QUIET),
+            Some(13_345_000)
+        );
+        // A second later it may.
+        assert_eq!(guard.estimate(at(1_200), 13_000_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(1_300), 1_000_000, ENCODER, QUIET),
+            Some(11_050_000)
+        );
+    }
+
+    #[test]
+    fn a_fall_while_the_link_is_full_is_left_to_the_estimate() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 10_000_000, ENCODER, QUIET), None);
+        // A drag sending 6 Mbit/s: a real overuse, the estimate falls to what the link carries.
+        for ms in (0..1000).step_by(20) {
+            guard.sent(at(ms), 15_000);
+        }
+        assert_eq!(guard.estimate(at(1000), 4_000_000, ENCODER, QUIET), None);
+        // The hotspot's drag on a narrow link (2026-11-29): 1.9 Mbit/s sent, the encoder at 1.5, the estimate from 3.9
+        // to 1.8. Under half the estimate, but the encoder used all of its bitrate: a real overuse.
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 3_900_000, 1_500_000, QUIET), None);
+        for ms in (0..1000).step_by(20) {
+            guard.sent(at(ms), 4_750);
+        }
+        assert_eq!(guard.estimate(at(1000), 1_800_000, 1_500_000, QUIET), None);
+        // Frames held back because the queue is full send little too: the queue says it.
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 2_000_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(100), 400_000, ENCODER, Duration::from_millis(445)),
+            None
+        );
+        // A gentle fall is the estimate's own business too.
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 10_000_000, ENCODER, QUIET), None);
+        assert_eq!(guard.estimate(at(100), 6_000_000, ENCODER, QUIET), None);
+    }
+
+    /// The emulated link that narrowed from 8 to 1.5 Mbit/s while the screen was still: the start again shows wrong
+    /// when frames come (the queue), goes back to what str0m had found, and the guard rests for SUPPRESS.
+    #[test]
+    fn a_wrong_start_again_is_undone_and_the_guard_rests() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 6_500_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(100), 300_000, ENCODER, QUIET),
+            Some(5_525_000)
+        );
+        // Right after it the queue is still timed at the old rate: no judgement yet.
+        assert_eq!(guard.queue(at(125), Duration::from_millis(3_269)), None);
+        // Frames again: a short queue says nothing, a long one says the link is narrower.
+        assert_eq!(guard.queue(at(900), Duration::from_millis(80)), None);
+        assert_eq!(
+            guard.queue(at(1_000), Duration::from_millis(400)),
+            Some(300_000)
+        );
+        assert_eq!(guard.undone, 1);
+        // Resting: another collapse is left to str0m.
+        assert_eq!(guard.estimate(at(2_000), 2_000_000, ENCODER, QUIET), None);
+        assert_eq!(guard.estimate(at(2_100), 100_000, ENCODER, QUIET), None);
+        // A queue long after a start again says nothing about it.
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 6_500_000, ENCODER, QUIET), None);
+        assert_eq!(
+            guard.estimate(at(100), 300_000, ENCODER, QUIET),
+            Some(5_525_000)
+        );
+        assert_eq!(guard.queue(at(5_000), Duration::from_millis(400)), None);
+    }
+
+    #[test]
+    fn the_desired_bitrate_follows_the_encoder() {
+        assert_eq!(desired(1_000_000, 2_500_000, 18_800_000), 2_500_000);
+        assert_eq!(desired(5_000_000, 2_500_000, 18_800_000), 10_000_000);
+        assert_eq!(desired(15_000_000, 2_500_000, 18_800_000), 18_800_000);
+        // A ceiling under the start (a small picture): the start.
+        assert_eq!(desired(1_000_000, 2_500_000, 1_000_000), 2_500_000);
+    }
+}
