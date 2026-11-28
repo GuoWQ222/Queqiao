@@ -1322,6 +1322,9 @@ fn session_with(
     // another account unless files are allowed for helpers too).
     let mut transfers = Transfers::new(downloads_folder(), receive_files);
     transfers.serve_browsing(receive_files);
+    // Someone helping from another account lists, fetches, counts and sends into the Downloads folder only: no new
+    // folder, rename or delete, no file into a folder they name (the security check of 2026-11-28, M-2).
+    transfers.serve_changes(!helper);
     // Clipboard images both ways, on their own stream.
     let (mut images, mut image_in) = (ImageSender::default(), ImageReceiver::default());
     let (mut images_received, mut images_sent, mut image_test_received) = (0u32, 0u32, false);
@@ -1333,9 +1336,12 @@ fn session_with(
     let mut clip_files_set = 0u32;
     // Remote command lines (while the person at this PC allows them).
     let mut terminals = Terminals::new(allow_terminal);
-    // Port mapping (on the command lines' stream): for a device of the same account, never for someone helping.
+    // Port mapping (on the command lines' stream): for a device of the same account, never for someone helping; with
+    // the command lines' switch ("Allow command lines and port mapping"), never at the sign-in screen (the security
+    // check of 2026-11-28, M-1). Each place it reaches is told to the person here, once a session.
     let mut tunnels = queqiao_tunnel::Tunnels::new();
-    tunnels.serve(!helper);
+    tunnels.serve(allow_terminal && !options.logon);
+    let mut mapped_to: std::collections::HashSet<String> = std::collections::HashSet::new();
     for path in &options.send_files {
         let _ = transfers.send(path);
     }
@@ -2671,6 +2677,15 @@ fn session_with(
             peer.send_stream(Stream::Terminal, message);
         }
         lines.extend(tunnels.notes());
+        for target in tunnels.reached() {
+            if mapped_to.insert(target.clone()) {
+                ui.notify(&trf(
+                    "{device} reaches {target} from this PC through port mapping.",
+                    &[("device", viewer), ("target", &target)],
+                ));
+                lines.push(format!("port mapping: the person here was told: {target}"));
+            }
+        }
 
         if privacy_check_due {
             privacy_check_due = false;

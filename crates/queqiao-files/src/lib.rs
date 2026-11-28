@@ -1111,7 +1111,9 @@ impl Inbox {
             return Ok(self.folder.clone());
         };
         if !self.allow_into {
-            return Err("this PC does not let the other side choose where files go".into());
+            return Err(
+                "that PC takes files only into its own Downloads folder in this session".into(),
+            );
         }
         let path = PathBuf::from(&folder);
         if !path.is_absolute() || !path.is_dir() {
@@ -1407,6 +1409,10 @@ pub struct Transfers {
     pending: Vec<FileMessage>,
     /// This side answers the other's List and Fetch (the controlled side, while it allows files).
     serving: bool,
+    /// The other side may change this PC's folders (new folder, rename, delete) and name the folder its files go into:
+    /// a device of the same account, not someone helping (the security check of 2026-11-28, M-2: none of it shows on
+    /// this PC's screen, and a delete then a send replaced any file).
+    changes: bool,
     /// While this PC is locked and its password not yet given (why): the other side's requests and offers are refused
     /// (the security check of 2026-11-28, H-2). Transfers already going go on.
     held: Option<String>,
@@ -1445,6 +1451,7 @@ impl Transfers {
             next_work: 0,
             pending: Vec::new(),
             serving: false,
+            changes: true,
             held: None,
             jobs: Vec::new(),
             next_job: 0,
@@ -1464,7 +1471,14 @@ impl Transfers {
     /// into them.
     pub fn serve_browsing(&mut self, on: bool) {
         self.serving = on;
-        self.inbox.allow_into(on);
+        self.inbox.allow_into(on && self.changes);
+    }
+
+    /// The controlled side: whether the other side may change its folders and name where its files go (not someone
+    /// helping from another account: they list, fetch, count and send into the Downloads folder only).
+    pub fn serve_changes(&mut self, on: bool) {
+        self.changes = on;
+        self.inbox.allow_into(self.serving && on);
     }
 
     /// The controlled side: refuses the other side's lists, fetches, changes, counts and files while `reason` is given
@@ -1829,8 +1843,15 @@ impl Transfers {
             Change::Rename { path, .. } | Change::Delete { path } => path,
         };
         let refusal = self.refusal(path).or_else(|| {
-            path.is_empty()
-                .then(|| "choose a folder of that PC first".to_string())
+            if !self.changes {
+                Some(
+                    "someone helping from another account cannot change files on that PC"
+                        .to_string(),
+                )
+            } else {
+                path.is_empty()
+                    .then(|| "choose a folder of that PC first".to_string())
+            }
         });
         if let Some(error) = refusal {
             return vec![FileMessage::Changed { id, error }.encode()];
@@ -3099,6 +3120,72 @@ mod browsing {
             .unwrap();
         assert!(matches!(job.state, JobState::Done), "{job:?}");
         assert!(root.join("folder").join("f.txt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Someone helping from another account, with files allowed: they list, fetch, count and send into the Downloads
+    /// folder, and nothing else: no new folder, rename or delete, no file into a folder they name (the security check of
+    /// 2026-11-28, M-2: none of it shows on this PC's screen).
+    #[test]
+    fn someone_helping_changes_nothing_and_sends_only_into_downloads() {
+        let root =
+            std::env::temp_dir().join(format!("queqiao-browsing-helper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        std::fs::create_dir_all(root.join("here")).unwrap();
+        let file = root.join("f.txt");
+        std::fs::write(&file, b"helper").unwrap();
+        let folder = root.to_string_lossy().into_owned();
+        let (mut viewer, mut agent) = sides(&root, true);
+        agent.serve_changes(false);
+        viewer.list_remote(&folder);
+        let fetched = viewer.fetch(&file.to_string_lossy(), &root.join("here"));
+        let counted = viewer.measure_remote(&folder);
+        let deleted = viewer.change_remote(Change::Delete {
+            path: file.to_string_lossy().into_owned(),
+        });
+        let made = viewer.change_remote(Change::MakeFolder {
+            folder: folder.clone(),
+            name: "new".into(),
+        });
+        let into = viewer.send_into(&file, &root.join("folder").to_string_lossy());
+        viewer.send(&file).unwrap();
+        pump(&mut viewer, &mut agent);
+        let listings = viewer.listings();
+        assert!(listings[0].1.error.is_empty() && !listings[0].1.entries.is_empty());
+        let jobs = viewer.jobs();
+        let state = |id: u32| {
+            jobs.iter()
+                .find(|job| job.id == id)
+                .map(|job| job.state.clone())
+        };
+        assert!(matches!(state(fetched), Some(JobState::Done)), "{jobs:?}");
+        assert!(matches!(state(into), Some(JobState::Failed(_))), "{jobs:?}");
+        let answers = viewer.answers();
+        let refused =
+            |id: u32| {
+                answers.iter().any(|(at, answer)| *at == id
+                && matches!(answer, Answer::Changed(Err(e)) if e.contains("someone helping")))
+            };
+        assert!(refused(deleted) && refused(made), "{answers:?}");
+        assert!(
+            answers
+                .iter()
+                .any(|(at, answer)| *at == counted && matches!(answer, Answer::Measured(Ok(_))))
+        );
+        // Nothing changed there; the file sent by itself is in the Downloads folder.
+        assert!(file.is_file() && !root.join("new").exists());
+        assert!(!root.join("folder").join("f.txt").exists());
+        assert!(root.join("here").join("f.txt").is_file());
+        assert!(root.join("agent_downloads").join("f.txt").is_file());
+        // A device of the same account changes as before.
+        agent.serve_changes(true);
+        let made = viewer.change_remote(Change::MakeFolder {
+            folder: folder.clone(),
+            name: "new".into(),
+        });
+        pump(&mut viewer, &mut agent);
+        assert_eq!(viewer.answers(), [(made, Answer::Changed(Ok(())))]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

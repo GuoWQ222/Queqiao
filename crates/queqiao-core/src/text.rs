@@ -373,7 +373,10 @@ const CHINESE: &[(&str, &str)] = &[
     ("Ask me before each session", "每次会话前询问我"),
     ("Share the clipboard", "共享剪贴板"),
     ("Receive files", "接收文件"),
-    ("Allow remote command lines", "允许远程命令行"),
+    (
+        "Allow remote command lines and port mapping",
+        "允许远程命令行和端口映射",
+    ),
     ("Start with Windows", "开机自动启动"),
     ("Start when I sign in", "登录时自动启动"),
     ("Yes", "是"),
@@ -626,6 +629,10 @@ const CHINESE: &[(&str, &str)] = &[
     ("Its own", "原始分辨率"),
     ("Other resolutions", "其他分辨率"),
     ("Other scaling rates", "其他缩放比例"),
+    (
+        "{device} reaches {target} from this PC through port mapping.",
+        "{device} 正通过端口映射从这台电脑访问 {target}。",
+    ),
     ("Fit this window", "适应本窗口"),
     (
         "The size of that PC's screen nearest to this window's, for a sharp picture.",
@@ -854,7 +861,10 @@ const CHINESE: &[(&str, &str)] = &[
         "本账号的设备可以控制这台电脑",
     ),
     ("Ask before each session", "每次会话前询问"),
-    ("Allow command lines", "允许命令行"),
+    (
+        "Allow command lines and port mapping",
+        "允许命令行和端口映射",
+    ),
     ("Lock this PC after a session", "会话结束后锁定这台电脑"),
     ("Check for updates", "检查更新"),
     ("Lock settings with a password...", "用密码锁定设置……"),
@@ -1270,8 +1280,8 @@ const CHINESE: &[(&str, &str)] = &[
         "远控中可以向这台电脑发送文件，也可以从它取文件。",
     ),
     (
-        "Your devices can open a command line on this PC.",
-        "你的设备可以在这台电脑上打开命令行。",
+        "Your devices can open a command line on this PC, and reach programs on it and its network (port mapping).",
+        "你的设备可以在这台电脑上打开命令行，并通过端口映射访问它及其网络上的程序。",
     ),
     (
         "This PC locks as soon as a session ends.",

@@ -291,7 +291,7 @@ impl Tray {
         entries.push(item(MENU_FILES, tr("Receive files"), self.files, true));
         entries.push(item(
             MENU_TERMINAL,
-            tr("Allow remote command lines"),
+            tr("Allow remote command lines and port mapping"),
             self.terminal,
             true,
         ));

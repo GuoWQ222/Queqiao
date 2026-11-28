@@ -239,8 +239,8 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
             ),
             row(
                 "\u{E756}",
-                tr("Allow command lines"),
-                tr("Your devices can open a command line on this PC."),
+                tr("Allow command lines and port mapping"),
+                tr("Your devices can open a command line on this PC, and reach programs on it and its network (port mapping)."),
                 switch(MENU_TERMINAL, shown.terminal),
             ),
             row(

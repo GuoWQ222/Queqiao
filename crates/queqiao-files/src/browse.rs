@@ -380,15 +380,102 @@ fn full(path: &str) -> Result<&Path, String> {
     }
 }
 
-/// The drives (or the file system's root), the home folder and the person's own folders (Desktop, Documents,
-/// Downloads): never deleted or renamed. Compared once `.`, `..` and links are resolved: a path that leads there
-/// another way is protected too.
+/// Never deleted or renamed: the drives (or the file system's root), the system's own folders, the home folder and the
+/// person's own folders (Desktop, Documents, Downloads), and any folder that holds one of them; on Linux also a
+/// mounted drive's folder, or one that holds a mounted drive (a delete would go on into it). Compared once `.`, `..`
+/// and links are resolved: a path that leads there another way is protected too. (The security check of 2026-11-28,
+/// M-3: before, only those folders themselves were, so deleting /home, C:\Users or a moved Documents folder's parent
+/// took them along.)
 fn protected(path: &Path) -> bool {
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = canonical(path);
     path.parent().is_none()
         || own_folders()
-            .iter()
-            .any(|own| std::fs::canonicalize(own).unwrap_or_else(|_| own.clone()) == path)
+            .into_iter()
+            .chain(system_folders())
+            .any(|kept| canonical(&kept).starts_with(&path))
+        || mounted_inside(&path)
+}
+
+/// The system's own folders: Windows, Program Files (both) and ProgramData.
+#[cfg(windows)]
+fn system_folders() -> Vec<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Windows,
+        KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    [
+        &FOLDERID_Windows,
+        &FOLDERID_ProgramFiles,
+        &FOLDERID_ProgramFilesX86,
+        &FOLDERID_ProgramData,
+    ]
+    .into_iter()
+    .filter_map(|id| {
+        let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+        let text = unsafe { path.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(path.0.cast())) };
+        (!text.is_empty()).then(|| PathBuf::from(text))
+    })
+    .collect()
+}
+
+/// The system's own folders (those this PC has).
+#[cfg(unix)]
+fn system_folders() -> Vec<PathBuf> {
+    [
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
+        "/run", "/sbin", "/snap", "/srv", "/sys", "/usr", "/var",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .filter(|path| path.exists())
+    .collect()
+}
+
+/// Linux: whether `path` is a mounted drive's folder or holds one (/proc/self/mountinfo's mount points; a recursive
+/// delete would go on into them). Windows' own delete never goes into a mounted folder (a reparse point).
+#[cfg(target_os = "linux")]
+fn mounted_inside(path: &Path) -> bool {
+    let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    text.lines()
+        .filter_map(|line| line.split(' ').nth(4))
+        .map(|point| PathBuf::from(unescape_mount_point(point)))
+        .any(|point| point.starts_with(path))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mounted_inside(_path: &Path) -> bool {
+    false
+}
+
+/// A mount point as mountinfo writes it: a space, a tab, a line break and a backslash as octal escapes (\040 ...).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn unescape_mount_point(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let octal = bytes.get(at + 1..at + 4).filter(|digits| {
+            bytes[at] == b'\\' && digits.iter().all(|digit| (b'0'..=b'7').contains(digit))
+        });
+        match octal {
+            Some(digits) => {
+                let value = digits
+                    .iter()
+                    .fold(0u32, |value, digit| value * 8 + u32::from(digit - b'0'));
+                out.push(value as u8);
+                at += 4;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Makes `change` on this PC. Nothing is ever overwritten; see [`protected`] for what is never deleted or renamed.
@@ -741,7 +828,43 @@ mod tests {
             assert!(protected(&own.join(".")), "{}", own.display());
         }
         assert!(!protected(&root));
+        // Nor a folder that holds one of them, nor a system folder (M-3).
+        for own in own_folders() {
+            if let Some(parent) = own.parent() {
+                assert!(protected(parent), "{}", parent.display());
+            }
+        }
+        for system in system_folders() {
+            assert!(protected(&system), "{}", system.display());
+        }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mount_points_read_as_written() {
+        assert_eq!(
+            unescape_mount_point("/media/me/My\\040Disk"),
+            "/media/me/My Disk"
+        );
+        assert_eq!(unescape_mount_point("/a\\134b\\011c"), "/a\\b\tc");
+        assert_eq!(unescape_mount_point("/plain\\04"), "/plain\\04");
+    }
+
+    /// Linux: a mounted drive's folder, and a folder that holds one, are never deleted (M-3).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mounted_drives_are_protected() {
+        assert!(protected(Path::new("/proc")));
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let deep = mounts
+            .lines()
+            .filter_map(|line| line.split(' ').nth(4))
+            .map(|point| PathBuf::from(unescape_mount_point(point)))
+            .find(|point| point.components().count() > 2);
+        if let Some(point) = deep {
+            assert!(protected(&point), "{}", point.display());
+            assert!(protected(point.parent().unwrap()), "{}", point.display());
+        }
     }
 
     #[test]

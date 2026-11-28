@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -308,6 +308,10 @@ pub struct Tunnels {
     /// While this PC is locked and its password not yet given (why): no connection is made (the security check of
     /// 2026-11-28, H-2). Those open already go on.
     held: Option<String>,
+    /// The controlled side: where each connection asked for goes ("host:port"), until it is made; and the places
+    /// reached since the program last looked (it tells the person at this PC: M-1).
+    asked: HashMap<u32, String>,
+    reached: Vec<String>,
     rules: Vec<Listening>,
     connections: HashMap<u32, Connection>,
     events: Sender<Event>,
@@ -332,6 +336,8 @@ impl Tunnels {
         Tunnels {
             serving: false,
             held: None,
+            asked: HashMap::new(),
+            reached: Vec::new(),
             rules: Vec::new(),
             connections: HashMap::new(),
             events,
@@ -347,6 +353,11 @@ impl Tunnels {
     /// helping from another account).
     pub fn serve(&mut self, on: bool) {
         self.serving = on;
+    }
+
+    /// The controlled side: the places ("host:port") a connection reached since the last call.
+    pub fn reached(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.reached)
     }
 
     /// The controlled side: connections asked for are refused while `reason` is given (this PC locked, its password
@@ -508,7 +519,10 @@ impl Tunnels {
     /// The controlled side: connection `id` to `host`:`port` asked for.
     fn open_asked(&mut self, id: u32, host: String, port: u16) {
         let refusal = if !self.serving {
-            Some("port mapping is for devices of the same account".to_string())
+            Some(
+                "that PC does not allow port mapping: it goes with its remote command lines, for devices of the same account"
+                    .to_string(),
+            )
         } else if let Some(reason) = &self.held {
             Some(reason.clone())
         } else if self.connections.len() >= MAX_CONNECTIONS {
@@ -527,6 +541,7 @@ impl Tunnels {
         self.notes.push(format!(
             "port mapping: connection {id} to {host}:{port} asked"
         ));
+        self.asked.insert(id, format!("{host}:{port}"));
         let events = self.events.clone();
         let _ = std::thread::Builder::new()
             .name("queqiao-tunnel-connect".into())
@@ -687,6 +702,7 @@ impl Tunnels {
                     .push_back(TunnelMessage::Open { id, host, port });
             }
             Event::Connected { id, result } => {
+                let target = self.asked.remove(&id);
                 if !self.connections.contains_key(&id) {
                     if let Ok(stream) = result {
                         let _ = stream.shutdown(Shutdown::Both);
@@ -702,6 +718,7 @@ impl Tunnels {
                         self.control.push_back(TunnelMessage::Opened { id });
                         self.notes
                             .push(format!("port mapping: connection {id} made"));
+                        self.reached.extend(target);
                     }
                     Err(reason) => {
                         self.connections.remove(&id);
@@ -759,11 +776,36 @@ impl Drop for Tunnels {
 }
 
 /// Connects to `host`:`port` (each address it names in turn, within CONNECT_TIMEOUT each).
+/// Addresses a mapping never connects to (the security check of 2026-11-28, M-1): link-local ones (169.254.0.0/16,
+/// fe80::/10), where a cloud machine serves its own credentials (169.254.169.254 on most clouds, 169.254.0.23 on
+/// Tencent's), and Alibaba Cloud's (100.100.100.200).
+fn forbidden(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200),
+        IpAddr::V6(v6) => {
+            (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| forbidden(IpAddr::V4(v4)))
+        }
+    }
+}
+
 fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addresses: Vec<SocketAddr> = (host, port)
+    let resolved: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("{host}: {e}"))?
         .collect();
+    let addresses: Vec<SocketAddr> = resolved
+        .iter()
+        .copied()
+        .filter(|address| !forbidden(address.ip()))
+        .collect();
+    if addresses.is_empty() && !resolved.is_empty() {
+        return Err(format!(
+            "{host}: port mapping does not reach link-local or cloud metadata addresses"
+        ));
+    }
     let mut last = format!("{host}: no address");
     for address in addresses {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
@@ -1036,6 +1078,56 @@ mod tests {
         let client = connect();
         pump(&mut viewer, &mut agent, |_, _| client.is_finished());
         assert_eq!(client.join().unwrap(), b"cba");
+    }
+
+    /// A cloud machine's own credentials are never reached through a mapping (M-1); loopback and the LAN are.
+    #[test]
+    fn link_local_and_cloud_metadata_addresses_are_never_reached() {
+        for text in [
+            "169.254.169.254",
+            "169.254.0.23",
+            "100.100.100.200",
+            "fe80::1",
+            "::ffff:169.254.169.254",
+        ] {
+            assert!(forbidden(text.parse().unwrap()), "{text}");
+        }
+        for text in [
+            "127.0.0.1",
+            "192.168.1.10",
+            "10.0.0.1",
+            "100.100.100.201",
+            "::1",
+            "fd00::1",
+        ] {
+            assert!(!forbidden(text.parse().unwrap()), "{text}");
+        }
+        let refused = connect("169.254.169.254", 80).unwrap_err();
+        assert!(refused.contains("does not reach"), "{refused}");
+    }
+
+    /// Each place a connection reached is told once (the agent tells the person at that PC).
+    #[test]
+    fn places_reached_are_told() {
+        let target = reversing_server();
+        let mut viewer = Tunnels::new();
+        let mut agent = Tunnels::new();
+        agent.serve(true);
+        let rule = viewer.add_rule(0, "127.0.0.1", target).unwrap();
+        let local = rule.local;
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(local).unwrap();
+            stream.write_all(b"abc").unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            let mut back = Vec::new();
+            let _ = stream.read_to_end(&mut back);
+            back
+        });
+        pump(&mut viewer, &mut agent, |_, _| client.is_finished());
+        assert_eq!(client.join().unwrap(), b"cba");
+        assert_eq!(agent.reached(), [format!("127.0.0.1:{target}")]);
+        assert!(agent.reached().is_empty());
+        assert!(viewer.reached().is_empty());
     }
 
     #[test]
