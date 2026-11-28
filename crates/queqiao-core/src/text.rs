@@ -632,6 +632,11 @@ const CHINESE: &[(&str, &str)] = &[
     ("Picture size", "画面大小"),
     ("Super Screen", "超级屏幕"),
     ("Off: that PC's own screens", "关闭：使用那台电脑自己的屏幕"),
+    ("Super Screen scale", "超级屏幕缩放"),
+    (
+        "Text and icons on that PC as large in this window as this PC's own.",
+        "让那台电脑上的文字和图标在本窗口中与本机的一样大。",
+    ),
     (
         "A virtual screen on that PC at this size: its programs draw at full sharpness; its own screens go dark meanwhile.",
         "在那台电脑上建立这个大小的虚拟屏幕，程序按此分辨率绘制，画面更清晰；期间它自己的屏幕会熄灭。",

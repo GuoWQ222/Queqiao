@@ -102,6 +102,10 @@ pub(crate) const MAX_DISPLAY_MODES: u16 = 24;
 pub(crate) const MENU_SUPER_OFF: u16 = 0x1980;
 pub(crate) const MENU_SUPER_FIT: u16 = 0x1990;
 pub(crate) const MENU_SUPER_SIZES: u16 = 0x19A0;
+/// Super Screen's scale: automatic (things there as large in this window as this PC's own), or one of
+/// `control::SUPER_SCALES` (+16 each).
+pub(crate) const MENU_SUPER_SCALE_AUTO: u16 = 0x1A00;
+pub(crate) const MENU_SUPER_SCALES: u16 = 0x1A10;
 
 /// The picture's codec: (menu id, preference, label).
 pub(crate) const MENU_CODEC: [(u16, queqiao_core::protocol::CodecPreference, &str); 4] = [
@@ -730,6 +734,13 @@ pub(crate) fn run_session(
                 super_screen.on && *size == super_screen.size,
             );
         }
+        window.check_menu_item(MENU_SUPER_SCALE_AUTO, super_screen.scale.is_none());
+        for (index, scale) in crate::control::SUPER_SCALES.iter().enumerate() {
+            window.check_menu_item(
+                MENU_SUPER_SCALES + 16 * index as u16,
+                super_screen.scale == Some(*scale),
+            );
+        }
         if let Some(display) = display {
             let own = display.current == display.own;
             window.check_menu_item(MENU_DISPLAY_OWN, own);
@@ -1151,12 +1162,32 @@ pub(crate) fn run_session(
                     MENU_SUPER_FIT => {
                         // The window's own size (even numbers, as encoders want), at least 1024 x 600.
                         let (width, height) = window.client_size();
-                        let (width, height) = ((width & !1).clamp(1024, 7680), (height & !1).clamp(600, 4320));
-                        Some(Command::SuperScreen { width: width as u16, height: height as u16, refresh: 60, scale: 0 })
+                        let (width, height) = ((width & !1).clamp(1024, 7680) as u16, (height & !1).clamp(600, 4320) as u16);
+                        let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
+                        Some(Command::SuperScreen { width, height, refresh: 60, scale })
                     }
                     id if (MENU_SUPER_SIZES..MENU_SUPER_SIZES + 16 * crate::control::SUPER_SIZES.len() as u16).contains(&id) => {
                         let (width, height) = crate::control::SUPER_SIZES[usize::from((id - MENU_SUPER_SIZES) / 16)];
-                        Some(Command::SuperScreen { width, height, refresh: 60, scale: 0 })
+                        let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
+                        Some(Command::SuperScreen { width, height, refresh: 60, scale })
+                    }
+                    // The scale: remembered for the next Super Screen, and changed at once on the one that is on (only
+                    // the scale; the virtual screen stays).
+                    id if id == MENU_SUPER_SCALE_AUTO
+                        || (MENU_SUPER_SCALES..MENU_SUPER_SCALES + 16 * crate::control::SUPER_SCALES.len() as u16).contains(&id) =>
+                    {
+                        super_state.scale = (id != MENU_SUPER_SCALE_AUTO)
+                            .then(|| crate::control::SUPER_SCALES[usize::from((id - MENU_SUPER_SCALES) / 16)]);
+                        window.check_menu_item(MENU_SUPER_SCALE_AUTO, super_state.scale.is_none());
+                        for (index, scale) in crate::control::SUPER_SCALES.iter().enumerate() {
+                            window.check_menu_item(MENU_SUPER_SCALES + 16 * index as u16, super_state.scale == Some(*scale));
+                        }
+                        super_state.on.then(|| Command::SuperScreen {
+                            width: super_state.size.0,
+                            height: super_state.size.1,
+                            refresh: 60,
+                            scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
+                        })
                     }
                     MENU_DISPLAY_OWN => Some(Command::DisplayMode { width: 0, height: 0 }),
                     MENU_DISPLAY_FIT => that_resolution.as_ref().and_then(|display| {
@@ -2054,6 +2085,21 @@ pub(crate) fn run_session(
                                     lines.push(format!(
                                         "super screen test: pictures at {width}x{height}"
                                     ));
+                                    // Tests: then only the scale changed (the virtual screen stays).
+                                    if let Some(scale) = options.super_screen_rescale {
+                                        lines.push(format!(
+                                            "super screen test: scale {scale} % asked, the screen staying"
+                                        ));
+                                        peer.send_data(
+                                            Message::Command(Command::SuperScreen {
+                                                width,
+                                                height,
+                                                refresh: 60,
+                                                scale,
+                                            })
+                                            .encode(),
+                                        );
+                                    }
                                     // Off at once, or after the hold (5: holding; asked off below).
                                     if options.super_screen_hold.is_some() {
                                         super_test = (5, Instant::now());
@@ -2195,7 +2241,13 @@ pub(crate) fn run_session(
                                     width,
                                     height,
                                     refresh: 60,
-                                    scale: 0,
+                                    scale: options.super_screen_scale.unwrap_or_else(|| {
+                                        crate::control::automatic_scale(
+                                            (width, height),
+                                            window.client_size(),
+                                            window.dpi(),
+                                        )
+                                    }),
                                 })
                                 .encode(),
                             );
@@ -2292,7 +2344,12 @@ pub(crate) fn run_session(
                                 _ => {}
                             }
                         }
-                        super_state = crate::control::SuperScreen { on, size, note };
+                        super_state = crate::control::SuperScreen {
+                            on,
+                            size,
+                            note,
+                            scale: super_state.scale,
+                        };
                         build_panel(
                             &window,
                             &screen_names,

@@ -821,6 +821,11 @@ impl Window {
     pub fn client_size(&self) -> (u32, u32) {
         self.size
     }
+
+    /// The screen's DPI as the window sees it (96: 100 %; X11 draws Queqiao's windows at that).
+    pub fn dpi(&self) -> u32 {
+        96
+    }
 }
 
 impl Drop for Window {

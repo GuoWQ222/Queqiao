@@ -78,7 +78,7 @@ pub fn mutter() -> Mutter {
 
 /// Super Screen on: a virtual monitor of `width` x `height` at `refresh` Hz (one on already goes first, its layout
 /// back). Sessions opened from now on show it; it is made once the capture's stream opens.
-pub fn start(width: u32, height: u32, refresh: u32) -> Result<(), String> {
+pub fn start(width: u32, height: u32, refresh: u32, scale: f64) -> Result<(), String> {
     stop();
     if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
         return Err(format!(
@@ -114,6 +114,7 @@ pub fn start(width: u32, height: u32, refresh: u32) -> Result<(), String> {
     ));
     let virtual_monitor = Virtual {
         refresh,
+        scale,
         before,
         own,
         settled: Mutex::new(Settled::default()),
@@ -134,6 +135,31 @@ pub fn start(width: u32, height: u32, refresh: u32) -> Result<(), String> {
         shared.stop();
     }
     Ok(())
+}
+
+/// The scale of the Super Screen that is on (the nearest GNOME offers for its mode): what was set, for the report.
+pub fn set_scale(scale: f64) -> Result<String, String> {
+    let on = ON
+        .lock()
+        .map_err(|_| "Super Screen's lock broke".to_string())?
+        .clone()
+        .ok_or("Super Screen is not on")?;
+    let connector = on
+        .virtual_monitor
+        .as_ref()
+        .and_then(|monitor| monitor.settled.lock().ok()?.connector.clone())
+        .ok_or("GNOME has not listed the virtual monitor yet")?;
+    let (proxy, state) = display_config::state()?;
+    let layout = display_config::only_layout(&state, &connector, Some(scale))?;
+    let set = layout.places.first().map_or(1.0, |place| place.scale);
+    if display_config::layout_of(&state).as_ref() != Some(&layout) {
+        display_config::apply_layout(&proxy, state.0, &layout)?;
+    }
+    Ok(format!(
+        "Super Screen: scale {:.0} % (asked {:.0} %; the nearest GNOME offers for {connector})",
+        set * 100.0,
+        scale * 100.0
+    ))
 }
 
 /// Super Screen off (nothing if it is not on): its session stops (the capture and the input that still hold it get
@@ -211,6 +237,8 @@ pub fn stop() {
 /// was done once it came.
 pub(crate) struct Virtual {
     refresh: u32,
+    /// The scale asked for (GNOME takes the nearest it offers for the mode).
+    scale: f64,
     /// The monitors' connectors before it came, and their layout (put back afterwards).
     before: Vec<String>,
     own: Option<display_config::Layout>,
@@ -280,19 +308,24 @@ impl Virtual {
         };
         settled.connector = Some(connector.clone());
         let listed_after = started.elapsed().as_millis();
-        let made = display_config::only_layout(&state, &connector).and_then(|layout| {
-            if display_config::layout_of(&state).as_ref() == Some(&layout) {
-                return Ok(());
-            }
-            display_config::apply_layout(&proxy, state.0, &layout)
-        });
+        let made =
+            display_config::only_layout(&state, &connector, Some(self.scale)).and_then(|layout| {
+                let scale = layout.places.first().map_or(1.0, |place| place.scale);
+                if display_config::layout_of(&state).as_ref() != Some(&layout) {
+                    display_config::apply_layout(&proxy, state.0, &layout)?;
+                }
+                Ok(scale)
+            });
         note(match made {
-            Ok(()) => {
+            Ok(scale) => {
                 settled.only = true;
                 format!(
                     "Super Screen: the virtual monitor is {connector} ({}x{}, listed after {listed_after} ms), \
-                     the only monitor now: this PC's own are off for the session",
-                    size.0, size.1
+                     the only monitor now: this PC's own are off for the session; scale {:.0} % (asked {:.0} %)",
+                    size.0,
+                    size.1,
+                    scale * 100.0,
+                    self.scale * 100.0
                 )
             }
             Err(error) => format!(

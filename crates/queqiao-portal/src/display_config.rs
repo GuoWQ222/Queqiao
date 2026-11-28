@@ -281,8 +281,12 @@ pub(crate) fn new_monitor(state: &State, before: &[String], size: (u32, u32)) ->
 }
 
 /// The layout with only the monitor `connector`, at the top left, primary, at its current mode (else its preferred,
-/// else its first) and that mode's preferred scale.
-pub(crate) fn only_layout(state: &State, connector: &str) -> Result<Layout, String> {
+/// else its first), at the scale the mode supports nearest to `wanted` (else the mode's preferred scale).
+pub(crate) fn only_layout(
+    state: &State,
+    connector: &str,
+    wanted: Option<f64>,
+) -> Result<Layout, String> {
     let monitor = state
         .1
         .iter()
@@ -295,7 +299,16 @@ pub(crate) fn only_layout(state: &State, connector: &str) -> Result<Layout, Stri
         .or_else(|| monitor.1.iter().find(|mode| flag(&mode.6, "is-preferred")))
         .or(monitor.1.first())
         .ok_or_else(|| format!("the monitor {connector} has no mode"))?;
-    let scale = if mode.4 > 0.0 { mode.4 } else { 1.0 };
+    let preferred = if mode.4 > 0.0 { mode.4 } else { 1.0 };
+    let scale = wanted
+        .and_then(|wanted| {
+            mode.5
+                .iter()
+                .copied()
+                .filter(|scale| *scale > 0.0)
+                .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
+        })
+        .unwrap_or(preferred);
     Ok(Layout {
         places: vec![Place {
             x: 0,
@@ -414,7 +427,7 @@ mod tests {
             new_monitor(&state, &["Meta-0".into(), "Meta-1".into()], (2560, 1440)),
             None
         );
-        let only = only_layout(&state, "Meta-1").unwrap();
+        let only = only_layout(&state, "Meta-1", None).unwrap();
         assert_eq!(
             only.places,
             [Place {
@@ -426,7 +439,12 @@ mod tests {
                 monitors: vec![("Meta-1".into(), "2560x1440@60".into())],
             }]
         );
-        assert!(only_layout(&state, "HDMI-1").is_err());
+        assert!(only_layout(&state, "HDMI-1", None).is_err());
+        // A scale asked for: the nearest the mode supports (here 1 and 2).
+        let scaled = |wanted| only_layout(&state, "Meta-1", Some(wanted)).unwrap().places[0].scale;
+        assert_eq!(scaled(2.0), 2.0);
+        assert_eq!(scaled(1.25), 1.0);
+        assert_eq!(scaled(1.75), 2.0);
     }
 
     #[test]

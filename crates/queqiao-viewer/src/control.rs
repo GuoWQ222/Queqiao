@@ -14,8 +14,9 @@ use crate::session::{
     MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MOUSE_SPEED,
     MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE,
     MENU_PRIVACY, MENU_QUALITY, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO, MENU_SCREENS,
-    MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF, MENU_SUPER_SIZES,
-    MENU_TEN_BIT, MENU_TERMINAL, MENU_VOLUME,
+    MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
+    MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
+    MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
@@ -42,12 +43,45 @@ pub(crate) fn fitting(sizes: &[(u32, u32)], wanted: (u32, u32)) -> Option<(u32, 
         .or_else(|| sizes.iter().copied().min_by_key(|(w, h)| w * h))
 }
 
-/// Super Screen as that PC last told it: on (and the virtual screen's size), or why it did not change.
+/// Super Screen as that PC last told it: on (and the virtual screen's size), or why it did not change; and the scale
+/// chosen here (None: automatic).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SuperScreen {
     pub(crate) on: bool,
     pub(crate) size: (u16, u16),
     pub(crate) note: String,
+    pub(crate) scale: Option<u16>,
+}
+
+impl SuperScreen {
+    /// The scale (%) to ask for with a Super Screen of `size`: the one chosen, else the automatic one.
+    pub(crate) fn scale_for(&self, size: (u16, u16), window: (u32, u32), dpi: u32) -> u16 {
+        self.scale
+            .unwrap_or_else(|| automatic_scale(size, window, dpi))
+    }
+}
+
+/// The scales Super Screen offers (Windows' steps; GNOME takes the nearest it offers).
+pub(crate) const SUPER_SCALES: [u16; 8] = [100, 125, 150, 175, 200, 225, 250, 300];
+
+/// The scale (%) at which things on a Super Screen of `size`, shown in a window of `window` pixels on a screen at
+/// `dpi` (96: 100 %), look as large as this PC's own: this screen's scale divided by how much the picture is shrunk,
+/// to the nearest step. 3840x2160 shown 2432 pixels wide at 100 % -> 150 %; the size of the window -> this screen's
+/// own scale. (Windows' own choice for a virtual screen of unknown size was 300 % for 3840x2160, 2026-11-28.)
+pub(crate) fn automatic_scale(size: (u16, u16), window: (u32, u32), dpi: u32) -> u16 {
+    let shown = (f64::from(window.0) / f64::from(size.0.max(1)))
+        .min(f64::from(window.1) / f64::from(size.1.max(1)))
+        .max(0.01);
+    let wanted = f64::from(dpi.max(96)) / 96.0 / shown * 100.0;
+    SUPER_SCALES
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            (f64::from(*a) - wanted)
+                .abs()
+                .total_cmp(&(f64::from(*b) - wanted).abs())
+        })
+        .unwrap_or(100)
 }
 
 /// The sizes Super Screen offers besides "Fit this window".
@@ -146,6 +180,15 @@ pub(crate) fn screen_items(
     );
     items.extend(SUPER_SIZES.iter().enumerate().map(|(index, (w, h))| {
         PanelItem::radio(MENU_SUPER_SIZES + 16 * index as u16, &format!("{w}x{h}"))
+    }));
+    items.push(PanelItem::heading(tr("Super Screen scale")));
+    items.push(
+        PanelItem::radio(MENU_SUPER_SCALE_AUTO, tr("Automatic")).detail(tr(
+            "Text and icons on that PC as large in this window as this PC's own.",
+        )),
+    );
+    items.extend(SUPER_SCALES.iter().enumerate().map(|(index, scale)| {
+        PanelItem::radio(MENU_SUPER_SCALES + 16 * index as u16, &format!("{scale} %"))
     }));
     if !super_screen.note.is_empty() {
         items.push(
@@ -305,6 +348,21 @@ fn more_items() -> Vec<PanelItem> {
 #[cfg(test)]
 mod tests {
     use queqiao_display::PanelItem;
+
+    #[test]
+    fn super_screen_scale_makes_things_as_large_as_here() {
+        use super::automatic_scale;
+        // 3840x2160 shown in a window 2432 x 1368 on a screen at 100 %: shrunk to 0.63 -> 150 % (the user's 4K case).
+        assert_eq!(automatic_scale((3840, 2160), (2432, 1368), 96), 150);
+        // At the window's own size: this screen's own scale.
+        assert_eq!(automatic_scale((2560, 1392), (2560, 1392), 96), 100);
+        assert_eq!(automatic_scale((2560, 1392), (2560, 1392), 144), 150);
+        // A small window and a big screen: at most 300 %; a picture shown larger: at least 100 %.
+        assert_eq!(automatic_scale((3840, 2160), (800, 600), 192), 300);
+        assert_eq!(automatic_scale((1920, 1080), (3840, 2160), 96), 100);
+        // The narrower side decides (the picture keeps its shape).
+        assert_eq!(automatic_scale((1920, 1080), (1920, 720), 96), 150);
+    }
 
     #[test]
     fn the_size_fitting_this_window_is_the_largest_inside_it() {

@@ -599,6 +599,11 @@ impl Window {
         EVENTS.with_borrow_mut(std::mem::take)
     }
 
+    /// The DPI of the screen the window is on (96: 100 %).
+    pub fn dpi(&self) -> u32 {
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) }.max(96)
+    }
+
     /// Size of the drawing area in pixels.
     pub fn client_size(&self) -> (u32, u32) {
         let mut area = RECT::default();

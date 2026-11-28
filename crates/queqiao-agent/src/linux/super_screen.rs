@@ -75,13 +75,9 @@ pub(crate) fn enter(
     if let Some(line) = before() {
         lines.push(line);
     }
-    // GNOME picks the scale of a virtual monitor (as of a monitor whose size in millimetres it does not know).
-    if scale > 0 {
-        lines.push(format!(
-            "Super Screen: the scale asked for ({scale} %) is left to GNOME"
-        ));
-    }
-    let started = super_screen::start(width, height, refresh);
+    // The scale: the nearest GNOME offers for the virtual monitor's mode (fractional ones only where its
+    // scale-monitor-framebuffer feature is on), set as the monitor is made the only one.
+    let started = super_screen::start(width, height, refresh, f64::from(scale) / 100.0);
     lines.extend(super_screen::take_notes());
     started.map_err(|error| {
         trf(
@@ -90,6 +86,11 @@ pub(crate) fn enter(
         )
     })?;
     Ok(0)
+}
+
+/// Only the scale of the Super Screen that is on changes (the nearest GNOME offers): a line for the report.
+pub(crate) fn rescale(scale: u16) -> Result<String, String> {
+    super_screen::set_scale(f64::from(scale) / 100.0)
 }
 
 /// Super Screen off (or the session's end; nothing if it is not on): the virtual monitor goes and this PC's own

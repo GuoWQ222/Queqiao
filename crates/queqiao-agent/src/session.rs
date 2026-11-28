@@ -777,6 +777,71 @@ pub(crate) fn session(
 static OWN_DRIVER: std::sync::Mutex<Option<queqiao_vdisplay::VirtualDisplay>> =
     std::sync::Mutex::new(None);
 
+/// The Super Screen monitor that is on (its scale changes without it going).
+#[cfg(windows)]
+static SUPER_MONITOR: std::sync::Mutex<Option<queqiao_vdisplay::MonitorInfo>> =
+    std::sync::Mutex::new(None);
+
+/// Super Screen's scale (%) when the viewer leaves it to this side (one before 2026-11-28 sends 0): the lowest of
+/// Windows' steps that leaves at most 1600 points of height, as desktop monitors are set (1920x1080 and 2560x1440:
+/// 100 %, 3840x2160: 150 %, 5120x2880: 200 %, 7680x4320: 300 %).
+fn default_super_scale(height: u32) -> u16 {
+    [100u16, 125, 150, 175, 200, 225, 250, 300]
+        .into_iter()
+        .find(|scale| height * 100 <= 1600 * u32::from(*scale))
+        .unwrap_or(300)
+}
+
+/// The physical size (mm) a virtual screen of `size` pixels reports, for a density matching `scale` (96 DPI at
+/// 100 %). Windows derives its own choice of scale from it: at 96 DPI whatever the size, a 3840x2160 screen measured
+/// 1016 mm across (46 in), a television to Windows, which then chose 300 % (2026-11-28).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn super_size_mm(size: (u32, u32), scale: u16) -> (u32, u32) {
+    let dpi = 96.0 * f64::from(scale.max(100)) / 100.0;
+    let mm = |pixels: u32| (f64::from(pixels) * 25.4 / dpi).round() as u32;
+    (mm(size.0), mm(size.1))
+}
+
+/// Super Screen's scale set (and read back, as Windows takes a moment with a new monitor): a line for the report.
+#[cfg(windows)]
+fn set_super_scale(info: &queqiao_vdisplay::MonitorInfo, scale: u16) -> Result<String, String> {
+    use queqiao_vdisplay::topology;
+    let started = Instant::now();
+    loop {
+        let set = topology::set_scale_percent(info, u32::from(scale)).map_err(|e| e.message());
+        let now = topology::scale(info).map_err(|e| e.message());
+        match (&set, &now) {
+            (Ok(set), Ok((current, recommended, _, most))) if current == set => {
+                return Ok(format!(
+                    "Super Screen: scale {current} % (asked {scale} %; Windows recommends {recommended} %, allows up to {most} %)"
+                ));
+            }
+            _ if started.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(200))
+            }
+            _ => {
+                return Err(format!(
+                    "the scale of {scale} % was not taken ({})",
+                    set.err()
+                        .or(now.err())
+                        .unwrap_or_else(|| "it reads back different".into())
+                ));
+            }
+        }
+    }
+}
+
+/// Only the scale of the Super Screen that is on changes.
+#[cfg(windows)]
+fn rescale_super_screen(scale: u16) -> Result<String, String> {
+    let info = SUPER_MONITOR
+        .lock()
+        .ok()
+        .and_then(|monitor| *monitor)
+        .ok_or("Super Screen is not on")?;
+    set_super_scale(&info, scale)
+}
+
 /// Super Screen's monitors go: through the service, or this agent's own driver handle.
 #[cfg(windows)]
 fn leave_super_screen(links: &mut Links) {
@@ -785,6 +850,9 @@ fn leave_super_screen(links: &mut Links) {
     }
     if let Ok(mut own) = OWN_DRIVER.lock() {
         own.take();
+    }
+    if let Ok(mut monitor) = SUPER_MONITOR.lock() {
+        monitor.take();
     }
     keep_display_on(false);
 }
@@ -810,11 +878,13 @@ fn enter_super_screen(
     links: &mut Links,
     mode: (u32, u32, u32),
     scale: u16,
+    lines: &mut Vec<String>,
 ) -> Result<usize, String> {
     use queqiao_vdisplay::{Mode, MonitorConfig, MonitorInfo, VirtualDisplay, topology};
+    let size_mm = super_size_mm((mode.0, mode.1), scale);
     let info = match links.service.as_mut() {
         Some(service) => {
-            let (low, high, target) = service.add_monitor(1, mode, (0, 0))?;
+            let (low, high, target) = service.add_monitor(1, mode, size_mm)?;
             MonitorInfo::located(1, low, high, target, Mode::new(mode.0, mode.1, mode.2))
         }
         // Started without the service (tests, an agent run by hand as an administrator): the driver opened here, where
@@ -831,7 +901,10 @@ fn enter_super_screen(
             let driver = own.as_ref().ok_or("no display driver")?;
             let _ = driver.remove_monitor(1);
             driver
-                .add_monitor(&MonitorConfig::new(1, Mode::new(mode.0, mode.1, mode.2)))
+                .add_monitor(
+                    &MonitorConfig::new(1, Mode::new(mode.0, mode.1, mode.2))
+                        .physical_size_mm(size_mm.0, size_mm.1),
+                )
                 .map_err(|e| e.message())?
         }
     };
@@ -867,8 +940,13 @@ fn enter_super_screen(
             }
         }
     }
-    if scale > 0 {
-        let _ = topology::set_scale_percent(&info, u32::from(scale));
+    // The scale asked for (Windows' own choice goes by the physical size above, which matches it).
+    lines.push(match set_super_scale(&info, scale) {
+        Ok(line) => line,
+        Err(error) => format!("Super Screen: {error}"),
+    });
+    if let Ok(mut monitor) = SUPER_MONITOR.lock() {
+        *monitor = Some(info);
     }
     let name = wait_for(
         "no name after the change",
@@ -1689,8 +1767,31 @@ fn session_with(
                             u32::from(height),
                             u32::from(if refresh == 0 { 60 } else { refresh }),
                         );
+                        // A viewer before 2026-11-28 leaves the scale to this side (0).
+                        let asked_scale = scale;
+                        let scale = if scale == 0 {
+                            default_super_scale(mode.1)
+                        } else {
+                            scale.clamp(100, 500)
+                        };
                         let outcome: Result<Option<(usize, &str)>, String> = if helper {
                             Err("someone helping from another account cannot turn this PC's screens off".into())
+                        } else if super_screen.is_some()
+                            && asked_scale > 0
+                            && (info.width, info.height) == (mode.0, mode.1)
+                        {
+                            // On at this size already: only the scale changes (the virtual screen stays).
+                            #[cfg(windows)]
+                            let changed = rescale_super_screen(scale);
+                            #[cfg(target_os = "linux")]
+                            let changed = crate::super_screen::rescale(scale);
+                            #[cfg(not(any(windows, target_os = "linux")))]
+                            let changed: Result<String, String> =
+                                Err("Super Screen is on Windows and Linux only".into());
+                            changed.map(|line| {
+                                lines.push(line);
+                                None
+                            })
                         } else if width == 0 || height == 0 {
                             match super_screen.take() {
                                 Some(before) => {
@@ -1732,7 +1833,7 @@ fn session_with(
                                     lines.push(line);
                                 }
                                 let before = super_screen.unwrap_or(screen_index);
-                                enter_super_screen(links, mode, scale).map(|index| {
+                                enter_super_screen(links, mode, scale, lines).map(|index| {
                                     super_screen = Some(before);
                                     Some((index, "Super Screen on"))
                                 })

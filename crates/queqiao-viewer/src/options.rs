@@ -134,6 +134,10 @@ pub(crate) struct Options {
     pub(crate) display_mode_test: Option<(u16, u16)>,
     /// Tests: Super Screen at this size, its pictures seen at that size, then off again.
     pub(crate) super_screen_test: Option<(u16, u16)>,
+    /// Tests: the scale (%) asked for with it (`--super-screen-test WxH@150`; else the automatic one).
+    pub(crate) super_screen_scale: Option<u16>,
+    /// Tests: once its pictures came, this scale (%) asked for at the same size (only the scale changes).
+    pub(crate) super_screen_rescale: Option<u16>,
     /// Tests: Super Screen kept on this many seconds after its pictures came before it is asked off (the input test
     /// and the session picture then fall on the virtual screen).
     pub(crate) super_screen_hold: Option<u64>,
@@ -239,9 +243,16 @@ pub(crate) fn test_switch(
         "--super-screen-test" => {
             let text = args.next()?;
             let (w, h) = text.split_once('x')?;
+            // WxH, or WxH@scale (%) for a scale of its own instead of the automatic one.
+            let (h, scale) = match h.split_once('@') {
+                Some((h, scale)) => (h, Some(scale.parse().ok()?)),
+                None => (h, None),
+            };
             options.super_screen_test = Some((w.parse().ok()?, h.parse().ok()?));
+            options.super_screen_scale = scale;
         }
         "--super-screen-hold" => options.super_screen_hold = Some(args.next()?.parse().ok()?),
+        "--super-screen-rescale" => options.super_screen_rescale = Some(args.next()?.parse().ok()?),
         "--annotate-test" => options.annotate_test = true,
         "--picture-at" => options.picture_at = Some(args.next()?.parse().ok()?),
         "--input-test-at" => options.input_test_at = Some(args.next()?.parse().ok()?),

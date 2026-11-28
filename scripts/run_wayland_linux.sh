@@ -22,6 +22,8 @@
 # it has one. KEPT=1: a later session, which must start without a dialog, the agent offering the kept answer.
 # MUTTER=1 (GNOME): the agent set to "Control GNOME without asking": the screen and the input through GNOME's own
 # interfaces (org.gnome.Mutter.ScreenCast and .RemoteDesktop), and no dialog may come at all.
+# SUPER_SCALE=<%> / SUPER_RESCALE=<%>: Super Screen at that scale (else the viewer's automatic one), then only the
+# scale changed to the second once its pictures came.
 # SUPER=<W>x<H> (with MUTTER=1): Super Screen. The viewer asks for it once the session runs (--super-screen-test) and
 # keeps it on SUPER_HOLD seconds (10) after its pictures came: the session picture and the input test fall on GNOME's
 # virtual monitor, which must be the only one (the test window full screen on it: the pointer's places at that size),
@@ -176,7 +178,7 @@ if [ "$desktop" = kde ]; then
 else
 port=$(( 47200 + RANDOM % 500 ))
 super_args=''
-[ -n "$super" ] && super_args="--super-screen-test $super --super-screen-hold $super_hold"
+[ -n "$super" ] && super_args="--super-screen-test $super${SUPER_SCALE:+@$SUPER_SCALE} --super-screen-hold $super_hold${SUPER_RESCALE:+ --super-screen-rescale $SUPER_RESCALE}"
 DISPLAY=:92 "$bin/queqiao-viewer" --listen "127.0.0.1:$port" --seconds "$(( seconds + 10 ))" --report "$out/viewer.txt" \
     --input-test --input-test-click --input-test-at $input_at --picture-at ${PICTURE_AT:-5} --width 960 --codec h264 --ui-pictures "$out" \
     $super_args > "$out/viewer.out" 2>&1 &
@@ -237,6 +239,14 @@ if [ -n "$super" ]; then
         || why="$why super-own-not-back"
     grep -qE "Super Screen off: the virtual monitor gone .*(own layout back|layout before put back)" "$out/agent.txt" 2> /dev/null \
         || why="$why super-layout-not-back"
+    # The scale asked for, then the one changed to (each the nearest GNOME offers for the mode).
+    if [ -n "${SUPER_SCALE:-}" ]; then
+        grep -q "the only monitor now.*scale [0-9]* % (asked $SUPER_SCALE %)" "$out/agent.txt" 2> /dev/null || why="$why super-scale"
+    fi
+    if [ -n "${SUPER_RESCALE:-}" ]; then
+        grep -q "Super Screen: scale [0-9]* % (asked $SUPER_RESCALE %" "$out/agent.txt" 2> /dev/null || why="$why super-rescale"
+    fi
+    grep -h "Super Screen: .*scale\|scale .* asked" "$out/agent.txt" "$out/viewer.txt" 2> /dev/null | cut -c1-260
 fi
 # The picture: sway's against the screen (grim); GNOME's and KDE's must be the test window's white.
 picture=$(python3 - "$out" "$desktop" << 'EOF'
