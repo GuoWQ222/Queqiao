@@ -21,6 +21,9 @@ mod annotate;
 /// Sharp pictures on a narrow link: the bitrate the link carried, held while the screen is still; a keyframe after motion.
 mod hold;
 mod lock_gate;
+/// The picture on a link narrower than it: frames held back while the send queue is full, keyframe requests answered by
+/// the keyframe on its way, the first picture made once the codec and the link are known.
+mod narrow;
 mod options;
 /// The Queqiao service's channels (requests, the desktop helper), on both systems.
 mod service_link;

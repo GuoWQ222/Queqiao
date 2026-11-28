@@ -67,6 +67,9 @@ pub(crate) struct Options {
     pub(crate) seconds: Option<u64>,
     pub(crate) fps: Option<u32>,
     pub(crate) report: Option<PathBuf>,
+    /// Tests: each frame sent, a line in this file (when its screen changed and when it went; frame_times.py joins it
+    /// with the viewer's to measure the delay end to end, both programs on one machine).
+    pub(crate) frame_times: Option<PathBuf>,
     pub(crate) verify_input: bool,
     /// The channels the Queqiao service hands over when it starts the agent (`<read>,<write>` handles).
     pub(crate) service_channel: Option<String>,
@@ -121,6 +124,7 @@ pub(crate) fn test_switch(
         "--seconds" => options.seconds = args.next().and_then(|v| v.parse().ok()),
         "--fps" => options.fps = args.next().and_then(|v| v.parse().ok()),
         "--report" => options.report = args.next().map(PathBuf::from),
+        "--frame-times" => options.frame_times = args.next().map(PathBuf::from),
         "--verify-input" => options.verify_input = true,
         "--trust-new-key" => options.trust_new_key = args.next(),
         "--ask" => options.ask = true,

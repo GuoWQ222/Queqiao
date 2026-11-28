@@ -91,6 +91,11 @@ pub enum Message {
     },
     /// Agent -> viewer: the pointer's shape on that PC (the session window's cursor takes it).
     PointerShape(PointerShape),
+    /// Agent -> viewer: the pointer takes a shape sent before in full again, named by its
+    /// [`PointerShape::fingerprint`] (2026-11-28: a drag in a file manager switched between a few shapes 55 times in
+    /// 40 s, 9.2 kB each, half a megabyte on the reliable control channel of a mobile link). Only to a viewer whose
+    /// hello says "shapes" (it keeps the first [`POINTER_SHAPES_KEPT`] shapes it was sent); earlier viewers drop it.
+    PointerShapeAgain(u64),
     /// Agent -> viewer: that PC's pointer is hidden (false; games, videos) or shown again.
     PointerVisible(bool),
     /// Agent -> viewer: the picture and input wait for that PC's Windows password; `tries_left` more tries (0: this
@@ -194,7 +199,31 @@ pub enum PointerKind {
 /// The largest pointer shape sent, each way.
 pub const MAX_POINTER: u16 = 256;
 
+/// How many different pointer shapes a session's viewer keeps for [`Message::PointerShapeAgain`]: the first this many
+/// sent in full (both sides count the same way, so the agent knows which ones the viewer has; later ones always go in
+/// full). At most 256 x 256 x 4 bytes each.
+pub const POINTER_SHAPES_KEPT: usize = 64;
+
 impl PointerShape {
+    /// The shape's fingerprint (64-bit FNV-1a over its kind, size, hot spot and pixels): the name both sides give it
+    /// for [`Message::PointerShapeAgain`].
+    pub fn fingerprint(&self) -> u64 {
+        let kind = match self.kind {
+            PointerKind::Monochrome => 0u8,
+            PointerKind::Color => 1,
+            PointerKind::MaskedColor => 2,
+        };
+        let head = [self.width, self.height, self.hot_x, self.hot_y]
+            .into_iter()
+            .flat_map(u16::to_le_bytes);
+        std::iter::once(kind)
+            .chain(head)
+            .chain(self.data.iter().copied())
+            .fold(0xCBF2_9CE4_8422_2325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
+            })
+    }
+
     /// How many bytes `data` holds for this kind and size.
     pub fn expected_len(kind: PointerKind, width: u16, height: u16) -> usize {
         let (width, height) = (usize::from(width), usize::from(height));
@@ -393,6 +422,7 @@ const DISPLAY_MODES: u8 = 69;
 const ANNOTATE: u8 = 70;
 const ANNOTATE_STATE: u8 = 71;
 const SUPER_SCREEN_STATE: u8 = 72;
+const POINTER_SHAPE_AGAIN: u8 = 73;
 
 impl Message {
     pub fn encode(&self) -> Vec<u8> {
@@ -545,6 +575,10 @@ impl Message {
                 out.extend_from_slice(&shape.data);
             }
             Message::PointerVisible(visible) => out.extend([POINTER_VISIBLE, u8::from(visible)]),
+            Message::PointerShapeAgain(fingerprint) => {
+                out.push(POINTER_SHAPE_AGAIN);
+                out.extend_from_slice(&fingerprint.to_le_bytes());
+            }
             Message::PasswordNeeded { reason, tries_left } => out.extend([
                 PASSWORD_NEEDED,
                 match reason {
@@ -815,6 +849,9 @@ impl Message {
                 [1] => true,
                 _ => return None,
             }),
+            POINTER_SHAPE_AGAIN => {
+                Message::PointerShapeAgain(u64::from_le_bytes(rest.try_into().ok()?))
+            }
             PASSWORD_NEEDED => match rest {
                 [reason, tries_left] => Message::PasswordNeeded {
                     reason: match reason {
@@ -1010,6 +1047,35 @@ mod tests {
             assert_eq!(Message::decode(&message.encode()), Some(message));
         }
         assert_eq!(Message::decode(&[POINTER_VISIBLE, 2]), None);
+        // A shape named again by its fingerprint: 8 bytes, no more, no less.
+        let again = Message::PointerShapeAgain(0x0123_4567_89AB_CDEF);
+        assert_eq!(again.encode().len(), 9);
+        assert_eq!(Message::decode(&again.encode()), Some(again));
+        assert_eq!(Message::decode(&[POINTER_SHAPE_AGAIN, 1, 2, 3]), None);
+    }
+
+    #[test]
+    fn a_pointer_shape_fingerprint_names_its_kind_size_hot_spot_and_pixels() {
+        let shape = PointerShape {
+            kind: PointerKind::Color,
+            width: 2,
+            height: 1,
+            hot_x: 0,
+            hot_y: 0,
+            data: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let same = shape.clone();
+        assert_eq!(shape.fingerprint(), same.fingerprint());
+        // Any difference gives another name.
+        let mut pixel = shape.clone();
+        pixel.data[7] = 9;
+        let mut hot = shape.clone();
+        hot.hot_x = 1;
+        let mut kind = shape.clone();
+        kind.kind = PointerKind::MaskedColor;
+        for other in [pixel, hot, kind] {
+            assert_ne!(other.fingerprint(), shape.fingerprint());
+        }
     }
 
     #[test]

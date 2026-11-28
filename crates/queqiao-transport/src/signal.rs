@@ -208,10 +208,21 @@ pub fn busy_controller(error: &str) -> Option<&str> {
 }
 
 /// Our hello: "queqiao <protocol version> <role> <what we can do>". What we can do: "fec", we rebuild lost video
-/// packets from parity (crate::fec). Earlier programs read the first three words only, so they ignore it. A viewer
-/// taking control from another device adds "takeover" (`Signaling::hello_with`).
+/// packets from parity (crate::fec); a viewer's "codec" (2026-11-28), it sends its codec choice
+/// (`Command::VideoCodec`) first thing once the control channel is open, so the agent's picture can wait for it
+/// instead of starting in another codec; a viewer's "shapes" (2026-11-28), it keeps the pointer shapes it was sent and
+/// takes one again by its fingerprint (`Message::PointerShapeAgain`). Earlier programs read the first three words only,
+/// so they ignore these. A viewer taking control from another device adds "takeover" (`Signaling::hello_with`).
 pub fn hello_body(role: &str) -> String {
-    format!("queqiao {} {role} fec", queqiao_core::PROTOCOL_VERSION)
+    let viewer_words = if role == "viewer" {
+        " codec shapes"
+    } else {
+        ""
+    };
+    format!(
+        "queqiao {} {role} fec{viewer_words}",
+        queqiao_core::PROTOCOL_VERSION
+    )
 }
 
 /// The other side's hello.
@@ -220,6 +231,10 @@ pub struct Hello {
     pub role: String,
     /// It rebuilds lost video packets from parity: send it parity.
     pub fec: bool,
+    /// A viewer that sends its codec choice first thing on the control channel: the picture may wait for it.
+    pub codec: bool,
+    /// A viewer that keeps the pointer shapes it was sent: one shown again goes as its fingerprint only.
+    pub shapes: bool,
     /// A viewer taking control: the session another device has with this PC ends (the person confirmed it).
     pub take_over: bool,
 }
@@ -242,6 +257,8 @@ pub fn check_hello(body: &str, role: &str) -> Result<Hello, Error> {
     Ok(Hello {
         role: their_role,
         fec: words.contains(&"fec"),
+        codec: words.contains(&"codec"),
+        shapes: words.contains(&"shapes"),
         take_over: words.contains(&"takeover"),
     })
 }
@@ -270,9 +287,14 @@ mod hello_tests {
         let hello = check_hello(&ours, "agent").unwrap();
         assert_eq!(hello.role, "viewer");
         assert!(hello.fec);
-        // An earlier program's hello: no parity for it.
+        // A viewer sends its codec choice first and keeps pointer shapes; an agent's hello says nothing of these.
+        assert!(hello.codec && hello.shapes);
+        assert!(!check_hello(&hello_body("agent"), "viewer").unwrap().shapes);
+        assert!(!check_hello(&hello_body("agent"), "viewer").unwrap().codec);
+        // An earlier program's hello: no parity for it, and the picture does not wait for a codec choice.
         let earlier = format!("queqiao {} viewer", queqiao_core::PROTOCOL_VERSION);
-        assert!(!check_hello(&earlier, "agent").unwrap().fec);
+        let earlier_hello = check_hello(&earlier, "agent").unwrap();
+        assert!(!earlier_hello.fec && !earlier_hello.codec && !earlier_hello.shapes);
         // Earlier programs read the first three words: they are as before.
         assert!(ours.starts_with(&format!("{earlier} ")));
         assert!(check_hello(&ours, "viewer").is_err());

@@ -10,7 +10,9 @@
 //! (the estimate then, under load); a still second says nothing and changes nothing. When the screen changes again
 //! after a pause and the estimate is far under what was carried, the estimate starts again from it
 //! (`Peer::reset_bitrate`). A link that no longer carries it brings it down within a second or so, and the next busy
-//! second holds that instead.
+//! second holds that instead. Nothing is held before a busy second measured it (2026-11-28): the guess every session
+//! starts with is no measure of the link, and starting the estimate again from it at the first motion put 8 Mbit/s
+//! into a 2.5 Mbit/s link for two seconds (seconds of queue, losses, keyframes asked for).
 //!
 //! [`Refresh`]: after motion, once the screen has been still for a moment, the last picture is encoded again as a
 //! keyframe: a fresh picture from no blurry reference, instead of sharpening a little with each small frame.
@@ -78,8 +80,8 @@ const RESET_GAP: Duration = Duration::from_secs(3);
 
 /// The bitrate the link has carried, held while the screen is still.
 pub(crate) struct Hold {
-    /// The estimate in the last busy second; until there was one, the one every session starts with.
-    carried: u64,
+    /// The estimate in the last busy second (none before one).
+    carried: Option<u64>,
     /// The current second: when it began, the bytes sent and the changed frames by then.
     second: (Instant, usize, u32),
     changed_frames: u32,
@@ -89,9 +91,9 @@ pub(crate) struct Hold {
 }
 
 impl Hold {
-    pub(crate) fn new(start: u64, now: Instant) -> Hold {
+    pub(crate) fn new(now: Instant) -> Hold {
         Hold {
-            carried: start,
+            carried: None,
             second: (now, 0, 0),
             changed_frames: 0,
             last_change: None,
@@ -100,8 +102,8 @@ impl Hold {
         }
     }
 
-    /// What the link carried, as held now.
-    pub(crate) fn carried(&self) -> u64 {
+    /// What the link carried, as held now (none measured yet).
+    pub(crate) fn carried(&self) -> Option<u64> {
         self.carried
     }
 
@@ -115,7 +117,7 @@ impl Hold {
         let sent = bytes.saturating_sub(self.second.1) as f64 * 8.0 / seconds;
         let changed = self.changed_frames - self.second.2;
         if changed >= BUSY_FRAMES && sent >= BUSY_SHARE * f64::from(encoder_bitrate) {
-            self.carried = estimate;
+            self.carried = Some(estimate);
         }
         self.second = (now, bytes, self.changed_frames);
     }
@@ -128,14 +130,16 @@ impl Hold {
             .is_none_or(|at| now.saturating_duration_since(at) >= PAUSE);
         self.last_change = Some(now);
         self.changed_frames += 1;
-        let far_under = (estimate as f64) < FAR_UNDER * self.carried as f64;
+        let carried = self
+            .carried
+            .filter(|carried| (estimate as f64) < FAR_UNDER * *carried as f64)?;
         let spaced = self
             .last_reset
             .is_none_or(|at| now.saturating_duration_since(at) >= RESET_GAP);
-        if paused && far_under && spaced {
+        if paused && spaced {
             self.last_reset = Some(now);
             self.resets += 1;
-            Some(self.carried)
+            Some(carried)
         } else {
             None
         }
@@ -252,27 +256,40 @@ mod tests {
     #[test]
     fn a_busy_second_sets_what_the_link_carries_and_a_still_one_does_not() {
         let start = Instant::now();
-        let mut hold = Hold::new(8 * MBIT, start);
+        let mut hold = Hold::new(start);
         // A drag: 40 changed frames, 3.6 Mbit sent of 4 allowed, the estimate 4.7: carried 4.7.
         let (at, bytes) = second(&mut hold, start, 0, 40, 3600, 4, 4.7);
-        assert_eq!(hold.carried(), 4_700_000);
+        assert_eq!(hold.carried(), Some(4_700_000));
         // Still: nothing sent, the estimate sinks to 0.6: still 4.7 carried.
         let (at, bytes) = second(&mut hold, at, bytes, 0, 20, 4, 0.6);
         let (at, _) = second(&mut hold, at, bytes, 0, 20, 4, 0.6);
-        assert_eq!(hold.carried(), 4_700_000);
+        assert_eq!(hold.carried(), Some(4_700_000));
         // A keyframe alone (one frame, 800 kbit at 1 Mbit/s) is not busy either.
-        let mut keyframe = Hold::new(8 * MBIT, at);
+        let mut keyframe = Hold::new(at);
         second(&mut keyframe, at, 0, 1, 800, 1, 0.6);
-        assert_eq!(keyframe.carried(), 8 * MBIT);
+        assert_eq!(keyframe.carried(), None);
+    }
+
+    #[test]
+    fn nothing_is_carried_before_a_busy_second_measured_it() {
+        // 2026-11-28, a 2.5 Mbit/s link: the estimate found 2.6 in the first second; the first motion must not start
+        // it again from the 8 Mbit/s every session starts with.
+        let start = Instant::now();
+        let mut hold = Hold::new(start);
+        assert_eq!(
+            hold.changed(start + Duration::from_millis(1200), 2_600_000),
+            None
+        );
+        assert_eq!(hold.resets, 0);
     }
 
     #[test]
     fn motion_after_a_pause_starts_again_from_what_was_carried_once() {
         let start = Instant::now();
-        let mut hold = Hold::new(8 * MBIT, start);
-        // A drag with the estimate at 6 (not far under the 8 the session started with: no new start yet).
+        let mut hold = Hold::new(start);
+        // A drag with the estimate at 6: carried 6 from its second on (nothing was carried before it).
         let (at, _) = second(&mut hold, start, 0, 40, 4500, 5, 6.0);
-        assert_eq!((hold.carried(), hold.resets), (6 * MBIT, 0));
+        assert_eq!((hold.carried(), hold.resets), (Some(6 * MBIT), 0));
         // Two seconds still, the estimate at 0.6: the next change starts again from 6.
         let later = at + Duration::from_secs(2);
         assert_eq!(hold.changed(later, 600_000), Some(6 * MBIT));
@@ -301,12 +318,12 @@ mod tests {
     #[test]
     fn a_link_that_carries_less_lowers_what_is_held() {
         let start = Instant::now();
-        let mut hold = Hold::new(8 * MBIT, start);
+        let mut hold = Hold::new(start);
         // Started again from 8 after a pause, the link takes 2: the busy seconds' estimate falls, and so does what
         // is held, so the next pause starts from 2, not 8.
         let (at, bytes) = second(&mut hold, start, 0, 40, 5000, 6, 3.0);
         let (at, _) = second(&mut hold, at, bytes, 40, 1800, 2, 2.0);
-        assert_eq!(hold.carried(), 2 * MBIT);
+        assert_eq!(hold.carried(), Some(2 * MBIT));
         assert_eq!(
             hold.changed(at + Duration::from_secs(5), 500_000),
             Some(2 * MBIT)

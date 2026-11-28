@@ -24,8 +24,8 @@ use queqiao_input::{
 use queqiao_local::FromHelper;
 use queqiao_terminal::{TerminalMessage, Terminals};
 use queqiao_transport::{
-    Addresses, BUSY, Interruption, Peer, PeerEvent, Role, START_BITRATE, Signaling, Stream,
-    check_hello,
+    Addresses, BUSY, Interruption, Peer, PeerEvent, Role, Signaling, Stream, check_hello,
+    start_bitrate,
 };
 
 use crate::options::Options;
@@ -623,6 +623,12 @@ pub(crate) struct Permissions {
     pub(crate) gnome_direct: bool,
     /// The viewer rebuilds lost video packets from parity (its hello said "fec"): it is sent parity.
     pub(crate) fec: bool,
+    /// The viewer sends its codec choice first thing on the control channel (its hello said "codec"): the first
+    /// picture waits for it (crate::narrow::start_waits).
+    pub(crate) codec_first: bool,
+    /// The viewer keeps the pointer shapes it was sent (its hello said "shapes"): one shown again goes as its
+    /// fingerprint only (Message::PointerShapeAgain).
+    pub(crate) shapes_again: bool,
     /// The controlling device's name as the account's other devices see it (one controller at a time: they are shown
     /// it, and a device asking for a session meanwhile is told it is busy with it).
     pub(crate) controller: String,
@@ -981,6 +987,8 @@ fn session_with(
         helper,
         gnome_direct,
         fec,
+        codec_first,
+        shapes_again,
         controller,
     } = permissions;
     #[cfg(target_os = "linux")]
@@ -1153,6 +1161,10 @@ fn session_with(
     // That PC's pointer shape as last sent, and how many were sent or left out.
     let mut last_pointer: Option<queqiao_core::protocol::PointerShape> = None;
     let (mut pointer_shapes, mut pointer_skipped) = (0u32, 0u32);
+    // The pointer shapes the viewer keeps (their fingerprints; the first POINTER_SHAPES_KEPT sent in full, as the viewer
+    // counts them), and how many went as a fingerprint only.
+    let mut shapes_kept: Vec<u64> = Vec::new();
+    let mut pointer_again = 0u32;
     // The local keyboard and mouse off while the privacy screen is up.
     let mut local_block: Option<queqiao_input::LocalInputBlock> = None;
     // Muted speakers: whether they were muted before, to put back when the session ends.
@@ -1170,13 +1182,13 @@ fn session_with(
     // A bitrate ceiling the viewer typed in (bit/s), instead of the preset's share of the size-based one.
     let mut custom_bitrate: Option<u32> = None;
     let mut max_bitrate = size_bitrate;
-    let mut last_estimate = START_BITRATE;
+    let mut last_estimate = start_bitrate();
     // The last keyframe's size: a still-screen refresh waits until the link carries one quickly (see below).
     let mut last_keyframe_bytes = 0usize;
     // The encoder's target follows the frames it really makes (RateFit).
     let mut rate_fit = RateFit::new();
     peer.set_bitrate_range(u64::from(MIN_BITRATE), u64::from(max_bitrate));
-    let start_bitrate = adapted_bitrate(START_BITRATE, max_bitrate);
+    let start_bitrate = adapted_bitrate(last_estimate, max_bitrate);
     if start_bitrate != encoder.bitrate()
         && let Err(error) = encoder.set_bitrate(start_bitrate)
     {
@@ -1189,16 +1201,39 @@ fn session_with(
     let mut bitrate_changes = 0u32;
     let mut course: Vec<String> = Vec::new();
     let mut course_at = (Instant::now(), 0usize, 0u32, 0u32);
+    // This second's longest backlog in the video's send queue, and the frames held back for it (the course's q and h).
+    let mut course_queue = Duration::ZERO;
+    let mut course_held = 0u32;
     // The report: every frame's size and each keyframe's (kB).
     let mut frame_sizes: Vec<f64> = Vec::new();
     let mut keyframe_sizes: Vec<String> = Vec::new();
+    // Tests (--frame-times): a line for each frame sent.
+    let mut frame_times = options
+        .frame_times
+        .as_ref()
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map(std::io::BufWriter::new);
     let mut lowest_bitrate = encoder.bitrate();
     let mut last_bitrate_change: Option<Instant> = None;
     // Sharp pictures on a narrow link (hold.rs; the user, 2026-11-26): the bitrate the link carried, held while the
     // screen is still, and a keyframe of the still screen after motion.
-    let mut hold = crate::hold::Hold::new(START_BITRATE, Instant::now());
+    let mut hold = crate::hold::Hold::new(Instant::now());
     let mut refresh = crate::hold::Refresh::default();
     let mut motion = crate::hold::Motion::default();
+    // A link narrower than the picture (narrow.rs): frames held back while the send queue is full, the last keyframe
+    // on its way; the first picture waits for the viewer's codec choice (when its hello promised it and this PC may
+    // send another codec than H.264: the probe has not said, or found one) and for the estimate's first measurement
+    // (`estimates`: those told so far, and the first few for the report).
+    let mut held = crate::narrow::Held::default();
+    let mut keyframe_way = crate::narrow::KeyframeWay::default();
+    let codec_wait = codec_first
+        && GPU_ENCODERS
+            .get()
+            .is_none_or(|encoders| encoders.av1 || encoders.hevc);
+    let mut codec_awaited = codec_wait;
+    let mut estimates = 0u32;
+    let mut start_estimates: Vec<String> = Vec::new();
+    let mut first_frame_after: Option<Duration> = None;
 
     let pointer_start = cursor_position();
     let mut interval = Duration::from_secs_f64(1.0 / f64::from(config.fps));
@@ -1336,7 +1371,7 @@ fn session_with(
         if course.len() < 120 && course_at.0.elapsed() >= Duration::from_secs(1) {
             let seconds = course_at.0.elapsed().as_secs_f64();
             course.push(format!(
-                "{:.1}/{:.1}/{:.1}@{:.0}{}",
+                "{:.1}/{:.1}/{:.1}@{:.0}{}{}{}",
                 last_estimate as f64 / 1e6,
                 f64::from(rate_fit.effective(encoder.bitrate())) / 1e6,
                 (stats.bytes - course_at.1) as f64 * 8.0 / seconds / 1e6,
@@ -1345,9 +1380,21 @@ fn session_with(
                     "K"
                 } else {
                     ""
+                },
+                if course_queue >= Duration::from_millis(20) {
+                    format!(" q{}", course_queue.as_millis())
+                } else {
+                    String::new()
+                },
+                if course_held > 0 {
+                    format!(" h{course_held}")
+                } else {
+                    String::new()
                 }
             ));
             course_at = (Instant::now(), stats.bytes, stats.sent, stats.keyframes);
+            course_queue = Duration::ZERO;
+            course_held = 0;
         }
         if gate.refresh() {
             let (reason, tries_left) = if helper {
@@ -1538,8 +1585,14 @@ fn session_with(
                 }
                 PeerEvent::KeyframeRequested => {
                     stats.keyframe_requests += 1;
-                    force_keyframe = true;
-                    waiting.get_or_insert((0, qpc_now()));
+                    // Answered by the keyframe still on its way, if one is (narrow.rs).
+                    let round_trip = peer
+                        .round_trip()
+                        .unwrap_or(crate::narrow::ASSUMED_ROUND_TRIP);
+                    if !keyframe_way.answers(Instant::now(), round_trip) {
+                        force_keyframe = true;
+                        waiting.get_or_insert((0, qpc_now()));
+                    }
                 }
                 PeerEvent::Data(bytes) => match Message::decode(&bytes) {
                     Some(Message::Input(_)) if gate.closed() => {}
@@ -2120,6 +2173,7 @@ fn session_with(
                         if prefer == CodecPreference::H265 && wanted != VideoCodec::H265 {
                             notice.push_str(" (H.265 asked for, but the viewer cannot decode it)");
                         }
+                        codec_awaited = false;
                         lines.push(format!("command from the viewer: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());
                     }
@@ -2362,6 +2416,14 @@ fn session_with(
                 }
                 PeerEvent::Bitrate(estimate) => {
                     last_estimate = estimate;
+                    estimates += 1;
+                    if start_estimates.len() < 10 && started.elapsed() < Duration::from_secs(5) {
+                        start_estimates.push(format!(
+                            "{}: {:.1}",
+                            started.elapsed().as_millis(),
+                            estimate as f64 / 1e6
+                        ));
+                    }
                     let target = rate_fit.target(estimate, max_bitrate);
                     let current = encoder.bitrate();
                     let big_enough = target.abs_diff(current) > current / 20;
@@ -2547,7 +2609,18 @@ fn session_with(
         // input from the viewer is handled quickly.
         let now = Instant::now();
         let due = last_encode.map_or(now, |last| last + interval);
-        let wait = if waiting.is_some() {
+        // No frame is made while the send queue is full, nor before the first picture can be made right (narrow.rs).
+        let backlog = peer.video_backlog();
+        let link_full = backlog > crate::narrow::SEND_BACKLOG_LIMIT;
+        let start_waits = stats.sent == 0
+            && connected_after.is_some_and(|after| {
+                crate::narrow::start_waits(
+                    started.elapsed().saturating_sub(after),
+                    codec_awaited,
+                    estimates,
+                )
+            });
+        let wait = if waiting.is_some() && !link_full && !start_waits {
             due.saturating_duration_since(now).as_millis().min(5) as u32
         } else {
             5
@@ -2558,8 +2631,19 @@ fn session_with(
             if let Some(raw) = own.take_pointer_shape() {
                 match pointer_shape(&raw) {
                     Some(shape) if last_pointer.as_ref() != Some(&shape) => {
-                        peer.send_data(Message::PointerShape(shape.clone()).encode());
-                        pointer_shapes += 1;
+                        let fingerprint = shape.fingerprint();
+                        if shapes_again && shapes_kept.contains(&fingerprint) {
+                            peer.send_data(Message::PointerShapeAgain(fingerprint).encode());
+                            pointer_again += 1;
+                        } else {
+                            peer.send_data(Message::PointerShape(shape.clone()).encode());
+                            pointer_shapes += 1;
+                            if shapes_again
+                                && shapes_kept.len() < queqiao_core::protocol::POINTER_SHAPES_KEPT
+                            {
+                                shapes_kept.push(fingerprint);
+                            }
+                        }
                         last_pointer = Some(shape);
                     }
                     Some(_) => {}
@@ -2754,8 +2838,26 @@ fn session_with(
             force_keyframe = true;
             waiting = Some((0, qpc_now()));
         }
+        // The link full (narrow.rs): while a frame made now would wait longer than SEND_BACKLOG_LIMIT behind the ones
+        // before it, none is made. The newest picture stays in `latest`, so the next frame shows it: on a link
+        // narrower than the picture frames go less often instead of queueing up, and the picture never runs seconds
+        // behind. A frame held back counts for RateFit as one the screen made.
+        course_queue = course_queue.max(backlog);
+        keyframe_way.tick(Instant::now(), backlog);
+        if link_full
+            && connected_after.is_some()
+            && Instant::now() >= due
+            && waiting.is_some()
+            && !gate.closed()
+            && held.held(Instant::now(), stats.captured, interval)
+        {
+            rate_fit.frame(Instant::now());
+            course_held += 1;
+        }
         // Encode as soon as there is a change and the frame time has passed.
         if connected_after.is_some()
+            && !link_full
+            && !start_waits
             && Instant::now() >= due
             && !gate.closed()
             && let Some((screen_time, captured_time)) = waiting.take()
@@ -2805,13 +2907,16 @@ fn session_with(
                 if frame.keyframe {
                     refresh.keyframe();
                     last_keyframe_bytes = frame.data.len();
+                    keyframe_way.sent(Instant::now());
                 }
+                first_frame_after.get_or_insert(started.elapsed());
                 if frame_sizes.len() < 200_000 {
                     frame_sizes.push(frame.data.len() as f64 / 1e3);
                 }
                 if frame.keyframe && keyframe_sizes.len() < 100 {
                     keyframe_sizes.push(format!("{:.0}", frame.data.len() as f64 / 1e3));
                 }
+                let (frame_bytes, frame_keyframe) = (frame.data.len(), frame.keyframe);
                 peer.send_video(frame.data, time_90khz, encoder.codec());
                 let origin = if screen_time != 0 {
                     screen_time
@@ -2819,6 +2924,19 @@ fn session_with(
                     captured_time
                 };
                 let agent_ms = ms(qpc_now() - origin);
+                // Tests: the frame's time stamp, when its picture changed and when it went (µs since 1970), its size,
+                // whether a keyframe and whether a screen change (not the start-up picture or a keyframe sent again).
+                if let Some(file) = frame_times.as_mut() {
+                    use std::io::Write;
+                    let now = queqiao_core::unix_micros();
+                    let _ = writeln!(
+                        file,
+                        "{time_90khz} {} {now} {frame_bytes} {} {}",
+                        now - (agent_ms * 1000.0) as i64,
+                        u8::from(frame_keyframe),
+                        u8::from(screen_time != 0)
+                    );
+                }
                 // Pictures without a screen time (the start-up screenshot, keyframes sent again on
                 // request) say nothing about the delay of a screen change.
                 if screen_time != 0 {
@@ -2944,7 +3062,12 @@ fn session_with(
         lines.push("files: a transfer was cut off when the session ended".into());
     }
     lines.push(format!(
-        "pointer: {pointer_shapes} shapes sent{}",
+        "pointer: {pointer_shapes} shapes sent{}{}",
+        if pointer_again > 0 {
+            format!(", {pointer_again} again by their fingerprint only")
+        } else {
+            String::new()
+        },
         if pointer_skipped > 0 {
             format!(", {pointer_skipped} not (too large or of an unknown kind)")
         } else {
@@ -2973,10 +3096,35 @@ fn session_with(
         rate_fit.highest
     ));
     lines.push(format!(
-        "sharp pictures: the estimate started again from what the link carried {} times (held {:.1} Mbit/s at the end); {} keyframes of the still screen after motion (each only once the link carried it within 250 ms)",
+        "sharp pictures: the estimate started again from what the link carried {} times (held {} at the end); {} keyframes of the still screen after motion (each only once the link carried it within 250 ms)",
         hold.resets,
-        hold.carried() as f64 / 1e6,
+        hold.carried().map_or("nothing".to_string(), |carried| format!(
+            "{:.1} Mbit/s",
+            carried as f64 / 1e6
+        )),
         refresh.count
+    ));
+    lines.push(format!(
+        "narrow link: {} frames held back while the send queue was full (one made then would have waited over {} ms); {} keyframe requests answered by the keyframe still on its way",
+        held.count,
+        crate::narrow::SEND_BACKLOG_LIMIT.as_millis(),
+        keyframe_way.answered
+    ));
+    lines.push(format!(
+        "first picture: sent {} after connecting ({}); bandwidth estimates in the first 5 s (ms: Mbit/s): {}",
+        match (first_frame_after, connected_after) {
+            (Some(first), Some(connected)) => {
+                format!("{} ms", first.saturating_sub(connected).as_millis())
+            }
+            _ => "never".to_string(),
+        },
+        match (codec_first, codec_wait, codec_awaited) {
+            (false, ..) => "the viewer sends no codec choice first",
+            (true, false, _) => "this PC sends H.264 only: no wait for the viewer's codec choice",
+            (true, true, false) => "the viewer's codec choice came",
+            (true, true, true) => "the viewer's codec choice never came",
+        },
+        start_estimates.join(", ")
     ));
     lines.push(format!(
         "input: {} events, {} refused{}",

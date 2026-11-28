@@ -330,6 +330,8 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             helper: false,
             gnome_direct: settings.gnome_direct,
             fec: hello.fec,
+            codec_first: hello.codec,
+            shapes_again: hello.shapes,
             controller: viewer.to_string(),
         },
         &mut links,

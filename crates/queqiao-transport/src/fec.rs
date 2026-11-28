@@ -6,7 +6,12 @@
 //! until a keyframe came. Parity repairs a loss as soon as the group's parity arrives, without a round trip.
 //!
 //! The parity is made from the video's SRTP datagrams as they leave (encrypted, the RTP header in clear), in groups
-//! of up to [`MAX_GROUP`] consecutive packets of one stream, closed at the end of each frame (the marker bit). It
+//! of up to [`MAX_GROUP`] consecutive packets of one stream, closed at the end of a frame (the marker bit) that brings
+//! the group to at least one parity datagram's worth at the rate. A smaller frame (a packet or two, as a narrow link
+//! carries them) goes on into the next frame's group, at most [`GROUP_AGE`]; a group closed by its age gets a
+//! parity datagram only when the rate has earned one over such groups. Closing at every frame end gave each small
+//! frame a whole datagram of parity (2026-11-28: parity was 37 % of the packets at "5 %" on a 2.5 Mbit/s link and
+//! about 70 % on 1 Mbit/s, beside the bandwidth estimate, which kept that link's queue full). It
 //! travels in datagrams of its own on the same path (first byte [`MAGIC`]: no STUN, DTLS, TURN channel, RTP or RTCP
 //! starts so, and str0m never sees them). The receiver keeps the protected stream's recent datagrams; when some are
 //! missing and enough parity came, it rebuilds them byte for byte and hands them to str0m as if they had arrived:
@@ -237,6 +242,8 @@ pub struct Sender {
     ssrc: u32,
     first_seq: u16,
     opened: Option<Instant>,
+    /// Parity earned by groups closed by their age but not sent yet (less than one datagram).
+    earned: f64,
     /// Parity datagrams and protected packets so far (the report).
     pub parity_sent: u64,
     pub protected: u64,
@@ -256,6 +263,7 @@ impl Sender {
             ssrc: 0,
             first_seq: 0,
             opened: None,
+            earned: 0.0,
             parity_sent: 0,
             protected: 0,
         }
@@ -270,7 +278,8 @@ impl Sender {
     }
 
     /// A video packet (SRTP datagram) as it leaves: the parity datagrams to send after it, once its group closes
-    /// (at the end of a frame, or MAX_GROUP packets).
+    /// (at the end of a frame that brings it to a parity datagram's worth, at MAX_GROUP packets, or when the next
+    /// packet does not follow it or comes after GROUP_AGE).
     pub fn sent(&mut self, datagram: &[u8], rtp: &Rtp, now: Instant) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let next = self.first_seq.wrapping_add(self.group.len() as u16);
@@ -286,7 +295,9 @@ impl Sender {
             self.opened = Some(now);
         }
         self.group.push(datagram.to_vec());
-        if rtp.marker || self.group.len() >= MAX_GROUP {
+        if (rtp.marker && self.group.len() as f64 * self.rate >= 1.0)
+            || self.group.len() >= MAX_GROUP
+        {
             out.extend(self.close());
         }
         out
@@ -300,10 +311,24 @@ impl Sender {
         if k == 0 || longest + 2 > usize::from(u16::MAX) {
             return Vec::new();
         }
-        let m = ((k as f64 * self.rate).ceil() as usize).clamp(1, 255 - k);
+        // A whole group's worth: rounded up, as before. A smaller group (closed by its age): one when earned.
+        let worth = k as f64 * self.rate;
+        let m = if worth >= 1.0 {
+            (worth.ceil() as usize).min(255 - k)
+        } else {
+            self.earned += worth;
+            let earned = self.earned >= 1.0;
+            if earned {
+                self.earned -= 1.0;
+            }
+            usize::from(earned)
+        };
+        self.protected += k as u64;
+        if m == 0 {
+            return Vec::new();
+        }
         let size = longest + 2;
         let data: Vec<Vec<u8>> = group.iter().map(|datagram| shard(datagram, size)).collect();
-        self.protected += k as u64;
         self.parity_sent += m as u64;
         encode(&data, m)
             .into_iter()
@@ -584,16 +609,15 @@ mod tests {
         let mut sender = Sender::new();
         sender.set_rate(0.2);
         let mut receiver = Receiver::new();
-        // A first frame of one packet, lost: its parity alone brings it back.
+        // A first frame of one packet, lost: too small for a parity datagram at 20 %, it goes on into the next
+        // frame's group, whose parity brings it back.
         let first = packet(0xABCD, 65_519, true, 300);
-        for datagram in sender.sent(&first, &rtp(&first).unwrap(), start) {
-            receiver.parity(&datagram, start);
-        }
-        // Three frames: 20 packets, 3 packets, 30 packets (sequence numbers crossing 65535), each followed by its
-        // parity as the sender sends it; some packets of each lost on the way.
+        assert!(sender.sent(&first, &rtp(&first).unwrap(), start).is_empty());
+        // Three frames: 20 packets, 3 packets (with the next frame's group), 30 packets (sequence numbers crossing
+        // 65535), each followed by its parity as the sender sends it; some packets of each lost on the way.
         let lost: Vec<usize> = vec![0, 7, 19, 21, 30, 31, 52];
         let (mut index, mut seq) = (0usize, 65_520u16);
-        let (mut rebuilt, mut expected) = (Vec::new(), Vec::new());
+        let (mut rebuilt, mut expected) = (Vec::new(), vec![first]);
         let mut parity_count = 0;
         for frame in [20usize, 3, 30] {
             let mut parity = Vec::new();
@@ -614,12 +638,36 @@ mod tests {
             }
         }
         assert_eq!(sender.protected, 54);
-        assert_eq!(parity_count, 4 + 1 + 6);
+        // 21 packets with 5 parity datagrams, 33 with 7.
+        assert_eq!(parity_count, 5 + 7);
         rebuilt.sort();
         expected.sort();
         assert_eq!(rebuilt, expected);
-        // And the first packet: it never came as media, its parity rebuilt it.
+        // The first packet among them: it never came as media, the parity of its group rebuilt it.
         assert_eq!(receiver.rebuilt, 7 + 1);
+    }
+
+    #[test]
+    fn frames_of_a_packet_or_two_get_the_rate_of_parity_not_a_datagram_each() {
+        // A narrow link: 300 frames of one packet each, 20 ms apart, at 5 %: groups close by their age (100 ms, six
+        // frames) and earn one parity datagram every few groups; about 5 % of the packets, not one for each frame.
+        let start = Instant::now();
+        let mut sender = Sender::new();
+        let mut parity = 0;
+        for frame in 0..300u16 {
+            let datagram = packet(7, frame, true, 600);
+            let at = start + Duration::from_millis(u64::from(frame) * 20);
+            parity += sender.sent(&datagram, &rtp(&datagram).unwrap(), at).len();
+        }
+        assert!((12..=18).contains(&parity), "{parity}");
+        // A big frame still gets its share rounded up at its end (a keyframe's 40 packets: 2 datagrams at 5 %).
+        let mut big = Sender::new();
+        let mut parity = 0;
+        for index in 0..40u16 {
+            let datagram = packet(7, index, index == 39, 1200);
+            parity += big.sent(&datagram, &rtp(&datagram).unwrap(), start).len();
+        }
+        assert_eq!(parity, 2);
     }
 
     #[test]

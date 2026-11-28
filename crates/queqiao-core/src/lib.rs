@@ -62,6 +62,14 @@ pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
     Ok(folder)
 }
 
+/// The wall clock in microseconds since 1970: the tests' frame times (`--frame-times`), which two programs on one
+/// machine compare.
+pub fn unix_micros() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros() as i64)
+}
+
 /// One-line start-up banner: program name, workspace version, protocol version.
 pub fn banner(program: &str) -> String {
     format!("{program} {VERSION} (protocol {PROTOCOL_VERSION})")

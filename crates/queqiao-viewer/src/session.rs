@@ -400,22 +400,7 @@ pub(crate) fn run_session(
     // ICE started again inside the session after a network change on either side (queqiao_transport::Restarter): its
     // signaling goes through `signal` (the account's session, or a link to the account's thread).
     let mut restarter = queqiao_transport::Restarter::new(Role::Viewer);
-    let width = options.width.unwrap_or(1280);
-    let mut window = Window::new(&format!("Queqiao - {agent}"), width, width * 9 / 16)
-        .map_err(|e| format!("window: {}", describe(e)))?;
-    let mut presenter = Presenter::new(device, context, &window)
-        .map_err(|e| format!("presenter: {}", describe(e)))?;
-    // Linux: the picture last shown, kept (moved, not copied) to show again where the window lost it.
-    #[cfg(target_os = "linux")]
-    let mut last_shown: Option<DecodedFrame> = None;
-    let mut decoder = H264Decoder::new(device, context, DecoderChoice::from_env())
-        .map_err(|e| format!("decoder: {}", describe(e)))?;
-    lines.push(format!("decoder: {}", decoder.name()));
-    // The codec the frames come in (the decoder is made anew when it changes), what to ask for, what this PC can
-    // decode, and the frames of each.
-    let mut decoder_codec = queqiao_core::protocol::VideoCodec::H264;
-    // That PC's encoder as it said (Message::Encoder): the session card's encoding line.
-    let mut remote_encoder: Option<(String, bool)> = None;
+    // The codec to ask for, and what this PC can decode.
     let mut codec_choice = options.codec.unwrap_or_default();
     // AV1 at all (asked for by hand), and on the GPU (what "Automatic" needs: the CPU is too slow for a big screen).
     let can_decode_av1 = queqiao_codec::can_decode(queqiao_core::protocol::VideoCodec::Av1);
@@ -431,6 +416,34 @@ pub(crate) fn run_session(
         queqiao_core::protocol::hevc::describe(hevc_caps)
     ));
     let (mut chroma444, mut ten_bit) = (options.chroma444, options.ten_bit);
+    // Which codec to send (and whether this PC can decode AV1): first of all, before the window and the decoders are
+    // made (the transport keeps it until the control channel opens). The agent's picture waits for it (our hello says
+    // "codec"), so that it starts in this codec instead of starting again with a second keyframe (2026-11-28).
+    peer.send_data(
+        Message::Command(Command::VideoCodec {
+            prefer: codec_choice,
+            can_decode_av1: av1_for(codec_choice),
+            can_decode_hevc: hevc_caps,
+            chroma444,
+            ten_bit,
+        })
+        .encode(),
+    );
+    let width = options.width.unwrap_or(1280);
+    let mut window = Window::new(&format!("Queqiao - {agent}"), width, width * 9 / 16)
+        .map_err(|e| format!("window: {}", describe(e)))?;
+    let mut presenter = Presenter::new(device, context, &window)
+        .map_err(|e| format!("presenter: {}", describe(e)))?;
+    // Linux: the picture last shown, kept (moved, not copied) to show again where the window lost it.
+    #[cfg(target_os = "linux")]
+    let mut last_shown: Option<DecodedFrame> = None;
+    let mut decoder = H264Decoder::new(device, context, DecoderChoice::from_env())
+        .map_err(|e| format!("decoder: {}", describe(e)))?;
+    lines.push(format!("decoder: {}", decoder.name()));
+    // The codec the frames come in (the decoder is made anew when it changes), and the frames of each.
+    let mut decoder_codec = queqiao_core::protocol::VideoCodec::H264;
+    // That PC's encoder as it said (Message::Encoder): the session card's encoding line.
+    let mut remote_encoder: Option<(String, bool)> = None;
     // Decoders for the other codecs the picture may come in, made before they are needed: making Windows' AV1 decoder
     // takes a while, and doing it when the first AV1 frame comes would hold this window (and its keyboard hook) just
     // after the first picture. "Automatic" may bring AV1 or H.265 (the agent picks by its own GPU): one of each.
@@ -647,6 +660,11 @@ pub(crate) fn run_session(
     let mut last_pointer: Option<queqiao_core::protocol::PointerShape> = None;
     let mut pointer_hidden = false;
     let mut pointer_shapes = 0u32;
+    // The pointer shapes kept for that PC to name again by their fingerprint (Message::PointerShapeAgain; our hello
+    // says "shapes"): the first POINTER_SHAPES_KEPT sent in full, as that PC counts them. And how many came so, and how
+    // many named one not kept (none should).
+    let mut shapes_kept: Vec<(u64, queqiao_core::protocol::PointerShape)> = Vec::new();
+    let (mut pointer_again, mut pointer_unknown) = (0u32, 0u32);
     // Drawing on that PC's screen (annotate.rs): its menu items, its mode, its test; the window as drawing mode has it
     // (the pen's pointer while drawing, that PC's pointer again after).
     crate::annotate::add_menu(&window);
@@ -854,6 +872,12 @@ pub(crate) fn run_session(
     let mut course_at = (Instant::now(), 0usize, 0u32, 0u32);
     // After a loss: the last good picture kept until a keyframe comes.
     let mut held_after_loss = false;
+    // Tests (--frame-times): a line for each picture shown, its time stamp and when (µs since 1970).
+    let mut frame_times = options
+        .frame_times
+        .as_ref()
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map(std::io::BufWriter::new);
     // Tests: pictures after a loss and after a keyframe (taken, and when due).
     let mut moment_pictures = (0u32, 0u32);
     let mut due_pictures: Vec<(Instant, String)> = Vec::new();
@@ -1906,17 +1930,6 @@ pub(crate) fn run_session(
                         ));
                         peer.send_data(Message::Command(Command::Microphone(true)).encode());
                     }
-                    // Which codec to send (and whether this PC can decode AV1).
-                    peer.send_data(
-                        Message::Command(Command::VideoCodec {
-                            prefer: codec_choice,
-                            can_decode_av1: av1_for(codec_choice),
-                            can_decode_hevc: hevc_caps,
-                            chroma444,
-                            ten_bit,
-                        })
-                        .encode(),
-                    );
                     if speakers_muted {
                         peer.send_data(Message::Command(Command::MuteSpeakers(true)).encode());
                     }
@@ -2139,6 +2152,15 @@ pub(crate) fn run_session(
                             stats.show_ms.push(show_start.elapsed().as_secs_f64() * 1e3);
                             stats.shown += 1;
                             first_picture_after.get_or_insert(started.elapsed());
+                            if let Some(file) = frame_times.as_mut() {
+                                use std::io::Write;
+                                let _ = writeln!(
+                                    file,
+                                    "{} {}",
+                                    picture.time,
+                                    queqiao_core::unix_micros()
+                                );
+                            }
                             let viewer_ms = received.elapsed().as_secs_f64() * 1e3;
                             if stats.viewer_ms.len() < MAX_SAMPLES {
                                 stats.viewer_ms.insert(picture.time as u64, viewer_ms);
@@ -2442,12 +2464,29 @@ pub(crate) fn run_session(
                     }
                     Some(Message::PointerShape(shape)) => {
                         pointer_shapes += 1;
+                        if shapes_kept.len() < queqiao_core::protocol::POINTER_SHAPES_KEPT {
+                            shapes_kept.push((shape.fingerprint(), shape.clone()));
+                        }
                         if pointer_shape_on && !drawing.is_on() {
                             window.set_remote_cursor(queqiao_display::RemoteCursor::from_shape(
                                 &shape,
                             ));
                         }
                         last_pointer = Some(shape);
+                    }
+                    Some(Message::PointerShapeAgain(fingerprint)) => {
+                        match shapes_kept.iter().find(|(kept, _)| *kept == fingerprint) {
+                            Some((_, shape)) => {
+                                pointer_again += 1;
+                                if pointer_shape_on && !drawing.is_on() {
+                                    window.set_remote_cursor(
+                                        queqiao_display::RemoteCursor::from_shape(shape),
+                                    );
+                                }
+                                last_pointer = Some(shape.clone());
+                            }
+                            None => pointer_unknown += 1,
+                        }
                     }
                     Some(Message::PointerVisible(visible)) => {
                         pointer_hidden = !visible;
@@ -2602,7 +2641,12 @@ pub(crate) fn run_session(
         frames_by_codec[0], frames_by_codec[1], frames_by_codec[2]
     ));
     lines.push(format!(
-        "pointer: {pointer_shapes} shapes from that PC{}",
+        "pointer: {pointer_shapes} shapes from that PC, {pointer_again} again by their fingerprint{}{}",
+        if pointer_unknown > 0 {
+            format!(" ({pointer_unknown} named one not kept)")
+        } else {
+            String::new()
+        },
         last_pointer.as_ref().map_or(String::new(), |shape| format!(
             " (the last {}x{}, {:?})",
             shape.width, shape.height, shape.kind

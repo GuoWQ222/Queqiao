@@ -19,7 +19,7 @@ use std::collections::{HashSet, VecDeque};
 const MAX_CONTROL_PENDING: usize = 4096;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
@@ -162,11 +162,37 @@ enum Command {
 
 /// Keyframe requests at most this often.
 const KEYFRAME_REQUEST_GAP: Duration = Duration::from_millis(600);
-/// The bandwidth estimate starts here; the
-/// sender should start its encoder at about this rate and follow `PeerEvent::Bitrate`.
-pub const START_BITRATE: u64 = 8_000_000;
+/// The bandwidth estimate starts here. 8 Mbit/s before 2026-11-28 (desktop text needs bits
+/// at once), but str0m probes at 3 and 6 times the start as soon as it can, and
+/// those bursts, with a first keyframe made for 8 Mbit/s, filled a mobile uplink of a few Mbit/s at once: the estimate
+/// fell to 0.3 Mbit/s and took 10-15 s to come back. On a 1 Mbit/s link the probes were dropped before they measured
+/// anything. From 2.5 the probes (7.5 and 15 Mbit/s, about 40 kB together) find a fast link within a few hundred ms,
+/// and the first picture waits for that measurement (the agent's narrow.rs).
+const START_BITRATE: u64 = 2_500_000;
+
+/// Where the bandwidth estimate starts ([`START_BITRATE`]; tests: QUEQIAO_FORCE=start:<kbit/s>): the sender should
+/// start its encoder at about this rate and follow `PeerEvent::Bitrate`.
+pub fn start_bitrate() -> u64 {
+    queqiao_core::forced("start")
+        .and_then(|kbit| kbit.parse::<u64>().ok())
+        .map_or(START_BITRATE, |kbit| kbit * 1000)
+}
+
+/// str0m's pacer sends the video at this many times its bandwidth estimate (its pacer/control.rs).
+const PACING_FACTOR: f64 = 1.1;
+/// No parity while the video waits in str0m's pacer longer than this (its bursts are up to 40 ms of its rate).
+const PARITY_BACKLOG: Duration = Duration::from_millis(40);
 /// Until connected, the network thread gives str0m time at least this often (see `Network::run`).
 const UNCONNECTED_WAIT: Duration = Duration::from_millis(50);
+
+/// What the network thread measures of the sending, after each of its passes (for `Peer::video_backlog` and
+/// `Peer::round_trip`), in microseconds.
+#[derive(Default)]
+struct Sending {
+    backlog_us: AtomicU64,
+    /// 0 until measured.
+    rtt_us: AtomicU64,
+}
 
 pub struct Peer {
     commands: Sender<Command>,
@@ -177,6 +203,8 @@ pub struct Peer {
     in_flight: Arc<[InFlight; STREAMS]>,
     /// How much all streams together may have in flight (set by the network thread, [`crate::flow`]).
     flow_cap: Arc<AtomicUsize>,
+    /// What the network thread measures of the sending, for the sender to adapt to.
+    sending: Arc<Sending>,
     /// Tests (QUEQIAO_FORCE=flow:<kB>): each stream's cap fixed instead, to measure what the cap costs.
     fixed_cap: Option<usize>,
     /// The files go over QUIC (quic.rs), not over their data channel.
@@ -311,7 +339,7 @@ impl Peer {
                 // decoders read the stream's own parameter sets. Tests: QUEQIAO_FORCE=h265:off.
                 .enable_h265(queqiao_core::forced("h265").as_deref() != Some("off"))
                 .enable_opus(true, false),
-            Bitrate::bps(START_BITRATE),
+            Bitrate::bps(start_bitrate()),
         )
         .build(Instant::now());
         for candidate in &local_candidates {
@@ -447,6 +475,7 @@ impl Peer {
         let in_flight: Arc<[InFlight; STREAMS]> = Arc::new(Default::default());
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
+        let sending = Arc::new(Sending::default());
         let mut network = Network {
             rtc,
             socket,
@@ -506,10 +535,13 @@ impl Peer {
             stream_pending: Default::default(),
             flow,
             flow_cap: flow_cap.clone(),
+            sending: sending.clone(),
+            estimate: start_bitrate(),
             written: [0; STREAMS],
             rtt_notes: 0,
             video_noted: (0, 0, 0, None),
             fec_tx: None,
+            parity_left_out: 0,
             video_pts: Vec::new(),
             losses: VecDeque::new(),
             fec_rx: fec::Receiver::new(),
@@ -544,6 +576,7 @@ impl Peer {
             notes,
             in_flight,
             flow_cap,
+            sending,
             fixed_cap: queqiao_core::forced("flow")
                 .and_then(|kb| kb.parse::<usize>().ok())
                 .map(|kb| kb * 1024),
@@ -554,6 +587,21 @@ impl Peer {
     /// The candidates gathered for this session, and what failed, one line each.
     pub fn candidates(&self) -> &[String] {
         &self.notes
+    }
+
+    /// How long a frame handed to [`Peer::send_video`] now would wait before its first packet goes (str0m paces the
+    /// video at about its bandwidth estimate; zero when nothing waits). The sender holds frames back while this is
+    /// long: on a link narrower than the picture, frames then go less often instead of queueing up behind each other.
+    pub fn video_backlog(&self) -> Duration {
+        Duration::from_micros(self.sending.backlog_us.load(Ordering::Relaxed))
+    }
+
+    /// The path's round trip as ICE's checks measured it last (once a second), if they have.
+    pub fn round_trip(&self) -> Option<Duration> {
+        match self.sending.rtt_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(Duration::from_micros(us)),
+        }
     }
 
     /// Sends one encoded frame (Annex-B H.264). Dropped while not connected yet.
@@ -1223,6 +1271,9 @@ struct Network {
     /// with the peer's `room`.
     flow: Flow,
     flow_cap: Arc<AtomicUsize>,
+    sending: Arc<Sending>,
+    /// str0m's bandwidth estimate as it last told it (bit/s; it paces the video at PACING_FACTOR times this).
+    estimate: u64,
     /// Bytes each stream has written into str0m so far (less its buffered amount: acknowledged).
     written: [u64; STREAMS],
     /// Notes on the path's round trip so far (a few at most).
@@ -1232,6 +1283,8 @@ struct Network {
     video_noted: (u64, u64, u64, Option<Instant>),
     /// Parity for the video sent (when the other side uses it), and the video's payload types (its packets).
     fec_tx: Option<fec::Sender>,
+    /// Parity datagrams made but not sent while the link was full (the report).
+    parity_left_out: u64,
     video_pts: Vec<u8>,
     /// The loss the other side reported (str0m's stats, once a second) over the last seconds: how much parity.
     losses: VecDeque<(Instant, f32)>,
@@ -1281,6 +1334,7 @@ impl Network {
             let Some(mut deadline) = self.drain()? else {
                 return Ok(());
             };
+            self.measure_backlog();
             if let Some(at) = self.punch_tick()? {
                 deadline = deadline.min(at);
             }
@@ -1472,9 +1526,20 @@ impl Network {
                 Output::Transmit(packet) => {
                     let relayed =
                         self.send_datagram(packet.source, packet.destination, &packet.contents);
-                    // Parity for the video once its group is complete, the same way.
-                    for parity in self.video_parity(&packet.contents) {
-                        self.send_datagram(packet.source, packet.destination, &parity);
+                    // Parity for the video once its group is complete, the same way; not while the video waits in
+                    // the pacer longer than its bursts (2026-11-28): the link is the limit then, its losses come from
+                    // its own queue, and parity (beside str0m's pacing and estimate) only adds to that queue. On a 1
+                    // Mbit/s link the losses of the start raised it to 35 % for the whole session, which kept the
+                    // link's queue full and lost 10 % of the video.
+                    let parity = self.video_parity(&packet.contents);
+                    if self.sending.backlog_us.load(Ordering::Relaxed)
+                        < PARITY_BACKLOG.as_micros() as u64
+                    {
+                        for parity in parity {
+                            self.send_datagram(packet.source, packet.destination, &parity);
+                        }
+                    } else {
+                        self.parity_left_out += parity.len() as u64;
                     }
                     self.dtls_note(
                         true,
@@ -1657,6 +1722,11 @@ impl Network {
                 let rtt = stats
                     .selected_candidate_pair
                     .and_then(|pair| pair.current_round_trip_time);
+                if let Some(rtt) = rtt {
+                    self.sending
+                        .rtt_us
+                        .store((rtt.as_micros() as u64).max(1), Ordering::Relaxed);
+                }
                 if let Some(rtt) = rtt
                     && self.flow.path_rtt(rtt)
                     && self.rtt_notes < 5
@@ -1690,10 +1760,11 @@ impl Network {
                     Some(sender) => {
                         sender.set_rate(fec::rate_for_loss(worst));
                         format!(
-                            "; parity {:.0} %: {} for {} packets",
+                            "; parity {:.0} %: {} for {} packets ({} of them left out while the link was full)",
                             sender.rate() * 100.0,
                             sender.parity_sent,
-                            sender.protected
+                            sender.protected,
+                            self.parity_left_out
                         )
                     }
                     None => String::new(),
@@ -1703,9 +1774,22 @@ impl Network {
                 });
                 let parity_sent = self.fec_tx.as_ref().map_or(0, |sender| sender.parity_sent);
                 let shaped = self.shaper.as_ref().map_or(String::new(), |shaper| {
+                    let mut waits = shaper.waits_ms.clone();
+                    waits.sort_by(f32::total_cmp);
+                    let at = |q: f32| {
+                        waits
+                            .get(((waits.len() as f32 - 1.0) * q) as usize)
+                            .copied()
+                            .unwrap_or(0.0)
+                    };
                     format!(
-                        "; bottleneck: {} passed, {} dropped (queue full), {} lost",
-                        shaper.passed, shaper.dropped_full, shaper.dropped_lost
+                        "; bottleneck: {} passed, {} dropped (queue full), {} lost, queue wait ms median {:.0} p95 {:.0} max {:.0}",
+                        shaper.passed,
+                        shaper.dropped_full,
+                        shaper.dropped_lost,
+                        at(0.5),
+                        at(0.95),
+                        at(1.0)
                     )
                 });
                 self.video_note((stats.nacks, stats.plis, parity_sent), || {
@@ -1742,6 +1826,7 @@ impl Network {
             Event::EgressBitrateEstimate(
                 BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. },
             ) => {
+                self.estimate = estimate.as_u64();
                 // The parity goes beside the video, outside str0m's pacing: the encoder gets the rest.
                 let share = self.fec_tx.as_ref().map_or(0.0, fec::Sender::rate);
                 Some(PeerEvent::Bitrate(
@@ -1829,9 +1914,8 @@ impl Network {
             Command::ResetBitrate(bitrate) => {
                 // The estimate covers the parity too (the encoder got the rest, PeerEvent::Bitrate).
                 let share = self.fec_tx.as_ref().map_or(0.0, fec::Sender::rate);
-                self.rtc
-                    .bwe()
-                    .reset(Bitrate::bps((bitrate as f64 * (1.0 + share)) as u64));
+                self.estimate = (bitrate as f64 * (1.0 + share)) as u64;
+                self.rtc.bwe().reset(Bitrate::bps(self.estimate));
             }
             Command::RequestKeyframe => {
                 if let Some(mid) = self.mid {
@@ -2077,6 +2161,29 @@ impl Network {
                 let _ = self.events.send(PeerEvent::Note(note));
             }
         }
+    }
+
+    /// The video's backlog in str0m's pacer (for `video_backlog`): its bytes still queued at the pacing rate, or how
+    /// long the oldest of them has waited already if that is longer (str0m tells its estimate smoothed over seconds:
+    /// right after a drop its pacer runs slower than the estimate says).
+    fn measure_backlog(&mut self) {
+        let Some(mid) = self.mid else {
+            return;
+        };
+        let now = self.clock(Instant::now());
+        let (bytes, oldest) = self
+            .rtc
+            .direct_api()
+            .stream_tx_by_mid(mid, None)
+            .and_then(|stream| stream.queue_info())
+            .map_or((0, None), |queue| (queue.byte_size(), queue.first_unsent()));
+        let waited = oldest.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        let ahead = Duration::from_secs_f64(
+            bytes as f64 * 8.0 / (PACING_FACTOR * self.estimate.max(1) as f64),
+        );
+        self.sending
+            .backlog_us
+            .store(waited.max(ahead).as_micros() as u64, Ordering::Relaxed);
     }
 
     /// `at`, or the latest time already given to str0m if that is later.

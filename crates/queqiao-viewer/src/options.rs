@@ -39,6 +39,8 @@ pub(crate) struct Options {
     pub(crate) seconds: Option<u64>,
     pub(crate) width: Option<i32>,
     pub(crate) report: Option<PathBuf>,
+    /// Tests: each picture shown, a line in this file (frame_times.py joins it with the agent's, see there).
+    pub(crate) frame_times: Option<PathBuf>,
     pub(crate) input_test: bool,
     /// Tests: a left click at the last test point before the test key (a desktop that focuses on click: Wayland).
     pub(crate) input_test_click: bool,
@@ -232,6 +234,7 @@ pub(crate) fn test_switch(
         "--seconds" => options.seconds = args.next().and_then(|v| v.parse().ok()),
         "--width" => options.width = args.next().and_then(|v| v.parse().ok()),
         "--report" => options.report = args.next().map(PathBuf::from),
+        "--frame-times" => options.frame_times = args.next().map(PathBuf::from),
         "--input-test" => options.input_test = true,
         "--input-test-click" => options.input_test_click = true,
         "--figures" => options.figures = true,

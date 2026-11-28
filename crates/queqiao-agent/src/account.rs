@@ -754,6 +754,8 @@ pub(crate) fn run_account(
                         helper: helper.is_some(),
                         gnome_direct: settings.gnome_direct && helper.is_none(),
                         fec: hello.fec,
+                        codec_first: hello.codec,
+                        shapes_again: hello.shapes,
                         controller: match &helper {
                             Some(user) => format!("{from_name} ({user})"),
                             None => from_name.clone(),
