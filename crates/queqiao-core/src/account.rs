@@ -187,7 +187,9 @@ pub enum ClientMessage {
     GetIceServers {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer: Option<String>,
-        /// Tests (`QUEQIAO_FORCE=relay:<IP>`): the relay at this address first, if the server hands it out.
+        /// The relay at this IP address, or with this name, first, if the server hands it out: the viewer's choice of
+        /// relay server (the user, 2026-11-29), or the test switch `QUEQIAO_FORCE=relay:<name or IP>`. Servers before
+        /// names match only the address.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prefer: Option<String>,
     },
@@ -230,6 +232,13 @@ pub enum ClientMessage {
     EndControl { device_id: String },
 }
 
+/// A relay the account server hands out, by the name it gives it ("los-angeles-1") and where it is (host:port, UDP).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRelay {
+    pub name: String,
+    pub address: String,
+}
+
 /// Relay access for one device: TURN long-term credentials that the server's TURN part accepts for new
 /// allocations until `expires` (Unix seconds); an allocation made in time lives on while it is refreshed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +274,10 @@ pub enum ServerMessage {
         /// before `features::RELAYS`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         relays: Vec<String>,
+        /// The relays with a name, by name: the viewer offers them as its choice of relay server (the user,
+        /// 2026-11-29); none from servers before it (a viewer then knows the names its sessions were given).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        named_relays: Vec<NamedRelay>,
         /// The standby account servers, for when this one cannot be reached (the program keeps them with its login).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         standbys: Vec<Standby>,
@@ -401,6 +414,10 @@ mod tests {
             features: vec![],
             created: false,
             relays: vec!["198.51.100.7:3478".into()],
+            named_relays: vec![NamedRelay {
+                name: "beijing".into(),
+                address: "198.51.100.7:3478".into(),
+            }],
             standbys: vec![Standby {
                 server: "198.51.100.8:47100".into(),
                 pin: "ab".repeat(32),

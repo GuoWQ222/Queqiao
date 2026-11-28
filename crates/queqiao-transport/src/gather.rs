@@ -3,7 +3,8 @@
 //! TURN server. All on the session's one UDP socket, so ICE checks leave from the address the candidates
 //! describe. Gathering stops after 1.5 s at most; whatever did not answer by then is left out.
 //!
-//! `QUEQIAO_FORCE=network:relay` offers the relayed address only, so the session must go through TURN.
+//! `QUEQIAO_FORCE=network:relay`, or the viewer's "Always through a relay server" (the user, 2026-11-29), offers the
+//! relayed address only, so the session must go through TURN.
 //!
 //! With several relays (the server lists backups), the first is asked; when it refuses, or has not answered after
 //! RELAY_FALLBACK, the next one is asked too, and the first in the server's order that gives an address is used (any
@@ -306,7 +307,7 @@ pub(crate) fn gather(
                 notes.push(format!("no relay: {reason}"));
                 if relay_only {
                     return Err(Error(format!(
-                        "the relay was forced (QUEQIAO_FORCE=network:relay) but {reason}"
+                        "only the relay may carry the session (always through a relay server, or QUEQIAO_FORCE=network:relay) but {reason}"
                     )));
                 }
                 None
@@ -314,7 +315,7 @@ pub(crate) fn gather(
         },
         None if relay_only => {
             return Err(Error(
-                "the relay was forced (QUEQIAO_FORCE=network:relay) but there is no TURN server"
+                "only the relay may carry the session (QUEQIAO_FORCE=network:relay) but there is no TURN server"
                     .into(),
             ));
         }

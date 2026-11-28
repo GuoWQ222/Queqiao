@@ -42,6 +42,7 @@ use crate::signal::Signaling;
 use crate::turn::{IceServers, Incoming, TurnClient};
 use crate::{Error, err};
 use queqiao_core::account::PathReport;
+use queqiao_core::viewer_settings::RelayChoice;
 
 /// Which of this PC's addresses a session offers: all its uplinks (the account's own devices), or only the one
 /// the server connection uses (someone helping from another account does not learn the others); when that one is a
@@ -152,8 +153,9 @@ enum Command {
     },
     /// The bandwidth estimate starts again from this (the bitrate the encoder gets, bit/s).
     ResetBitrate(u64),
-    /// After a network change: gather on these (the server connection's address now, the session's servers).
-    Regather(IpAddr, IceServers),
+    /// After a network change, or a new relay choice: gather on these (the server connection's address now, the
+    /// session's servers, the relay choice).
+    Regather(IpAddr, IceServers, RelayChoice),
     RestartOffer,
     RestartAnswer(String),
     AcceptRestart(String),
@@ -209,6 +211,10 @@ pub struct Peer {
     fixed_cap: Option<usize>,
     /// The files go over QUIC (quic.rs), not over their data channel.
     files_on_quic: Arc<AtomicBool>,
+    /// How this side reaches the other (the viewer's relay switch and choice of relay server, without the test
+    /// switches), for each gathering; and whether the session was given a relay at its last gathering.
+    relay: Mutex<RelayChoice>,
+    relay_given: AtomicBool,
 }
 
 /// Bulk data with a data channel of its own and flow control: a sender keeps no more in flight on each than the
@@ -276,6 +282,17 @@ impl Peer {
         signal: &mut dyn Signaling,
         addresses: Addresses,
     ) -> Result<Peer, Error> {
+        Peer::start_with_relay(role, signal, addresses, RelayChoice::default())
+    }
+
+    /// As [`Peer::start_with`], reaching the other side as `relay` says (the viewer's relay switch and choice of relay
+    /// server; the test switches network:relay and relay:<name or IP> go over it).
+    pub fn start_with_relay(
+        role: Role,
+        signal: &mut dyn Signaling,
+        addresses: Addresses,
+        relay: RelayChoice,
+    ) -> Result<Peer, Error> {
         static PROCESS_SETUP: Once = Once::new();
         PROCESS_SETUP.call_once(|| {
             str0m::crypto::from_feature_flags().install_process_default();
@@ -287,8 +304,10 @@ impl Peer {
             };
         });
         let local_ip = signal.local_ip()?;
-        let servers = signal.ice_servers()?;
-        let relay_only = queqiao_core::forced("network").as_deref() == Some("relay");
+        let mut servers = signal.ice_servers(chosen_relay(&relay).as_deref())?;
+        let mut relay_notes = Vec::new();
+        let relay_only = arrange(&mut servers, &relay, &mut relay_notes);
+        let relay_given = servers.turn.is_some();
         // Tests (QUEQIAO_FORCE=network:route-only): as for someone of another account.
         let addresses = if queqiao_core::forced("network").as_deref() == Some("route-only") {
             Addresses::RouteOnly
@@ -306,7 +325,8 @@ impl Peer {
             notes: gathering_notes,
         } = gather_all(local_ip, &servers, addresses, relay_only)?;
         let port = local.port();
-        let mut notes = gathering_notes;
+        let mut notes = relay_notes;
+        notes.extend(gathering_notes);
         // The files over QUIC when both sides offer it (each side's certificate fingerprint in its SDP). Tests:
         // QUEQIAO_FORCE=files:sctp keeps them on their data channel.
         let identity = if queqiao_core::forced("files").as_deref() == Some("sctp") {
@@ -581,6 +601,8 @@ impl Peer {
                 .and_then(|kb| kb.parse::<usize>().ok())
                 .map(|kb| kb * 1024),
             files_on_quic,
+            relay: Mutex::new(relay),
+            relay_given: AtomicBool::new(relay_given),
         })
     }
 
@@ -669,11 +691,43 @@ impl Peer {
         self.command(Command::RequestKeyframe);
     }
 
-    /// After this side's network changed ([`PeerEvent::NetworkChanged`]): gathers again on `local_ip` (the address the
-    /// server connection leaves from now) with `servers` (this session's, asked for again): new sockets, relay
-    /// allocation and NAT classification; the old candidates leave ICE. [`PeerEvent::Regathered`] when done.
+    /// After this side's network changed ([`PeerEvent::NetworkChanged`]), or its relay choice
+    /// ([`Peer::set_relay_choice`]): gathers again on `local_ip` (the address the server connection leaves from now)
+    /// with `servers` (this session's, asked for again) as the relay choice says: new sockets, relay allocation and NAT
+    /// classification; the old candidates leave ICE. [`PeerEvent::Regathered`] when done.
     pub fn regather(&self, local_ip: IpAddr, servers: IceServers) {
-        self.command(Command::Regather(local_ip, servers));
+        self.relay_given
+            .store(servers.turn.is_some(), Ordering::Relaxed);
+        let relay = self.relay_choice();
+        self.command(Command::Regather(local_ip, servers, relay));
+    }
+
+    /// The viewer's relay switch and choice of relay server for the next gathering (the user, 2026-11-29: its control
+    /// center changes them during a session; `Restarter::gather_again` then gathers with them and starts ICE again).
+    pub fn set_relay_choice(&self, relay: RelayChoice) {
+        if let Ok(mut current) = self.relay.lock() {
+            *current = relay;
+        }
+    }
+
+    /// The relay choice the session gathers with (without the test switches).
+    pub fn relay_choice(&self) -> RelayChoice {
+        self.relay
+            .lock()
+            .map(|relay| relay.clone())
+            .unwrap_or_default()
+    }
+
+    /// The relay to ask the server for first: the test switch relay:<name or IP>, else the chosen relay server (None:
+    /// automatic).
+    pub fn relay_wanted(&self) -> Option<String> {
+        chosen_relay(&self.relay_choice())
+    }
+
+    /// Whether the session was given a relay (at its start, or its last gathering): without one (a direct connection,
+    /// a server without relays) the relay switch and choice change nothing.
+    pub fn relay_given(&self) -> bool {
+        self.relay_given.load(Ordering::Relaxed)
     }
 
     /// The viewer: starts ICE again; the offer comes as [`PeerEvent::RestartSdp`], for the other side.
@@ -1058,6 +1112,41 @@ struct Restart {
     main_gone: bool,
     /// How often it gathered again (the test switch `move` acts once).
     moves: u32,
+}
+
+/// The relay to ask for first: the test switch relay:<name or IP>, else the relay server `relay` names (None:
+/// automatic, the account server's choice).
+fn chosen_relay(relay: &RelayChoice) -> Option<String> {
+    queqiao_core::forced("relay")
+        .or_else(|| (!relay.server.is_empty()).then(|| relay.server.clone()))
+}
+
+/// The session's relays as `relay` wants them, with the test switches over it (the user, 2026-11-29: a relay switch and
+/// a choice of relay server): the chosen relay first (the others after it, should it not answer), and whether this side
+/// offers only the relay. "Always through a relay server" without a relay for the session (a direct connection, a
+/// server without one) offers everything; the test switch network:relay insists (gathering then fails, as a test
+/// wants). One line each in `notes`.
+fn arrange(servers: &mut IceServers, relay: &RelayChoice, notes: &mut Vec<String>) -> bool {
+    if let Some(wanted) = chosen_relay(relay) {
+        notes.push(match servers.put_first(&wanted) {
+            Some(name) => format!("relay {name} first (chosen)"),
+            None => {
+                format!("relay {wanted} chosen, but not given to this session: the server's order")
+            }
+        });
+    }
+    if queqiao_core::forced("network").as_deref() == Some("relay") {
+        return true;
+    }
+    if !relay.always {
+        return false;
+    }
+    if servers.turn.is_none() {
+        notes.push("always through a relay server, but this session has no relay: direct".into());
+        return false;
+    }
+    notes.push("only the relay is offered (always through a relay server)".into());
+    true
 }
 
 /// What a session gathered on this PC's networks (at its start, and again after a network change): the main socket and
@@ -1927,8 +2016,8 @@ impl Network {
                 let off = queqiao_core::forced("fec").as_deref() == Some("off");
                 self.fec_tx = (on && !off).then(fec::Sender::new);
             }
-            Command::Regather(local_ip, servers) => {
-                match self.regather(local_ip, servers) {
+            Command::Regather(local_ip, servers, relay) => {
+                match self.regather(local_ip, servers, &relay) {
                     Ok(()) => {
                         let _ = self.events.send(PeerEvent::Regathered);
                     }
@@ -2276,13 +2365,16 @@ impl Network {
     /// Gathers again on the networks this PC has now (after a network change): the old candidates leave ICE, the old
     /// uplinks' threads end, the old relay allocation is given back; the new sockets, candidates and NATs take their
     /// place (the wake-ups go to the new main socket).
-    fn regather(&mut self, local_ip: IpAddr, servers: IceServers) -> Result<(), Error> {
-        let gathering = gather_all(
-            local_ip,
-            &servers,
-            self.restart.addresses,
-            self.restart.relay_only,
-        )?;
+    fn regather(
+        &mut self,
+        local_ip: IpAddr,
+        mut servers: IceServers,
+        relay: &RelayChoice,
+    ) -> Result<(), Error> {
+        let mut relay_notes = Vec::new();
+        let relay_only = arrange(&mut servers, relay, &mut relay_notes);
+        let gathering = gather_all(local_ip, &servers, self.restart.addresses, relay_only)?;
+        self.restart.relay_only = relay_only;
         for candidate in self.restart.local_candidates.drain(..) {
             self.rtc.direct_api().invalidate_candidate(&candidate);
         }
@@ -2331,7 +2423,7 @@ impl Network {
             punch.stop();
         }
         self.note(format!("gathered again on {}", self.local));
-        for note in gathering.notes {
+        for note in relay_notes.into_iter().chain(gathering.notes) {
             self.note(note);
         }
         Ok(())

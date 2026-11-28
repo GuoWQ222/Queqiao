@@ -2,8 +2,8 @@
 //! (an ICE restart after a network change: `queqiao_transport::Restarter`), and the account lives on the list's thread.
 //! [`LinkedSignal`] is the session thread's [`Signaling`], through channels; [`SessionLink`] is the list thread's end,
 //! served on each pass of its loop: what the session sends goes out through the account (signed there), the other
-//! side's restart messages for this session come in (checked there), the server connection's state and address and
-//! the relays when asked.
+//! side's restart messages for this session come in (checked there), the server connection's state and address, the
+//! relays when asked, and the relay servers the account offers by name (the control center's choice of relay server).
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use queqiao_account::{Account, AccountEvent, Role as AccountRole};
-use queqiao_core::account::PathReport;
+use queqiao_core::account::{NamedRelay, PathReport};
 use queqiao_transport::{Error, IceServers, Signaling};
 
 /// The messages of an ICE restart a viewer receives.
@@ -21,7 +21,8 @@ const RESTART_KINDS: [&str; 2] = ["restart-request", "restart-answer"];
 /// What the session thread asks of the list's thread.
 enum Request {
     Send(String, String),
-    IceServers(Sender<Result<IceServers, String>>),
+    /// The relays, the one named first (the session's relay choice).
+    IceServers(Option<String>, Sender<Result<IceServers, String>>),
     Report(PathReport),
 }
 
@@ -32,6 +33,7 @@ pub(crate) struct LinkedSignal {
     held: Vec<(String, String)>,
     online: Arc<AtomicBool>,
     local_ip: Arc<Mutex<IpAddr>>,
+    relays: Arc<Mutex<Vec<NamedRelay>>>,
 }
 
 /// The list thread's end of one session's link.
@@ -42,6 +44,7 @@ pub(crate) struct SessionLink {
     inbox: Sender<(String, String)>,
     online: Arc<AtomicBool>,
     local_ip: Arc<Mutex<IpAddr>>,
+    relays: Arc<Mutex<Vec<NamedRelay>>>,
 }
 
 /// A link for the session `session` with the agent `agent`: the list's end and the session's.
@@ -50,6 +53,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
     let (inbox_sender, inbox) = mpsc::channel();
     let online = Arc::new(AtomicBool::new(true));
     let local_ip = Arc::new(Mutex::new(local_ip));
+    let relays = Arc::new(Mutex::new(Vec::new()));
     (
         SessionLink {
             agent: agent.to_string(),
@@ -58,6 +62,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
             inbox: inbox_sender,
             online: online.clone(),
             local_ip: local_ip.clone(),
+            relays: relays.clone(),
         },
         LinkedSignal {
             requests: request_sender,
@@ -65,6 +70,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
             held: Vec::new(),
             online,
             local_ip,
+            relays,
         },
     )
 }
@@ -90,14 +96,21 @@ impl SessionLink {
                 Request::Send(kind, body) => {
                     let _ = signal.send(&kind, &body);
                 }
-                Request::IceServers(reply) => {
-                    let _ = reply.send(signal.ice_servers().map_err(|error| error.to_string()));
+                Request::IceServers(prefer, reply) => {
+                    let _ = reply.send(
+                        signal
+                            .ice_servers(prefer.as_deref())
+                            .map_err(|error| error.to_string()),
+                    );
                 }
                 Request::Report(report) => signal.report_path(&report),
             }
         }
         if let Ok(mut ip) = self.local_ip.lock() {
             *ip = account.local_ip();
+        }
+        if let Ok(mut relays) = self.relays.lock() {
+            *relays = account.relays();
         }
     }
 
@@ -150,10 +163,10 @@ impl Signaling for LinkedSignal {
             .map_err(|_| Error("the link is broken".into()))
     }
 
-    fn ice_servers(&mut self) -> Result<IceServers, Error> {
+    fn ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
         let (reply, answer) = mpsc::channel();
         self.requests
-            .send(Request::IceServers(reply))
+            .send(Request::IceServers(prefer.map(str::to_string), reply))
             .map_err(|_| Error("the device list is closed".into()))?;
         match answer.recv_timeout(Duration::from_secs(6)) {
             Ok(result) => result.map_err(Error),
@@ -175,5 +188,12 @@ impl Signaling for LinkedSignal {
 
     fn report_path(&mut self, report: &PathReport) {
         let _ = self.requests.send(Request::Report(report.clone()));
+    }
+
+    fn relays(&mut self) -> Vec<NamedRelay> {
+        self.relays
+            .lock()
+            .map(|relays| relays.clone())
+            .unwrap_or_default()
     }
 }

@@ -31,7 +31,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use queqiao_core::account::{PathReport, PunchSettings, ServerMessage, TurnAccess, signed_bytes};
+use queqiao_core::account::{
+    NamedRelay, PathReport, PunchSettings, ServerMessage, TurnAccess, signed_bytes,
+};
 use queqiao_transport::{Error, IceServers, Interruption, SessionRequest, Signaling, TurnServer};
 use tungstenite::Message;
 
@@ -145,6 +147,9 @@ pub struct Account {
     network: NetworkWatch,
     /// Path reports the server asked for (one per `IceServers` with `PunchSettings::reports`, at most 4 waiting).
     report_credits: u32,
+    /// The relay servers the account offers, by name (the viewer's choice of relay server): the server's list at login,
+    /// and those its sessions were given since (all a server before the list names).
+    relays: Vec<NamedRelay>,
 }
 
 /// How long a session goes on without the server connection while it is made again (a network change: the old one
@@ -355,7 +360,7 @@ impl Account {
                 _ => {}
             }
         };
-        let (user, device_id, devices, features, created, relays) = match welcome {
+        let (user, device_id, devices, features, created, relays, named_relays) = match welcome {
             ServerMessage::Welcome {
                 user,
                 device_id,
@@ -364,6 +369,7 @@ impl Account {
                 features,
                 created,
                 relays,
+                named_relays,
                 standbys: named,
             } => {
                 if let Some(token) = refresh_token {
@@ -373,7 +379,15 @@ impl Account {
                 if keeps_standbys && !via_standby {
                     let _ = standbys::save(&login.server, &login.pin, &named);
                 }
-                (user, device_id, devices, features, created, relays)
+                (
+                    user,
+                    device_id,
+                    devices,
+                    features,
+                    created,
+                    relays,
+                    named_relays,
+                )
             }
             ServerMessage::Error { message } => {
                 return Err(OpenError {
@@ -428,7 +442,50 @@ impl Account {
             reconnections: 0,
             report_credits: 0,
             network: NetworkWatch::new(),
-        })
+            relays: Vec::new(),
+        }
+        .with_relays(named_relays))
+    }
+
+    /// With these relay servers known by name (`learn_relays`).
+    fn with_relays(mut self, named: Vec<NamedRelay>) -> Account {
+        self.learn_relays(named);
+        self
+    }
+
+    /// The relay servers the account offers, by name, A to Z: the viewer's control center offers them as its choice
+    /// of relay server (the user, 2026-11-29). All the server hands out, from a server that lists them at login; from
+    /// one before that, those this PC's sessions were given (the nearest few).
+    pub fn relays(&self) -> Vec<NamedRelay> {
+        self.relays.clone()
+    }
+
+    /// Relays by name (from the server's list, or a session's relays): each name once, the latest address, A to Z.
+    fn learn_relays(&mut self, named: impl IntoIterator<Item = NamedRelay>) {
+        for relay in named {
+            if relay.name.is_empty() {
+                continue;
+            }
+            match self
+                .relays
+                .iter_mut()
+                .find(|known| known.name == relay.name)
+            {
+                Some(known) => known.address = relay.address,
+                None => self.relays.push(relay),
+            }
+        }
+        self.relays.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// How to ask the server for the relay `wanted` (a name, or already an address): by its IP address where its name
+    /// is known (servers before named relays match only addresses), else as given.
+    fn relay_to_ask_for(&self, wanted: &str) -> String {
+        self.relays
+            .iter()
+            .find(|relay| relay.name.eq_ignore_ascii_case(wanted))
+            .and_then(|relay| relay.address.parse::<SocketAddr>().ok())
+            .map_or_else(|| wanted.to_string(), |address| address.ip().to_string())
     }
 
     /// Whether the server can do `feature` (`queqiao_core::account::features`).
@@ -778,6 +835,7 @@ impl Account {
         let mut pending = std::mem::take(&mut self.pending);
         pending.retain(|event| !matches!(event, AccountEvent::Closed(_)));
         let helpers = std::mem::take(&mut self.helpers);
+        let relays = std::mem::take(&mut self.relays);
         let reconnections = self.reconnections + 1;
         let old_moved_at = self.network.moved_at;
         // The old one goes; its thread is not waited for (after a lost connection it has ended; after the test switch
@@ -787,6 +845,10 @@ impl Account {
         drop(old);
         self.pending = pending;
         self.helpers = helpers;
+        // The new connection's list of relays; without one (a server before the list), the names sessions were given.
+        if self.relays.is_empty() {
+            self.relays = relays;
+        }
         self.reconnections = reconnections;
         self.network.moved_at = old_moved_at;
         if !self.identity.in_memory {
@@ -1065,6 +1127,10 @@ impl Signaling for SessionSignal<'_> {
         });
     }
 
+    fn relays(&mut self) -> Vec<NamedRelay> {
+        self.account.relays()
+    }
+
     fn send(&mut self, kind: &str, body: &str) -> Result<(), Error> {
         let signature = self
             .account
@@ -1132,14 +1198,16 @@ impl Signaling for SessionSignal<'_> {
     }
 
     /// Asks the server for its STUN and TURN servers and fresh relay credentials (waits up to 5 s). A server with
-    /// several relays is told the other device, so both ends get the same one, the nearest to both.
-    fn ice_servers(&mut self) -> Result<IceServers, Error> {
+    /// several relays is told the other device, so both ends get the same one, the nearest to both, and the relay
+    /// `prefer` (the viewer's choice, or the test switch relay:<name or IP>) to put first.
+    fn ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
         let relays = self
             .account
             .supports(queqiao_core::account::features::RELAYS);
         let peer = relays.then(|| self.device.clone());
-        // Tests: QUEQIAO_FORCE=relay:<IP> asks for the relay at that address first.
-        let prefer = queqiao_core::forced("relay").filter(|_| relays);
+        let prefer = prefer
+            .filter(|_| relays)
+            .map(|wanted| self.account.relay_to_ask_for(wanted));
         self.account
             .send(ClientMessage::GetIceServers { peer, prefer });
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1171,6 +1239,13 @@ impl Signaling for SessionSignal<'_> {
                             name: access.name,
                         })
                     };
+                    // The relays' names, for the viewer's choice of relay server (a server before its list names only
+                    // these).
+                    self.account
+                        .learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
+                            name: access.name.clone(),
+                            address: access.address.clone(),
+                        }));
                     let turn = match turn {
                         Some(access) => Some(server(access)?),
                         None => None,

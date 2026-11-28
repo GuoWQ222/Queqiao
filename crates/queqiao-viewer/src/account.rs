@@ -935,7 +935,10 @@ fn start_peer(
     };
     let mut signal = account.session(&target.id, AccountRole::Agent, &id);
     let started = Instant::now();
-    let peer = Peer::start_with(Role::Viewer, &mut signal, addresses).map_err(|e| e.to_string())?;
+    // As the control center's Network group was left (the relay switch and the relay server).
+    let relay = queqiao_core::viewer_settings::RelayChoice::load();
+    let peer = Peer::start_with_relay(Role::Viewer, &mut signal, addresses, relay)
+        .map_err(|e| e.to_string())?;
     Ok((peer, started, id))
 }
 

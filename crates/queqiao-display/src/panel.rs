@@ -1,8 +1,8 @@
 //! The session window's control center (the bar's "Control center" button), on every system: what it shows, apart
 //! from the windows that show it (Windows: control_center.rs; Linux: linux/control_center.rs). A column
-//! of groups (Screen, Picture, Window, Sound, Security, Input, Tools, More), each opening its choices beside it, then
-//! Full screen and End session. Choosing an item gives the window's menu command with its id (as the system menu's
-//! items do); a slider gives `WindowEvent::Value`. Check marks follow the window's `check_menu_item`.
+//! of groups (Screen, Picture, Window, Sound, Security, Input, Tools, Network, More), each opening its choices beside
+//! it, then Full screen and End session. Choosing an item gives the window's menu command with its id (as the system
+//! menu's items do); a slider gives `WindowEvent::Value`. Check marks follow the window's `check_menu_item`.
 
 /// An icon of the control center (Windows: a Segoe MDL2 Assets glyph; Linux: a symbol egui's fonts have).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub enum PanelIcon {
     Security,
     Input,
     Tools,
+    /// The Network group (always through a relay server, the relay server).
+    Network,
     More,
     FullScreen,
     End,
@@ -34,6 +36,8 @@ impl PanelIcon {
             PanelIcon::Security => "\u{E72E}",
             PanelIcon::Input => "\u{E765}",
             PanelIcon::Tools => "\u{E90F}",
+            // Globe: the relay servers around the world.
+            PanelIcon::Network => "\u{E774}",
             PanelIcon::More => "\u{E712}",
             PanelIcon::FullScreen => "\u{E740}",
             PanelIcon::End => "\u{E7E8}",
@@ -52,6 +56,7 @@ impl PanelIcon {
             PanelIcon::Security => "🛡",
             PanelIcon::Input => "⌨",
             PanelIcon::Tools => "🔧",
+            PanelIcon::Network => "🌐",
             PanelIcon::More => "☰",
             PanelIcon::FullScreen => "⛶",
             PanelIcon::End => "✖",

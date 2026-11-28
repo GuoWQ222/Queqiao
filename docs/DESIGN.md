@@ -170,7 +170,11 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   Allocate is checked against the allocation's key. str0m's controlled ICE side asks for its first timeout years away
   until it is given time, which deadlocks behind a TURN permission: the network thread starts with a timeout and
   waits at most 50 ms until connected (tests/relay_ice.rs reproduces both). `QUEQIAO_FORCE=network:relay` (or
-  `--force network:relay`) offers only the relayed candidate.
+  `--force network:relay`) offers only the relayed candidate, and `relay:<name or IP>` asks for that relay first. The
+  viewer's control center does the same for people (2026-11-29, its Network group: "Always through a relay server",
+  the relay server by name from the account's list, `Welcome::named_relays`), kept in viewer_settings.json; a change
+  during a session gathers again and restarts ICE (`Restarter::gather_again`). The choice is the viewer's own relay;
+  the agent keeps the server's choice for its own.
 - **Relay: TURN.** `queqiao-server` includes a TURN server (our own, see "As built in M4" above); both sides get relay candidates from it, so ICE
   falls back to the relay automatically when direct UDP fails. Later: TURN over TCP/TLS for UDP-blocked networks.
 - **Direct paths past ICE (2026-11-27, `queqiao-transport` `punch.rs`, our own design).** ICE fails directly when one side is behind a

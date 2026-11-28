@@ -1111,6 +1111,43 @@ const CHINESE: &[(&str, &str)] = &[
         "Direct or relayed, delay, frames, data and codec, at the bottom right.",
         "在右下角显示直连或中继、延迟、帧率、码率和编码。",
     ),
+    // The control center's Network group (the user, 2026-11-29: a relay switch and a choice of relay server).
+    ("Network", "网络"),
+    ("Connection", "连接方式"),
+    ("Always through a relay server", "始终通过中继服务器"),
+    (
+        "Off: direct when possible, through a relay when not. A change reconnects the session at once.",
+        "关闭时：能直连就直连，不能时通过中继。更改后会话立即重新连接。",
+    ),
+    (
+        "Off: direct when possible, through a relay when not. This session has no relay server: changes apply from the next session.",
+        "关闭时：能直连就直连，不能时通过中继。本次会话没有中继服务器：更改从下次会话起生效。",
+    ),
+    ("Relay server", "中继服务器"),
+    (
+        "The account server's choice: the one nearest to both PCs with room.",
+        "由账号服务器选择：离两台电脑都近且有余量的一台。",
+    ),
+    ("No relay server to choose from", "没有可选的中继服务器"),
+    (
+        "Not offered by the account now: the account server chooses instead.",
+        "账号现在不提供它：改由账号服务器选择。",
+    ),
+    (
+        "Always through a relay server: on.",
+        "始终通过中继服务器：开。",
+    ),
+    (
+        "Always through a relay server: off.",
+        "始终通过中继服务器：关。",
+    ),
+    ("Relay server: automatic.", "中继服务器：自动。"),
+    ("Relay server: {name}.", "中继服务器：{name}。"),
+    ("The session reconnects with it.", "会话正按此重新连接。"),
+    (
+        "It applies from the next session (this one has no relay server).",
+        "从下次会话起生效（本次会话没有中继服务器）。",
+    ),
     // The file transfer window (2026-11-25).
     (
         "Queqiao - file transfer with {name}",

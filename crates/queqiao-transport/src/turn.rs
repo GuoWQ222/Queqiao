@@ -36,6 +36,32 @@ pub struct IceServers {
     pub punch: queqiao_core::account::PunchSettings,
 }
 
+impl IceServers {
+    /// Puts the relay `wanted` first (by its name, or its IP address), the others after it in the server's order: its
+    /// name (or address), or None when the session was not given it (the order stays).
+    pub fn put_first(&mut self, wanted: &str) -> Option<String> {
+        let mut all: Vec<TurnServer> = self.turn.take().into_iter().collect();
+        all.append(&mut self.backups);
+        let at = all.iter().position(|server| {
+            server.name.eq_ignore_ascii_case(wanted) || server.address.ip().to_string() == wanted
+        });
+        let found = at.map(|at| {
+            let server = all.remove(at);
+            let shown = if server.name.is_empty() {
+                server.address.to_string()
+            } else {
+                server.name.clone()
+            };
+            all.insert(0, server);
+            shown
+        });
+        let mut all = all.into_iter();
+        self.turn = all.next();
+        self.backups = all.collect();
+        found
+    }
+}
+
 /// First retransmission after 250 ms, then doubling, five tries (about 7.75 s in all).
 const FIRST_RTO: Duration = Duration::from_millis(250);
 const MAX_TRIES: u32 = 5;
@@ -433,6 +459,46 @@ pub(crate) fn transaction() -> [u8; 12] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The relay chosen (the viewer's choice of relay server, by name; the test switch, by name or address) comes
+    /// first, the others after it in the server's order; one the session was not given changes nothing.
+    #[test]
+    fn the_chosen_relay_comes_first() {
+        let relay = |last: u8, name: &str| TurnServer {
+            address: format!("198.51.100.{last}:3478").parse().unwrap(),
+            username: String::new(),
+            password: String::new(),
+            name: name.into(),
+        };
+        let mut servers = IceServers {
+            turn: Some(relay(1, "beijing")),
+            backups: vec![relay(2, "shanghai"), relay(3, "los-angeles-1")],
+            ..IceServers::default()
+        };
+        let order = |servers: &IceServers| -> Vec<String> {
+            servers
+                .turn
+                .iter()
+                .chain(&servers.backups)
+                .map(|server| server.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            servers.put_first("los-angeles-1").as_deref(),
+            Some("los-angeles-1")
+        );
+        assert_eq!(order(&servers), ["los-angeles-1", "beijing", "shanghai"]);
+        assert_eq!(
+            servers.put_first("198.51.100.2").as_deref(),
+            Some("shanghai")
+        );
+        assert_eq!(order(&servers), ["shanghai", "los-angeles-1", "beijing"]);
+        assert_eq!(servers.put_first("chengdu"), None);
+        assert_eq!(order(&servers), ["shanghai", "los-angeles-1", "beijing"]);
+        let mut none = IceServers::default();
+        assert_eq!(none.put_first("beijing"), None);
+        assert!(none.turn.is_none() && none.backups.is_empty());
+    }
 
     /// Plays the TURN server's part for one allocation and one channel.
     #[test]

@@ -17,6 +17,7 @@ use queqiao_core::protocol::{
     Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality,
 };
 use queqiao_core::text::{tr, trf};
+use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{Presenter, Window, WindowEvent, ask_text, fit, popup_menu, show_error};
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -106,6 +107,13 @@ pub(crate) const MENU_SUPER_SIZES: u16 = 0x19A0;
 /// `control::SUPER_SCALES` (+16 each).
 pub(crate) const MENU_SUPER_SCALE_AUTO: u16 = 0x1A00;
 pub(crate) const MENU_SUPER_SCALES: u16 = 0x1A10;
+
+/// The control center's Network group (the user, 2026-11-29): always through a relay server, the relay server
+/// automatic, or one of the account's (MENU_RELAY_SERVERS + 16 * index, at most MAX_RELAY_SERVERS).
+pub(crate) const MENU_RELAY_ALWAYS: u16 = 0x1B00;
+pub(crate) const MENU_RELAY_AUTO: u16 = 0x1B10;
+pub(crate) const MENU_RELAY_SERVERS: u16 = 0x1B20;
+pub(crate) const MAX_RELAY_SERVERS: u16 = 24;
 
 /// The picture's codec: (menu id, preference, label).
 pub(crate) const MENU_CODEC: [(u16, queqiao_core::protocol::CodecPreference, &str); 4] = [
@@ -378,10 +386,153 @@ pub(crate) fn session(
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
     let started = Instant::now();
-    let peer = Peer::start_with(Role::Viewer, signal, addresses).map_err(|e| e.to_string())?;
+    // As the control center's Network group was left (the relay switch and the relay server).
+    let peer = Peer::start_with_relay(Role::Viewer, signal, addresses, RelayChoice::load())
+        .map_err(|e| e.to_string())?;
     run_session(
         options, device, context, peer, started, agent, signal, lines,
     )
+}
+
+/// The Network group as things are now: `choice`, the relay servers the account offers (by name), whether the session
+/// was given a relay (a change then reaches it at once).
+fn relay_panel_now(
+    peer: &Peer,
+    signal: &mut dyn Signaling,
+    choice: RelayChoice,
+) -> crate::control::RelayPanel {
+    crate::control::RelayPanel {
+        choice,
+        servers: signal
+            .relays()
+            .into_iter()
+            .map(|relay| relay.name)
+            .collect(),
+        live: peer.relay_given(),
+    }
+}
+
+/// The Network group's marks: the relay switch, and the relay server chosen (Automatic without one).
+fn show_relay_choice(window: &Window, relay: &crate::control::RelayPanel) {
+    window.check_menu_item(MENU_RELAY_ALWAYS, relay.choice.always);
+    window.check_menu_item(MENU_RELAY_AUTO, relay.choice.server.is_empty());
+    for (index, name) in relay.names().iter().enumerate() {
+        window.check_menu_item(MENU_RELAY_SERVERS + 16 * index as u16, relay.chosen(name));
+    }
+}
+
+/// Tests (--relay-test): the Network group's choices as a person makes them, through the window's menu commands, from
+/// 3 s after the first picture: always through a relay on (the path must become relayed), the first relay server
+/// chosen (relayed through it), then both back as before the test (direct again). Each step waits up to
+/// RELAY_TEST_WAIT for an ICE restart that brought the other side back since it began, no restart under way, and the
+/// path it expects (one that came since it began); a failure turns both back too.
+#[derive(Default)]
+pub(crate) struct RelayTest {
+    step: u8,
+    since: Option<Instant>,
+    /// The ICE restarts that brought the other side back, when the step began.
+    restarts: u32,
+    relay: String,
+    seen: Vec<String>,
+    passed: bool,
+}
+
+const RELAY_TEST_WAIT: Duration = Duration::from_secs(15);
+
+impl RelayTest {
+    /// The menu commands due now: `since_first`, the time since the first picture; `path`, the last path and when it
+    /// came; `first_relay`, the first relay server the group offers; `restarts` and `busy`, the session's ICE restarts
+    /// that brought the other side back, and whether one is under way or wanted.
+    pub(crate) fn events(
+        &mut self,
+        since_first: Option<Duration>,
+        path: Option<&(String, Instant)>,
+        first_relay: Option<String>,
+        (restarts, busy): (u32, bool),
+        lines: &mut Vec<String>,
+    ) -> Vec<WindowEvent> {
+        let menu = WindowEvent::Menu;
+        let Some(since) = self.since else {
+            if since_first.is_some_and(|at| at >= Duration::from_secs(3)) {
+                self.step = 1;
+                self.since = Some(Instant::now());
+                self.restarts = restarts;
+                lines.push("relay test: always through a relay server on".into());
+                return vec![menu(MENU_RELAY_ALWAYS)];
+            }
+            return Vec::new();
+        };
+        // The path that came after this step began, once a restart since then is over.
+        let fresh = path
+            .filter(|(_, at)| *at > since && restarts > self.restarts && !busy)
+            .map(|(path, _)| path.as_str());
+        let waited = since.elapsed().as_millis();
+        let back = || vec![menu(MENU_RELAY_ALWAYS), menu(MENU_RELAY_AUTO)];
+        match self.step {
+            1 if fresh.is_some_and(|path| path.starts_with("relayed")) => {
+                self.seen
+                    .push(format!("relayed {waited} ms after the switch"));
+                let Some(relay) = first_relay else {
+                    return self.fail("no relay server to choose", lines, back());
+                };
+                lines.push(format!("relay test: relay server {relay} chosen"));
+                self.relay = relay;
+                self.step = 2;
+                self.since = Some(Instant::now());
+                self.restarts = restarts;
+                vec![menu(MENU_RELAY_SERVERS)]
+            }
+            2 if fresh.is_some_and(|path| {
+                path.starts_with("relayed")
+                    && queqiao_transport::relay_name(path)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&self.relay))
+            }) =>
+            {
+                self.seen.push(format!(
+                    "through {} {waited} ms after choosing it",
+                    self.relay
+                ));
+                lines.push(
+                    "relay test: both back (relay switch off, relay server automatic)".into(),
+                );
+                self.step = 3;
+                self.since = Some(Instant::now());
+                self.restarts = restarts;
+                back()
+            }
+            3 if fresh.is_some_and(|path| path.starts_with("direct")) => {
+                self.seen.push(format!("direct again {waited} ms after"));
+                lines.push(format!("relay test: PASS ({})", self.seen.join(", ")));
+                self.step = 4;
+                self.passed = true;
+                Vec::new()
+            }
+            1..=3 if since.elapsed() > RELAY_TEST_WAIT => {
+                let step = self.step;
+                let undo = if step < 3 { back() } else { Vec::new() };
+                self.fail(
+                    &format!("step {step}: not the path expected in time"),
+                    lines,
+                    undo,
+                )
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn fail(
+        &mut self,
+        why: &str,
+        lines: &mut Vec<String>,
+        undo: Vec<WindowEvent>,
+    ) -> Vec<WindowEvent> {
+        lines.push(format!(
+            "relay test: FAIL ({why}; {})",
+            self.seen.join(", ")
+        ));
+        self.step = 4;
+        undo
+    }
 }
 
 /// A session once its peer is set up: the window, the picture, input, sound, files, command lines.
@@ -744,15 +895,18 @@ pub(crate) fn run_session(
                        keys: &hotkeys::Keys,
                        volume: u8,
                        display: Option<&crate::control::ThatResolution>,
-                       super_screen: &crate::control::SuperScreen| {
+                       super_screen: &crate::control::SuperScreen,
+                       relay: &crate::control::RelayPanel| {
         window.set_panel(crate::control::items(
             screens,
             display,
             super_screen,
+            relay,
             &keys.full_screen().text(),
             &keys.game_mouse().text(),
             volume,
         ));
+        show_relay_choice(window, relay);
         window.check_menu_item(MENU_SUPER_OFF, !super_screen.on);
         window.check_menu_item(
             MENU_SUPER_FIT,
@@ -787,7 +941,66 @@ pub(crate) fn run_session(
             }
         }
     };
-    build_panel(&window, &screen_names, &keys, volume, None, &super_state);
+    // The Network group (the user, 2026-11-29: a relay switch and a choice of relay server): the choice the session
+    // started with, the relay servers the account offers, whether a change reaches this session; looked at again once
+    // a second (the account learns the relays' names from its sessions where its server does not list them).
+    let mut relay_panel = relay_panel_now(&peer, signal, peer.relay_choice());
+    let mut relay_checked = Instant::now();
+    lines.push(format!(
+        "relay choice: always through a relay {}, relay server {}; relay servers the account offers: {}",
+        if relay_panel.choice.always { "on" } else { "off" },
+        if relay_panel.choice.server.is_empty() {
+            "automatic"
+        } else {
+            &relay_panel.choice.server
+        },
+        if relay_panel.servers.is_empty() {
+            "none".to_string()
+        } else {
+            relay_panel.servers.join(", ")
+        }
+    ));
+    build_panel(
+        &window,
+        &screen_names,
+        &keys,
+        volume,
+        None,
+        &super_state,
+        &relay_panel,
+    );
+    // A choice in the Network group: kept for the next sessions, and this session gathers again as it says and restarts
+    // ICE when it was given a relay (a direct connection has none: from the next session); said in the title.
+    macro_rules! change_relay {
+        ($choice:expr, $said:expr) => {{
+            let choice: RelayChoice = $choice;
+            if let Err(error) = choice.save() {
+                lines.push(format!("relay choice: not kept: {error}"));
+            }
+            lines.push(format!(
+                "relay choice: always through a relay {}, relay server {}",
+                if choice.always { "on" } else { "off" },
+                if choice.server.is_empty() {
+                    "automatic"
+                } else {
+                    &choice.server
+                }
+            ));
+            peer.set_relay_choice(choice.clone());
+            relay_panel.choice = choice;
+            show_relay_choice(&window, &relay_panel);
+            let then = if relay_panel.live {
+                restarter.gather_again(lines);
+                tr("The session reconnects with it.")
+            } else {
+                tr("It applies from the next session (this one has no relay server).")
+            };
+            status.notice(&format!("{} {then}", $said));
+        }};
+    }
+    // Tests (--relay-test): the Network group's choices as a person makes them; the last path and when it came.
+    let mut relay_test = options.relay_test.then(RelayTest::default);
+    let mut last_path: Option<(String, Instant)> = None;
     let mut lock_after = false;
     window.check_menu_item(MENU_LOCK_AFTER, false);
     let (mut fps_cap, mut quality) = options.picture.unwrap_or((60, Quality::Balanced));
@@ -966,7 +1179,11 @@ pub(crate) fn run_session(
                         .map(|(index, _)| index);
                         std::iter::once(0).chain(inner).collect()
                     }
-                    None => vec![crate::control::GROUP_PICTURE],
+                    None => vec![
+                        options
+                            .ui_panel_group
+                            .unwrap_or(crate::control::GROUP_PICTURE),
+                    ],
                 };
                 window.open_panel(anchor.unwrap_or((0, 0)), &groups);
                 panel_test = Some((since, 1, anchor));
@@ -1183,6 +1400,17 @@ pub(crate) fn run_session(
                 due_pictures.push((Instant::now(), "viewer_annotation.bmp".into()));
             }
         }
+        if let Some(test) = relay_test.as_mut() {
+            let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
+            let first_relay = relay_panel.names().first().cloned();
+            test_events.extend(test.events(
+                since_first,
+                last_path.as_ref(),
+                first_relay,
+                (restarter.restarts, restarter.busy()),
+                lines,
+            ));
+        }
         for event in window.take_events().into_iter().chain(test_events) {
             // The control center's volume slider.
             if let WindowEvent::Value { id, value } = event {
@@ -1283,6 +1511,31 @@ pub(crate) fn run_session(
                     }
                     MENU_PORT_MAPPING => {
                         port_mapping_menu(|items| popup_menu(window.hwnd(), items), &mut tunnels, lines);
+                        None
+                    }
+                    // The Network group (the user, 2026-11-29): the relay switch, the relay server.
+                    MENU_RELAY_ALWAYS => {
+                        let mut choice = relay_panel.choice.clone();
+                        choice.always = !choice.always;
+                        let said = if choice.always {
+                            tr("Always through a relay server: on.")
+                        } else {
+                            tr("Always through a relay server: off.")
+                        };
+                        change_relay!(choice, said);
+                        None
+                    }
+                    MENU_RELAY_AUTO => {
+                        let choice = RelayChoice { server: String::new(), ..relay_panel.choice.clone() };
+                        change_relay!(choice, tr("Relay server: automatic."));
+                        None
+                    }
+                    id if (MENU_RELAY_SERVERS..MENU_RELAY_SERVERS + 16 * MAX_RELAY_SERVERS).contains(&id) => {
+                        if let Some(name) = relay_panel.names().get(usize::from((id - MENU_RELAY_SERVERS) / 16)).cloned() {
+                            let said = trf("Relay server: {name}.", &[("name", &queqiao_core::text::relay_place(&name))]);
+                            let choice = RelayChoice { server: name, ..relay_panel.choice.clone() };
+                            change_relay!(choice, said);
+                        }
                         None
                     }
                     MENU_SEND_FILES => {
@@ -1469,7 +1722,7 @@ pub(crate) fn run_session(
                             window.rename_menu_item(MENU_FULL_SCREEN, &trf("Full screen ({key})", &[("key", &keys.full_screen().text())]));
                             window.rename_menu_item(MENU_GAME_MOUSE, &trf("Game mouse ({key})", &[("key", &keys.game_mouse().text())]));
                             register_boss(&window, &keys, lines);
-                            build_panel(&window, &screen_names, &keys, volume, that_resolution.as_ref(), &super_state);
+                            build_panel(&window, &screen_names, &keys, volume, that_resolution.as_ref(), &super_state, &relay_panel);
                             lines.push("hotkeys changed".into());
                         }
                         None
@@ -1949,6 +2202,24 @@ pub(crate) fn run_session(
         if let Ok(result) = tunnel_result.try_recv() {
             lines.push(result);
         }
+        // The Network group again once a second: the account may know more relay servers by now (from its sessions,
+        // where its server does not list them), or a gathering gave the session a relay (or none).
+        if relay_checked.elapsed() >= Duration::from_secs(1) {
+            relay_checked = Instant::now();
+            let now = relay_panel_now(&peer, signal, relay_panel.choice.clone());
+            if now != relay_panel {
+                relay_panel = now;
+                build_panel(
+                    &window,
+                    &screen_names,
+                    &keys,
+                    volume,
+                    that_resolution.as_ref(),
+                    &super_state,
+                    &relay_panel,
+                );
+            }
+        }
         restarter.step(&peer, signal, lines);
 
         let mut event = peer.wait_event(Duration::from_millis(2));
@@ -2284,6 +2555,7 @@ pub(crate) fn run_session(
                             volume,
                             that_resolution.as_ref(),
                             &super_state,
+                            &relay_panel,
                         );
                         let english: Vec<String> = sizes
                             .iter()
@@ -2385,6 +2657,7 @@ pub(crate) fn run_session(
                             volume,
                             that_resolution.as_ref(),
                             &super_state,
+                            &relay_panel,
                         );
                     }
                     Some(Message::Encoder { picture, gpu }) => {
@@ -2437,6 +2710,7 @@ pub(crate) fn run_session(
                             volume,
                             that_resolution.as_ref(),
                             &super_state,
+                            &relay_panel,
                         );
                     }
                     Some(Message::Notice(text)) => {
@@ -2564,6 +2838,7 @@ pub(crate) fn run_session(
                     status.relay = queqiao_transport::relay_name(&path)
                         .unwrap_or_default()
                         .to_string();
+                    last_path = Some((path.clone(), Instant::now()));
                     lines.push(format!(
                         "path after {} ms: {path}",
                         started.elapsed().as_millis()
@@ -2790,10 +3065,14 @@ pub(crate) fn run_session(
     ));
     let test_steps = input_test_steps(options).len();
     let test_done = !options.input_test || test_step == test_steps;
+    if relay_test.as_ref().is_some_and(|test| test.step < 4) {
+        lines.push("relay test: FAIL (not finished)".into());
+    }
     Ok(connected_after.is_some()
         && first_picture_after.is_some()
         && stats.shown == stats.decoded
-        && test_done)
+        && test_done
+        && relay_test.is_none_or(|test| test.passed))
 }
 
 /// Window input -> protocol messages. Pointer positions are mapped from the picture's place in the window
@@ -3446,6 +3725,19 @@ mod tests {
         ids.extend((0..16u16).map(|index| MENU_SCREENS + 16 * index));
         // Drawing's items.
         ids.extend(crate::annotate::menu_ids());
+        // The control center's own (no system-menu item): that PC's resolutions, Super Screen, the Network group with
+        // as many relay servers as there are ids for.
+        ids.extend([MENU_DISPLAY_OWN, MENU_DISPLAY_FIT]);
+        ids.extend((0..MAX_DISPLAY_MODES).map(|index| MENU_DISPLAY_MODES + 16 * index));
+        ids.extend([MENU_SUPER_OFF, MENU_SUPER_FIT, MENU_SUPER_SCALE_AUTO]);
+        ids.extend(
+            (0..crate::control::SUPER_SIZES.len() as u16).map(|i| MENU_SUPER_SIZES + 16 * i),
+        );
+        ids.extend(
+            (0..crate::control::SUPER_SCALES.len() as u16).map(|i| MENU_SUPER_SCALES + 16 * i),
+        );
+        ids.extend([MENU_RELAY_ALWAYS, MENU_RELAY_AUTO]);
+        ids.extend((0..MAX_RELAY_SERVERS).map(|index| MENU_RELAY_SERVERS + 16 * index));
         for id in &ids {
             assert_eq!(id & 0xF, 0, "menu id {id:#x} is not a multiple of 16");
             assert!(*id < 0xF000, "menu id {id:#x} is in Windows' own range");

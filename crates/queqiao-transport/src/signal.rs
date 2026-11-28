@@ -115,9 +115,17 @@ pub trait Signaling {
     /// Our address as the other side can reach it (for the ICE host candidate).
     fn local_ip(&self) -> Result<IpAddr, Error>;
 
-    /// The STUN and TURN servers for this session (none for a direct connection).
-    fn ice_servers(&mut self) -> Result<IceServers, Error> {
+    /// The STUN and TURN servers for this session (none for a direct connection). `prefer`: a relay to have first, by
+    /// name or IP address (the viewer's choice of relay server, or the test switch relay:<name or IP>), if the server
+    /// hands it out.
+    fn ice_servers(&mut self, _prefer: Option<&str>) -> Result<IceServers, Error> {
         Ok(IceServers::default())
+    }
+
+    /// The relay servers the account offers, by name (the viewer's control center offers them as its choice); none for
+    /// a direct connection.
+    fn relays(&mut self) -> Vec<queqiao_core::account::NamedRelay> {
+        Vec::new()
     }
 
     /// Whether the other side may go on (asked during a session, once a second; false ends it). An account's

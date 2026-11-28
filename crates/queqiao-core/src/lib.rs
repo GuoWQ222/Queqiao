@@ -18,6 +18,7 @@ pub mod platform;
 pub mod protocol;
 pub mod stun;
 pub mod text;
+pub mod viewer_settings;
 
 /// Version of the messages exchanged between agent, viewer and server.
 /// Peers with a different version refuse to connect.

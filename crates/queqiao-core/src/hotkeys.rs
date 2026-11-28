@@ -5,7 +5,6 @@
 //! them as it opens, the main window's Settings (Keyboard) shows and changes them.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -181,32 +180,14 @@ impl Default for Keys {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Stored {
-    #[serde(default)]
-    keys: Keys,
-}
-
-fn file() -> Option<PathBuf> {
-    crate::config_folder()
-        .ok()
-        .map(|folder| folder.join("viewer_settings.json"))
-}
-
 impl Keys {
     pub fn load() -> Keys {
-        file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-            .map(|stored| stored.keys)
-            .unwrap_or_default()
+        crate::viewer_settings::load().keys
     }
 
+    /// Kept in the settings file with its other parts as they were (the relay choice, crate::viewer_settings).
     pub fn save(&self) -> Result<(), String> {
-        let path = file().ok_or("no settings folder")?;
-        let text = serde_json::to_string_pretty(&Stored { keys: self.clone() })
-            .map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+        crate::viewer_settings::change(|stored| stored.keys = self.clone())
     }
 
     pub fn full_screen(&self) -> Hotkey {

@@ -55,6 +55,8 @@ pub(crate) struct Options {
     /// Tests: the control center's picture with Screen and a menu inside it open (else the Picture group): the first,
     /// "Other resolutions" (--ui-panel-resolutions), or the second, "Other scaling rates" (--ui-panel-scales).
     pub(crate) ui_panel_inner: Option<usize>,
+    /// Tests: the control center's picture with this group open instead of Picture (--ui-panel-network: Network).
+    pub(crate) ui_panel_group: Option<usize>,
     /// For tests: send a clipboard text once the data channel is open.
     pub(crate) clipboard_test: bool,
     /// Files to send once the session's files channel is open (tests; people drop files on the window).
@@ -155,6 +157,9 @@ pub(crate) struct Options {
     /// Tests: a window on that PC dragged by its title bar for this many seconds, a move each millisecond (pointer.rs's
     /// DragTest; scripts\drag_window.ps1 -Place puts the window there).
     pub(crate) drag_test: Option<f64>,
+    /// Tests: the Network group's choices during the session through the window's menu commands (session::RelayTest):
+    /// always through a relay, the first relay server, then both back.
+    pub(crate) relay_test: bool,
 }
 
 impl Options {
@@ -274,6 +279,8 @@ pub(crate) fn test_switch(
         "--ui-pictures" => options.ui_pictures = Some(PathBuf::from(args.next()?)),
         "--ui-panel-resolutions" => options.ui_panel_inner = Some(0),
         "--ui-panel-scales" => options.ui_panel_inner = Some(1),
+        "--ui-panel-network" => options.ui_panel_group = Some(crate::control::GROUP_NETWORK),
+        "--relay-test" => options.relay_test = true,
         "--clipboard-test" => options.clipboard_test = true,
         "--send-file" => options.send_files.push(PathBuf::from(args.next()?)),
         "--sound-device" => options.sound_device = Some(args.next()?),
@@ -428,6 +435,8 @@ mod option_tests {
             "--annotate-flood",
             "--drag-test",
             "--frame-times",
+            "--relay-test",
+            "--ui-panel-network",
         ] {
             assert!(
                 parse(args(&[option, "x"]).into_iter()).is_none(),

@@ -19,6 +19,9 @@
 //!   one this side gathered on, so it gathers there again and restarts as after a network change. The new network's
 //!   candidates come first (str0m ranks a side's candidates by the order they are added), so ICE takes its pairs when
 //!   they work and keeps the others as the way back (the user, 2026-11-27: "Do as you suggest").
+//! - The viewer's relay switch or choice of relay server changed during the session (its control center, the user
+//!   2026-11-29): it gathers again as that says and restarts as after a network change, once a restart under way is
+//!   over ([`Restarter::gather_again`]). The agent keeps its candidates and answers as usual.
 //! - Never on an address that is gone: gathering waits until the server connection is on one of this PC's addresses
 //!   (the test laptop's mobile data switched off, 2026-11-27: each attempt gathered on the vanished address, through a
 //!   server connection that was dead but not yet noticed, until the session ended after 40 s).
@@ -72,6 +75,8 @@ pub struct Restarter {
     gathered_on: Option<std::net::IpAddr>,
     /// Gathering waits: the server connection's address is gone (said once).
     waiting_said: bool,
+    /// The relay choice changed while a restart was under way: gathering again once it is over.
+    again: bool,
     /// How many restarts brought the other side back.
     pub restarts: u32,
 }
@@ -89,6 +94,7 @@ impl Restarter {
             online: true,
             gathered_on: None,
             waiting_said: false,
+            again: false,
             restarts: 0,
         }
     }
@@ -176,9 +182,27 @@ impl Restarter {
         true
     }
 
+    /// The viewer's relay choice changed ([`Peer::set_relay_choice`]): gathers again with it and starts ICE again, as
+    /// after a network change; after a restart under way, which gathered with the choice before.
+    pub fn gather_again(&mut self, lines: &mut Vec<String>) {
+        if self.stage == Stage::Idle {
+            self.changed = true;
+            lines.push("the relay choice changed: gathering again with it".into());
+        } else {
+            self.again = true;
+            lines.push(
+                "the relay choice changed: gathering again with it once the restart under way is over".into(),
+            );
+        }
+    }
+
     /// One pass of the session loop: gathers once the server connection is back, starts and follows a restart.
     pub fn step(&mut self, peer: &Peer, signal: &mut dyn Signaling, lines: &mut Vec<String>) {
         let now = Instant::now();
+        if self.again && self.stage == Stage::Idle {
+            self.again = false;
+            self.changed = true;
+        }
         // Gathering on the new network needs the server connection (its address, the relays' credentials).
         if let Stage::Gathering(began) = self.stage
             && now >= began + GATHER_WAIT
@@ -222,9 +246,9 @@ impl Restarter {
                 }
                 return;
             }
-            // The relay credentials come from the server; the session loop waits for them.
+            // The relay credentials come from the server (the chosen relay first); the session loop waits for them.
             let asked = Instant::now();
-            let servers = signal.ice_servers();
+            let servers = signal.ice_servers(peer.relay_wanted().as_deref());
             if asked.elapsed() > Duration::from_millis(100) {
                 lines.push(format!(
                     "the relay credentials took {} ms (the session loop waited)",

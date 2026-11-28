@@ -673,6 +673,7 @@ impl Hub {
             features: features(self.signup),
             created,
             relays: self.relays.addresses(),
+            named_relays: self.relays.named(),
             standbys: self.standbys(),
         };
         let _ = sender.send(Outgoing::Message(welcome));

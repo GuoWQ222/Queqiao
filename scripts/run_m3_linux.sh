@@ -18,7 +18,11 @@
 # codec to the agent (Automatic, the default), which makes AV1 (NVENC API 12) as both can; av1_api11: the same with the
 # agent kept on NVENC API 11.1 (an older driver), which falls back to H.265 (Automatic: AV1, then H.265, then H.264);
 # h264: the viewer asks for H.264 (Automatic no longer gives it here). panel: the control center pictured with Screen
-# and its "Other resolutions" open (panel/viewer_panel.bmp). The H.264, H.265 and AV1 sessions
+# and its "Other resolutions" open (panel/viewer_panel.bmp). panel_network: with its Network group open (the relay
+# switch and the relay servers). relay_switch: the Network group's choices during the session (--relay-test): always
+# through a relay on (the path relayed), the relay server chosen (relayed through it), both back (direct again), each
+# an ICE restart inside the session. For these two the server has a relay of its own (STUN/TURN on 127.0.0.1, named
+# m3-relay); the other sessions of the same run then have it too. The H.264, H.265 and AV1 sessions
 # check colours: windows of five colours on the agent's screen must show in the viewer's picture as on the screen
 # (a channel swapped, or a wrong 10-bit packing, shows there).
 # move_viewer, move_agent: the viewer's or the agent's network changes 6 s in (QUEQIAO_FORCE=move): the session goes on
@@ -76,7 +80,15 @@ password=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 printf '%s\n' "$password" | "$bin/queqiao-server" add-user alice --data "$data" > "$out/add_user.txt" 2>&1
 port=$(( 47600 + RANDOM % 300 ))
 listen=127.0.0.1:$port
-"$bin/queqiao-server" serve --listen "$listen" --data "$data" --public-ip 127.0.0.1 --turn-port 0 \
+# A relay of its own only for the sessions that need one (see above); without them the server has none, as before.
+turn_args=(--turn-port 0)
+direct_by=ice
+case " $sessions " in
+    *" relay_switch "* | *" panel_network "*) turn_args=(--turn-port $(( 47900 + RANDOM % 50 )) --relay-name m3-relay)
+        # Its STUN answers tell each side's NAT: punching may then find the direct path before ICE does.
+        direct_by='ice|punch' ;;
+esac
+"$bin/queqiao-server" serve --listen "$listen" --data "$data" --public-ip 127.0.0.1 "${turn_args[@]}" \
     > "$out/server.txt" 2>&1 &
 server=$!
 up=''
@@ -106,6 +118,14 @@ for label in $sessions; do
         # The same with Super Screen's "Other scaling rates" open.
         panel_scales) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-scales";
                agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
+        # The same with the Network group open: the relay switch, Automatic and the server's relay (m3-relay).
+        panel_network) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-network";
+               agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
+        # The Network group's choices during the session (the user, 2026-11-29): relayed through m3-relay with the
+        # switch on (both ends' allocations on it: a relay passes nothing to this machine's own addresses), still with
+        # m3-relay chosen, direct again with both back. The agent answers each ICE restart.
+        relay_switch) agent_extra=''; viewer_extra='--relay-test --seconds 45';
+               agent_expects='ICE restarted: the other side offers'; viewer_expects='relay test: PASS'; both_pass=yes ;;
         # A locked PC (simulated: --test-locked; nothing is locked) whose password the viewer never gives: a command line,
         # a file sent there, a port mapping, its resolution and the clipboard are all refused. (The browse test waits
         # for the first picture, which a locked PC never sends: the unit tests hold listings and changes.)
@@ -272,6 +292,14 @@ EOF
     if [ -n "$viewer_expects" ]; then
         grep -q "$viewer_expects" "$out/viewer_$label.txt" 2> /dev/null || why="$why $label-viewer"
     fi
+    # The relay switch: the relay's name came with the path, the account listed it, the choice ended as it began.
+    if [ "$label" = relay_switch ]; then
+        for line in '^path after [0-9]* ms: relayed through 127.0.0.1:[0-9]* (m3-relay) to ' \
+            'relay servers the account offers: m3-relay$' \
+            '^relay choice: always through a relay off, relay server automatic$'; do
+            grep -q "$line" "$out/viewer_$label.txt" 2> /dev/null || why="$why relay_switch-[$line]"
+        done
+    fi
     # A restart that brought the other side back, on both sides, and the session's picture after it.
     case "$label" in
         move_* | account_drop)
@@ -416,7 +444,7 @@ done
 # The viewers' anonymous path reports, counted by the server (sessions direct on 127.0.0.1, by ICE's candidates).
 "$bin/queqiao-server" path-stats --data "$data" > "$out/path_stats.txt" 2>&1
 echo "=== path-stats"; cat "$out/path_stats.txt"
-grep -qE '^[a-z]+ +[a-z]+ +ice +' "$out/path_stats.txt" || why="$why path-stats"
+grep -qE "^[a-z]+ +[a-z]+ +($direct_by) +" "$out/path_stats.txt" || why="$why path-stats"
 kill "$server" "$web" 2> /dev/null
 echo "=== forms"
 DISPLAY=:92 timeout 60 "$bin/examples/linux_forms_probe" "$out" | tee "$out/forms.txt"

@@ -1,19 +1,21 @@
 //! The session window's control center (the bar's "Control center"): Screen, Picture,
-//! Window, Sound, Security, Input, Tools and More, each opening its choices beside the column, then Full screen and
-//! End session. Queqiao's choices, grouped: including what few others have (codecs and their
+//! Window, Sound, Security, Input, Tools, Network and More, each opening its choices beside the column, then Full
+//! screen and End session. Queqiao's choices, grouped: including what few others have (codecs and their
 //! colour, game mouse, command lines, opacity, hotkeys and the boss key) sits where a person would look for it.
 //! The ids are the session window's menu ids (session.rs), so each choice works as its system-menu item does.
 
-use queqiao_core::text::tr;
+use queqiao_core::text::{relay_place, tr};
+use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{PanelIcon, PanelItem};
 
 use crate::session::{
-    MAX_DISPLAY_MODES, MENU_ACTUAL_SIZE, MENU_CHROMA444, MENU_CODEC, MENU_COMMAND_LINES,
-    MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_FIT, MENU_DISPLAY_MODES, MENU_DISPLAY_OWN,
-    MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS, MENU_FULL_SCREEN, MENU_GAME_MOUSE,
-    MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MOUSE_SPEED,
-    MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE,
-    MENU_PRIVACY, MENU_QUALITY, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO, MENU_SCREENS,
+    MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_CHROMA444, MENU_CODEC,
+    MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_FIT,
+    MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS,
+    MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE,
+    MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY,
+    MENU_POINTER_SHAPE, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO,
+    MENU_RELAY_SERVERS, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO, MENU_SCREENS,
     MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
     MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
     MENU_VOLUME,
@@ -21,6 +23,9 @@ use crate::session::{
 
 /// The groups' places in the column (tests open one by its place).
 pub(crate) const GROUP_PICTURE: usize = 2;
+// Opened only by the tests' options (--ui-panel-network), which a shipping build has not.
+#[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
+pub(crate) const GROUP_NETWORK: usize = 8;
 
 /// The control center's items. `screens`: that PC's screens once it told them (names); `full_screen_key`,
 /// `game_mouse_key`: the keys as the person set them; `volume`: the sound's volume now.
@@ -87,10 +92,50 @@ pub(crate) fn automatic_scale(size: (u16, u16), window: (u32, u32), dpi: u32) ->
 /// The sizes Super Screen offers besides "Fit this window".
 pub(crate) const SUPER_SIZES: [(u16, u16); 3] = [(1920, 1080), (2560, 1440), (3840, 2160)];
 
+/// What the Network group shows (the user, 2026-11-29: "I suggest add a relay server toggle and a server option in the
+/// control panel"): the relay choice as kept, the relay servers the account offers (by name, as the account server
+/// gives them), and whether a change reaches this session at once (it was given a relay: it gathers again and
+/// restarts ICE) or only the next one (a session without a relay: a direct connection, a server without relays).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RelayPanel {
+    pub(crate) choice: RelayChoice,
+    pub(crate) servers: Vec<String>,
+    pub(crate) live: bool,
+}
+
+impl RelayPanel {
+    /// The relay servers the menu ids stand for (MENU_RELAY_SERVERS + 16 * index): the account's, and after them the
+    /// chosen one when the account does not offer it now (so the choice still shows).
+    pub(crate) fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .servers
+            .iter()
+            .take(usize::from(MAX_RELAY_SERVERS))
+            .cloned()
+            .collect();
+        if !self.choice.server.is_empty()
+            && !names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&self.choice.server))
+        {
+            names.truncate(usize::from(MAX_RELAY_SERVERS) - 1);
+            names.push(self.choice.server.clone());
+        }
+        names
+    }
+
+    /// Whether the relay server `name` is the one chosen.
+    pub(crate) fn chosen(&self, name: &str) -> bool {
+        self.choice.server.eq_ignore_ascii_case(name)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn items(
     screens: &[String],
     display: Option<&ThatResolution>,
     super_screen: &SuperScreen,
+    relay: &RelayPanel,
     full_screen_key: &str,
     game_mouse_key: &str,
     volume: u8,
@@ -108,6 +153,7 @@ pub(crate) fn items(
         PanelItem::group(PanelIcon::Security, tr("Security"), security_items()),
         PanelItem::group(PanelIcon::Input, tr("Input"), input_items(game_mouse_key)),
         PanelItem::group(PanelIcon::Tools, tr("Tools"), tool_items()),
+        PanelItem::group(PanelIcon::Network, tr("Network"), network_items(relay)),
         PanelItem::group(PanelIcon::More, tr("More"), more_items()),
         PanelItem::Separator,
         PanelItem::action(MENU_FULL_SCREEN, tr("Full screen"))
@@ -350,6 +396,45 @@ fn tool_items() -> Vec<PanelItem> {
     items
 }
 
+/// The Network group: always through a relay server (a switch), then the relay server, automatic or one of the
+/// account's by its place ("Los Angeles 1").
+pub(crate) fn network_items(relay: &RelayPanel) -> Vec<PanelItem> {
+    let mut items = vec![
+        PanelItem::heading(tr("Connection")),
+        PanelItem::check(MENU_RELAY_ALWAYS, tr("Always through a relay server")).detail(if relay.live {
+            tr("Off: direct when possible, through a relay when not. A change reconnects the session at once.")
+        } else {
+            tr("Off: direct when possible, through a relay when not. This session has no relay server: changes apply from the next session.")
+        }),
+        PanelItem::Separator,
+        PanelItem::heading(tr("Relay server")),
+        PanelItem::radio(MENU_RELAY_AUTO, tr("Automatic")).detail(tr(
+            "The account server's choice: the one nearest to both PCs with room.",
+        )),
+    ];
+    let names = relay.names();
+    if names.is_empty() {
+        items.push(PanelItem::action(0, tr("No relay server to choose from")).disabled());
+    }
+    for (index, name) in names.iter().enumerate() {
+        let item = PanelItem::radio(MENU_RELAY_SERVERS + 16 * index as u16, &relay_place(name));
+        items.push(
+            if relay
+                .servers
+                .iter()
+                .any(|offered| offered.eq_ignore_ascii_case(name))
+            {
+                item
+            } else {
+                item.detail(tr(
+                    "Not offered by the account now: the account server chooses instead.",
+                ))
+            },
+        );
+    }
+    items
+}
+
 fn more_items() -> Vec<PanelItem> {
     vec![
         PanelItem::check(MENU_FIGURES, tr("Show the session's figures")).detail(tr(
@@ -394,10 +479,29 @@ mod tests {
             sizes: vec![(2560, 1440), (1920, 1080), (1280, 720)],
             note: String::new(),
         };
+        // Six relay servers, as the account offers them today; the one chosen is not offered now (it still shows).
+        let relay = super::RelayPanel {
+            choice: queqiao_core::viewer_settings::RelayChoice {
+                always: true,
+                server: "hong-kong".into(),
+            },
+            servers: [
+                "beijing",
+                "chengdu",
+                "guangzhou",
+                "los-angeles-1",
+                "los-angeles-2",
+                "shanghai",
+            ]
+            .map(String::from)
+            .to_vec(),
+            live: true,
+        };
         let items = super::items(
             &["Screen 1".into(), "Screen 2".into()],
             Some(&display),
             &super::SuperScreen::default(),
+            &relay,
             "Ctrl+Alt+Enter",
             "Ctrl+Alt+M",
             100,
@@ -445,5 +549,54 @@ mod tests {
                 .iter()
                 .any(|item| item.id() == Some(crate::session::MENU_SUPER_SCALE_AUTO))
         );
+        // Network: the relay switch, Automatic, then each relay server by its place; the chosen one the account does
+        // not offer now comes last.
+        let PanelItem::Group { items: network, .. } = &items[super::GROUP_NETWORK] else {
+            panic!()
+        };
+        let labels: Vec<(u16, String)> = network
+            .iter()
+            .filter_map(|item| match item {
+                PanelItem::Action { id, label, .. } => Some((*id, label.clone())),
+                _ => None,
+            })
+            .collect();
+        use crate::session::{MENU_RELAY_ALWAYS, MENU_RELAY_AUTO, MENU_RELAY_SERVERS};
+        assert_eq!(labels.len(), 2 + 7, "{labels:?}");
+        assert_eq!(labels[0].0, MENU_RELAY_ALWAYS);
+        assert_eq!(labels[1].0, MENU_RELAY_AUTO);
+        // (Each by its place in the language shown: "Los Angeles 1", "洛杉矶 1".)
+        let place = queqiao_core::text::relay_place;
+        assert_eq!(labels[2], (MENU_RELAY_SERVERS, place("beijing")));
+        assert_eq!(labels[5], (MENU_RELAY_SERVERS + 48, place("los-angeles-1")));
+        assert_eq!(labels[8], (MENU_RELAY_SERVERS + 96, place("hong-kong")));
+        assert_eq!(relay.names()[6], "hong-kong");
+        assert!(relay.chosen("Hong-Kong") && !relay.chosen("beijing"));
+    }
+
+    #[test]
+    fn the_relay_servers_are_the_accounts_or_none() {
+        // No relay server known (a direct connection, a server without relays): one line saying so, greyed.
+        let none = super::network_items(&super::RelayPanel::default());
+        assert!(none.iter().any(|item| matches!(
+            item,
+            PanelItem::Action {
+                id: 0,
+                enabled: false,
+                ..
+            }
+        )));
+        // More than there are menu ids for: the first ones, and the chosen one last.
+        let many = super::RelayPanel {
+            choice: queqiao_core::viewer_settings::RelayChoice {
+                always: false,
+                server: "zz".into(),
+            },
+            servers: (0..40).map(|n| format!("relay-{n:02}")).collect(),
+            live: false,
+        };
+        let names = many.names();
+        assert_eq!(names.len(), usize::from(crate::session::MAX_RELAY_SERVERS));
+        assert_eq!(names.last().map(String::as_str), Some("zz"));
     }
 }

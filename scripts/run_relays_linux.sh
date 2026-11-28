@@ -5,6 +5,8 @@
 # --test-device) on :96, every session forced through a relay (--force network:relay):
 #   1. both relays join; a relay with a wrong key, and one with a name the server does not know, are refused;
 #   2. a session: both ends get r1 first (equally near, by name) and are relayed through it, the window naming it;
+#      then the viewer's choice from its settings (the control center's Network group keeps it there; the user,
+#      2026-11-29): always through a relay, relay server r2 although r1 comes first, the account listing both by name;
 #   3. r1 frozen (SIGSTOP: its link stays open, so for a few seconds it is still handed out): the next session's ends
 #      ask r1, get no answer, ask r2 too and are relayed through r2;
 #   4. r1 running again but taken out (remove-relay): the server drops it at its next report, and the next session
@@ -126,6 +128,30 @@ check "$out/viewer1.txt" "relayed through 127.0.0.1:$turn1" "session 1: the view
 # The relay's name comes with it (the session window's card and title show its place).
 check "$out/viewer1.txt" "relayed through 127.0.0.1:$turn1 (r1) to " "session 1: the relay's name in the path"
 check "$out/viewer1.txt" "| relayed (R1)" "session 1: the window title names the relay"
+check "$out/viewer1.txt" "relay servers the account offers: r1, r2" "session 1: the account lists the relays by name"
+
+# 2b. The viewer's settings: always through a relay, relay server r2 (no test switch). The agent is a device of its own
+# with r2 first too: on one machine a relay passes nothing to another relay's ports (they share this machine's
+# address), so both ends need the same relay here; between real relays the ends' relays may differ.
+mkdir -p "$XDG_CONFIG_HOME/queqiao"
+printf '{"relay":{"always":true,"server":"r2"}}\n' > "$XDG_CONFIG_HOME/queqiao/viewer_settings.json"
+# shellcheck disable=SC2086
+DISPLAY=:95 "$bin/queqiao-agent" $account --test-device chooser --sessions 1 --seconds 60 \
+    --force network:relay,relay:r2 --report "$out/agent_choice.txt" > "$out/agent_choice.out" 2>&1 < /dev/null &
+chooser=$!
+pids+=($chooser)
+sleep 3
+# shellcheck disable=SC2086
+DISPLAY=:96 "$bin/queqiao-viewer" $account --test-device viewer-choice --device chooser --seconds 10 --width 640 \
+    --report "$out/viewer_choice.txt" > "$out/viewer_choice.out" 2>&1 < /dev/null
+rm -f "$XDG_CONFIG_HOME/queqiao/viewer_settings.json"
+for _ in $(seq 40); do kill -0 "$chooser" 2> /dev/null || break; sleep 0.5; done
+kill "$chooser" 2> /dev/null
+check "$out/viewer_choice.txt" "relay choice: always through a relay on, relay server r2" "choice: read from the settings"
+check "$out/viewer_choice.txt" "relay r2 first (chosen)" "choice: r2 asked first"
+check "$out/viewer_choice.txt" "only the relay is offered (always through a relay server)" "choice: only the relay offered"
+check "$out/viewer_choice.txt" "relayed through 127.0.0.1:$turn2 (r2) to " "choice: relayed through r2"
+check "$out/viewer_choice.txt" "RESULT PASS" "choice: the session passed"
 
 # 3. r1 frozen: both ends fall back to r2 while gathering (the agent's report, written when it ends, is checked last).
 kill -STOP "$pid_r1"

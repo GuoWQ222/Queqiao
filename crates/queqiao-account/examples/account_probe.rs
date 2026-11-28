@@ -604,7 +604,7 @@ fn main() {
             // The relay, as an attacker and as a client would use it.
             let servers = viewer_d
                 .session(&dev_a.id, Role::Agent, "relay-probe")
-                .ice_servers();
+                .ice_servers(None);
             match servers {
                 Ok(servers) => match servers.turn {
                     Some(turn) => {

@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use queqiao_core::account::NamedRelay;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::ToRelay;
@@ -198,6 +199,30 @@ impl Relays {
         addresses.sort();
         addresses.dedup();
         addresses
+    }
+
+    /// The relays handed out now that have a name, by name (`Welcome`): the viewer offers them as its choice of relay
+    /// server (the user, 2026-11-29). The account server's own goes by its `--relay-name`, and not without one.
+    pub fn named(&self) -> Vec<NamedRelay> {
+        let now = Instant::now();
+        let Ok(relays) = self.relays.lock() else {
+            return Vec::new();
+        };
+        let mut named: Vec<NamedRelay> = relays
+            .iter()
+            .filter(|(_, relay)| relay.available(now))
+            .map(|(name, relay)| NamedRelay {
+                name: if name == MAIN {
+                    self.main_label.clone()
+                } else {
+                    name.clone()
+                },
+                address: relay.address.clone(),
+            })
+            .filter(|relay| !relay.name.is_empty())
+            .collect();
+        named.sort_by(|a, b| a.name.cmp(&b.name));
+        named
     }
 
     /// Whether `address` is a relay's (what a device may report a round trip for).
@@ -553,6 +578,20 @@ mod tests {
         }
         let names =
             |assigned: Vec<Assigned>| assigned.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // The viewer's choice of relay server: each by name, the account server's own by its --relay-name.
+        let named: Vec<(String, String)> = relays
+            .named()
+            .into_iter()
+            .map(|relay| (relay.name, relay.address))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("beijing".to_string(), "198.51.100.9:3478".to_string()),
+                ("chengdu".to_string(), "198.51.100.1:3478".to_string()),
+                ("guangzhou".to_string(), "198.51.100.2:3478".to_string()),
+            ]
+        );
         let none = HashMap::new();
         // Nothing measured (programs from before): the account server's own first ("chengdu" sorts before "main").
         let first = relays.assign("old-v0", Some("old-a0"), &none, None, None);
