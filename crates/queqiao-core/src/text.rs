@@ -624,6 +624,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Not offered by that PC's Queqiao", "那台电脑的鹊桥不支持"),
     ("Cannot be changed", "无法更改"),
     ("Its own", "原始分辨率"),
+    ("Other resolutions", "其他分辨率"),
     ("Fit this window", "适应本窗口"),
     (
         "The size of that PC's screen nearest to this window's, for a sharp picture.",

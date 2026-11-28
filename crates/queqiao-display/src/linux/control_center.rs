@@ -34,6 +34,8 @@ struct CenterView {
     items: Vec<PanelItem>,
     checks: HashMap<u16, bool>,
     open: Option<usize>,
+    /// The group inside the open group shown open from the start (tests).
+    inner: Option<usize>,
     position: Option<[f32; 2]>,
     choices: Arc<Mutex<Vec<Choice>>>,
     /// False once the window closed (a choice, Esc, a click elsewhere).
@@ -130,6 +132,81 @@ impl View for CenterView {
 }
 
 impl CenterView {
+    /// The open group's choices (`items`) in `ui`; a group inside it as a section that opens in place (Screen's "Other
+    /// resolutions": the column scrolls, a menu beside it would not fit the window).
+    fn choices_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[PanelItem],
+        chosen: &mut Option<Choice>,
+    ) {
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                PanelItem::Heading(label) => {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(label).small().strong().color(MUTED));
+                }
+                PanelItem::Separator => {
+                    ui.separator();
+                }
+                PanelItem::Slider { id, label, value } => {
+                    let mut level = *value;
+                    ui.label(label.as_str());
+                    let response = ui.add(egui::Slider::new(&mut level, 0..=100).suffix(" %"));
+                    if response.changed() {
+                        crate::panel::set_value(&mut self.items, *id, level);
+                        *chosen = Some(Choice::Value(*id, level));
+                    }
+                }
+                PanelItem::Action {
+                    id,
+                    label,
+                    detail,
+                    shortcut,
+                    mark,
+                    danger,
+                    enabled,
+                    ..
+                } => {
+                    let on = self.checked(*id);
+                    let mark_text = match mark {
+                        Mark::Check if on => "✔ ",
+                        Mark::Radio if on => "● ",
+                        Mark::Check | Mark::Radio => "    ",
+                        Mark::None => "",
+                    };
+                    let colour = if !*enabled {
+                        DIM
+                    } else if *danger {
+                        DANGER
+                    } else {
+                        TEXT
+                    };
+                    let mut text = egui::RichText::new(format!("{mark_text}{label}")).color(colour);
+                    if on && *mark != Mark::None {
+                        text = text.strong();
+                    }
+                    let response = ui.add_enabled(*enabled, egui::Button::new(text).frame(false));
+                    if !shortcut.is_empty() {
+                        ui.label(egui::RichText::new(shortcut).small().color(MUTED));
+                    }
+                    if !detail.is_empty() {
+                        ui.label(egui::RichText::new(detail).small().color(MUTED));
+                    }
+                    if response.clicked() {
+                        *chosen = Some(Choice::Menu(*id));
+                    }
+                }
+                PanelItem::Group { label, items, .. } => {
+                    egui::CollapsingHeader::new(egui::RichText::new(label.as_str()).color(TEXT))
+                        .id_salt(label.as_str())
+                        .default_open(self.inner == Some(index))
+                        .show(ui, |ui| self.choices_column(ui, items, chosen));
+                }
+            }
+        }
+    }
+
     fn draw_center(&mut self, ctx: &egui::Context) -> bool {
         if self.done {
             return false;
@@ -214,76 +291,7 @@ impl CenterView {
                     };
                     let ui = &mut columns[1];
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for item in &group {
-                            match item {
-                                PanelItem::Heading(label) => {
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(label).small().strong().color(MUTED),
-                                    );
-                                }
-                                PanelItem::Separator => {
-                                    ui.separator();
-                                }
-                                PanelItem::Slider { id, label, value } => {
-                                    let mut level = *value;
-                                    ui.label(label.as_str());
-                                    let response =
-                                        ui.add(egui::Slider::new(&mut level, 0..=100).suffix(" %"));
-                                    if response.changed() {
-                                        crate::panel::set_value(&mut self.items, *id, level);
-                                        chosen = Some(Choice::Value(*id, level));
-                                    }
-                                }
-                                PanelItem::Action {
-                                    id,
-                                    label,
-                                    detail,
-                                    shortcut,
-                                    mark,
-                                    danger,
-                                    enabled,
-                                    ..
-                                } => {
-                                    let on = self.checked(*id);
-                                    let mark_text = match mark {
-                                        Mark::Check if on => "✔ ",
-                                        Mark::Radio if on => "● ",
-                                        Mark::Check | Mark::Radio => "    ",
-                                        Mark::None => "",
-                                    };
-                                    let colour = if !*enabled {
-                                        DIM
-                                    } else if *danger {
-                                        DANGER
-                                    } else {
-                                        TEXT
-                                    };
-                                    let mut text =
-                                        egui::RichText::new(format!("{mark_text}{label}"))
-                                            .color(colour);
-                                    if on && *mark != Mark::None {
-                                        text = text.strong();
-                                    }
-                                    let response = ui.add_enabled(
-                                        *enabled,
-                                        egui::Button::new(text).frame(false),
-                                    );
-                                    if !shortcut.is_empty() {
-                                        ui.label(
-                                            egui::RichText::new(shortcut).small().color(MUTED),
-                                        );
-                                    }
-                                    if !detail.is_empty() {
-                                        ui.label(egui::RichText::new(detail).small().color(MUTED));
-                                    }
-                                    if response.clicked() {
-                                        chosen = Some(Choice::Menu(*id));
-                                    }
-                                }
-                                PanelItem::Group { .. } => {}
-                            }
-                        }
+                        self.choices_column(ui, &group, &mut chosen);
                     });
                 });
             });
@@ -304,19 +312,20 @@ pub(crate) struct ControlCenter {
 
 impl ControlCenter {
     /// Opens it with `items` (check marks from `checks`); `position`: its top left on the screen, where known;
-    /// `group`: open from the start (tests).
+    /// `groups`: open from the start (tests): a group of the column, then one inside it.
     pub(crate) fn open(
         items: Vec<PanelItem>,
         checks: HashMap<u16, bool>,
         position: Option<[f32; 2]>,
-        group: Option<usize>,
+        groups: &[usize],
     ) -> Result<ControlCenter> {
         let choices = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let view = CenterView {
             items,
             checks,
-            open: group,
+            open: groups.first().copied(),
+            inner: groups.get(1).copied(),
             position,
             choices: choices.clone(),
             alive: alive.clone(),

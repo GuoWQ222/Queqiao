@@ -153,7 +153,10 @@ pub(crate) fn screen_items(
                     "The size of that PC's screen nearest to this window's, for a sharp picture.",
                 )),
             );
-            items.extend(
+            // Its sizes in a menu of their own (the user, 2026-11-28: the Screen menu was too long with them).
+            items.push(PanelItem::group(
+                PanelIcon::Screen,
+                tr("Other resolutions"),
                 display
                     .sizes
                     .iter()
@@ -164,8 +167,9 @@ pub(crate) fn screen_items(
                             MENU_DISPLAY_MODES + 16 * index as u16,
                             &format!("{w}x{h}"),
                         )
-                    }),
-            );
+                    })
+                    .collect(),
+            ));
         }
     }
     items.push(PanelItem::Separator);
@@ -410,5 +414,14 @@ mod tests {
             items[super::GROUP_PICTURE],
             PanelItem::Group { .. }
         ));
+        // That PC's sizes are in "Other resolutions", a menu inside Screen.
+        let PanelItem::Group { items: screen, .. } = &items[0] else {
+            panic!()
+        };
+        assert!(screen.iter().any(|item| matches!(
+            item,
+            PanelItem::Group { items, .. }
+                if items.len() == 3 && items[0].id() == Some(crate::session::MENU_DISPLAY_MODES)
+        )));
     }
 }

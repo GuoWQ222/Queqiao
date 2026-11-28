@@ -909,14 +909,23 @@ pub(crate) fn run_session(
                     "control center open after the click: {}",
                     window.panel_open()
                 ));
-                // Closed, then opened again with the Picture group beside it.
+                // Closed, then opened again with the Picture group beside it (or Screen's "Other resolutions").
                 if window.panel_open() {
-                    window.open_panel(anchor.unwrap_or((0, 0)), None);
+                    window.open_panel(anchor.unwrap_or((0, 0)), &[]);
                 }
-                window.open_panel(
-                    anchor.unwrap_or((0, 0)),
-                    Some(crate::control::GROUP_PICTURE),
-                );
+                let groups: Vec<usize> = if options.ui_panel_resolutions {
+                    let inner = crate::control::screen_items(
+                        &screen_names,
+                        that_resolution.as_ref(),
+                        &super_state,
+                    )
+                    .iter()
+                    .position(|item| matches!(item, queqiao_display::PanelItem::Group { .. }));
+                    std::iter::once(0).chain(inner).collect()
+                } else {
+                    vec![crate::control::GROUP_PICTURE]
+                };
+                window.open_panel(anchor.unwrap_or((0, 0)), &groups);
                 panel_test = Some((since, 1, anchor));
             } else if step == 1 && at > Duration::from_millis(1300) {
                 let path = folder.join("viewer_panel.bmp");
@@ -927,7 +936,7 @@ pub(crate) fn run_session(
                 panel_test = Some((since, 2, anchor));
             } else if step == 2 && at > Duration::from_millis(1700) {
                 if window.panel_open() {
-                    window.open_panel(anchor.unwrap_or((0, 0)), None);
+                    window.open_panel(anchor.unwrap_or((0, 0)), &[]);
                 }
                 lines.push(format!("control center closed: {}", !window.panel_open()));
                 panel_test = None;

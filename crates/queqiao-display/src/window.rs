@@ -196,8 +196,9 @@ impl Window {
         PANEL.with_borrow_mut(change);
     }
 
-    /// Opens the control center under the bar's button (tests: with group `group` open beside it), or closes it.
-    pub fn open_panel(&self, anchor: (i32, i32), group: Option<usize>) {
+    /// Opens the control center under the bar's button (tests: with `groups` open beside it: a group of the column,
+    /// then one inside it), or closes it.
+    pub fn open_panel(&self, anchor: (i32, i32), groups: &[usize]) {
         let items = PANEL.with_borrow(Clone::clone);
         let checks = CHECKS.with_borrow(Clone::clone);
         crate::control_center::open(
@@ -208,7 +209,7 @@ impl Window {
             },
             items,
             checks,
-            group,
+            groups,
         );
     }
 
@@ -777,7 +778,7 @@ extern "system" fn window_proc(
         WM_SYSCOMMAND if wparam.0 == usize::from(BAR_MORE) => {
             let items = PANEL.with_borrow(Clone::clone);
             let checks = CHECKS.with_borrow(Clone::clone);
-            crate::control_center::open(hwnd, POINT { x: low, y: high }, items, checks, None);
+            crate::control_center::open(hwnd, POINT { x: low, y: high }, items, checks, &[]);
             LRESULT(0)
         }
         // A slider of the control center (the volume).

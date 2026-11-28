@@ -50,6 +50,8 @@ pub(crate) struct Options {
     pub(crate) input_test_at: Option<u64>,
     /// Tests: a picture of the session window with its bar and card (viewer_session.bmp) into this folder.
     pub(crate) ui_pictures: Option<PathBuf>,
+    /// Tests: the control center's picture with Screen and its "Other resolutions" open (else the Picture group).
+    pub(crate) ui_panel_resolutions: bool,
     /// For tests: send a clipboard text once the data channel is open.
     pub(crate) clipboard_test: bool,
     /// Files to send once the session's files channel is open (tests; people drop files on the window).
@@ -257,6 +259,7 @@ pub(crate) fn test_switch(
         "--picture-at" => options.picture_at = Some(args.next()?.parse().ok()?),
         "--input-test-at" => options.input_test_at = Some(args.next()?.parse().ok()?),
         "--ui-pictures" => options.ui_pictures = Some(PathBuf::from(args.next()?)),
+        "--ui-panel-resolutions" => options.ui_panel_resolutions = true,
         "--clipboard-test" => options.clipboard_test = true,
         "--send-file" => options.send_files.push(PathBuf::from(args.next()?)),
         "--sound-device" => options.sound_device = Some(args.next()?),

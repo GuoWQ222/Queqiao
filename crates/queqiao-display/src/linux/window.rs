@@ -197,9 +197,9 @@ impl Window {
         change(&mut self.panel.borrow_mut());
     }
 
-    /// Opens the control center (tests: with group `group` open), or closes it when it is open. `_anchor`: where
-    /// Windows puts it; here it opens at the window's top right, under the bar.
-    pub fn open_panel(&self, _anchor: (i32, i32), group: Option<usize>) {
+    /// Opens the control center (tests: with `groups` open: a group of the column, then one inside it), or closes it
+    /// when it is open. `_anchor`: where Windows puts it; here it opens at the window's top right, under the bar.
+    pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
         if self.panel_open() {
             *self.center.borrow_mut() = None;
             return;
@@ -212,7 +212,7 @@ impl Window {
             self.panel.borrow().clone(),
             self.checks.borrow().clone(),
             position,
-            group,
+            groups,
         );
         *self.center.borrow_mut() = center.ok();
     }
@@ -755,7 +755,7 @@ impl Window {
             Event::ClientMessage(message) if message.type_ == self.atoms._QUEQIAO_BAR => {
                 match message.data.as_data32()[0] as u16 {
                     crate::model::BAR_END => self.closed = true,
-                    crate::model::BAR_MORE => self.open_panel((0, 0), None),
+                    crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
                     id => self.events.borrow_mut().push(WindowEvent::Menu(id)),
                 }
             }

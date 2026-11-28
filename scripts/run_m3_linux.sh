@@ -17,7 +17,8 @@
 # on the viewer). h265_10: H.265 10-bit (4:2:0) asked for. h265_444: 4:4:4 10-bit asked for. av1: the viewer leaves the
 # codec to the agent (Automatic, the default), which makes AV1 (NVENC API 12) as both can; av1_api11: the same with the
 # agent kept on NVENC API 11.1 (an older driver), which falls back to H.265 (Automatic: AV1, then H.265, then H.264);
-# h264: the viewer asks for H.264 (Automatic no longer gives it here). The H.264, H.265 and AV1 sessions
+# h264: the viewer asks for H.264 (Automatic no longer gives it here). panel: the control center pictured with Screen
+# and its "Other resolutions" open (panel/viewer_panel.bmp). The H.264, H.265 and AV1 sessions
 # check colours: windows of five colours on the agent's screen must show in the viewer's picture as on the screen
 # (a channel swapped, or a wrong 10-bit packing, shows there).
 # move_viewer, move_agent: the viewer's or the agent's network changes 6 s in (QUEQIAO_FORCE=move): the session goes on
@@ -99,6 +100,9 @@ for label in $sessions; do
     case $label in
         direct) agent_extra='--clipboard-test --dry-run-commands'; viewer_extra="--clipboard-test --command lock --figures --ui-pictures $out --terminal-test --browse-test $browse_remote --tunnel-test $tunnel_port --display-mode-test 1280x720 --annotate-test";
                 agent_expects='test text from the other side received: yes'; viewer_expects='test text from the other side received: yes'; both_pass=yes ;;
+        # The control center pictured with Screen and its "Other resolutions" open (that PC's sizes).
+        panel) agent_extra=''; viewer_extra="--figures --ui-pictures $out/$label --ui-panel-resolutions";
+               agent_expects=''; viewer_expects='control center picture:'; both_pass=yes ;;
         # The agent's banner and consent prompt pictured.
         allowed) agent_extra="--ask --answer allow --ui-pictures $out"; viewer_extra='';
                  agent_expects='the person at this PC allowed'; viewer_expects='RESULT PASS'; both_pass=yes ;;
