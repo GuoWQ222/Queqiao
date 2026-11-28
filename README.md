@@ -157,6 +157,8 @@ computer are bypassed for the server connection.
 ## Questions & Feedback
 
 - **Questions, problems and ideas:** open an [issue](https://github.com/GuoWQ222/Queqiao/issues). For a problem, include what you did, what happened, your system and Queqiao's version (`queqiao-agent --version`).
+- Follow the [Queqiao Telegram channel](https://t.me/Queqiaolink) for updates or join [Queqiao Chat](https://t.me/+EmCu4csdMnZiYmQ1) to ask questions and share tips.
+- On QQ, search for the group **鹊桥交流群**.
 
 ---
 

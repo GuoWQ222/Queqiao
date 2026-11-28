@@ -155,6 +155,8 @@ Windows 上，AV1 解码统一使用 Media Foundation。两种桌面平台都可
 ## 问题与反馈
 
 - 如有疑问、遇到故障或有改进建议，欢迎[提交 Issue](https://github.com/GuoWQ222/Queqiao/issues)。报告故障时，请附上操作步骤、实际结果、操作系统和 Queqiao 版本（运行 `queqiao-agent --version` 查看）。
+- 关注[鹊桥 Telegram 频道](https://t.me/Queqiaolink)获取项目动态，或加入 [Telegram 交流群（Queqiao Chat）](https://t.me/+EmCu4csdMnZiYmQ1)提问、分享使用经验。
+- 在 QQ 中搜索群名 **鹊桥交流群** 即可找到 QQ 群。
 
 ---
 
