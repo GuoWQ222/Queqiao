@@ -538,7 +538,11 @@ fn params(config: &EncoderConfig, format: EncodeFormat) -> sys::mfxVideoParam {
                 Codec::H264 => sys::MFX_TARGETUSAGE_BEST_SPEED,
                 Codec::H265 => sys::MFX_TARGETUSAGE_BALANCED,
             } as u16);
-        settings.GopPicSize = (config.fps * 10).min(u32::from(u16::MAX)) as u16;
+        // No keyframe by schedule (the most frames a group may have: 18 minutes of a 60 fps screen that never stops
+        // changing), as NVENC's infinite GOP: a keyframe comes when one is needed (the first picture, the viewer asking
+        // after a loss, the still screen's refresh once the link carries it). One each 10 s (fps * 10 frames) came in
+        // the middle of drags: 67 kB on a 1 Mbit/s link, half a second without a new picture (the user, 2026-11-29).
+        settings.GopPicSize = u16::MAX;
         settings.GopRefDist = 1;
         settings.IdrInterval = 0;
         settings.NumRefFrame = 1;
