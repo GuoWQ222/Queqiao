@@ -62,10 +62,9 @@ Controlling a PC (both apps):
       its own setting says, or hold it in landscape or in portrait, kept for the next session; full screen, fitted)
 - [ ] Settings: display language (as the desktop), quality defaults, haptics, keep the screen on
 
-Being controlled (Android only; iOS lets no app control the phone):
-- [ ] The phone's screen to a PC (MediaProjection, encoded with MediaCodec), with the person's consent each time
-- [ ] Input from the PC through an AccessibilityService (taps, swipes, text, back/home/recent), only once the person
-      has enabled it
+Phones are never controlled (the user, 2026-11-29: "Android and iOS prohibits being controlled", "Phones in a group can
+not control each other too. It's prohibited"): not by a PC, not by another phone of the account. The apps have no way
+to be controlled, and every device list leaves phones out, the phones' own lists included.
 
 Status (this file records what is done as it lands):
 - 2026-11-26: the core (log in, the device list, a session, frames, input) passes the probe on the Linux build machine. The Android
