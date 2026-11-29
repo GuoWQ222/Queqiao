@@ -934,10 +934,8 @@ fn receive_extra(
                 wake.wake();
             }
             Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
-                ) => {}
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                    || crate::icmp_report(&error) => {}
             Err(_) => return,
         }
     }
@@ -1584,8 +1582,9 @@ impl Network {
                     self.flush_turn();
                     Input::Timeout(self.clock(Instant::now()))
                 }
-                // Windows reports an earlier ICMP "port unreachable" on the next receive: not fatal.
-                Err(error) if error.kind() == ErrorKind::ConnectionReset => continue,
+                // Windows reports an earlier ICMP "port unreachable" or "time exceeded" on the next receive: not
+                // fatal, and not a network change (crate::icmp_report).
+                Err(error) if crate::icmp_report(&error) => continue,
                 // The address went away (a network change): the session gathers again and starts ICE again; until
                 // then the loop goes on (str0m's time and the other sockets).
                 Err(error) => {

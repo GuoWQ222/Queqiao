@@ -195,8 +195,8 @@ pub(crate) fn gather(
                 }
             }
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            // An ICMP "port unreachable" from a server that is not running.
-            Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+            // An ICMP "port unreachable" from a server that is not running, or "time exceeded" (crate::icmp_report).
+            Err(error) if crate::icmp_report(&error) => {}
             Err(error) => return Err(error.into()),
         }
     }
@@ -435,10 +435,8 @@ pub(crate) fn gather_extra(
                 }
             }
             Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset
-                ) => {}
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                    || crate::icmp_report(&error) => {}
             // Unreachable from this card (no route to the server there): host candidate only.
             Err(_) => break,
         }

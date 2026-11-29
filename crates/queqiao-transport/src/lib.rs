@@ -71,6 +71,19 @@ pub fn relay_name(path: &str) -> Option<&str> {
     .then_some(name)
 }
 
+/// Whether a UDP receive failed only because an earlier datagram drew an ICMP message: Windows reports "port
+/// unreachable" as WSAECONNRESET (10054) and "time to live exceeded" as WSAENETRESET (10052) on the next receive. The
+/// socket is fine and the next receive goes on. On a campus network (2026-11-29), "time exceeded" came 430 times in a
+/// 147 s session with a phone in the US; each was taken for a network change, and the session gathered again and asked
+/// for an ICE restart 318 times (the picture stuttered).
+pub(crate) fn icmp_report(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ConnectionReset
+        || (cfg!(windows) && error.raw_os_error() == Some(WSAENETRESET))
+}
+
+/// Windows' WSAENETRESET: on a UDP socket, an earlier datagram's time to live expired on the way.
+const WSAENETRESET: i32 = 10052;
+
 #[cfg(test)]
 mod path_tests {
     #[test]
@@ -98,5 +111,15 @@ mod path_tests {
             ),
             Some("shanghai")
         );
+    }
+
+    #[test]
+    fn an_icmp_report_is_not_a_failure() {
+        use std::io::{Error, ErrorKind};
+        assert!(super::icmp_report(&Error::from(ErrorKind::ConnectionReset)));
+        assert!(!super::icmp_report(&Error::from(ErrorKind::AddrNotAvailable)));
+        assert!(!super::icmp_report(&Error::from(ErrorKind::NetworkUnreachable)));
+        // "Time exceeded" is Windows' own code; elsewhere the same number is no such report.
+        assert_eq!(super::icmp_report(&Error::from_raw_os_error(10052)), cfg!(windows));
     }
 }

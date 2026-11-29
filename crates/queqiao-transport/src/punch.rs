@@ -845,8 +845,9 @@ impl Puncher {
                             }
                         }
                         Err(error) if error.kind() == ErrorKind::WouldBlock => break,
-                        // An ICMP "port unreachable" for an earlier send (Windows): the next read goes on.
-                        Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+                        // An ICMP "port unreachable" or "time exceeded" for an earlier send (Windows): the next
+                        // read goes on.
+                        Err(error) if crate::icmp_report(&error) => {}
                         Err(_) => break,
                     }
                 }
