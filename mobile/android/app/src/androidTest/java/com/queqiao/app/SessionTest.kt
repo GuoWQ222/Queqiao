@@ -2,6 +2,10 @@ package com.queqiao.app
 
 import android.app.UiAutomation
 import android.graphics.Bitmap
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.assertTextEquals
@@ -13,6 +17,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
@@ -24,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.concurrent.thread
 
 /**
  * The app as a person uses it, against a real server and a PC (scripts/run_android_e2e.sh starts both and passes
@@ -45,7 +51,38 @@ class SessionTest {
     private fun SemanticsNodeInteractionsProvider.exists(tag: String): Boolean =
         onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
 
+    /** The last step reached (each picture is one), and when: the watchdog names it. */
+    @Volatile private var lastStep = "start"
+    @Volatile private var lastStepAt = SystemClock.elapsedRealtime()
+
+    /**
+     * A step that never ends shows where it waits. On two slow real phones in Test Lab (2026-11-29) the test stopped
+     * for 8 minutes with no error until the run's time limit. While no new step is reached for [STUCK_MS], the stacks
+     * of the test's thread and of the app's main thread go to the log (tag SessionTest), every [STUCK_MS].
+     */
+    private fun watchdog(test: Thread): Thread = thread(name = "session-test-watchdog", isDaemon = true) {
+        try {
+            var dumpedAt = 0L
+            while (true) {
+                Thread.sleep(5_000)
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastStepAt < STUCK_MS || now - dumpedAt < STUCK_MS) continue
+                dumpedAt = now
+                for (stuck in listOf(test, Looper.getMainLooper().thread)) {
+                    Log.w(TAG, "${(now - lastStepAt) / 1000} s after \"$lastStep\": ${stuck.name} is ${stuck.state} at")
+                    stuck.stackTrace.take(40).forEach { Log.w(TAG, "    at $it") }
+                }
+                // What the main thread has queued (who posted each message, when it is due): what keeps it busy.
+                var lines = 0
+                Looper.getMainLooper().dump({ line -> if (lines++ < 80) Log.w(TAG, "  main queue: $line") }, "")
+            }
+        } catch (_: InterruptedException) {
+        }
+    }
+
     private fun picture(name: String) {
+        lastStep = name
+        lastStepAt = SystemClock.elapsedRealtime()
         Thread.sleep(500)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: return
@@ -55,12 +92,14 @@ class SessionTest {
 
     @Test
     fun logInConnectControlDisconnect() {
+        val dog = watchdog(Thread.currentThread())
         try {
             session()
         } catch (failure: Throwable) {
             picture("failure")
             throw failure
         } finally {
+            dog.interrupt()
             InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
         }
     }
@@ -87,6 +126,16 @@ class SessionTest {
     private fun listed(device: String): Boolean = rule.exists("devices") && runCatching {
         rule.onNodeWithTag("devices").performScrollToNode(hasTestTag("connect:$device"))
     }.isSuccess
+
+    /**
+     * A button of the session's tools pressed through its click action (what a tap on it runs), without scrolling the
+     * panel to it first. On two slow real phones (Test Lab, 2026-11-29) the test waited forever right as it scrolled
+     * the tools panel to a button, the app's main thread idle all along; emulators and fast phones never did. Taps as
+     * touches are tested on the picture.
+     */
+    private fun press(tag: String) {
+        rule.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+    }
 
     private fun landscape() =
         rule.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -146,7 +195,7 @@ class SessionTest {
         picture("toolbar")
         // The session tools' orientation row: held in landscape while the phone stays upright, the picture going on;
         // then back to the phone's own setting (upright here: the rotation the test froze last).
-        rule.onNodeWithTag("turn_landscape").performScrollTo().performClick()
+        press("turn_landscape")
         rule.waitUntil(10_000) { landscape() }
         Thread.sleep(1500)
         val held = VideoDecoder.shownTotal
@@ -157,9 +206,9 @@ class SessionTest {
         val tools = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.height
         val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot.height
         assertTrue("the tools $tools px high of $screen", tools <= screen * (TOOLS_MAX_SHARE + 0.01f))
-        rule.onNodeWithTag("turn_auto").performScrollTo().performClick()
+        press("turn_auto")
         rule.waitUntil(10_000) { !landscape() }
-        rule.onNodeWithTag("disconnect").performScrollTo().performClick()
+        press("disconnect")
         // Back on the device list. The test's agent takes one session (--sessions 1) and quits: its card then shows it
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("ball") }
@@ -175,5 +224,10 @@ class SessionTest {
             return null
         }
         return search(rule.activity.window.decorView)
+    }
+
+    companion object {
+        private const val TAG = "SessionTest"
+        private const val STUCK_MS = 90_000L
     }
 }
