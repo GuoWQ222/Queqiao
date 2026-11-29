@@ -12,14 +12,14 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-3D5FAE" alt="支持 Windows、Linux、Android 和 iOS">
-  <img src="https://img.shields.io/badge/written%20in-Rust-E3B45A?logo=rust&logoColor=white" alt="使用 Rust 开发">
-  <img src="https://img.shields.io/badge/languages-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2FBF71" alt="支持英文和简体中文">
-  <img src="https://img.shields.io/badge/license-all%20rights%20reserved-141A3B" alt="保留所有权利">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-3D5FAE" alt="支持 Windows、Linux、Android 和 iOS">
+  <img src="https://img.shields.io/badge/%E5%BC%80%E5%8F%91%E8%AF%AD%E8%A8%80-Rust-E3B45A?logo=rust&logoColor=white" alt="使用 Rust 开发">
+  <img src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2%E8%AF%AD%E8%A8%80-%E8%8B%B1%E8%AF%AD%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2FBF71" alt="支持英文和简体中文">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-%E4%BF%9D%E7%95%99%E6%89%80%E6%9C%89%E6%9D%83%E5%88%A9-141A3B" alt="保留所有权利">
 </p>
 
 <p align="center">
-  <img src="docs/images/main-window.png" alt="Queqiao 主窗口左侧列出账号下的设备，右侧显示所选电脑正由另一台设备控制" width="760">
+  <img src="docs/images/main-window-zh-CN.png" alt="鹊桥主窗口，左侧列出账号下的设备，右侧显示台式机正由家用电脑控制" width="760">
 </p>
 
 <p align="center"><i>“鹊桥”一名取自七夕传说。喜鹊在银河上架起桥，让牛郎和织女得以相会。</i></p>
@@ -80,7 +80,7 @@
 
 <table>
   <tr>
-    <td width="300" valign="top"><img src="docs/images/login.png" alt="Queqiao 登录窗口" width="280"></td>
+    <td width="300" valign="top"><img src="docs/images/login-zh-CN.png" alt="鹊桥登录窗口" width="280"></td>
     <td valign="top">
 
 1. **注册或登录。** 打开 Queqiao。第一次使用？选择「还没有账号？注册一个」，设置用户名并输入两次密码。已有账号则直接用用户名和密码登录。
