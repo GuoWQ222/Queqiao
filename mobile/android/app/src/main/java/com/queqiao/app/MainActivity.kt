@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -652,9 +653,14 @@ fun Toolbar(
     var fps by rememberSaveable { mutableStateOf(60) }
     var speakersMuted by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // At most 60% of the screen's height, scrolled when the tools need more (a phone on its side): the picture still
+    // shows above them (the user, 2026-11-29: "limit the height").
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * TOOLS_MAX_SHARE).dp
     Column(
         modifier
             .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .testTag("tools")
             .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             .background(Q.Night)
             .navigationBarsPadding()
@@ -772,6 +778,9 @@ fun Toolbar(
         ) { Text(stringResource(R.string.disconnect), fontWeight = FontWeight.Bold) }
     }
 }
+
+/** The share of the screen's height the session tools may cover at most. */
+const val TOOLS_MAX_SHARE = 0.6f
 
 @Composable
 fun ToolChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {

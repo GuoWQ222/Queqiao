@@ -40,6 +40,7 @@ struct SessionView: View {
     @State private var clipboardNote: LocalizedStringKey?
     /// Held as chosen while the session is open; the device list turns as the phone's own setting says again.
     @AppStorage("turning") private var turning = Turning.auto
+    @State private var toolsHeight: CGFloat = 0
 
     private var figuresText: String {
         let figures = engine.figures
@@ -98,9 +99,13 @@ struct SessionView: View {
                 .padding(.trailing, 10)
             }
             if tools {
-                VStack {
-                    Spacer()
-                    toolPanel
+                // At most 60% of the screen's height, scrolled when the tools need more (a phone on its side): the
+                // picture still shows above them (the user, 2026-11-29: "limit the height").
+                GeometryReader { space in
+                    VStack {
+                        Spacer()
+                        toolPanel(maxHeight: space.size.height * 0.6)
+                    }
                 }
                 .ignoresSafeArea(.keyboard)
             }
@@ -150,7 +155,23 @@ struct SessionView: View {
         }
     }
 
-    private var toolPanel: some View {
+    /// The tools at their own height up to [maxHeight], scrolled beyond it.
+    private func toolPanel(maxHeight: CGFloat) -> some View {
+        ScrollView {
+            toolRows
+                .padding(16)
+                .background(GeometryReader { rows in
+                    Color.clear.preference(key: ToolsHeight.self, value: rows.size.height)
+                })
+        }
+        .frame(height: toolsHeight == 0 ? maxHeight : min(toolsHeight, maxHeight))
+        .onPreferenceChange(ToolsHeight.self) { toolsHeight = $0 }
+        .background(Q.night)
+        .cornerRadius(16)
+        .accessibilityIdentifier("tools")
+    }
+
+    private var toolRows: some View {
         VStack(spacing: 12) {
             HStack {
                 // The figures, as the desktop's card: the way, the delay, frames a second, data.
@@ -260,8 +281,11 @@ struct SessionView: View {
             }
             .accessibilityIdentifier("disconnect")
         }
-        .padding(16)
-        .background(Q.night)
-        .cornerRadius(16)
     }
+}
+
+/// The session tools' own height, measured inside their scroll view.
+private struct ToolsHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

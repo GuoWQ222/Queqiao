@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -152,6 +153,10 @@ class SessionTest {
         val heldDrawn = Renderer.drawnTotal
         rule.waitUntil(15_000) { VideoDecoder.shownTotal - held >= 10 && Renderer.drawnTotal - heldDrawn >= 10 }
         picture("held_landscape")
+        // The tools cover at most 60% of the screen's height, the picture showing above them.
+        val tools = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.height
+        val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot.height
+        assertTrue("the tools $tools px high of $screen", tools <= screen * (TOOLS_MAX_SHARE + 0.01f))
         rule.onNodeWithTag("turn_auto").performScrollTo().performClick()
         rule.waitUntil(10_000) { !landscape() }
         rule.onNodeWithTag("disconnect").performScrollTo().performClick()
