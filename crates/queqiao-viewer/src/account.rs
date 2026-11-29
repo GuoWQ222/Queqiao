@@ -677,7 +677,8 @@ fn device_list(
                     | AccountEvent::HelpGranted(_)
                     | AccountEvent::HelpAsked { .. }
                     | AccountEvent::WakeRequest { .. }
-                    | AccountEvent::EndControl(_) => {}
+                    | AccountEvent::EndControl(_)
+                    | AccountEvent::Update { .. } => {}
                 }
             }
         }

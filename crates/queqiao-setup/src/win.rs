@@ -724,12 +724,30 @@ fn ask_passphrase(message: &str) -> Result<String, String> {
     Err("the password dialog failed".into())
 }
 
-/// `release --key <file> --installer <file> --version <x.y.z> --output <folder> [--notes <text>]`
+/// Where a signed manifest says its installer is downloaded (the user, 2026-11-29: the feed lives in the repository,
+/// the installers in the release): `--url` as given ("" for beside the manifest), else the release's address of
+/// `file` when signing with the release key, else beside the manifest (the test key's local feeds).
+fn download_address(url: &Option<String>, public: &str, version: &str, file: &str) -> String {
+    match url {
+        Some(url) => url.clone(),
+        None if public == queqiao_update::RELEASE_KEY => queqiao_update::release_url(version, file),
+        None => String::new(),
+    }
+}
+
+/// `release --key <file> --installer <file> --version <x.y.z> --output <folder> [--notes <text>] [--url <address>]`
 fn release(args: &[String]) -> Result<String, String> {
-    let usage = "usage: queqiao-setup release --key <file> --installer <file> --version <x.y.z> --output <folder> [--notes <text>]";
+    let usage = "usage: queqiao-setup release --key <file> --installer <file> --version <x.y.z> --output <folder> [--notes <text>] [--url <address>]";
     let values = named(
         args,
-        &["--key", "--installer", "--version", "--output", "--notes"],
+        &[
+            "--key",
+            "--installer",
+            "--version",
+            "--output",
+            "--notes",
+            "--url",
+        ],
     )?;
     let [
         Some(key),
@@ -737,6 +755,7 @@ fn release(args: &[String]) -> Result<String, String> {
         Some(version),
         Some(output),
         notes,
+        url,
     ] = &values[..]
     else {
         return Err(usage.into());
@@ -744,8 +763,19 @@ fn release(args: &[String]) -> Result<String, String> {
     let key = read_release_key(key)?;
     let public = queqiao_update::release::public_key(&key)?;
     let bytes = std::fs::read(installer).map_err(|e| format!("{installer}: {e}"))?;
-    let (manifest, signature) =
-        queqiao_update::release::sign(&key, version, &bytes, notes.as_deref().unwrap_or(""))?;
+    let address = download_address(
+        url,
+        &public,
+        version,
+        &format!("queqiao-setup-{version}.exe"),
+    );
+    let (manifest, signature) = queqiao_update::release::sign(
+        &key,
+        version,
+        &bytes,
+        notes.as_deref().unwrap_or(""),
+        &address,
+    )?;
     let folder = PathBuf::from(output);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{output}: {e}"))?;
     let name = format!("queqiao-setup-{version}.exe");
@@ -762,15 +792,20 @@ fn release(args: &[String]) -> Result<String, String> {
         "NOT the key this build trusts"
     };
     Ok(format!(
-        "feed for {version} in {output} (signed by {public}: {matches})"
+        "feed for {version} in {output} (signed by {public}: {matches}); the installer from {}",
+        if address.is_empty() {
+            "beside the manifest"
+        } else {
+            &address
+        }
     ))
 }
 
 /// `release-package --key <file> --package <name> --size <bytes> --sha256 <hex> --version <x.y.z> --output <folder>
-/// [--notes <text>]`: the manifest and signature for a Linux package built elsewhere (only its name, size and SHA-256
-/// come here); the package goes into the feed beside them.
+/// [--notes <text>] [--url <address>]`: the manifest and signature for a Linux package built elsewhere (only its name,
+/// size and SHA-256 come here); the package is downloaded from the address the manifest names (as for `release`).
 fn release_package(args: &[String]) -> Result<String, String> {
-    let usage = "usage: queqiao-setup release-package --key <file> --package <name> --size <bytes> --sha256 <hex> --version <x.y.z> --output <folder> [--notes <text>]";
+    let usage = "usage: queqiao-setup release-package --key <file> --package <name> --size <bytes> --sha256 <hex> --version <x.y.z> --output <folder> [--notes <text>] [--url <address>]";
     let values = named(
         args,
         &[
@@ -781,6 +816,7 @@ fn release_package(args: &[String]) -> Result<String, String> {
             "--version",
             "--output",
             "--notes",
+            "--url",
         ],
     )?;
     let [
@@ -791,6 +827,7 @@ fn release_package(args: &[String]) -> Result<String, String> {
         Some(version),
         Some(output),
         notes,
+        url,
     ] = &values[..]
     else {
         return Err(usage.into());
@@ -800,6 +837,7 @@ fn release_package(args: &[String]) -> Result<String, String> {
         .map_err(|_| format!("{size}: not a size in bytes"))?;
     let key = read_release_key(key)?;
     let public = queqiao_update::release::public_key(&key)?;
+    let address = download_address(url, &public, version, package);
     let (name, manifest, signature) = queqiao_update::release::sign_package(
         &key,
         version,
@@ -807,6 +845,7 @@ fn release_package(args: &[String]) -> Result<String, String> {
         size,
         sha256,
         notes.as_deref().unwrap_or(""),
+        &address,
     )?;
     let folder = PathBuf::from(output);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{output}: {e}"))?;
@@ -819,7 +858,12 @@ fn release_package(args: &[String]) -> Result<String, String> {
         "NOT the key this build trusts"
     };
     Ok(format!(
-        "{name} for {package} {version} in {output} (signed by {public}: {matches})"
+        "{name} for {package} {version} in {output} (signed by {public}: {matches}); the package from {}",
+        if address.is_empty() {
+            "beside the manifest"
+        } else {
+            &address
+        }
     ))
 }
 

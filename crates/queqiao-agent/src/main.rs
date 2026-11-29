@@ -41,6 +41,8 @@ mod autostart;
 mod power;
 #[cfg(windows)]
 mod update;
+#[cfg(any(windows, target_os = "linux"))]
+mod update_copy;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]

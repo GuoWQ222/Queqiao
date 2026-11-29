@@ -6,6 +6,10 @@ use std::path::PathBuf;
 pub(crate) struct Options {
     /// Tests: this PC counts as locked for the whole session (nothing is really locked).
     pub(crate) test_locked: bool,
+    /// Tests: the updater runs as for an installed Queqiao (with the Queqiao service on Linux): its feed and first look
+    /// as the test settings say (update.conf, the registry's UpdateFeed); nothing is installed unless a later version
+    /// signed with the test key comes.
+    pub(crate) update_test: bool,
     /// Tests: start a program at once and report its integrity level.
     pub(crate) test_start_program: bool,
     /// Tests: the Windows password the lock gate takes (instead of Windows' check of the real one).
@@ -148,6 +152,7 @@ pub(crate) fn test_switch(
         "--test-tray-login" => options.test_tray_login = true,
         "--test-main-window" => options.test_main_window = true,
         "--test-locked" => options.test_locked = true,
+        "--update-test" => options.update_test = true,
         "--test-start-program" => options.test_start_program = true,
         "--test-password" => options.test_password = Some(args.next()?),
         "--help-mode" => {
@@ -212,6 +217,7 @@ mod option_tests {
             "--frame-times",
             "--test-locked",
             "--test-password",
+            "--update-test",
         ] {
             assert!(parse(args(&[option, "x"])).is_none(), "{option}");
         }

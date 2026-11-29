@@ -250,6 +250,15 @@ pub(crate) fn run(
                         AccountEvent::WakeRequest { name, macs }
                     }
                     Ok(ServerMessage::EndControl { by }) => AccountEvent::EndControl(by),
+                    Ok(ServerMessage::Update {
+                        name,
+                        manifest,
+                        signature,
+                    }) => AccountEvent::Update {
+                        name,
+                        manifest,
+                        signature,
+                    },
                     Ok(ServerMessage::Welcome { .. }) => continue,
                     Err(error) => {
                         AccountEvent::Error(format!("bad message from the server: {error}"))

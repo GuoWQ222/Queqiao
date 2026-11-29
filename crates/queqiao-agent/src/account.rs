@@ -158,10 +158,12 @@ pub(crate) fn run_account(
     }
     // Updates, for the person's own agent of an installed Queqiao: put there by queqiao-setup, or started by the
     // Queqiao service (which updates its own copy).
-    let updater = (tolerant
+    // Tests (--update-test): as for an installed Queqiao with the service, wherever it runs.
+    let updater = ((tolerant
         && !options.test_tray_login
         && (update::installed_here() || links.service.is_some()))
-    .then(|| update::Updater::start(lines, links.service.is_some()));
+        || options.update_test)
+        .then(|| update::Updater::start(lines, links.service.is_some() || options.update_test));
     loop {
         if end.is_some_and(|end| Instant::now() > end)
             || options.sessions.is_some_and(|n| sessions >= n)
@@ -609,8 +611,21 @@ pub(crate) fn run_account(
             if let Some(event) = ui.wait_event(Duration::from_millis(100)) {
                 deferred.push(event);
             }
+            // The update thread asking for the account server's copy of the feed: there is no connection now.
+            if let Some(updater) = &updater
+                && updater.server_ask().is_some()
+            {
+                updater.server_unreachable("not connected to the account server");
+            }
             continue;
         };
+        // The update thread asking for the account server's copy of the feed (the repository's could not be reached).
+        if let Some(updater) = &updater
+            && let Some(name) = updater.server_ask()
+            && let Err(error) = online.ask_update(&name)
+        {
+            updater.server_unreachable(&error.0);
+        }
         if fixed_reopen_at.is_some_and(|at| Instant::now() >= at)
             && let Some(fixed) = &fixed_code
         {
@@ -802,6 +817,23 @@ pub(crate) fn run_account(
                 ui.set_account_state(state);
             }
             Some(AccountEvent::Error(message)) => lines.push(format!("server: {message}")),
+            Some(AccountEvent::Update {
+                name,
+                manifest,
+                signature,
+            }) => {
+                lines.push(format!(
+                    "updates: the account server's copy of {name}: {}",
+                    if manifest.is_empty() {
+                        "none"
+                    } else {
+                        "received"
+                    }
+                ));
+                if let Some(updater) = &updater {
+                    updater.server_update(manifest, signature);
+                }
+            }
             Some(AccountEvent::Notice(message)) => {
                 lines.push(format!("notice: {message}"));
                 ui.notify(&message);

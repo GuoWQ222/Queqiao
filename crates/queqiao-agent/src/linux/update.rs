@@ -48,6 +48,8 @@ pub enum Found {
 pub struct Updater {
     requests: Sender<()>,
     results: Receiver<Found>,
+    /// The account loop's side of the account server's copy of the feed (crate::update_copy).
+    link: crate::update_copy::Link,
 }
 
 impl Updater {
@@ -55,6 +57,7 @@ impl Updater {
     pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
         let (requests, wanted) = mpsc::channel::<()>();
         let (found, results) = mpsc::channel();
+        let (asker, link) = crate::update_copy::pair();
         let feed = feed();
         let first_check = if cfg!(feature = "test-switches") {
             setting("first_check_seconds").and_then(|value| value.parse::<u64>().ok())
@@ -65,7 +68,7 @@ impl Updater {
         let manifest = package_manifest();
         lines.push(match (manifest, through_service) {
             (Some(manifest), true) => format!(
-                "updates: {manifest} from {feed}, first look in {} s",
+                "updates: {manifest} from {feed} (else the account server's copy), first look in {} s",
                 first.as_secs()
             ),
             (None, _) => "updates: Queqiao was not installed from a package here: none".into(),
@@ -82,7 +85,7 @@ impl Updater {
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
                     let result = match (manifest, through_service) {
-                        (Some(manifest), true) => look(&feed, manifest, by_hand),
+                        (Some(manifest), true) => look(&feed, manifest, &asker, by_hand),
                         (None, _) => Found::Failed {
                             error: "Queqiao was not installed from a package on this PC".into(),
                             by_hand,
@@ -103,7 +106,26 @@ impl Updater {
                     }
                 }
             });
-        Updater { requests, results }
+        Updater {
+            requests,
+            results,
+            link,
+        }
+    }
+
+    /// The manifest the update thread asks the account server for (crate::update_copy), if it does.
+    pub fn server_ask(&self) -> Option<String> {
+        self.link.asked()
+    }
+
+    /// No account connection to ask through.
+    pub fn server_unreachable(&self, why: &str) {
+        self.link.answer(Err(why.to_string()));
+    }
+
+    /// The account server's answer (`AccountEvent::Update`).
+    pub fn server_update(&self, manifest: String, signature: String) {
+        self.link.answer_update(manifest, signature);
     }
 
     /// Looks now (the person chose "Check for updates...").
@@ -138,16 +160,15 @@ fn config_folder() -> Option<PathBuf> {
     Some(base.join("queqiao"))
 }
 
-fn look(feed: &str, manifest: &str, by_hand: bool) -> Found {
+fn look(feed: &str, manifest: &str, asker: &crate::update_copy::Asker, by_hand: bool) -> Found {
     let seen_file = config_folder().map(|folder| folder.join("update_seen.txt"));
     let newest_seen = seen_file
         .as_ref()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    let checked =
-        queqiao_update::check_manifest(feed, manifest, queqiao_core::VERSION, newest_seen);
-    if let Ok(checked) = &checked
+    let checked = crate::update_copy::check(feed, manifest, asker, newest_seen);
+    if let Ok((checked, _)) = &checked
         && checked.published > newest_seen
         && let Some(file) = &seen_file
     {
@@ -156,23 +177,25 @@ fn look(feed: &str, manifest: &str, by_hand: bool) -> Found {
         }
         let _ = std::fs::write(file, checked.published.to_string());
     }
-    match checked.map(|checked| checked.offer) {
-        Ok(None) => Found::UpToDate { by_hand },
-        Ok(Some(offer)) if tried_before(&offer.manifest.version) => Found::Skipped {
+    match checked.map(|(checked, from)| (checked.offer, from)) {
+        Ok((None, _)) => Found::UpToDate { by_hand },
+        Ok((Some(offer), _)) if tried_before(&offer.manifest.version) => Found::Skipped {
             version: offer.manifest.version,
             by_hand,
         },
-        Ok(Some(offer)) => match queqiao_update::download(feed, &offer.manifest, &folder()) {
-            Ok(installer) => Found::Ready {
-                version: offer.manifest.version,
-                notes: offer.manifest.notes,
-                installer,
-                manifest: offer.raw,
-                signature: offer.signature,
-                by_hand,
-            },
-            Err(error) => Found::Failed { error, by_hand },
-        },
+        Ok((Some(offer), from)) => {
+            match queqiao_update::download(from.as_deref(), &offer.manifest, &folder()) {
+                Ok(installer) => Found::Ready {
+                    version: offer.manifest.version,
+                    notes: offer.manifest.notes,
+                    installer,
+                    manifest: offer.raw,
+                    signature: offer.signature,
+                    by_hand,
+                },
+                Err(error) => Found::Failed { error, by_hand },
+            }
+        }
         Err(error) => Found::Failed { error, by_hand },
     }
 }

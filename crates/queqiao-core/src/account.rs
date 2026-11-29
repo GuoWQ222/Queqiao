@@ -52,7 +52,19 @@ pub mod features {
     /// Punching set by the server (`IceServers::punch`), and the sessions' anonymous path reports (`PathReport`) when it
     /// asks for them.
     pub const PUNCH: &str = "punch";
+    /// The update feed's signed manifests (`GetUpdate`, `Update`): where the programs look when the feed in the
+    /// repository cannot be reached (the user, 2026-11-29: the feed out of the release, the account server as the
+    /// fallback).
+    pub const UPDATES: &str = "updates";
 }
+
+/// The update manifests an account server may hand out (`ClientMessage::GetUpdate`): Windows', the .deb's and the
+/// .rpm's, as queqiao-update names them.
+pub const UPDATE_MANIFESTS: [&str; 3] = [
+    "queqiao-update.json",
+    "queqiao-update-deb.json",
+    "queqiao-update-rpm.json",
+];
 
 /// A standby account server that keeps a live copy of the accounts: where a program connects when the account server
 /// cannot be reached, and its certificate's SHA-256 (the account server, whose certificate is pinned, vouches for it).
@@ -230,6 +242,10 @@ pub enum ClientMessage {
     /// End the session controlling the account's device `device_id` (its banner's "Disconnect"): the server tells
     /// that device's agent (`ServerMessage::EndControl`). Only to a server with `features::CONTROL_STATE`.
     EndControl { device_id: String },
+    /// The update manifest `name` (one of [`UPDATE_MANIFESTS`]) and its signature, as the account server keeps them
+    /// (`ServerMessage::Update`): when the feed in the repository cannot be reached. Only to a server with
+    /// `features::UPDATES`; at most one a minute.
+    GetUpdate { name: String },
 }
 
 /// A relay the account server hands out, by the name it gives it ("los-angeles-1") and where it is (host:port, UDP).
@@ -361,6 +377,13 @@ pub enum ServerMessage {
     EndControl {
         by: String,
     },
+    /// The update manifest `name` asked for (`ClientMessage::GetUpdate`): its exact text and its signature (hex),
+    /// both empty when the server keeps none. The program checks the signature itself: the server is only a copy.
+    Update {
+        name: String,
+        manifest: String,
+        signature: String,
+    },
 }
 
 /// What a signal's signature covers: a fixed label, the session, the kind, sender and receiver (device ids and
@@ -428,6 +451,27 @@ mod tests {
             serde_json::from_str::<ServerMessage>(&text).unwrap(),
             welcome
         );
+        // The update manifest keeps its exact bytes through the message (the signature is over them).
+        let manifest = "{\n  \"version\": \"0.2.0\",\n  \"notes\": \"é \\\" ✓\"\n}";
+        let update = ServerMessage::Update {
+            name: UPDATE_MANIFESTS[0].into(),
+            manifest: manifest.into(),
+            signature: "ab".repeat(64),
+        };
+        let text = serde_json::to_string(&update).unwrap();
+        assert!(text.contains("\"type\":\"update\""));
+        match serde_json::from_str::<ServerMessage>(&text).unwrap() {
+            ServerMessage::Update { manifest: back, .. } => {
+                assert_eq!(back.as_bytes(), manifest.as_bytes())
+            }
+            other => panic!("{other:?}"),
+        }
+        let ask = ClientMessage::GetUpdate {
+            name: UPDATE_MANIFESTS[1].into(),
+        };
+        let text = serde_json::to_string(&ask).unwrap();
+        assert!(text.contains("\"type\":\"get_update\""));
+        assert_eq!(serde_json::from_str::<ClientMessage>(&text).unwrap(), ask);
     }
 
     #[test]

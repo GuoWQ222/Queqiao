@@ -1,12 +1,16 @@
-//! Updates: a feed of two small files next to the installer of the newest release, `queqiao-update.json` (the
-//! manifest: version, the installer's file name, size and SHA-256) and `queqiao-update.json.sig` (an Ed25519 signature
-//! over the manifest's exact bytes, hex, by the release key). Every Queqiao build carries the release key's public
+//! Updates: a feed of two small files, `queqiao-update.json` (the manifest: version, the installer's file name, size,
+//! SHA-256 and where to download it) and `queqiao-update.json.sig` (an Ed25519 signature over the manifest's exact
+//! bytes, hex, by the release key). Every Queqiao build carries the release key's public
 //! half ([`RELEASE_KEY`]); a manifest it does not verify is refused, and so is an installer whose size or SHA-256 is
 //! not the manifest's. Only a later version than this build's is taken, and only from a manifest published no earlier
 //! than the newest one this PC has seen (an old feed served again cannot hold back a later release once seen).
 //!
-//! The feed is the latest GitHub release's files ([`FEED`]); tests point the agent at their own (HTTPS, or HTTP on
-//! this PC only). Downloads use WinHTTP on Windows and curl on Linux: the system's proxy settings and certificates,
+//! The feed is the repository's `update/` folder ([`FEED`]; the user, 2026-11-29: the release holds only the
+//! installers). The account server keeps a copy for when that cannot be reached (`ServerMessage::Update`, checked here
+//! with [`check_raw`]). The installer comes from the address the manifest names ([`Manifest::url`], the release's
+//! download), or from beside the manifest for a manifest without one (before 2026-11-29; tests). Builds before then
+//! read `releases/latest/download/` ([`RELEASE_FEED`]): a release that is to reach them carries the feed there too.
+//! Tests point the agent at their own (HTTPS, or HTTP on this PC only). Downloads use WinHTTP on Windows and curl on Linux: the system's proxy settings and certificates,
 //! redirects followed but never from HTTPS to HTTP, limited in size and time (each step, and the whole download).
 //!
 //! Linux packages have manifests of their own beside Windows' ([`MANIFEST_DEB`], [`MANIFEST_RPM`]), the same form and
@@ -44,8 +48,12 @@ pub const TRUSTED_KEY: &str = if cfg!(feature = "test-key") {
     RELEASE_KEY
 };
 
-/// Where the newest release's files are: GitHub serves `releases/latest/download/<file>` from the latest release.
-pub const FEED: &str = "https://github.com/GuoWQ222/Queqiao/releases/latest/download/";
+/// The update feed: the manifests and signatures in the repository's `update/` folder (main).
+pub const FEED: &str = "https://raw.githubusercontent.com/GuoWQ222/Queqiao/main/update/";
+/// The feed of builds before 2026-11-29: the latest release's files.
+pub const RELEASE_FEED: &str = "https://github.com/GuoWQ222/Queqiao/releases/latest/download/";
+/// Where a release's installers are downloaded: `<this>v<version>/<file>` ([`release_url`]).
+pub const RELEASE_DOWNLOAD: &str = "https://github.com/GuoWQ222/Queqiao/releases/download/";
 pub const MANIFEST: &str = "queqiao-update.json";
 pub const SIGNATURE: &str = "queqiao-update.json.sig";
 /// Linux: the manifests for the .deb and the .rpm (each with its signature: the name and ".sig").
@@ -78,6 +86,15 @@ pub struct Manifest {
     /// When it was signed (Unix seconds; 0 in manifests from before this field).
     #[serde(default)]
     pub published: u64,
+    /// Where the installer is downloaded (HTTPS, ending in `/<installer>`): the release's ([`release_url`]). Empty:
+    /// beside the manifest in the feed (manifests before 2026-11-29, and tests).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+/// The release's download address of `file` of `version`.
+pub fn release_url(version: &str, file: &str) -> String {
+    format!("{RELEASE_DOWNLOAD}v{version}/{file}")
 }
 
 /// The file names a release's installers have: Windows' setup, the .deb and the .rpm (as scripts/package_linux.sh
@@ -166,7 +183,43 @@ pub fn verify_manifest_with(
     if !is_hex(&manifest.sha256, 64) {
         return Err("the update's SHA-256 is not 64 lower-case hex digits".into());
     }
+    if !manifest.url.is_empty() {
+        check_download(&manifest.url, &manifest.installer)?;
+    }
     Ok(manifest)
+}
+
+/// An installer's download address: as a feed's (HTTPS, or HTTP on this PC), with no name or password in it, ending
+/// in `/<installer>`.
+pub(crate) fn check_download(url: &str, installer: &str) -> Result<(), String> {
+    let folder = url
+        .strip_suffix(installer)
+        .filter(|folder| folder.ends_with('/') && url.len() <= 2048)
+        .ok_or_else(|| {
+            format!("the update's download address does not end in /{installer}: {url}")
+        })?;
+    check_feed(folder)?;
+    let authority = folder
+        .split_once("://")
+        .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!(
+            "the update's download address names no plain host: {url}"
+        ));
+    }
+    Ok(())
+}
+
+/// Where the installer `manifest` names is downloaded: its own address, or beside the manifest in `feed`.
+pub fn installer_address(feed: Option<&str>, manifest: &Manifest) -> Result<String, String> {
+    if !manifest.url.is_empty() {
+        return Ok(manifest.url.clone());
+    }
+    let feed = feed.ok_or(
+        "the update names no address for its installer (a copy from the account server needs one)",
+    )?;
+    check_feed(feed)?;
+    Ok(format!("{feed}{}", manifest.installer))
 }
 
 /// [`verify_manifest_with`] the key this build trusts ([`TRUSTED_KEY`]).
@@ -278,11 +331,31 @@ pub fn check_manifest(
     check_feed(feed)?;
     let raw = fetch(&format!("{feed}{manifest}"), MAX_SMALL, SMALL_TIME)?;
     let signature = fetch(&format!("{feed}{manifest}.sig"), MAX_SMALL, SMALL_TIME)?;
-    let signature = String::from_utf8(signature)
-        .map_err(|_| "the update signature is not text")?
-        .trim()
-        .to_string();
-    let manifest = verify_manifest(&raw, &signature)?;
+    let signature = String::from_utf8(signature).map_err(|_| "the update signature is not text")?;
+    check_raw(raw, &signature, current, newest_seen)
+}
+
+/// What a manifest got otherwise offers (the account server's copy, `ServerMessage::Update`): verified and fresh as
+/// one from the feed, later than `current` or not.
+pub fn check_raw(
+    raw: Vec<u8>,
+    signature: &str,
+    current: &str,
+    newest_seen: u64,
+) -> Result<Checked, String> {
+    check_raw_with(TRUSTED_KEY, raw, signature, current, newest_seen)
+}
+
+/// [`check_raw`] against `key`.
+pub fn check_raw_with(
+    key: &str,
+    raw: Vec<u8>,
+    signature: &str,
+    current: &str,
+    newest_seen: u64,
+) -> Result<Checked, String> {
+    let signature = signature.trim().to_string();
+    let manifest = verify_manifest_with(key, &raw, &signature)?;
     check_fresh(&manifest, newest_seen)?;
     let published = manifest.published;
     let offer = newer(&manifest.version, current).then_some(Offer {
@@ -293,19 +366,16 @@ pub fn check_manifest(
     Ok(Checked { offer, published })
 }
 
-/// Downloads the installer `manifest` names into `folder` and checks it; its path.
+/// Downloads the installer `manifest` names into `folder` and checks it; its path. `feed`: where the manifest came
+/// from (None: the account server's copy, so the manifest must name its installer's address).
 #[cfg(any(windows, target_os = "linux"))]
 pub fn download(
-    feed: &str,
+    feed: Option<&str>,
     manifest: &Manifest,
     folder: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
-    check_feed(feed)?;
-    let bytes = fetch(
-        &format!("{feed}{}", manifest.installer),
-        manifest.size,
-        INSTALLER_TIME,
-    )?;
+    let address = installer_address(feed, manifest)?;
+    let bytes = fetch(&address, manifest.size, INSTALLER_TIME)?;
     check_installer(manifest, &bytes)?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let path = folder.join(&manifest.installer);
@@ -353,6 +423,7 @@ mod tests {
             sha256: hex(&Sha256::digest(installer)),
             notes: "test".into(),
             published: 1_800_000_000,
+            url: String::new(),
         }
     }
 
@@ -426,6 +497,62 @@ mod tests {
         assert!(check_installer(&verified, b"MZ").is_err());
     }
 
+    /// The feed out of the release (the user, 2026-11-29): the installer comes from the address the manifest names,
+    /// signed with it; a manifest without one (before, and tests) from beside it in the feed; a copy from the account
+    /// server checks as one from the feed.
+    #[test]
+    fn the_installer_comes_from_the_address_the_manifest_names() {
+        let (pair, public) = key();
+        let feed = "https://example.com/update/";
+        let plain = manifest(b"MZ");
+        let named = Manifest {
+            url: release_url("1.2.3", "queqiao-setup-1.2.3.exe"),
+            ..plain.clone()
+        };
+        assert_eq!(
+            named.url,
+            "https://github.com/GuoWQ222/Queqiao/releases/download/v1.2.3/queqiao-setup-1.2.3.exe"
+        );
+        let bytes = serde_json::to_vec(&named).unwrap();
+        let signature = hex(pair.sign(&bytes).as_ref());
+        let verified = verify_manifest_with(&public, &bytes, &signature).unwrap();
+        assert_eq!(installer_address(Some(feed), &verified).unwrap(), named.url);
+        assert_eq!(installer_address(None, &verified).unwrap(), named.url);
+        // Without an address: beside the manifest, and none from the account server's copy.
+        assert_eq!(
+            installer_address(Some(feed), &plain).unwrap(),
+            "https://example.com/update/queqiao-setup-1.2.3.exe"
+        );
+        assert!(installer_address(None, &plain).is_err());
+        // An empty address is not written (the manifests before it keep their form), and they still read.
+        let old = serde_json::to_string(&plain).unwrap();
+        assert!(!old.contains("url"));
+        assert_eq!(serde_json::from_str::<Manifest>(&old).unwrap(), plain);
+        // The account server's copy: the same checks (key, freshness), an offer when later.
+        let checked = check_raw_with(&public, bytes.clone(), &signature, "1.0.0", 0).unwrap();
+        assert_eq!(checked.offer.unwrap().manifest, named);
+        assert!(
+            check_raw_with(&public, bytes.clone(), &signature, "1.2.3", 0)
+                .unwrap()
+                .offer
+                .is_none()
+        );
+        assert!(
+            check_raw_with(
+                &public,
+                bytes.clone(),
+                &signature,
+                "1.0.0",
+                named.published + 1
+            )
+            .is_err()
+        );
+        assert!(
+            check_raw(bytes, &signature, "1.0.0", 0).is_err(),
+            "not the build's key: refused"
+        );
+    }
+
     #[test]
     fn signed_but_malformed_manifests_are_refused() {
         let (pair, public) = key();
@@ -457,6 +584,27 @@ mod tests {
             },
             Manifest {
                 sha256: "G".repeat(64),
+                ..good.clone()
+            },
+            // Download addresses: not HTTPS (nor this PC), another file, a name and password in it, no host.
+            Manifest {
+                url: "http://198.51.100.1/v1.2.3/queqiao-setup-1.2.3.exe".into(),
+                ..good.clone()
+            },
+            Manifest {
+                url: release_url("1.2.3", "queqiao-setup-1.2.4.exe"),
+                ..good.clone()
+            },
+            Manifest {
+                url: "https://user:pass@example.com/queqiao-setup-1.2.3.exe".into(),
+                ..good.clone()
+            },
+            Manifest {
+                url: "https:///queqiao-setup-1.2.3.exe".into(),
+                ..good.clone()
+            },
+            Manifest {
+                url: "queqiao-setup-1.2.3.exe".into(),
                 ..good.clone()
             },
         ];

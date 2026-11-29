@@ -80,9 +80,17 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   passphrase asked twice in Windows' password dialog (PBKDF2-SHA256, AES-256-GCM; keep the file away from the build
   PC, never in this repository); its public half, printed and saved as `<file>.pub`, goes into
   `queqiao_update::RELEASE_KEY`, the only key shipping builds trust. `queqiao-setup release --key <file> --installer
-  <file> --version <x.y.z> --output <folder>` asks for the passphrase and writes the signed feed. Test builds trust
-  `TEST_KEY` instead (`release-key --dpapi`, kept on the build PC for the update tests); `scripts\package.ps1` and
-  `package_linux.sh` fail if a shipping program holds it. On Linux, updates come with the system's packages.
+  <file> --version <x.y.z> --output <folder>` asks for the passphrase and writes the signed manifest
+  (`release-package` the same for a .deb or an .rpm). Signed with the release key, a manifest names its installer's
+  download address on the release, `releases/download/v<x.y.z>/<file>` (`--url` sets another, `--url ""` beside the
+  manifest). Test builds trust `TEST_KEY` instead (`release-key --dpapi`, kept on the build PC for the update tests);
+  `scripts\package.ps1` and `package_linux.sh` fail if a shipping program holds it.
+- **The update feed** is the repository's `update/` folder (2026-11-29; the release holds only the installers): to
+  publish a version, upload its installers to its release, then commit its three manifests and their `.sig` files to
+  `update/` on main. The programs read them at `raw.githubusercontent.com/GuoWQ222/Queqiao/main/update/`. When that
+  cannot be reached they ask the account server, which keeps the same files in `<data>/update/` (copy them there too;
+  the programs check the signature themselves). Builds before 2026-11-29 read the latest release's files instead: the
+  first release after them carries the manifests and signatures there as well.
 
 ## The server
 

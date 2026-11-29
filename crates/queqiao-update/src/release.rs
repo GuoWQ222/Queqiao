@@ -126,6 +126,7 @@ pub fn sign(
     version: &str,
     installer: &[u8],
     notes: &str,
+    url: &str,
 ) -> Result<(Vec<u8>, String), String> {
     if parse_version(version).is_none() {
         return Err(format!("not major.minor.patch: {version}"));
@@ -137,7 +138,11 @@ pub fn sign(
         sha256: hex(&Sha256::digest(installer)),
         notes: notes.to_string(),
         published: crate::unix_now(),
+        url: url.to_string(),
     };
+    if !manifest.url.is_empty() {
+        crate::check_download(&manifest.url, &manifest.installer)?;
+    }
     sign_manifest(pkcs8, &manifest)
 }
 
@@ -151,6 +156,7 @@ pub fn sign_package(
     size: u64,
     sha256: &str,
     notes: &str,
+    url: &str,
 ) -> Result<(&'static str, Vec<u8>, String), String> {
     if parse_version(version).is_none() {
         return Err(format!("not major.minor.patch: {version}"));
@@ -188,7 +194,11 @@ pub fn sign_package(
         sha256: sha256.to_string(),
         notes: notes.to_string(),
         published: crate::unix_now(),
+        url: url.to_string(),
     };
+    if !manifest.url.is_empty() {
+        crate::check_download(&manifest.url, &manifest.installer)?;
+    }
     let (bytes, signature) = sign_manifest(pkcs8, &manifest)?;
     Ok((name, bytes, signature))
 }
@@ -297,13 +307,26 @@ mod tests {
         let (key, public) = generate_key().unwrap();
         assert_eq!(public_key(&key).unwrap(), public);
         let installer = b"MZ installer bytes".to_vec();
-        let (manifest, signature) = sign(&key, "0.2.0", &installer, "notes").unwrap();
+        let url = crate::release_url("0.2.0", "queqiao-setup-0.2.0.exe");
+        let (manifest, signature) = sign(&key, "0.2.0", &installer, "notes", &url).unwrap();
         let verified = crate::verify_manifest_with(&public, &manifest, &signature).unwrap();
         assert_eq!(verified.installer, "queqiao-setup-0.2.0.exe");
+        assert_eq!(verified.url, url);
+        // A download address for another file is refused when signing too.
+        assert!(
+            sign(
+                &key,
+                "0.2.0",
+                &installer,
+                "",
+                &crate::release_url("0.2.0", "x.exe")
+            )
+            .is_err()
+        );
         assert!(crate::check_installer(&verified, &installer).is_ok());
         let (_, other) = generate_key().unwrap();
         assert!(crate::verify_manifest_with(&other, &manifest, &signature).is_err());
-        assert!(sign(&key, "0.2", &installer, "").is_err());
+        assert!(sign(&key, "0.2", &installer, "", "").is_err());
         // A Linux package: signed from its name, size and SHA-256; checked against the package's bytes.
         let package = b"!<arch>\ndebian-binary the package".to_vec();
         let sha = hex(&Sha256::digest(&package));
@@ -314,17 +337,18 @@ mod tests {
             package.len() as u64,
             &sha,
             "",
+            "",
         )
         .unwrap();
-        assert!(sign_package(&key, "0.2.0", "queqiao_0.3.0_amd64.deb", 10, &sha, "").is_err());
+        assert!(sign_package(&key, "0.2.0", "queqiao_0.3.0_amd64.deb", 10, &sha, "", "").is_err());
         assert_eq!(name, crate::MANIFEST_DEB);
         let verified =
             crate::verify_manifest_with(&public_key(&key).unwrap(), &manifest, &signature).unwrap();
         assert_eq!(verified.installer, "queqiao_0.2.0_amd64.deb");
         assert!(crate::check_installer(&verified, &package).is_ok());
-        assert!(sign_package(&key, "0.2.0", "../x.deb", 10, &sha, "").is_err());
-        assert!(sign_package(&key, "0.2.0", "x.exe", 10, &sha, "").is_err());
-        assert!(sign_package(&key, "0.2.0", "x.rpm", 10, "ABC", "").is_err());
+        assert!(sign_package(&key, "0.2.0", "../x.deb", 10, &sha, "", "").is_err());
+        assert!(sign_package(&key, "0.2.0", "x.exe", 10, &sha, "", "").is_err());
+        assert!(sign_package(&key, "0.2.0", "x.rpm", 10, "ABC", "", "").is_err());
     }
 
     #[cfg(windows)]

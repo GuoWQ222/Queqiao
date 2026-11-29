@@ -488,7 +488,8 @@ fn serve(args: &[String]) -> Result<(), String> {
         return Err("--relay-name: 1 to 32 letters, digits, - or _".into());
     }
     let relays = relays::Relays::new(turn.clone(), capacity, &relay_name);
-    let hub = hub::Hub::new(store, relays.clone(), signup);
+    // The update manifests this server hands out (`GetUpdate`): its operator puts the release's signed files here.
+    let hub = hub::Hub::new(store, relays.clone(), signup, folder.join("update"));
     runtime.block_on(async move {
         tokio::spawn(relays.clone().watch_local());
         // The change log keeps the last changes only (a standby further behind gets a full copy).

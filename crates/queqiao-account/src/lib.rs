@@ -104,6 +104,13 @@ pub enum AccountEvent {
     },
     /// Agent: `by`, a device of the account, ended the session controlling this PC.
     EndControl(String),
+    /// The server's copy of an update manifest (`Account::ask_update`): its exact text and signature, both empty when
+    /// it keeps none. Checked by the program itself (queqiao_update::check_raw).
+    Update {
+        name: String,
+        manifest: String,
+        signature: String,
+    },
     Closed(String),
 }
 
@@ -632,6 +639,18 @@ impl Account {
     /// How the server connection was made: each network card tried and what came of it.
     pub fn route(&self) -> String {
         self.route.join("; ")
+    }
+
+    /// Asks the server for its copy of the update manifest `name` ([`AccountEvent::Update`] follows): when the feed in
+    /// the repository cannot be reached (the user, 2026-11-29). An error for a server without the copies.
+    pub fn ask_update(&self, name: &str) -> Result<(), Error> {
+        if !self.supports(queqiao_core::account::features::UPDATES) {
+            return Err(Error("the account server keeps no update copies".into()));
+        }
+        self.send(ClientMessage::GetUpdate {
+            name: name.to_string(),
+        });
+        Ok(())
     }
 
     pub fn send(&self, message: ClientMessage) {

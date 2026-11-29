@@ -383,6 +383,32 @@ struct Connection {
     /// Path reports it may still send: one per `IceServers` that asked for them, at most 4 (a connection cannot fill
     /// the statistics by itself).
     report_credits: u32,
+    /// When it last asked for an update manifest (`GetUpdate`: one a minute).
+    update_asked: Option<Instant>,
+}
+
+/// How often a connection may ask for an update manifest.
+const UPDATE_GAP: std::time::Duration = std::time::Duration::from_secs(60);
+/// The most an update manifest or its signature may be (as queqiao-update reads them).
+const UPDATE_FILE_MAX: u64 = 64 * 1024;
+
+/// The update manifest `name` and its signature as this server keeps them in `folder` (`<data>/update`, put there by
+/// its operator from the release's signed files): both empty when it keeps none, `name` is not a manifest's, or a file
+/// is too large or not text. The programs check the signature themselves (the user, 2026-11-29: the feed out of the
+/// release, this server as the fallback).
+fn update_copy(folder: &std::path::Path, name: &str) -> (String, String) {
+    if !queqiao_core::account::UPDATE_MANIFESTS.contains(&name) {
+        return (String::new(), String::new());
+    }
+    let read = |file: &str| -> Option<String> {
+        let path = folder.join(file);
+        let size = std::fs::metadata(&path).ok()?.len();
+        (size <= UPDATE_FILE_MAX).then(|| std::fs::read_to_string(&path).ok())?
+    };
+    match (read(name), read(&format!("{name}.sig"))) {
+        (Some(manifest), Some(signature)) => (manifest, signature.trim().to_string()),
+        _ => (String::new(), String::new()),
+    }
 }
 
 /// What this server can do beyond the first protocol (`ServerMessage::Welcome`'s `features`).
@@ -391,6 +417,7 @@ fn features(signup: bool) -> Vec<String> {
         queqiao_core::account::features::CONTROL_STATE.to_string(),
         queqiao_core::account::features::RELAYS.to_string(),
         queqiao_core::account::features::PUNCH.to_string(),
+        queqiao_core::account::features::UPDATES.to_string(),
     ];
     if signup {
         features.push(queqiao_core::account::features::LOGIN_OR_CREATE.to_string());
@@ -435,6 +462,8 @@ pub struct Hub {
     declined: Mutex<HashMap<(String, String), Instant>>,
     /// Asks without a code, by agent device: one at a time each.
     asks: Mutex<HashMap<String, PendingAsk>>,
+    /// Where the update manifests this server hands out are (`<data>/update`).
+    updates: std::path::PathBuf,
 }
 
 /// Who a connection is, after login.
@@ -447,7 +476,12 @@ struct Identity {
 }
 
 impl Hub {
-    pub fn new(store: Store, relays: Arc<Relays>, signup: bool) -> Arc<Hub> {
+    pub fn new(
+        store: Store,
+        relays: Arc<Relays>,
+        signup: bool,
+        updates: std::path::PathBuf,
+    ) -> Arc<Hub> {
         Arc::new(Hub {
             signup,
             signups: Mutex::new(HashMap::new()),
@@ -462,6 +496,7 @@ impl Hub {
             ask_log: Mutex::new(HashMap::new()),
             declined: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
+            updates,
         })
     }
 
@@ -660,6 +695,7 @@ impl Hub {
                 controlled_by: String::new(),
                 rtts: HashMap::new(),
                 report_credits: 0,
+                update_asked: None,
             },
         );
         if let Some(old) = replaced {
@@ -1841,6 +1877,32 @@ impl Hub {
                     punch: Some(punch),
                 }));
             }
+            ClientMessage::GetUpdate { name } => {
+                // A logged-in device's, at most one a minute per connection; only the three manifests' names.
+                let allowed = self.online.lock().is_ok_and(|mut online| {
+                    match online.get_mut(&(identity.device_id.clone(), identity.role)) {
+                        Some(connection)
+                            if connection
+                                .update_asked
+                                .is_none_or(|at| at.elapsed() >= UPDATE_GAP) =>
+                        {
+                            connection.update_asked = Some(Instant::now());
+                            true
+                        }
+                        _ => false,
+                    }
+                });
+                let (manifest, signature) = if allowed {
+                    update_copy(&self.updates, &name)
+                } else {
+                    (String::new(), String::new())
+                };
+                let _ = sender.send(Outgoing::Message(ServerMessage::Update {
+                    name,
+                    manifest,
+                    signature,
+                }));
+            }
             ClientMessage::RelayRtts { rtts } => {
                 // Only for relays this server hands out, within reason.
                 let rtts: HashMap<String, u32> = rtts
@@ -2132,6 +2194,58 @@ fn check_device_fields(device_id: &str, device_name: &str) -> Result<(), String>
         return Err("bad device id or name".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    /// The update manifests this server keeps (the user, 2026-11-29): only the three by name, with their signatures,
+    /// within size; nothing else from its folder.
+    #[test]
+    fn only_the_update_manifests_are_handed_out() {
+        let folder = std::env::temp_dir().join(format!("qq_update_copy_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let name = queqiao_core::account::UPDATE_MANIFESTS[0];
+        assert_eq!(
+            update_copy(&folder, name),
+            (String::new(), String::new()),
+            "none kept"
+        );
+        std::fs::write(folder.join(name), "{\"version\": \"0.2.0\"}\n").unwrap();
+        assert_eq!(
+            update_copy(&folder, name),
+            (String::new(), String::new()),
+            "no signature"
+        );
+        std::fs::write(folder.join(format!("{name}.sig")), "ab12\n").unwrap();
+        assert_eq!(
+            update_copy(&folder, name),
+            ("{\"version\": \"0.2.0\"}\n".to_string(), "ab12".to_string())
+        );
+        // Other names, a path out of the folder: nothing.
+        std::fs::write(folder.join("other.json"), "x").unwrap();
+        std::fs::write(folder.join("other.json.sig"), "x").unwrap();
+        for wrong in [
+            "other.json",
+            "../queqiao-update.json",
+            "",
+            "queqiao-update.json.sig",
+        ] {
+            assert_eq!(
+                update_copy(&folder, wrong),
+                (String::new(), String::new()),
+                "{wrong}"
+            );
+        }
+        // Too large: nothing.
+        let deb = queqiao_core::account::UPDATE_MANIFESTS[1];
+        std::fs::write(folder.join(deb), vec![b' '; UPDATE_FILE_MAX as usize + 1]).unwrap();
+        std::fs::write(folder.join(format!("{deb}.sig")), "ab").unwrap();
+        assert_eq!(update_copy(&folder, deb), (String::new(), String::new()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }
 
 #[cfg(test)]

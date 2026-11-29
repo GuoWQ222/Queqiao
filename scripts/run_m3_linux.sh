@@ -22,7 +22,9 @@
 # switch and the relay servers). relay_switch: the Network group's choices during the session (--relay-test): always
 # through a relay on (the path relayed), the relay server chosen (relayed through it), both back (direct again), each
 # an ICE restart inside the session. For these two the server has a relay of its own (STUN/TURN on 127.0.0.1, named
-# m3-relay); the other sessions of the same run then have it too. The H.264, H.265 and AV1 sessions
+# m3-relay); the other sessions of the same run then have it too. update_copy: the agent's update feed out of reach,
+# it takes the account server's copy of the signed manifests (the repository's update/) and checks it. The H.264,
+# H.265 and AV1 sessions
 # check colours: windows of five colours on the agent's screen must show in the viewer's picture as on the screen
 # (a channel swapped, or a wrong 10-bit packing, shows there).
 # move_viewer, move_agent: the viewer's or the agent's network changes 6 s in (QUEQIAO_FORCE=move): the session goes on
@@ -185,6 +187,17 @@ for label in $sessions; do
                 agent_expects='ICE restarted: the other side offers'; viewer_expects='the server connection is back'; both_pass=yes ;;
         ui) agent_extra=''; viewer_extra='';
             agent_expects='RESULT PASS'; viewer_expects='sessions from the device list'; both_pass=yes ;;
+        # The update feed out of the release (the user, 2026-11-29): the repository's cannot be reached (a closed port
+        # here), so the agent asks the account server, which keeps the release's signed manifests (update/). A test
+        # build trusts the test key only: the release key's signature is refused, by name, so the copy came and was
+        # checked. The agent alone (as main): a session holds its account loop, so the copy waits for its end. Then the
+        # copies are taken away again.
+        update_copy) mkdir -p "$data/update" && cp update/queqiao-update*.json* "$data/update/"
+               mkdir -p "$XDG_CONFIG_HOME/queqiao"
+               printf 'feed=http://127.0.0.1:9/\nfirst_check_seconds=2\n' > "$XDG_CONFIG_HOME/queqiao/update.conf"
+               agent_extra='--update-test --seconds 12'; viewer_extra='';
+               agent_expects="the account server's copy: the update is not signed by the release key: refused"
+               viewer_expects=''; both_pass='' ;;
         # The session window under a window manager (xfwm4 on the viewer's screen for this session): full screen on and
         # off, from a normal and a maximised window, minimised and restored; the bar and the card show and hide with it;
         # the card dragged out of the window stays in it, its close button closes it.
@@ -194,7 +207,7 @@ for label in $sessions; do
     esac
     # One session, where a viewer comes (main has none).
     agent_sessions=(--sessions 1)
-    [ "$label" = main ] && agent_sessions=()
+    { [ "$label" = main ] || [ "$label" = update_copy ]; } && agent_sessions=()
     mkdir -p "$out/$label"
     # shellcheck disable=SC2086
     env $agent_env DISPLAY=:91 "$bin/queqiao-agent" $account "${agent_sessions[@]}" --seconds $(( seconds + 60 )) --verify-input \
@@ -273,7 +286,7 @@ EOF
         grabber=$!
     fi
     viewer_code=none
-    if [ "$label" != main ]; then
+    if [ "$label" != main ] && [ "$label" != update_copy ]; then
     DISPLAY=:92 "$bin/queqiao-viewer" $account "${target[@]}" --seconds "$seconds" --input-test --width 960 \
         --codec h264 --report "$out/viewer_$label.txt" $viewer_extra > "$out/viewer_$label.out" 2>&1
     viewer_code=$?
@@ -289,6 +302,7 @@ EOF
     echo "--- agent"; cat "$out/agent_$label.txt" 2> /dev/null || tail -20 "$out/agent_$label.out"
     echo "--- viewer"; cat "$out/viewer_$label.txt" 2> /dev/null || tail -20 "$out/viewer_$label.out"
     grep -q "$agent_expects" "$out/agent_$label.txt" 2> /dev/null || why="$why $label-agent"
+    [ "$label" = update_copy ] && rm -rf "$data/update" "$XDG_CONFIG_HOME/queqiao/update.conf"
     if [ -n "$viewer_expects" ]; then
         grep -q "$viewer_expects" "$out/viewer_$label.txt" 2> /dev/null || why="$why $label-viewer"
     fi
