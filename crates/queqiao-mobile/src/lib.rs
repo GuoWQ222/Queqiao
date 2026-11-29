@@ -1043,7 +1043,10 @@ mod tests {
         assert!(super::is_keyframe(VideoCodec::H264, &h264_idr));
         assert!(!super::is_keyframe(VideoCodec::H264, &h264_p));
         // H.265: VPS (32), SPS (33), PPS (34), then IDR_W_RADL (19); a TRAIL_R (1) is not one.
-        let h265_idr = [0, 0, 0, 1, 32 << 1, 1, 0, 0, 1, 33 << 1, 1, 0, 0, 1, 34 << 1, 1, 0, 0, 1, 19 << 1, 1, 7];
+        let (vps, sps, pps, idr) = (32 << 1, 33 << 1, 34 << 1, 19 << 1);
+        let h265_idr = [
+            0, 0, 0, 1, vps, 1, 0, 0, 1, sps, 1, 0, 0, 1, pps, 1, 0, 0, 1, idr, 1, 7,
+        ];
         let h265_p = [0, 0, 0, 1, 1 << 1, 1, 7];
         assert!(super::is_keyframe(VideoCodec::H265, &h265_idr));
         assert!(!super::is_keyframe(VideoCodec::H265, &h265_p));
