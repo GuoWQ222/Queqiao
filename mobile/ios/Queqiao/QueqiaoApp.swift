@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct QueqiaoApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var engine = Engine.shared
 
     var body: some Scene {
@@ -15,6 +16,55 @@ struct QueqiaoApp: App {
             }
             .environmentObject(engine)
             .preferredColorScheme(.light)
+        }
+    }
+}
+
+/// The orientations the app may show in: Info.plist's outside sessions and with Auto-rotate, or one way during a session
+/// (the session tools' choice, `Turning`).
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static var orientations = Turning.auto.mask
+
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        AppDelegate.orientations
+    }
+}
+
+/// How the phone may turn during a session, chosen in the session's tools and kept for the next one: as the phone's
+/// own setting (its rotation lock), or held in landscape or portrait whichever way the phone is held. The PC's picture
+/// does not depend on it: the PC sends its screen as it is, and the phone fits it.
+enum Turning: String, CaseIterable {
+    case auto, landscape, portrait
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .auto: return "Auto-rotate"
+        case .landscape: return "Landscape"
+        case .portrait: return "Portrait"
+        }
+    }
+
+    var mask: UIInterfaceOrientationMask {
+        switch self {
+        case .auto: return UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+        case .landscape: return .landscape
+        case .portrait: return .portrait
+        }
+    }
+
+    /// The app held this way from now on, and turned to it if the phone is held otherwise.
+    func apply() {
+        AppDelegate.orientations = mask
+        if #available(iOS 16.0, *) {
+            for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                for window in scene.windows {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            }
+        } else {
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 }

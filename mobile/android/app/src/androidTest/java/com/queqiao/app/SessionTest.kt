@@ -27,8 +27,8 @@ import java.io.File
  * The app as a person uses it, against a real server and a PC (scripts/run_android_e2e.sh starts both and passes
  * them as instrumentation arguments: server, pin, user, password, device): the sign-up page and back, log in, the
  * PC in the device list, connect, the picture decoded and shown, the phone turned to landscape and back with the
- * picture going on, touches and typing sent, disconnect. Pictures of each screen go to the app's files (pulled by
- * the script).
+ * picture going on, touches and typing sent, the session tools holding it in landscape and back, disconnect.
+ * Pictures of each screen go to the app's files (pulled by the script).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -74,6 +74,9 @@ class SessionTest {
         rule.waitUntil(15_000) { VideoDecoder.shownTotal - turned >= 10 }
         picture(name)
     }
+
+    private fun landscape() =
+        rule.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
     private fun session() {
         val device = arg("device")
@@ -127,7 +130,17 @@ class SessionTest {
         rule.onNodeWithTag("ball").performClick()
         rule.waitUntil(5_000) { rule.exists("disconnect") }
         picture("toolbar")
-        rule.onNodeWithTag("disconnect").performClick()
+        // The session tools' orientation row: held in landscape while the phone stays upright, the picture going on;
+        // then back to the phone's own setting (upright here: the rotation the test froze last).
+        rule.onNodeWithTag("turn_landscape").performScrollTo().performClick()
+        rule.waitUntil(10_000) { landscape() }
+        Thread.sleep(1500)
+        val held = VideoDecoder.shownTotal
+        rule.waitUntil(15_000) { VideoDecoder.shownTotal - held >= 10 }
+        picture("held_landscape")
+        rule.onNodeWithTag("turn_auto").performScrollTo().performClick()
+        rule.waitUntil(10_000) { !landscape() }
+        rule.onNodeWithTag("disconnect").performScrollTo().performClick()
         // Back on the device list. The test's agent takes one session (--sessions 1) and quits: its card then shows it
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("ball") }

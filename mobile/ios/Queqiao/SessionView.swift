@@ -38,6 +38,8 @@ struct SessionView: View {
     @State private var fps = 60
     @State private var speakersMuted = false
     @State private var clipboardNote: LocalizedStringKey?
+    /// Held as chosen while the session is open; the device list turns as the phone's own setting says again.
+    @AppStorage("turning") private var turning = Turning.auto
 
     private var figuresText: String {
         let figures = engine.figures
@@ -107,9 +109,11 @@ struct SessionView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             audio = AudioPlayer()
+            turning.apply()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            Turning.auto.apply()
             audio?.stop()
             audio = nil
         }
@@ -161,6 +165,15 @@ struct SessionView: View {
             HStack(spacing: 8) {
                 ToolChip(title: "Touch", selected: mode == .touch) { mode = .touch }
                 ToolChip(title: "Mouse", selected: mode == .mouse) { mode = .mouse }
+            }
+            HStack(spacing: 8) {
+                ForEach(Turning.allCases, id: \.self) { choice in
+                    ToolChip(title: choice.title, selected: turning == choice) {
+                        turning = choice
+                        choice.apply()
+                    }
+                    .accessibilityIdentifier("turn_\(choice.rawValue)")
+                }
             }
             HStack(spacing: 8) {
                 ToolChip(title: "Keyboard", selected: keyboard) {

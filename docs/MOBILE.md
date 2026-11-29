@@ -58,7 +58,8 @@ Controlling a PC (both apps):
 - [ ] Clipboard both ways (text: done; images: not yet)
 - [ ] Files both ways (pick on the phone, save from the PC; the transfer list)
 - [x] The session's figures (direct or relayed, delay, frame rate, data), as the desktop's card
-- [ ] Landscape and portrait, full screen, the picture fitted or 1:1
+- [ ] Landscape and portrait, full screen, the picture fitted or 1:1 (done: the session tools let the phone turn as
+      its own setting says, or hold it in landscape or in portrait, kept for the next session; full screen, fitted)
 - [ ] Settings: display language (as the desktop), quality defaults, haptics, keep the screen on
 
 Being controlled (Android only; iOS lets no app control the phone):
@@ -89,3 +90,8 @@ Status (this file records what is done as it lands):
   The Android emulator test goes to the sign-up page and back (a second password that differs is stopped in the
   app's language) before it logs in. Checked: the core's tests and the APK on the Linux build machine; the iOS app is
   built by ios.yml only (no Mac here).
+- 2026-11-29: how the phone turns, in the session tools of both apps: Auto-rotate (the phone's own setting), Landscape
+  or Portrait (held that way whichever way the phone is held, either side up). The choice is kept for the next session;
+  leaving the session gives the device list back to the phone's own setting. The PC's picture does not depend on it:
+  a phone never asks the PC for a shape, the PC sends its screen as it is and the phone fits it. The Android emulator
+  test holds it in landscape from the tools while the phone stays upright, the picture going on, then back.

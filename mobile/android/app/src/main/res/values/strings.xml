@@ -50,6 +50,10 @@
     <string name="clipboard_sent">The phone\'s clipboard is on the PC now</string>
     <string name="clipboard_empty">The phone\'s clipboard has no text</string>
     <string name="pc_speakers_off">Mute PC</string>
+    <!-- How the phone may turn during a session (the session's tools). -->
+    <string name="turn_auto">Auto-rotate</string>
+    <string name="turn_landscape">Landscape</string>
+    <string name="turn_portrait">Portrait</string>
     <string name="smooth">Smooth</string>
     <string name="balanced">Balanced</string>
     <string name="sharp">Sharp</string>

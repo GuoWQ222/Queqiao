@@ -46,6 +46,9 @@
 "The phone's clipboard is on the PC now" = "手机剪贴板已发到电脑";
 "The phone's clipboard has no text" = "手机剪贴板里没有文字";
 "Mute PC" = "电脑静音";
+"Auto-rotate" = "自动旋转";
+"Landscape" = "横屏";
+"Portrait" = "竖屏";
 "Smooth" = "流畅";
 "Balanced" = "均衡";
 "Sharp" = "清晰";

@@ -1,5 +1,8 @@
 package com.queqiao.app
 
+import android.app.Activity
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -466,9 +469,42 @@ fun HelpCard(engine: Engine) {
     }
 }
 
+/**
+ * How the phone may turn during a session, chosen in the session's tools and kept for the next one: as the phone's
+ * own setting (auto-rotate on or off), or held in landscape or portrait whichever way the phone is held. The PC's
+ * picture does not depend on it: the PC sends its screen as it is, and the phone fits it.
+ */
+enum class Turning(val key: String, val label: Int, val requested: Int) {
+    Auto("auto", R.string.turn_auto, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED),
+    Landscape("landscape", R.string.turn_landscape, ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE),
+    Portrait("portrait", R.string.turn_portrait, ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT),
+    ;
+
+    companion object {
+        private const val PREFS = "session"
+        private const val KEY = "turning"
+
+        fun load(context: Context): Turning {
+            val key = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+            return entries.firstOrNull { it.key == key } ?: Auto
+        }
+
+        fun save(context: Context, turning: Turning) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, turning.key).apply()
+        }
+    }
+}
+
 @Composable
 fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     val state by engine.session.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var turning by remember { mutableStateOf(Turning.load(context)) }
+    // Held as chosen while the session is open; the device list turns as the phone's own setting says again.
+    androidx.compose.runtime.LaunchedEffect(turning) { (context as? Activity)?.requestedOrientation = turning.requested }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
     var view by remember { mutableStateOf<SessionView?>(null) }
     var toolbar by remember { mutableStateOf(false) }
     var keyboard by remember { mutableStateOf(false) }
@@ -542,7 +578,12 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 mode = mode,
                 muted = muted,
                 keyboard = keyboard,
+                turning = turning,
                 onMode = { mode = it },
+                onTurning = {
+                    turning = it
+                    Turning.save(context, it)
+                },
                 onKeyboard = {
                     keyboard = !keyboard
                     view?.showKeyboard(keyboard)
@@ -592,7 +633,9 @@ fun Toolbar(
     mode: SessionView.Mode,
     muted: Boolean,
     keyboard: Boolean,
+    turning: Turning,
     onMode: (SessionView.Mode) -> Unit,
+    onTurning: (Turning) -> Unit,
     onKeyboard: () -> Unit,
     onMute: () -> Unit,
     onKeys: (IntArray) -> Unit,
@@ -643,6 +686,13 @@ fun Toolbar(
             }
             ToolChip(stringResource(R.string.mode_mouse), mode == SessionView.Mode.Mouse, Modifier.weight(1f)) {
                 onMode(SessionView.Mode.Mouse)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (choice in Turning.entries) {
+                ToolChip(stringResource(choice.label), turning == choice, Modifier.weight(1f).testTag("turn_${choice.key}")) {
+                    onTurning(choice)
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
