@@ -11,6 +11,11 @@ import kotlin.concurrent.thread
  * The session's picture: frames from the core decoded by the phone's hardware (MediaCodec) straight onto [surface].
  * A new decoder when the codec changes (the PC switched); after a loss frames wait for the next keyframe. Reports
  * the picture's size (for fitting it and for where a touch lands) through [onSize].
+ *
+ * The PCs send a keyframe only when asked (since 2026-11-29), so this asks the core for one ([askKeyframe]): while it
+ * waits for one, when the picture's surface changed size (the phone turned), and when frames go in but nothing comes
+ * out for [STALL_MS] (a decoder that lost its pictures: the emulator's H.265 decoder after turning to landscape, the
+ * user 2026-11-29, froze with "Could not find ref with POC").
  */
 class VideoDecoder(
     private val handle: Long,
@@ -23,6 +28,12 @@ class VideoDecoder(
     private var waitingForKeyframe = false
     @Volatile var framesShown = 0L
         private set
+    /** When frames last came out of the decoder, and how many went in since (the stall check). */
+    private var lastOutputAt = System.currentTimeMillis()
+    private var fedSinceOutput = 0
+    private var lastAskAt = 0L
+    /** Set by [surfaceResized] (another thread): ask for a keyframe on the next pass. */
+    @Volatile private var askSoon = true
 
     private val worker = thread(name = "queqiao-video", isDaemon = true) { run() }
 
@@ -39,16 +50,40 @@ class VideoDecoder(
         codec = null
     }
 
+    /** The surface changed size (the phone turned): a keyframe, in case the decoder lost its pictures with it. */
+    fun surfaceResized() {
+        askSoon = true
+    }
+
+    /** Asks the core for a keyframe, at most every [ASK_GAP_MS] (the transport spaces them 600 ms apart too). */
+    private fun askKeyframe() {
+        val now = System.currentTimeMillis()
+        if (now - lastAskAt < ASK_GAP_MS) return
+        lastAskAt = now
+        Core.command(handle, "{\"keyframe\":{}}")
+    }
+
     private fun run() {
         val buffer = ByteBuffer.allocateDirect(8 * 1024 * 1024)
         val info = LongArray(3)
         val output = MediaCodec.BufferInfo()
         while (running) {
+            if (askSoon) {
+                askSoon = false
+                askKeyframe()
+            }
             val length = Core.nextFrame(handle, 20, buffer, info)
             if (length > 0) {
                 feed(buffer, length, info[0].toInt(), info[1] != 0L, info[2])
             }
             drain(output)
+            // Frames go in, none come out: the decoder lost its pictures. Wait for a keyframe and ask for one.
+            if (fedSinceOutput >= STALL_FRAMES && System.currentTimeMillis() - lastOutputAt > STALL_MS) {
+                waitingForKeyframe = true
+                fedSinceOutput = 0
+                lastOutputAt = System.currentTimeMillis()
+                askKeyframe()
+            }
         }
     }
 
@@ -59,7 +94,10 @@ class VideoDecoder(
         }
         if (afterLoss) waitingForKeyframe = true
         if (waitingForKeyframe) {
-            if (!isKeyframe(buffer, length, number)) return
+            if (!isKeyframe(buffer, length, number)) {
+                askKeyframe()
+                return
+            }
             waitingForKeyframe = false
         }
         val decoder = codec ?: return
@@ -76,6 +114,7 @@ class VideoDecoder(
         input.put(buffer)
         buffer.clear()
         decoder.queueInputBuffer(index, 0, length, time90khz * 100 / 9, 0)
+        fedSinceOutput++
     }
 
     private fun drain(output: MediaCodec.BufferInfo) {
@@ -91,6 +130,8 @@ class VideoDecoder(
                     decoder.releaseOutputBuffer(index, true)
                     framesShown++
                     shownTotal++
+                    fedSinceOutput = 0
+                    lastOutputAt = System.currentTimeMillis()
                 }
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val format = decoder.outputFormat
@@ -136,6 +177,11 @@ class VideoDecoder(
     }
 
     companion object {
+        /** A decoder that took this many frames and showed none for STALL_MS has lost its pictures. */
+        private const val STALL_FRAMES = 3
+        private const val STALL_MS = 1000L
+        private const val ASK_GAP_MS = 500L
+
         /** Frames shown by every decoder since the app started (the tests read it). */
         @Volatile @JvmStatic var shownTotal = 0L
         /** Whether an Annex B frame holds a keyframe: an IDR slice (H.264 type 5; H.265 types 16-21). */

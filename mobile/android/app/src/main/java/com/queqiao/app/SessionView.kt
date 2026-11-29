@@ -70,7 +70,11 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 }
             }
 
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                // The phone turned (or the picture's area changed): a fresh keyframe, should the decoder have lost
+                // its pictures with the surface.
+                decoder?.surfaceResized()
+            }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 decoder?.stop()

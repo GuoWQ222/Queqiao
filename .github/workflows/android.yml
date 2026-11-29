@@ -29,6 +29,13 @@ concurrency:
 
 jobs:
   android:
+    # Each Android version the phones run, not one (the user, 2026-11-29): 8.1, 10, 12, 13 and 15. Each version is a
+    # job of its own (the same build and session test); one failing does not stop the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [27, 29, 31, 33, 35]
+    name: android (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -78,7 +85,7 @@ jobs:
       - name: End to end in the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.api-level }}
           arch: x86_64
           target: google_apis
           disable-animations: true
@@ -95,7 +102,7 @@ jobs:
           cp target/android-gradle.log target/mobile-*.log /tmp/android_e2e/ 2> /dev/null || true
           cp /tmp/e2e_summary.txt /tmp/android_e2e/ 2> /dev/null || true
           cp mobile/android/app/build/outputs/apk/debug/app-debug.apk /tmp/android_e2e/queqiao.apk 2> /dev/null || true
-          echo "run ${{ github.run_number }} of ${{ github.sha }}" > /tmp/android_e2e/RUN.txt
+          echo "run ${{ github.run_number }} of ${{ github.sha }}, Android API ${{ matrix.api-level }}" > /tmp/android_e2e/RUN.txt
           cd /tmp/android_e2e
           # Keys and logins out; the agent's crash reports and session list (in its state folder) kept.
           rm -rf e2e/config e2e/run e2e/server
@@ -105,12 +112,13 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: results
+          name: results-api${{ matrix.api-level }}
           path: /tmp/android_e2e
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        # The same app in every job: kept once.
+        if: always() && matrix.api-level == 35
         with:
           name: queqiao-android
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
@@ -124,15 +132,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Each version's results in a folder of its own (results-api27, ...).
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: results
+          pattern: results-api*
           path: results
       - name: Results to ci-results-android
         run: |
           cd results
           # A fresh repository: nothing from the build job's files configures git here (no .git, hooks or config).
           rm -rf .git
+          # One line per version: passed or not (the last line of its summary).
+          for folder in results-api*; do
+            echo "${folder#results-}: $(tail -1 "$folder/e2e_summary.txt" 2> /dev/null || echo 'no result')"
+          done > SUMMARY.txt
+          cat SUMMARY.txt
           git init -q
           git checkout -q -b results
           git add -A

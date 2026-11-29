@@ -21,7 +21,7 @@ repository).
 ## Where they are built and tested
 
 - **Android**: GitHub Actions on Linux runners (KVM): the core with the NDK (`scripts/build_mobile_core.sh`), the APK with Gradle (`scripts/build_android.sh`), then the Android
-  emulator. A test there starts the account server and a Linux agent on a virtual screen on the same runner, logs the
+  emulator, on five Android versions side by side (8.1, 10, 12, 13 and 15; since 2026-11-29), each in a job of its own. A test there starts the account server and a Linux agent on a virtual screen on the same runner, logs the
   app in (the emulator reaches the runner at 10.0.2.2), connects, checks that pictures are decoded and that input
   arrives (`scripts/run_android_e2e.sh`, `.github/workflows/android.yml`). Nothing is installed on the user's machines. The Linux build machine builds the
   core and the APK too (the NDK, SDK and Gradle in ~/android) for quicker checks, and

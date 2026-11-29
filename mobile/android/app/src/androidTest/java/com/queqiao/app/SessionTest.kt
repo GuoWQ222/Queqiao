@@ -1,5 +1,6 @@
 package com.queqiao.app
 
+import android.app.UiAutomation
 import android.graphics.Bitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
@@ -24,7 +25,8 @@ import java.io.File
 /**
  * The app as a person uses it, against a real server and a PC (scripts/run_android_e2e.sh starts both and passes
  * them as instrumentation arguments: server, pin, user, password, device): log in, the PC in the device list,
- * connect, the picture decoded and shown, touches and typing sent, disconnect. Pictures of each screen go to the
+ * connect, the picture decoded and shown, the phone turned to landscape and back with the picture going on,
+ * touches and typing sent, disconnect. Pictures of each screen go to the
  * app's files (pulled by the script).
  */
 @OptIn(ExperimentalTestApi::class)
@@ -55,7 +57,21 @@ class SessionTest {
         } catch (failure: Throwable) {
             picture("failure")
             throw failure
+        } finally {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
         }
+    }
+
+    /**
+     * The phone turned to `rotation`: the picture goes on (the user, 2026-11-29: the emulator's H.265 decoder lost
+     * its pictures when turned to landscape and the picture froze, the PCs sending keyframes only when asked).
+     */
+    private fun turn(rotation: Int, name: String) {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(rotation)
+        Thread.sleep(1500)
+        val turned = VideoDecoder.shownTotal
+        rule.waitUntil(15_000) { VideoDecoder.shownTotal - turned >= 10 }
+        picture(name)
     }
 
     private fun session() {
@@ -83,6 +99,8 @@ class SessionTest {
         rule.onNodeWithTag("connect:$device").performScrollTo().performClick()
         rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 }
         picture("session")
+        turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
+        turn(UiAutomation.ROTATION_FREEZE_0, "portrait")
 
         // Touch mode: a tap clicks where it lands, two fingers scroll; then typing through the keyboard path.
         rule.onNodeWithTag("picture").performTouchInput { click(center) }

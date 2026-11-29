@@ -126,6 +126,9 @@ enum Request {
     },
     /// Wake the account's offline device up (Wake-on-LAN through another of its devices).
     Wake(String),
+    /// A keyframe from the PC now: the app's decoder lost its pictures (a surface made again, the phone turned, a
+    /// decoder that stalled). The transport spaces the requests 600 ms apart.
+    Keyframe,
     Stop,
 }
 
@@ -190,7 +193,7 @@ impl Core {
     /// {"clipboard": text}, {"text": typed text, as characters on the PC}, {"remove_device": id},
     /// {"help": {"id", "code"}}, {"wake": id}, {"picture": {"fps", "quality": "smooth"|"balanced"|"sharp"}},
     /// {"resolution": short side or 0}, {"screen": n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
-    /// {"lock_after": bool}. False for something it does not know.
+    /// {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one). False for something it does not know.
     pub fn command(&self, json: &str) -> bool {
         match parse(json) {
             Some(request) => self.requests.send(request).is_ok(),
@@ -331,6 +334,7 @@ fn parse(json: &str) -> Option<Request> {
         )),
         "mute_speakers" => Request::Remote(RemoteCommand::MuteSpeakers(body.as_bool()?)),
         "lock_after" => Request::Remote(RemoteCommand::LockAfter(body.as_bool()?)),
+        "keyframe" => Request::Keyframe,
         _ => return None,
     })
 }
@@ -352,6 +356,10 @@ struct Session {
     relayed: bool,
     /// The phone decodes H.265 in hardware (the app's word in "connect").
     hevc: bool,
+    /// No keyframe since the session began or since a loss: the frames until one comes show nothing (the app's
+    /// decoder waits), so one is asked for with each of them, as the desktop viewer does (the transport spaces the
+    /// requests 600 ms apart). The PCs send keyframes only when asked since 2026-11-29.
+    needs_keyframe: bool,
     /// The session's id (its signaling goes on through the account during the session) and its ICE restarts after a
     /// network change (a phone moving between Wi-Fi and mobile data, most of all).
     id: String,
@@ -502,6 +510,11 @@ impl Engine {
             }
             Request::Disconnect => self.end_session("ended by the person"),
             Request::Input(event) => self.send(Message::Input(event)),
+            Request::Keyframe => {
+                if let Some(session) = &self.session {
+                    session.peer.request_keyframe();
+                }
+            }
             Request::Remote(command) => self.send(Message::Command(command)),
             Request::Password(password) => self.send(Message::Password(password)),
             Request::Clipboard(text) => self.send(Message::ClipboardText(text)),
@@ -682,6 +695,7 @@ impl Engine {
                     ping_id: 0,
                     relayed: false,
                     hevc: self.hevc,
+                    needs_keyframe: true,
                     id: id.clone(),
                     restarter: Restarter::new(Role::Viewer),
                 });
@@ -742,6 +756,14 @@ impl Engine {
                 session.frames += 1;
                 session.second_frames += 1;
                 session.second_bytes += data.len();
+                if !contiguous {
+                    session.needs_keyframe = true;
+                }
+                if is_keyframe(codec, &data) {
+                    session.needs_keyframe = false;
+                } else if session.needs_keyframe {
+                    session.peer.request_keyframe();
+                }
                 let first = session.frames == 1;
                 self.frames.push(
                     Frame {
@@ -832,8 +854,54 @@ impl Engine {
     }
 }
 
+/// Whether an encoded frame (Annex B for H.264 and H.265, OBUs for AV1) holds a keyframe: an IDR slice (H.264 type 5,
+/// H.265 types 16-21) or an AV1 sequence header (the PCs send one with each keyframe).
+fn is_keyframe(codec: queqiao_core::protocol::VideoCodec, data: &[u8]) -> bool {
+    use queqiao_core::protocol::VideoCodec;
+    if codec == VideoCodec::Av1 {
+        // OBU header: type in bits 3-6 of the first byte; a sequence header (1) comes first in a keyframe.
+        return data.first().is_some_and(|byte| (byte >> 3) & 0x0F == 1);
+    }
+    let mut at = 0;
+    while at + 3 < data.len() {
+        if data[at] == 0 && data[at + 1] == 0 && data[at + 2] == 1 {
+            let header = data[at + 3];
+            let keyframe = match codec {
+                VideoCodec::H264 => header & 0x1F == 5,
+                _ => (16..=21).contains(&((header >> 1) & 0x3F)),
+            };
+            if keyframe {
+                return true;
+            }
+            at += 3;
+        } else {
+            at += 1;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
+    /// Keyframes as the PCs send them: H.264 IDR (5), H.265 IDR/CRA (16-21) after parameter sets, an AV1 sequence
+    /// header; other frames not.
+    #[test]
+    fn keyframes_are_told_from_other_frames() {
+        use queqiao_core::protocol::VideoCodec;
+        let h264_idr = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 1, 0x65, 9];
+        let h264_p = [0, 0, 0, 1, 0x41, 9, 9];
+        assert!(super::is_keyframe(VideoCodec::H264, &h264_idr));
+        assert!(!super::is_keyframe(VideoCodec::H264, &h264_p));
+        // H.265: VPS (32), SPS (33), PPS (34), then IDR_W_RADL (19); a TRAIL_R (1) is not one.
+        let h265_idr = [0, 0, 0, 1, 32 << 1, 1, 0, 0, 1, 33 << 1, 1, 0, 0, 1, 34 << 1, 1, 0, 0, 1, 19 << 1, 1, 7];
+        let h265_p = [0, 0, 0, 1, 1 << 1, 1, 7];
+        assert!(super::is_keyframe(VideoCodec::H265, &h265_idr));
+        assert!(!super::is_keyframe(VideoCodec::H265, &h265_p));
+        assert!(super::is_keyframe(VideoCodec::Av1, &[1 << 3, 0]));
+        assert!(!super::is_keyframe(VideoCodec::Av1, &[6 << 3, 0]));
+        assert!(!super::is_keyframe(VideoCodec::H265, &[]));
+    }
+
     use super::*;
 
     #[test]

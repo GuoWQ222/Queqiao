@@ -4,6 +4,8 @@ import CoreMedia
 /// The session's picture: frames from the core (Annex B) handed to an AVSampleBufferDisplayLayer, which decodes them
 /// with the phone's hardware (VideoToolbox) and shows each at once. The parameter sets make the format; a new one when
 /// they change (the PC switched codec or size); after a loss, or when the layer failed, frames wait for a keyframe.
+/// The PCs send a keyframe only when asked (since 2026-11-29): while one is awaited, the core is asked for one
+/// (`{"keyframe": {}}`, at most every half second; the Android app's decoder froze after the phone turned without).
 final class VideoDecoder {
     /// Frames handed to the layer since the app started (the tests read it).
     static var shownTotal = 0
@@ -17,6 +19,14 @@ final class VideoDecoder {
     private var codec: UInt32 = 99
     private var waitingForKeyframe = true
     private var size = CGSize.zero
+    private var lastAsk = Date.distantPast
+
+    /// Asks the core for a keyframe, at most every half second (the transport spaces them 600 ms apart too).
+    private func askKeyframe() {
+        guard Date().timeIntervalSince(lastAsk) > 0.5 else { return }
+        lastAsk = Date()
+        Engine.shared.command(["keyframe": [String: Any]()])
+    }
 
     init(layer: AVSampleBufferDisplayLayer, onSize: @escaping (CGSize) -> Void) {
         self.layer = layer
@@ -120,7 +130,10 @@ final class VideoDecoder {
             waitingForKeyframe = true
         }
         if waitingForKeyframe {
-            guard keyframe else { return }
+            guard keyframe else {
+                askKeyframe()
+                return
+            }
             waitingForKeyframe = false
         }
         guard let format, !slices.isEmpty, let sample = VideoDecoder.makeSample(slices, format: format) else { return }
