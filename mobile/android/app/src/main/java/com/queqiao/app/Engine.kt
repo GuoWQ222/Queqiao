@@ -51,6 +51,9 @@ data class Figures(val fps: Double = 0.0, val mbps: Double = 0.0, val rttMs: Dou
 /** The PC's screens: how many and which one is shown. */
 data class Screens(val count: Int = 1, val current: Int = 0)
 
+/** Super Screen as the PC last told it: on (a virtual screen of that size) or off; `note`: why it did not change. */
+data class SuperScreen(val on: Boolean = false, val width: Int = 0, val height: Int = 0, val note: String = "")
+
 /**
  * The app's side of the core: starts it, turns its events into state the screens observe, and sends commands. One
  * per app (the core keeps the account and the session).
@@ -71,6 +74,8 @@ class Engine private constructor(context: Context) {
     val clipboard: StateFlow<String> = _clipboard
     private val _figures = MutableStateFlow(Figures())
     val figures: StateFlow<Figures> = _figures
+    private val _superScreen = MutableStateFlow(SuperScreen())
+    val superScreen: StateFlow<SuperScreen> = _superScreen
     private val _screens = MutableStateFlow(Screens())
     val screens: StateFlow<Screens> = _screens
     private val _helping = MutableStateFlow(false)
@@ -145,6 +150,7 @@ class Engine private constructor(context: Context) {
     fun connect(device: Device, takeOver: Boolean = false) {
         _session.value = SessionState()
         _figures.value = Figures()
+        _superScreen.value = SuperScreen()
         _screen.value = Screen.Session(device)
         command(JSONObject().put("connect", JSONObject().put("device", device.id).put("take_over", takeOver)))
     }
@@ -201,6 +207,17 @@ class Engine private constructor(context: Context) {
         command(JSONObject().put("picture", JSONObject().put("fps", fps).put("quality", quality)))
 
     fun showScreen(n: Int) = command(JSONObject().put("screen", n))
+
+    /**
+     * Super Screen: the PC shows a virtual screen of `width` x `height` at `refresh` Hz and Windows' `scale` (%)
+     * instead of its own screens (they go dark), until it is turned off (0 x 0) or the session ends.
+     */
+    fun superScreen(width: Int, height: Int, refresh: Int, scale: Int) = command(
+        JSONObject().put(
+            "super_screen",
+            JSONObject().put("width", width).put("height", height).put("refresh", refresh).put("scale", scale),
+        ),
+    )
 
     /** The picture's short side at most `shortSide` pixels (1080, 720), or 0 for the PC's own screen size. */
     fun resolution(shortSide: Int) = command(JSONObject().put("resolution", shortSide))
@@ -294,6 +311,13 @@ class Engine private constructor(context: Context) {
                     mbps = s.optDouble("mbps", 0.0),
                     rttMs = if (s.isNull("rtt_ms")) null else s.optDouble("rtt_ms"),
                     relayed = s.optBoolean("relayed"),
+                )
+            }
+            event.has("super_screen") -> {
+                val s = event.getJSONObject("super_screen")
+                _superScreen.value = SuperScreen(
+                    on = s.optBoolean("on"), width = s.optInt("width"), height = s.optInt("height"),
+                    note = s.optString("note"),
                 )
             }
             event.has("screens") -> {

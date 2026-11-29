@@ -204,6 +204,17 @@ class SessionTest {
         press("page_display")
         rule.waitUntil(5_000) { rule.exists("quality_sharp") }
         picture("controls_display")
+        // Super Screen: asked first, then the PC answers. A PC without it (the test's Linux agent on X11) says why
+        // in a note; one with it shows the virtual screen's size, and it is turned off again.
+        press("super_switch")
+        rule.waitUntil(5_000) { rule.exists("super_confirm") }
+        press("super_confirm")
+        rule.waitUntil(15_000) { rule.exists("super_note") || rule.exists("super_size") }
+        picture("super_screen")
+        if (rule.exists("super_size")) {
+            press("super_switch")
+            rule.waitUntil(15_000) { !rule.exists("super_size") }
+        }
         press("tools_back")
         // The network status opens from More, and goes back there.
         press("page_more")

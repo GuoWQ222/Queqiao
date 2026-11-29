@@ -295,7 +295,8 @@ impl Core {
     /// {"key": {"scancode", "extended", "down"}}, {"command": "ctrl_alt_del"|"lock"|...}, {"password": text},
     /// {"clipboard": text}, {"text": typed text, as characters on the PC}, {"remove_device": id},
     /// {"help": {"id", "code"}}, {"wake": id}, {"picture": {"fps", "quality": "smooth"|"balanced"|"sharp"}},
-    /// {"resolution": short side or 0}, {"screen": n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
+    /// {"resolution": short side or 0}, {"super_screen": {"width", "height", "refresh", "scale"}} (0 x 0: off), {"screen":
+    /// n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
     /// {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one). False for something it does not know.
     pub fn command(&self, json: &str) -> bool {
         match parse(json) {
@@ -436,6 +437,17 @@ fn parse(json: &str) -> Option<Request> {
             },
         }),
         "resolution" => Request::Remote(RemoteCommand::Resolution(body.as_u64()?.min(8192) as u16)),
+        // A virtual screen on the PC of this size (even numbers; 0 x 0: back to its own screens), refresh rate (0: 60
+        // Hz) and Windows' scale in percent (0: as Windows recommends). The PC checks the size itself.
+        "super_screen" => {
+            let side = |key: &str, max: f64| (number(key).clamp(0.0, max) as u16) & !1;
+            Request::Remote(RemoteCommand::SuperScreen {
+                width: side("width", 7680.0),
+                height: side("height", 4320.0),
+                refresh: number("refresh").clamp(0.0, 240.0) as u8,
+                scale: number("scale").clamp(0.0, 500.0) as u16,
+            })
+        }
         "screen" => Request::Remote(RemoteCommand::Screen(body.as_u64()?.min(255) as u8)),
         "max_bitrate" => Request::Remote(RemoteCommand::MaxBitrate(
             body.as_u64()?.min(1_000_000) as u32
@@ -955,6 +967,10 @@ impl Engine {
                 Some(Message::PasswordResult { ok, tries_left }) => {
                     self.emit(json!({"password_result": {"ok": ok, "tries_left": tries_left}}));
                 }
+                // Super Screen as the PC tells it: on (and its size) or off; the note says why it did not change.
+                Some(Message::SuperScreenState { on, size, note }) => {
+                    self.emit(json!({"super_screen": {"on": on, "width": size.0, "height": size.1, "note": note}}));
+                }
                 Some(Message::Screens { current, sizes }) => {
                     let sizes: Vec<Value> = sizes.iter().map(|(w, h)| json!([w, h])).collect();
                     self.emit(json!({"screens": {"current": current, "sizes": sizes}}));
@@ -1113,6 +1129,37 @@ mod tests {
             panic!("sign_up not read");
         };
         assert_eq!(sign_up_problem(&fields, &repeat), Some(Problem::Repeat));
+    }
+
+    #[test]
+    fn super_screen_asks_for_an_even_size_within_bounds() {
+        let Some(Request::Remote(RemoteCommand::SuperScreen {
+            width,
+            height,
+            refresh,
+            scale,
+        })) = parse(
+            r#"{"super_screen": {"width": 2341, "height": 1081, "refresh": 60, "scale": 150}}"#,
+        )
+        else {
+            panic!("super_screen not read");
+        };
+        assert_eq!((width, height, refresh, scale), (2340, 1080, 60, 150));
+        let Some(Request::Remote(RemoteCommand::SuperScreen { width, height, .. })) =
+            parse(r#"{"super_screen": {"width": 99999, "height": -5}}"#)
+        else {
+            panic!("super_screen not read");
+        };
+        assert_eq!((width, height), (7680, 0));
+        // Off: 0 x 0.
+        assert!(matches!(
+            parse(r#"{"super_screen": {"width": 0, "height": 0}}"#),
+            Some(Request::Remote(RemoteCommand::SuperScreen {
+                width: 0,
+                height: 0,
+                ..
+            }))
+        ));
     }
 
     #[test]

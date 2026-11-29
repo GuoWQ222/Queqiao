@@ -106,6 +106,13 @@ Status (this file records what is done as it lands):
   The network status: path and relay, round trip, frame rate, data rate, the picture's codec and size, the decoder (and
   whether hardware), the time connected, the PC; optionally the figures on the picture. Our own icons and wording, the
   night blue and gold of the apps.
+- 2026-11-29: Super Screen from the Android app: the
+  Display page's switch asks first (the PC's own monitors go dark), then the PC shows a virtual screen of the phone's
+  own resolution as it is now, held on its side (long x short side; 2340 x 1080 on a
+  Galaxy S25 Ultra at its default FHD+, 3120 x 1440 at QHD+), at the session's frame rate (changed with it), Windows'
+  scale from its height (720 lines 100 %, 1080 150 %, 1440 200 %) or as chosen (100-200 % while on, at once). Off, or the session's end, gives the PC its own screens back. The PC's answer
+  (Message::SuperScreenState) shows the size, or its note when it cannot (a Linux PC on X11 says so). The core:
+  {"super_screen": {"width", "height", "refresh", "scale"}} and the {"super_screen": {...}} event.
 - 2026-11-29: the Android decoder renders into its own texture, drawn on the screen by a small GLES renderer:
   turning the phone, split screen and zoom only change the renderer's window or where it draws, never the decoder
   (the frozen landscape picture). The decoder is chosen from the phone's list (hardware first, with the low-latency

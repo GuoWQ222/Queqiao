@@ -89,6 +89,8 @@ class SessionChoices(context: Context) {
     var fps by mutableStateOf(60)
     /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
     var resolution by mutableStateOf(0)
+    /** Windows' scale (%) chosen for a Super Screen; null: from its size ([superScaleFor]). */
+    var superScale by mutableStateOf<Int?>(null)
 
     var railHidden by mutableStateOf(prefs.getBoolean(RAIL_HIDDEN, false))
         private set
@@ -177,9 +179,15 @@ class SessionActions(
     }
 
     fun picture(fps: Int = choices.fps, quality: String = choices.quality) {
+        val fpsChanged = fps != choices.fps
         choices.fps = fps
         choices.quality = quality
         engine.picture(fps, quality)
+        // A Super Screen on refreshes at the session's frame rate: changed with it.
+        val now = engine.superScreen.value
+        if (fpsChanged && now.on) {
+            engine.superScreen(now.width, now.height, fps, choices.superScale ?: superScaleFor(now.height))
+        }
     }
 
     fun resolution(shortSide: Int) {
@@ -188,6 +196,45 @@ class SessionActions(
     }
 
     fun screen(n: Int) = engine.showScreen(n)
+
+    /**
+     * Super Screen on: a virtual screen on the PC of this phone's own resolution as it is now, held on its side (long
+     * side x short side; even numbers, as encoders want);
+     * at the session's frame rate, the chosen scale or one from its size. Off: the PC's
+     * own screens again.
+     */
+    fun superScreen(on: Boolean) {
+        if (!on) {
+            engine.superScreen(0, 0, 0, 0)
+            return
+        }
+        val (long, short) = phoneScreen()
+        val width = (long and 1.inv()).coerceIn(640, 7680)
+        val height = (short and 1.inv()).coerceIn(480, 4320)
+        engine.superScreen(width, height, choices.fps, choices.superScale ?: superScaleFor(height))
+    }
+
+    /** A new scale: at once on the Super Screen that is on (the virtual screen stays). */
+    fun superScale(scale: Int, now: SuperScreen) {
+        choices.superScale = scale
+        if (now.on) engine.superScreen(now.width, now.height, choices.fps, scale)
+    }
+
+    /** The phone's whole screen in pixels, long side first. */
+    private fun phoneScreen(): Pair<Int, Int> {
+        val activity = context as? android.app.Activity
+        val (w, h) = if (activity != null && android.os.Build.VERSION.SDK_INT >= 30) {
+            val bounds = activity.windowManager.maximumWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            activity?.windowManager?.defaultDisplay?.getRealMetrics(metrics)
+                ?: return 1920 to 1080
+            metrics.widthPixels to metrics.heightPixels
+        }
+        return maxOf(w, h) to minOf(w, h)
+    }
 }
 
 private val RAIL = 68.dp
@@ -697,6 +744,60 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
                 }
             }
         }
+    }
+    SuperScreenSection(engine, choices, actions)
+}
+
+/** The scales offered for a Super Screen. */
+val SUPER_SCALES = listOf(100, 125, 150, 200)
+
+/**
+ * The scale (%) for a Super Screen `lines` high, shown on a phone: things as large as on a laptop's 720 lines at 100 %
+ * (720 -> 100 %, 1080 -> 150 %, 1440 -> 200 %), the nearest of [SUPER_SCALES].
+ */
+fun superScaleFor(lines: Int): Int = SUPER_SCALES.minBy { kotlin.math.abs(it - lines * 100 / 720) }
+
+/** Super Screen: a switch (it asks first: the PC's monitors go dark), the size and scale while on, the PC's note. */
+@Composable
+private fun SuperScreenSection(engine: Engine, choices: SessionChoices, actions: SessionActions) {
+    val state by engine.superScreen.collectAsState()
+    var asking by remember { mutableStateOf(false) }
+    SectionTitle(stringResource(R.string.super_screen))
+    SwitchRow(
+        stringResource(R.string.super_screen), stringResource(R.string.caption_super), state.on, "super_switch",
+    ) { on -> if (on) asking = true else actions.superScreen(false) }
+    if (state.on) {
+        Text(
+            stringResource(R.string.super_size, state.width, state.height), color = Q.NightText, fontSize = 13.sp,
+            modifier = Modifier.testTag("super_size"),
+        )
+        Text(stringResource(R.string.super_scale), color = Q.NightText, fontSize = 13.sp)
+        val scale = choices.superScale ?: superScaleFor(state.height)
+        Segmented(SUPER_SCALES.map { Triple("$it%", "super_scale_$it", scale == it) }) { index ->
+            actions.superScale(SUPER_SCALES[index], state)
+        }
+    }
+    if (state.note.isNotEmpty()) {
+        Text(state.note, color = Q.Gold, fontSize = 12.sp, modifier = Modifier.testTag("super_note"))
+    }
+    if (asking) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.super_ask_title)) },
+            text = { Text(stringResource(R.string.super_ask_text)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    {
+                        asking = false
+                        actions.superScreen(true)
+                    },
+                    Modifier.testTag("super_confirm"),
+                ) { Text(stringResource(R.string.super_ask_yes)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 }
 

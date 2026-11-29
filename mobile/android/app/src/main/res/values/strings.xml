@@ -129,4 +129,11 @@
     <string name="tile_view_only">View only</string>
     <string name="section_frame">Frame rate &amp; quality</string>
     <string name="clipboard_row">Send the phone\'s clipboard</string>
+    <string name="super_screen">Super Screen</string>
+    <string name="caption_super">The PC shows a virtual screen shaped like this phone; its own monitors go dark until you turn it off or leave</string>
+    <string name="super_size">On the PC: %1$d × %2$d</string>
+    <string name="super_scale">Scale</string>
+    <string name="super_ask_title">Use Super Screen?</string>
+    <string name="super_ask_text">The PC\'s own monitors go dark and its windows move to a screen shaped like this phone. Turning it off or leaving the session brings them back.</string>
+    <string name="super_ask_yes">Turn on</string>
 </resources>

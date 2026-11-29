@@ -129,4 +129,11 @@
     <string name="tile_view_only">仅查看</string>
     <string name="section_frame">帧率与画质</string>
     <string name="clipboard_row">发送手机剪贴板</string>
+    <string name="super_screen">超级屏幕</string>
+    <string name="caption_super">电脑显示一块与手机同形状的虚拟屏幕，本地显示器变黑，直到关闭或断开</string>
+    <string name="super_size">电脑上：%1$d × %2$d</string>
+    <string name="super_scale">缩放</string>
+    <string name="super_ask_title">使用超级屏幕？</string>
+    <string name="super_ask_text">电脑本地的显示器会变黑，窗口移到与手机同形状的屏幕上。关闭它或结束会话即可恢复。</string>
+    <string name="super_ask_yes">开启</string>
 </resources>
