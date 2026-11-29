@@ -90,7 +90,8 @@ jobs:
         with:
           api-level: ${{ matrix.api-level }}
           arch: x86_64
-          target: google_apis
+          # Android 8.1 has no Google APIs image for x86_64, only the plain one (the test needs no Google services).
+          target: ${{ matrix.api-level == 27 && 'default' || 'google_apis' }}
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: OUT=/tmp/android_e2e/e2e bash scripts/run_android_e2e.sh | tee /tmp/e2e_summary.txt
