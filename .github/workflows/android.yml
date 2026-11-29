@@ -1,5 +1,6 @@
-# The Android app: built (the Rust core for arm64-v8a and x86_64 with the NDK, the APK with Gradle) and tested end to
-# end in an Android emulator against a queqiao-server and a Linux agent on the same runner (scripts/run_android_e2e.sh).
+# The Android app: built (the Rust core for arm64-v8a, armeabi-v7a and x86_64 with the NDK, the APK with Gradle) and
+# tested end to end in an Android emulator against a queqiao-server and a Linux agent on the same runner
+# (scripts/run_android_e2e.sh).
 # The APK is kept as the run's artifact; the test's pictures and logs are pushed to the branch ci-results-android
 # (replaced each run).
 name: android
@@ -55,7 +56,7 @@ jobs:
           gradle-version: '8.10.2'
 
       - name: Rust targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 

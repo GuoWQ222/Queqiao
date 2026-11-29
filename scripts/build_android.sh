@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the Android app: the core for arm64-v8a and x86_64 (scripts/build_mobile_core.sh, into the app's
+# Builds the Android app: the core for arm64-v8a, armeabi-v7a and x86_64 (scripts/build_mobile_core.sh, into the app's
 # jniLibs), then the APK with Gradle (mobile/android). Needs ANDROID_HOME (the SDK), a JDK 17, the NDK (NDK_HOME)
 # and Gradle 8.10 (GRADLE, default gradle on the PATH).
 # Usage: scripts/build_android.sh [debug|release] (default debug). Prints APK_BUILT <apk> or APK_FAIL <step>.
