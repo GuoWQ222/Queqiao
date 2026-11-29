@@ -743,8 +743,10 @@ impl Engine {
     fn on_account(&mut self, event: AccountEvent) {
         match event {
             AccountEvent::Devices(devices) => {
+                // Phones left out: nobody controls one, not even another phone (the user, 2026-11-29).
                 let list: Vec<Value> = devices
                     .iter()
+                    .filter(|device| !device.is_phone())
                     .map(|device| {
                         json!({
                             "id": device.id,

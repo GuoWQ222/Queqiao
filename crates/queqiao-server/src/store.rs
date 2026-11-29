@@ -82,6 +82,11 @@ impl Store {
                 "machine",
                 "ALTER TABLE devices ADD COLUMN machine TEXT NOT NULL DEFAULT ''",
             ),
+            // What a device runs on (`Device::platform`): device lists leave phones out. Empty until its next login.
+            (
+                "platform",
+                "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT ''",
+            ),
         ] {
             let present: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = ?1")
@@ -587,6 +592,30 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    /// Records what a device runs on (`Device::platform`), as its login said: one of `PLATFORMS` (the hub checks it).
+    pub fn set_platform(&self, device_id: &str, platform: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "UPDATE devices SET platform = ?2 WHERE id = ?1",
+                params![device_id, platform],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// What a device runs on, as last recorded (empty when unknown).
+    pub fn platform(&self, device_id: &str) -> Result<String, String> {
+        self.db
+            .query_row(
+                "SELECT platform FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| e.to_string())
+    }
+
     /// Removes a device of the user with its refresh tokens; false if the user has no such device.
     pub fn remove_device(&self, user_id: i64, device_id: &str) -> Result<bool, String> {
         let owned: bool = self
@@ -779,18 +808,26 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
-    pub fn devices(&self, user_id: i64) -> Result<Vec<(String, String, String)>, String> {
+    /// The user's devices: id, name, public key and platform, oldest first.
+    pub fn devices(&self, user_id: i64) -> Result<Vec<StoredDevice>, String> {
         let mut query = self
             .db
-            .prepare("SELECT id, name, public_key FROM devices WHERE user_id = ?1 ORDER BY created")
+            .prepare(
+                "SELECT id, name, public_key, platform FROM devices WHERE user_id = ?1 ORDER BY created",
+            )
             .map_err(|e| e.to_string())?;
         let rows = query
-            .query_map(params![user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(params![user_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
     }
 }
+
+/// A device as [`Store::devices`] lists it: id, name, public key, platform.
+pub type StoredDevice = (String, String, String, String);
 
 /// "argon2id$m=..,t=..,p=..$<salt hex>$<hash hex>" (the parameters are kept, so they can change later).
 /// Devices an account may have at most.
@@ -1166,7 +1203,7 @@ mod tests {
         );
         assert_eq!(
             store.devices(user.id).unwrap(),
-            vec![("dev1".into(), "Laptop".into(), key_b.clone())]
+            vec![("dev1".into(), "Laptop".into(), key_b.clone(), String::new())]
         );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1371,6 +1408,109 @@ mod tests {
                 .register_device(user.id, "old-device", "PC", &key, false)
                 .unwrap()
         );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_from_before_platforms_gets_the_column_and_keeps_what_logins_say() {
+        let dir =
+            std::env::temp_dir().join(format!("queqiao-store-platform-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let _ = std::fs::remove_file(&path);
+        // A database as servers before it left it: devices without the column, a phone and a PC registered.
+        let key = format!("{:064x}", 9);
+        {
+            let store = Store::open(&path).unwrap();
+            store.add_user("frank", "correct horse").unwrap();
+            let user = store
+                .check_password("frank", "correct horse")
+                .unwrap()
+                .unwrap();
+            store
+                .register_device(user.id, "phone-1", "Pixel", &key, true)
+                .unwrap();
+            store
+                .register_device(user.id, "pc-1", "Office PC", &key, true)
+                .unwrap();
+            store
+                .db
+                .execute_batch(
+                    "DROP TRIGGER IF EXISTS changes_devices_insert; DROP TRIGGER IF EXISTS changes_devices_update;
+                     ALTER TABLE devices DROP COLUMN platform;",
+                )
+                .unwrap();
+        }
+        let present = |store: &Store| -> bool {
+            store
+                .db
+                .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = 'platform'")
+                .and_then(|mut query| query.exists([]))
+                .unwrap()
+        };
+        let store = Store::open(&path).unwrap();
+        assert!(
+            present(&store),
+            "the column is added when the database opens"
+        );
+        let user = store
+            .check_password("frank", "correct horse")
+            .unwrap()
+            .unwrap();
+        // Unknown until each logs in again: listed as before (a PC).
+        // By id (both were made in the same second: the list's order between them is not fixed).
+        let platforms = |store: &Store| -> Vec<(String, String)> {
+            let mut rows: Vec<(String, String)> = store
+                .devices(user.id)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _, _, platform)| (id, platform))
+                .collect();
+            rows.sort();
+            rows
+        };
+        assert_eq!(
+            platforms(&store),
+            vec![
+                ("pc-1".into(), String::new()),
+                ("phone-1".into(), String::new())
+            ]
+        );
+        // The phone's next login says what it is; a login again (with or without it) keeps it.
+        store.set_platform("phone-1", "android").unwrap();
+        store.set_platform("pc-1", "windows").unwrap();
+        assert!(
+            !store
+                .register_device(user.id, "phone-1", "Pixel", &key, false)
+                .unwrap()
+        );
+        assert_eq!(store.platform("phone-1").unwrap(), "android");
+        assert_eq!(
+            platforms(&store),
+            vec![
+                ("pc-1".into(), "windows".into()),
+                ("phone-1".into(), "android".into())
+            ]
+        );
+        // Changed when a login says otherwise; nothing for a device the server does not have.
+        store.set_platform("pc-1", "linux").unwrap();
+        assert_eq!(store.platform("pc-1").unwrap(), "linux");
+        assert_eq!(store.platform("no-such-device").unwrap(), "");
+        // The standbys' copy carries it (the change log's triggers were made again with the column).
+        let copied: String = store
+            .db
+            .query_row(
+                "SELECT row FROM changes WHERE tbl = 'devices' AND key = 'pc-1' ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(copied.contains("\"platform\":\"linux\""), "{copied}");
+        // Kept across a restart.
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.platform("phone-1").unwrap(), "android");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

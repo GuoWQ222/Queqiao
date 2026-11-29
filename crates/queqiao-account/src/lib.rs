@@ -44,6 +44,40 @@ pub use config::{DeviceIdentity, SavedLogin, folder as data_folder};
 pub fn belongs_elsewhere(error: &str) -> bool {
     error.contains("this device belongs to another account")
 }
+
+/// What this program runs on, as its logins tell the server (`ClientMessage::Login`'s `platform`): device lists leave
+/// phones out (`Device::is_phone`). One of `queqiao_core::account::PLATFORMS`, or empty on any other system. Test builds
+/// (`test-files`) take QUEQIAO_FORCE=platform:<word> instead (`platform:android`: a phone, for the device lists' tests;
+/// `platform:none`: nothing, as programs before it said).
+pub fn platform() -> String {
+    if cfg!(feature = "test-files")
+        && let Some(forced) = queqiao_core::forced("platform")
+    {
+        return if forced == "none" {
+            String::new()
+        } else {
+            forced
+        };
+    }
+    built_for().to_string()
+}
+
+/// The system this program was built for.
+fn built_for() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        ""
+    }
+}
 pub use keys::{DeviceKey, KnownDevices, Pin, verify};
 pub use local_password::{check_local_password, hash_local_password};
 pub use notes::{DeviceNote, DeviceNotes};
@@ -331,6 +365,7 @@ impl Account {
                 public_key: key.public_hex().to_string(),
                 machine: device.machine(),
                 create,
+                platform: platform(),
             },
             Credentials::NewAccount(user, password) => ClientMessage::Register {
                 user: user.to_string(),
@@ -340,6 +375,7 @@ impl Account {
                 role,
                 public_key: key.public_hex().to_string(),
                 machine: device.machine(),
+                platform: platform(),
             },
             Credentials::Saved => ClientMessage::Resume {
                 refresh_token: login.refresh_token.clone().ok_or_else(|| {
@@ -349,6 +385,7 @@ impl Account {
                 device_name: device.name.clone(),
                 role,
                 public_key: key.public_hex().to_string(),
+                platform: platform(),
             },
         };
         socket
@@ -1343,5 +1380,18 @@ mod belongs_elsewhere_tests {
             "this device belongs to another account: remove it there first (More... in that account's device list)"
         ));
         assert!(!super::belongs_elsewhere("wrong user name or password"));
+    }
+
+    #[test]
+    fn this_build_names_a_platform_the_server_keeps() {
+        let built = super::built_for();
+        assert!(queqiao_core::account::PLATFORMS.contains(&built), "{built}");
+        // A desktop build is no phone (the tests run on the PCs).
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        assert!(!queqiao_core::account::PHONE_PLATFORMS.contains(&built));
+        // Without the test switch, the platform it was built for.
+        if queqiao_core::forced("platform").is_none() {
+            assert_eq!(super::platform(), built);
+        }
     }
 }

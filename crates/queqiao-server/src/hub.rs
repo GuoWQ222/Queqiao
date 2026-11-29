@@ -439,6 +439,17 @@ fn clean_controller(name: &str) -> String {
         .to_string()
 }
 
+/// A device's platform as a login names it (`ClientMessage::Login`'s `platform`), from the client: kept only when it
+/// is one of the known words ([`queqiao_core::account::PLATFORMS`], exactly), otherwise as none (empty: listed as a
+/// PC), which changes nothing stored.
+fn checked_platform(platform: &str) -> &str {
+    if queqiao_core::account::PLATFORMS.contains(&platform) {
+        platform
+    } else {
+        ""
+    }
+}
+
 pub struct Hub {
     /// New accounts may be made from the programs' login forms (`serve --allow-signup`).
     signup: bool,
@@ -586,6 +597,7 @@ impl Hub {
                 public_key,
                 machine,
                 create: true,
+                platform,
             } if self.signup && self.name_is_free(&user) => ClientMessage::Register {
                 user,
                 password,
@@ -594,6 +606,7 @@ impl Hub {
                 role,
                 public_key,
                 machine,
+                platform,
             },
             other => other,
         };
@@ -1146,6 +1159,7 @@ impl Hub {
                     online: true,
                     public_key: viewer_key,
                     controlled_by: String::new(),
+                    platform: self.device_platform(&ask.viewer_device),
                 },
                 user: ask.viewer_user.clone(),
             }));
@@ -1160,6 +1174,7 @@ impl Hub {
                     online: true,
                     public_key: agent_key,
                     controlled_by: String::new(),
+                    platform: self.device_platform(&identity.device_id),
                 },
             }));
     }
@@ -1276,6 +1291,7 @@ impl Hub {
                     online: true,
                     public_key: viewer_key,
                     controlled_by: String::new(),
+                    platform: self.device_platform(&identity.device_id),
                 },
                 user: identity.user.clone(),
             }));
@@ -1336,12 +1352,14 @@ impl Hub {
                             online: true,
                             public_key: viewer_key,
                             controlled_by: String::new(),
+                            platform: self.device_platform(&identity.device_id),
                         },
                         user: identity.user.clone(),
                     }));
                 }
                 let _ = sender.send(Outgoing::Message(ServerMessage::HelpGranted {
                     device: Device {
+                        platform: self.device_platform(&agent_id),
                         id: agent_id,
                         name: agent_name,
                         controllable: true,
@@ -1586,6 +1604,7 @@ impl Hub {
             role,
             public_key,
             machine,
+            platform,
         } = first
         {
             if !self.signup {
@@ -1639,6 +1658,7 @@ impl Hub {
                 public_key,
                 machine,
                 create: false,
+                platform,
             });
         }
         match first {
@@ -1651,6 +1671,7 @@ impl Hub {
                 public_key,
                 machine,
                 create: _,
+                platform,
             } => {
                 // The device's fields, and whether it may log in to this account, before the password: once that is
                 // right nothing refuses the login any more, and a new device is announced (the security review of
@@ -1689,6 +1710,11 @@ impl Hub {
                 if !machine.is_empty() {
                     store.set_machine(&device_id, &machine)?;
                 }
+                // What it runs on (a phone is left out of device lists): kept as the login says, when it says.
+                let platform = checked_platform(&platform);
+                if !platform.is_empty() {
+                    store.set_platform(&device_id, platform)?;
+                }
                 // A reinstalled PC is told to the other devices as a new key of the same PC.
                 let news = if new_device && replaced.is_empty() {
                     DeviceNews::New
@@ -1726,6 +1752,7 @@ impl Hub {
                 device_name,
                 role,
                 public_key,
+                platform,
             } => {
                 let store = self.store.lock().map_err(|e| e.to_string())?;
                 let row = store
@@ -1745,6 +1772,11 @@ impl Hub {
                 } else {
                     DeviceNews::Known
                 };
+                // A device registered before platforms gets its own now (a phone then leaves the lists).
+                let platform = checked_platform(&platform);
+                if !platform.is_empty() {
+                    store.set_platform(&device_id, platform)?;
+                }
                 let identity = Identity {
                     user_id: row.id,
                     user: row.name,
@@ -2102,6 +2134,15 @@ impl Hub {
         }
     }
 
+    /// What a device runs on, as the store has it (empty when unknown).
+    fn device_platform(&self, device_id: &str) -> String {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.platform(device_id).ok())
+            .unwrap_or_default()
+    }
+
     fn device_list(&self, user_id: i64) -> Vec<Device> {
         let rows = self
             .store
@@ -2114,7 +2155,7 @@ impl Hub {
             Err(_) => return Vec::new(),
         };
         rows.into_iter()
-            .map(|(id, name, public_key)| {
+            .map(|(id, name, public_key, platform)| {
                 let agent = online
                     .get(&(id.clone(), Role::Agent))
                     .filter(|c| c.user_id == user_id);
@@ -2129,6 +2170,7 @@ impl Hub {
                     id,
                     name,
                     public_key,
+                    platform,
                 }
             })
             .collect()
@@ -2397,5 +2439,129 @@ mod outbox_tests {
             })
             .count();
         assert_eq!(passed, MAX_WAITING);
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn only_known_platform_words_are_kept() {
+        for known in queqiao_core::account::PLATFORMS {
+            assert_eq!(checked_platform(known), known);
+        }
+        // From the client: anything else is none (listed as a PC), never stored as sent.
+        let long = "a".repeat(1000);
+        for other in [
+            "",
+            "Android",
+            "IOS",
+            " ios",
+            "android\n",
+            "harmonyos",
+            "windows; DROP TABLE devices",
+            long.as_str(),
+        ] {
+            assert_eq!(checked_platform(other), "", "{other:?}");
+        }
+    }
+
+    /// Logins, a resume and a sign-up as the server takes them: what each says is kept, a device's next login gives it
+    /// one when it had none, a word not known changes nothing, and the device list carries it.
+    #[test]
+    fn logins_and_resumes_keep_the_platform_and_the_device_list_carries_it() {
+        let dir = std::env::temp_dir().join(format!("qq_hub_platform_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("test.db")).unwrap();
+        store.add_user("alice", "correct horse").unwrap();
+        let hub = Hub::new(store, Relays::new(None, 0.0, ""), true, dir.join("update"));
+        let key = |n: u8| format!("{n:064x}");
+        let login = |device: &str, name: &str, n: u8, role: Role, platform: &str| {
+            hub.authenticate(ClientMessage::Login {
+                user: "alice".into(),
+                password: "correct horse".into(),
+                device_id: device.into(),
+                device_name: name.into(),
+                role,
+                public_key: key(n),
+                machine: String::new(),
+                create: false,
+                platform: platform.into(),
+            })
+            .map_err(|refusal| refusal.message)
+            .unwrap()
+        };
+        // By name (devices made in the same second have no fixed order in the list).
+        let platforms = |user_id: i64| -> Vec<(String, String)> {
+            let mut rows: Vec<(String, String)> = hub
+                .device_list(user_id)
+                .into_iter()
+                .map(|d| (d.name, d.platform))
+                .collect();
+            rows.sort();
+            rows
+        };
+        let named = |user_id: i64, name: &str| -> Device {
+            hub.device_list(user_id)
+                .into_iter()
+                .find(|d| d.name == name)
+                .unwrap()
+        };
+        // A phone as programs before it logged in (no platform), a PC that says what it is.
+        let (phone, phone_token, _) = login("phone-0001", "Pixel", 1, Role::Viewer, "");
+        let (pc, _, _) = login("pc-00000001", "Office PC", 2, Role::Agent, "windows");
+        assert_eq!(
+            platforms(pc.user_id),
+            vec![
+                ("Office PC".to_string(), "windows".to_string()),
+                ("Pixel".to_string(), String::new())
+            ]
+        );
+        assert!(!named(pc.user_id, "Pixel").is_phone(), "unknown: listed");
+        // Its next start (a saved login) says it is a phone: kept, and the list says so.
+        let resumed = hub
+            .authenticate(ClientMessage::Resume {
+                refresh_token: phone_token.unwrap(),
+                device_id: "phone-0001".into(),
+                device_name: "Pixel".into(),
+                role: Role::Viewer,
+                public_key: key(1),
+                platform: "android".into(),
+            })
+            .map_err(|refusal| refusal.message)
+            .unwrap();
+        assert_eq!(resumed.0.user_id, phone.user_id);
+        assert!(named(pc.user_id, "Pixel").is_phone());
+        assert!(!named(pc.user_id, "Office PC").is_phone());
+        assert_eq!(named(pc.user_id, "Pixel").platform, "android");
+        // A login without one (an earlier program), or with a word not known, changes nothing.
+        login("phone-0001", "Pixel", 1, Role::Viewer, "");
+        login("phone-0001", "Pixel", 1, Role::Viewer, "Android 15");
+        assert_eq!(named(pc.user_id, "Pixel").platform, "android");
+        // A login that says another known word: changed.
+        login("pc-00000001", "Office PC", 2, Role::Agent, "linux");
+        assert_eq!(named(pc.user_id, "Office PC").platform, "linux");
+        // A new account from the login form (a Login with `create` becomes a Register): its first device keeps it.
+        let made = hub
+            .authenticate(ClientMessage::Register {
+                user: "bob".into(),
+                password: "another horse staple".into(),
+                device_id: "iphone-0001".into(),
+                device_name: "iPhone".into(),
+                role: Role::Viewer,
+                public_key: key(3),
+                machine: String::new(),
+                platform: "ios".into(),
+            })
+            .map_err(|refusal| refusal.message)
+            .unwrap();
+        assert_eq!(
+            platforms(made.0.user_id),
+            vec![("iPhone".to_string(), "ios".to_string())]
+        );
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

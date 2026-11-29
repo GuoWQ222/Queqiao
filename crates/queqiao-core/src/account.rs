@@ -4,7 +4,8 @@
 //! login); the server answers `Welcome`. After that the server pushes the account's device list as it
 //! changes, and forwards `Signal`s between the account's own devices (the WebRTC offer and answer of a
 //! session), and between two devices of different accounts only after a help code was given (`RequestHelp`).
-//! Every device on an account can be both agent (controlled) and viewer (controlling).
+//! Every PC on an account can be both agent (controlled) and viewer (controlling); a phone (Android, iOS) only
+//! controls, so device lists leave it out ([`Device::is_phone`], from the platform its programs name at login).
 //!
 //! Each device has its own Ed25519 key; the server publishes the public keys in the device list, and every
 //! signal carries the sender's signature over [`signed_bytes`], which the receiving device checks against the
@@ -37,6 +38,26 @@ pub struct Device {
     /// session. Empty from servers before it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub controlled_by: String,
+    /// What it runs on, as its programs said at their last login ([`PLATFORMS`]); empty when unknown (from servers
+    /// before it, or a device that has not logged in since).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
+}
+
+/// The platforms a program names at login (`ClientMessage::Login`'s `platform`): a server stores no other word.
+pub const PLATFORMS: [&str; 5] = ["windows", "linux", "macos", "android", "ios"];
+
+/// The platforms of phones and tablets: they control PCs, but are never controlled (the user, 2026-11-29: "Android and
+/// iOS prohibits being controlled. Their device names shouldnt appear on pc's device list").
+pub const PHONE_PLATFORMS: [&str; 2] = ["android", "ios"];
+
+impl Device {
+    /// A phone or tablet (Android, iOS), which nobody can control: every device list leaves it out (the desktop
+    /// viewer's, the agent's main window, the phone apps'). An unknown platform counts as a PC, so a device list from
+    /// an earlier server, or a device that has not logged in since, shows as before.
+    pub fn is_phone(&self) -> bool {
+        PHONE_PLATFORMS.contains(&self.platform.as_str())
+    }
 }
 
 /// What a server can do beyond the first protocol, listed in `Welcome` (programs send those messages only to a
@@ -162,6 +183,10 @@ pub enum ClientMessage {
         /// Earlier servers ignore it (a new name is then refused as a wrong login).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         create: bool,
+        /// What this program runs on (one of [`PLATFORMS`]): the server keeps it with the device, and device lists
+        /// leave phones out (`Device::is_phone`). Empty from programs before it (the server keeps what it had).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        platform: String,
     },
     Resume {
         refresh_token: String,
@@ -169,6 +194,9 @@ pub enum ClientMessage {
         device_name: String,
         role: Role,
         public_key: String,
+        /// As `Login`'s: a device registered before it gets its platform at its next start.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        platform: String,
     },
     /// A new account (only on a server that takes new accounts), then logged in as with `Login`.
     Register {
@@ -180,6 +208,9 @@ pub enum ClientMessage {
         public_key: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         machine: String,
+        /// As `Login`'s (a `Login` with `create` for a new name becomes a `Register` on the server).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        platform: String,
     },
     /// Forward to the program `to_role` on device `to` (same account only).
     Signal {
@@ -487,6 +518,7 @@ mod tests {
             } => {
                 assert!(features.is_empty() && !created);
                 assert!(devices[0].controlled_by.is_empty());
+                assert!(devices[0].platform.is_empty() && !devices[0].is_phone());
             }
             other => panic!("{other:?}"),
         }
@@ -500,6 +532,7 @@ mod tests {
             public_key: "00".into(),
             machine: String::new(),
             create: false,
+            platform: String::new(),
         };
         assert!(!serde_json::to_string(&login).unwrap().contains("create"));
         let control = ClientMessage::ControlState {
@@ -571,5 +604,107 @@ mod tests {
         let text = serde_json::to_string(&rtts).unwrap();
         assert!(text.contains("\"type\":\"relay_rtts\""));
         assert_eq!(serde_json::from_str::<ClientMessage>(&text).unwrap(), rtts);
+    }
+
+    #[test]
+    fn platforms_go_with_logins_and_device_lists_and_stay_out_of_earlier_ones() {
+        // Programs before it: their Login, Resume and Register read with no platform.
+        let earlier_login = r#"{"type":"login","user":"u","password":"p","device_id":"d","device_name":"n","role":"viewer","public_key":"00"}"#;
+        let earlier_resume = r#"{"type":"resume","refresh_token":"t","device_id":"d","device_name":"n","role":"agent","public_key":"00"}"#;
+        let earlier_register = r#"{"type":"register","user":"u","password":"p","device_id":"d","device_name":"n","role":"viewer","public_key":"00"}"#;
+        for text in [earlier_login, earlier_resume, earlier_register] {
+            match serde_json::from_str::<ClientMessage>(text).unwrap() {
+                ClientMessage::Login { platform, .. }
+                | ClientMessage::Resume { platform, .. }
+                | ClientMessage::Register { platform, .. } => assert!(platform.is_empty()),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Without one, each is written as before (an earlier server reads it the same).
+        let resume = ClientMessage::Resume {
+            refresh_token: "t".into(),
+            device_id: "d".into(),
+            device_name: "n".into(),
+            role: Role::Agent,
+            public_key: "00".into(),
+            platform: String::new(),
+        };
+        assert_eq!(serde_json::to_string(&resume).unwrap(), earlier_resume);
+        // With one, it goes there and back; an earlier server ignores the field (serde's default).
+        let login = ClientMessage::Login {
+            user: "u".into(),
+            password: "p".into(),
+            device_id: "d".into(),
+            device_name: "n".into(),
+            role: Role::Viewer,
+            public_key: "00".into(),
+            machine: String::new(),
+            create: true,
+            platform: "android".into(),
+        };
+        let text = serde_json::to_string(&login).unwrap();
+        assert!(text.contains("\"platform\":\"android\""), "{text}");
+        assert_eq!(serde_json::from_str::<ClientMessage>(&text).unwrap(), login);
+        let register = ClientMessage::Register {
+            user: "u".into(),
+            password: "p".into(),
+            device_id: "d".into(),
+            device_name: "n".into(),
+            role: Role::Viewer,
+            public_key: "00".into(),
+            machine: String::new(),
+            platform: "ios".into(),
+        };
+        let text = serde_json::to_string(&register).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClientMessage>(&text).unwrap(),
+            register
+        );
+        // A device list: the platform when known, nothing written when not.
+        let mut device = Device {
+            id: "a".into(),
+            name: "Phone".into(),
+            controllable: false,
+            online: true,
+            public_key: "00".into(),
+            controlled_by: String::new(),
+            platform: String::new(),
+        };
+        assert!(!serde_json::to_string(&device).unwrap().contains("platform"));
+        device.platform = "ios".into();
+        let devices = ServerMessage::Devices {
+            devices: vec![device.clone()],
+        };
+        let text = serde_json::to_string(&devices).unwrap();
+        assert!(text.contains("\"platform\":\"ios\""), "{text}");
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&text).unwrap(),
+            devices
+        );
+    }
+
+    #[test]
+    fn only_android_and_ios_are_phones() {
+        let with = |platform: &str| Device {
+            id: "a".into(),
+            name: "n".into(),
+            controllable: false,
+            online: false,
+            public_key: "00".into(),
+            controlled_by: String::new(),
+            platform: platform.into(),
+        };
+        assert!(with("android").is_phone());
+        assert!(with("ios").is_phone());
+        // PCs, and a device whose platform is not known (an earlier server or program): shown as before.
+        for pc in ["windows", "linux", "macos", ""] {
+            assert!(!with(pc).is_phone(), "{pc}");
+        }
+        // Only the exact words a server stores.
+        assert!(!with("Android").is_phone());
+        assert!(!with("iosx").is_phone());
+        for phone in PHONE_PLATFORMS {
+            assert!(PLATFORMS.contains(&phone));
+        }
     }
 }

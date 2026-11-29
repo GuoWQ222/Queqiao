@@ -106,7 +106,8 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         return Ok(true);
     }
     if options.list {
-        for device in &account.devices {
+        // As the device list shows them (phones left out: nobody controls one), then the phones on a line of their own.
+        for device in account.devices.iter().filter(|d| !d.is_phone()) {
             let state = if device.controllable {
                 "online"
             } else {
@@ -125,6 +126,18 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             lines.push(format!(
                 "device {} ({}): {state}{own}{controlled}",
                 device.name, device.id
+            ));
+        }
+        let phones: Vec<String> = account
+            .devices
+            .iter()
+            .filter(|d| d.is_phone())
+            .map(|d| format!("{} ({}, {})", d.name, d.id, d.platform))
+            .collect();
+        if !phones.is_empty() {
+            lines.push(format!(
+                "phones on the account, not in the device list: {}",
+                phones.join("; ")
             ));
         }
         return Ok(true);
@@ -744,9 +757,10 @@ fn settle(mut step: impl FnMut() -> bool) {
 }
 
 /// The device list's rows: devices that can be controlled first, then by name.
-/// The device list's rows: favourites first, then those that can be controlled, then by name.
+/// The device list's rows: favourites first, then those that can be controlled, then by name. Phones are left out:
+/// nobody controls one (the user, 2026-11-29).
 fn rows(devices: &[Device], own: &str, notes: &DeviceNotes) -> Vec<DeviceRow> {
-    let mut sorted: Vec<&Device> = devices.iter().collect();
+    let mut sorted: Vec<&Device> = devices.iter().filter(|d| !d.is_phone()).collect();
     sorted.sort_by_key(|d| {
         (
             !notes.get(&d.id).favourite,
@@ -1021,4 +1035,35 @@ fn session_thread(
         }
         (result, lines)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_device_list_leaves_phones_out() {
+        let device = |id: &str, name: &str, controllable: bool, platform: &str| Device {
+            id: id.into(),
+            name: name.into(),
+            controllable,
+            online: controllable,
+            public_key: "00".into(),
+            controlled_by: String::new(),
+            platform: platform.into(),
+        };
+        let devices = [
+            device("pc-1", "Office PC", true, "windows"),
+            device("phone-1", "Pixel", false, "android"),
+            device("phone-2", "iPhone", false, "ios"),
+            device("pc-2", "Laptop", false, "linux"),
+            // From an earlier server, or not logged in since: shown, as a PC.
+            device("pc-3", "Old PC", false, ""),
+        ];
+        let shown: Vec<String> = rows(&devices, "pc-2", &DeviceNotes::in_memory())
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(shown, ["pc-1", "pc-2", "pc-3"]);
+    }
 }

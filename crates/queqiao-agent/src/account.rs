@@ -172,6 +172,16 @@ pub(crate) fn run_account(
         }
         if main_pictures_at.is_some_and(|at| Instant::now() >= at) {
             main_pictures_at = None;
+            if let Some(online) = account.as_ref() {
+                let listed: Vec<String> = main_devices(&online.devices, &online.device_id)
+                    .into_iter()
+                    .map(|row| row.name)
+                    .collect();
+                lines.push(format!(
+                    "main window: devices listed: {}",
+                    listed.join(", ")
+                ));
+            }
             if let Some(folder) = &options.ui_pictures {
                 lines.push(match ui.save_main_pictures(folder) {
                     Ok(()) => "main window: pictures of its pages saved".into(),
@@ -1241,13 +1251,15 @@ fn logon_identity(
     })
 }
 
-/// The account's devices as the main window lists them: this PC first, then those online, by name.
+/// The account's devices as the main window lists them: this PC first, then those online, by name. Phones are left out:
+/// nobody controls one (the user, 2026-11-29).
 fn main_devices(
     devices: &[queqiao_core::account::Device],
     this: &str,
 ) -> Vec<queqiao_display::MainDevice> {
     let mut rows: Vec<queqiao_display::MainDevice> = devices
         .iter()
+        .filter(|device| !device.is_phone())
         .map(|device| queqiao_display::MainDevice {
             id: device.id.clone(),
             name: device.name.clone(),
@@ -1350,3 +1362,36 @@ fn help_mode(options: &Options, settings: &ui::Settings) -> queqiao_display::Hel
 
 /// How long an allowed request without a code lets its session in without a second prompt.
 const HELPER_ALLOWED_FOR: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_main_window_lists_no_phones() {
+        let device =
+            |id: &str, name: &str, online: bool, platform: &str| queqiao_core::account::Device {
+                id: id.into(),
+                name: name.into(),
+                controllable: online,
+                online,
+                public_key: "00".into(),
+                controlled_by: String::new(),
+                platform: platform.into(),
+            };
+        let devices = [
+            device("phone-1", "Pixel", true, "android"),
+            device("pc-1", "Office PC", true, "windows"),
+            device("phone-2", "iPad", false, "ios"),
+            device("pc-2", "Laptop", false, ""),
+        ];
+        let listed: Vec<(String, bool)> = main_devices(&devices, "pc-2")
+            .into_iter()
+            .map(|row| (row.id, row.this_pc))
+            .collect();
+        assert_eq!(
+            listed,
+            [("pc-2".to_string(), true), ("pc-1".to_string(), false)]
+        );
+    }
+}
