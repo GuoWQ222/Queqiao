@@ -26,6 +26,11 @@ import kotlin.math.min
  * The remote screen: the decoded picture fitted into the view (zoomed and moved with two fingers), and the touches
  * and typing turned into the PC's mouse and keys. Two ways to use the mouse: touch (a finger is the
  * pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a pointer drawn here).
+ *
+ * The picture: a [VideoDecoder] for as long as the view is on a window, writing into its own texture, and a [Renderer]
+ * drawing that onto the [SurfaceView], which always fills the view. The SurfaceView's surface changing (the phone
+ * turned) or going (the app left the screen) only changes the renderer's window; fit, zoom and pan are where the
+ * renderer draws the picture ([PictureLayout]), and touches are mapped back through the same rectangle.
  */
 class SessionView(context: Context, private val engine: Engine) : FrameLayout(context) {
     enum class Mode { Touch, Mouse }
@@ -46,11 +51,27 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private val surface = SurfaceView(context)
     private val overlay = Overlay(context)
     private var decoder: VideoDecoder? = null
+    private var renderer: Renderer? = null
+    /** Times the picture was made again after GL failed (a few at most). */
+    private var restarts = 0
 
-    // Zoom (1 = fitted) and the picture's offset in view pixels.
-    private var zoom = 1f
-    private var panX = 0f
-    private var panY = 0f
+    /** Where the picture is: fitted, zoomed (1 = fitted) and moved (its offset in view pixels). */
+    private val layout = PictureLayout()
+    private var zoom: Float
+        get() = layout.zoom
+        set(value) {
+            layout.zoom = value
+        }
+    private var panX: Float
+        get() = layout.panX
+        set(value) {
+            layout.panX = value
+        }
+    private var panY: Float
+        get() = layout.panY
+        set(value) {
+            layout.panY = value
+        }
 
     // The pointer in mouse mode, 0..1 on the remote screen.
     private var pointerX = 0.5f
@@ -61,83 +82,109 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
         isFocusableInTouchMode = true
-        surface.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                decoder = VideoDecoder(engine.handle, holder.surface) { w, h ->
-                    pictureWidth = w
-                    pictureHeight = h
-                    post { layoutPicture() }
-                }
-            }
+        surface.holder.addCallback(object : SurfaceHolder.Callback2 {
+            override fun surfaceCreated(holder: SurfaceHolder) {}
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                // The phone turned (or the picture's area changed): a fresh keyframe, should the decoder have lost
-                // its pictures with the surface.
-                decoder?.surfaceResized()
+                // A new size (the phone turned) or a new surface: only the renderer's window changes; the decoder
+                // goes on and needs no keyframe.
+                renderer?.setWindow(holder.surface, width, height)
+            }
+
+            override fun surfaceRedrawNeeded(holder: SurfaceHolder) {
+                renderer?.redrawAndWait()
+            }
+
+            override fun surfaceRedrawNeededAsync(holder: SurfaceHolder, drawingFinished: Runnable) {
+                // The last picture at the new size before the window shows it.
+                renderer?.redraw(drawingFinished) ?: drawingFinished.run()
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                decoder?.stop()
-                decoder = null
+                renderer?.dropWindow()
             }
         })
     }
 
     fun framesShown(): Long = decoder?.framesShown ?: 0
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startPicture()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopPicture()
+        super.onDetachedFromWindow()
+    }
+
+    private fun startPicture() {
+        if (decoder != null) return
+        var made: VideoDecoder? = null
+        val newDecoder = VideoDecoder(engine.handle) { w, h ->
+            post {
+                // Only the decoder of now (a stopped one's last report is dropped).
+                if (made != null && decoder === made) {
+                    pictureWidth = w
+                    pictureHeight = h
+                    layout.pictureWidth = w
+                    layout.pictureHeight = h
+                    layoutPicture()
+                }
+            }
+        }
+        made = newDecoder
+        decoder = newDecoder
+        var drawing: Renderer? = null
+        val newRenderer = Renderer(newDecoder.texture) {
+            post { if (drawing != null && renderer === drawing) restartPicture() }
+        }
+        drawing = newRenderer
+        renderer = newRenderer
+        newRenderer.place(layout.placement())
+        // A surface already there (the picture made again): the new renderer draws on it.
+        val holder = surface.holder
+        if (holder.surface?.isValid == true) {
+            val frame = holder.surfaceFrame
+            renderer?.setWindow(holder.surface, frame.width(), frame.height())
+        }
+    }
+
+    private fun stopPicture() {
+        renderer?.stop()
+        renderer = null
+        decoder?.stop()
+        decoder = null
+    }
+
+    /** GL failed: the decoder and the renderer made again, a few times at most. */
+    private fun restartPicture() {
+        if (decoder == null || restarts >= 3) return
+        restarts++
+        stopPicture()
+        startPicture()
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        layout.viewWidth = w
+        layout.viewHeight = h
         layoutPicture()
     }
 
-    /** The fitted picture's rectangle at zoom 1: left, top, width, height in view pixels. */
-    private fun fitted(): FloatArray {
-        val pw = if (pictureWidth > 0) pictureWidth.toFloat() else 16f
-        val ph = if (pictureHeight > 0) pictureHeight.toFloat() else 9f
-        val scale = min(width / pw, height / ph)
-        val w = pw * scale
-        val h = ph * scale
-        return floatArrayOf((width - w) / 2, (height - h) / 2, w, h)
-    }
+    /** Where the picture is now (zoomed and moved), in view pixels. */
+    private fun shown(): Area = layout.shown()
 
-    /** Where the picture is now (zoomed and moved). */
-    private fun shown(): FloatArray {
-        val f = fitted()
-        val w = f[2] * zoom
-        val h = f[3] * zoom
-        return floatArrayOf(f[0] - (w - f[2]) / 2 + panX, f[1] - (h - f[3]) / 2 + panY, w, h)
-    }
-
-    private fun clampPan() {
-        val f = fitted()
-        val w = f[2] * zoom
-        val h = f[3] * zoom
-        val limitX = max(0f, (w - width) / 2)
-        val limitY = max(0f, (h - height) / 2)
-        panX = panX.coerceIn(-limitX, limitX)
-        panY = panY.coerceIn(-limitY, limitY)
-        if (w <= width) panX = 0f
-        if (h <= height) panY = 0f
-    }
-
+    /** The picture placed again (after a zoom, a move, a new size): the renderer redraws the last frame there. */
     private fun layoutPicture() {
         if (width == 0 || height == 0) return
-        clampPan()
-        val s = shown()
-        val params = surface.layoutParams as LayoutParams
-        params.width = s[2].toInt()
-        params.height = s[3].toInt()
-        params.leftMargin = s[0].toInt()
-        params.topMargin = s[1].toInt()
-        surface.layoutParams = params
+        layout.clampPan()
+        renderer?.place(layout.placement())
         overlay.invalidate()
     }
 
     /** A view point on the remote screen, 0..1. */
-    private fun toRemote(x: Float, y: Float): Pair<Float, Float> {
-        val s = shown()
-        return ((x - s[0]) / s[2]).coerceIn(0f, 1f) to ((y - s[1]) / s[3]).coerceIn(0f, 1f)
-    }
+    private fun toRemote(x: Float, y: Float): Pair<Float, Float> = layout.toRemote(x, y)
 
     // The gesture being made.
     private var downTime = 0L
@@ -222,8 +269,8 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                     } else {
                         val s = shown()
                         // Touchpad: the pointer moves by the finger's movement, faster for fast moves.
-                        val dx = (x - lastX) / s[2]
-                        val dy = (y - lastY) / s[3]
+                        val dx = (x - lastX) / s.width
+                        val dy = (y - lastY) / s.height
                         val speed = hypot(x - lastX, y - lastY)
                         val gain = 1.2f + min(2f, speed / 25f)
                         pointerX = (pointerX + dx * gain).coerceIn(0f, 1f)
@@ -307,8 +354,8 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private fun followPointer() {
         if (zoom <= 1f) return
         val s = shown()
-        val px = s[0] + pointerX * s[2]
-        val py = s[1] + pointerY * s[3]
+        val px = s.left + pointerX * s.width
+        val py = s.top + pointerY * s.height
         val margin = 40f * resources.displayMetrics.density
         var changed = false
         if (px < margin) { panX += margin - px; changed = true }
@@ -450,8 +497,8 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         override fun onDraw(canvas: Canvas) {
             if (mode != Mode.Mouse) return
             val s = shown()
-            val px = s[0] + pointerX * s[2]
-            val py = s[1] + pointerY * s[3]
+            val px = s.left + pointerX * s.width
+            val py = s.top + pointerY * s.height
             val d = resources.displayMetrics.density
             arrow.reset()
             arrow.moveTo(px, py)

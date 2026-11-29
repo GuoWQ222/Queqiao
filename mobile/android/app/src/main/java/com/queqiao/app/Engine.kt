@@ -3,7 +3,6 @@ package com.queqiao.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
@@ -97,20 +96,11 @@ class Engine private constructor(context: Context) {
         command(JSONObject().put("resume", JSONObject()))
     }
 
-    /** Whether a hardware decoder of this phone takes H.265 (a software one is too slow for a PC's screen). */
-    private fun hardwareHevc(): Boolean = try {
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-            !info.isEncoder &&
-                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) } &&
-                if (Build.VERSION.SDK_INT >= 29) {
-                    info.isHardwareAccelerated
-                } else {
-                    !info.name.startsWith("OMX.google.") && !info.name.startsWith("c2.android.")
-                }
-        }
-    } catch (_: Exception) {
-        false
-    }
+    /**
+     * Whether a hardware decoder of this phone takes H.265 (a software one is too slow for a PC's screen): the one the
+     * video decoder would choose, so no alias, secure-only or known-bad decoder counts.
+     */
+    private fun hardwareHevc(): Boolean = DeviceCodecs.hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC)
 
     fun command(json: JSONObject): Boolean = Core.command(handle, json.toString())
 

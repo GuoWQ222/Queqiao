@@ -65,14 +65,17 @@ class SessionTest {
     }
 
     /**
-     * The phone turned to `rotation`: the picture goes on (the user, 2026-11-29: the emulator's H.265 decoder lost
-     * its pictures when turned to landscape and the picture froze, the PCs sending keyframes only when asked).
+     * The phone turned to `rotation`: the picture goes on, decoded and drawn on the screen (the user, 2026-11-29: the
+     * emulator's H.265 decoder lost its pictures when turned to landscape and the picture froze, the PCs sending
+     * keyframes only when asked; since then the decoder writes into its own texture and only the renderer's window
+     * changes with the phone).
      */
     private fun turn(rotation: Int, name: String) {
         InstrumentationRegistry.getInstrumentation().uiAutomation.setRotation(rotation)
         Thread.sleep(1500)
-        val turned = VideoDecoder.shownTotal
-        rule.waitUntil(15_000) { VideoDecoder.shownTotal - turned >= 10 }
+        val decoded = VideoDecoder.shownTotal
+        val drawn = Renderer.drawnTotal
+        rule.waitUntil(15_000) { VideoDecoder.shownTotal - decoded >= 10 && Renderer.drawnTotal - drawn >= 10 }
         picture(name)
     }
 
@@ -122,8 +125,9 @@ class SessionTest {
         picture("devices")
 
         val before = VideoDecoder.shownTotal
+        val drawnBefore = Renderer.drawnTotal
         rule.onNodeWithTag("connect:$device").performScrollTo().performClick()
-        rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 }
+        rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
         picture("session")
         turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
         turn(UiAutomation.ROTATION_FREEZE_0, "portrait")
@@ -145,7 +149,8 @@ class SessionTest {
         rule.waitUntil(10_000) { landscape() }
         Thread.sleep(1500)
         val held = VideoDecoder.shownTotal
-        rule.waitUntil(15_000) { VideoDecoder.shownTotal - held >= 10 }
+        val heldDrawn = Renderer.drawnTotal
+        rule.waitUntil(15_000) { VideoDecoder.shownTotal - held >= 10 && Renderer.drawnTotal - heldDrawn >= 10 }
         picture("held_landscape")
         rule.onNodeWithTag("turn_auto").performScrollTo().performClick()
         rule.waitUntil(10_000) { !landscape() }

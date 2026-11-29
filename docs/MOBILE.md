@@ -95,3 +95,11 @@ Status (this file records what is done as it lands):
   leaving the session gives the device list back to the phone's own setting. The PC's picture does not depend on it:
   a phone never asks the PC for a shape, the PC sends its screen as it is and the phone fits it. The Android emulator
   test holds it in landscape from the tools while the phone stays upright, the picture going on, then back.
+- 2026-11-29: the Android decoder renders into its own texture, drawn on the screen by a small GLES renderer:
+  turning the phone, split screen and zoom only change the renderer's window or where it draws, never the decoder
+  (the frozen landscape picture). The decoder is chosen from the phone's list (hardware first, with the low-latency
+  feature and the chip maker's low-latency keys where it lists them), with the system's software decoder as the
+  fallback after repeated faults. Checked on real phones (Firebase Test Lab), the whole session test: Android 8.1
+  (Fujitsu F-01L) and 13 (OPPO CPH2195) before this change; Android 10 (Galaxy S9, Exynos decoder) and 16 (Samsung
+  SC-51E, Qualcomm's low-latency decoder) with it. Phones whose Android is 32-bit only (Galaxy A10, Realme C11) cannot
+  install the app: it has 64-bit code only.

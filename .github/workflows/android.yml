@@ -66,6 +66,8 @@ jobs:
           export NDK_HOME=$ANDROID_NDK_LATEST_HOME
           bash scripts/build_android.sh debug 2>&1 | tee /tmp/android_e2e/build.txt
           (cd mobile/android && gradle -q assembleDebugAndroidTest) 2>&1 | tee -a /tmp/android_e2e/build.txt
+          # The app's own tests on the JVM (decoder choice, vendor keys, fallback, layout and touch, parameter sets).
+          (cd mobile/android && gradle -q testDebugUnitTest) 2>&1 | tee -a /tmp/android_e2e/build.txt
 
       - name: Build the server and the Linux agent
         run: |
