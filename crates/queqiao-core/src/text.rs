@@ -1148,6 +1148,27 @@ const CHINESE: &[(&str, &str)] = &[
         "It applies from the next session (this one has no relay server).",
         "从下次会话起生效（本次会话没有中继服务器）。",
     ),
+    // "Always through a relay server" never gives way by itself (the security check of 2026-11-29, L-3).
+    (
+        "No relay server can carry a session to {name} now, and “Always through a relay server” is on. Click {name} again within a minute to connect directly this once.",
+        "现在没有中继服务器能承载到 {name} 的会话，而“始终通过中继服务器”已开启。一分钟内再次点击 {name}，可本次直接连接。",
+    ),
+    (
+        "No relay server can carry this session now, and “Always through a relay server” is on. In the device list, clicking the PC twice connects directly this once.",
+        "现在没有中继服务器能承载此会话，而“始终通过中继服务器”已开启。在设备列表中连续点击该电脑两次，可本次直接连接。",
+    ),
+    (
+        "Connected to {name} directly, this once (“Always through a relay server” stays on).",
+        "已直接连接到 {name}，仅本次（“始终通过中继服务器”仍开启）。",
+    ),
+    (
+        "On: only through a relay server; without one the session does not start. A change reconnects the session at once.",
+        "开启时：只通过中继服务器；没有中继时会话不会开始。更改后会话立即重新连接。",
+    ),
+    (
+        "On: only through a relay server; without one the session does not start. This session has no relay server: changes apply from the next session.",
+        "开启时：只通过中继服务器；没有中继时会话不会开始。本次会话没有中继服务器：更改从下次会话起生效。",
+    ),
     // The file transfer window (2026-11-25).
     (
         "Queqiao - file transfer with {name}",

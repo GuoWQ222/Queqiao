@@ -35,6 +35,11 @@ pub use turn::{IceServers, TurnServer};
 #[derive(Debug)]
 pub struct Error(pub String);
 
+/// The start of the error when only a relay may carry a session (the viewer's "Always through a relay server", or the
+/// test switch network:relay) and none can: no relay given, or no answer from it. The viewer then offers to connect
+/// directly once, at the person's click, never by itself (the security check of 2026-11-29, L-3).
+pub const NO_RELAY: &str = "no relay server can carry this session";
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)

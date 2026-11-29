@@ -501,6 +501,8 @@ fn waits_for_gate(command: &Command) -> bool {
         Command::PrivacyOn | Command::Restart | Command::RestartQueqiao | Command::CtrlAltDel => {
             true
         }
+        // Turning them off stays allowed: the microphone's capture stops, and the speakers get back only a mute this
+        // session made.
         Command::Microphone(on) | Command::MuteSpeakers(on) => on,
         _ => false,
     }
@@ -1967,9 +1969,19 @@ fn session_with(
                                 }
                             }
                         } else {
-                            let before = speakers_before.take().unwrap_or(false);
-                            let _ = queqiao_audio::set_mute(device, before);
-                            "that PC's speakers play again".to_string()
+                            // Only a mute from this session is undone: the person's own stays, the PC locked or not
+                            // (the security check of 2026-11-29, L-2: this unmuted a PC the session had never muted,
+                            // a locked one too).
+                            match speakers_before.take() {
+                                Some(before) => {
+                                    let _ = queqiao_audio::set_mute(device, before);
+                                    "that PC's speakers play again".to_string()
+                                }
+                                None => {
+                                    "that PC's speakers were not muted from here: left as they are"
+                                        .to_string()
+                                }
+                            }
                         };
                         lines.push(format!("command from the viewer: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());

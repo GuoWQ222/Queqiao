@@ -12,6 +12,7 @@ use queqiao_account::{
 };
 use queqiao_capture::{Context, Device as Gpu};
 use queqiao_core::text::{tr, trf};
+use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{
     DeviceList, DeviceRow, HelpAction, HelpForm, ListAction, LoginAction, LoginFields, LoginForm,
     ask_text, confirm, popup_menu,
@@ -135,8 +136,14 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         let mut running = Vec::new();
         for key in [first, second] {
             let target = wait_for_device(&mut account, key, Duration::from_secs(30))?;
-            let (peer, started, _) =
-                start_peer(&mut account, &target, options, Addresses::All, lines)?;
+            let (peer, started, _) = start_peer(
+                &mut account,
+                &target,
+                options,
+                Addresses::All,
+                RelayChoice::load(),
+                lines,
+            )?;
             running.push((
                 target.name.clone(),
                 session_thread(
@@ -421,6 +428,10 @@ fn device_list(
         crate::link::SessionLink,
     );
     let mut running: Vec<Running> = Vec::new();
+    // "Always through a relay server" and no relay could carry a session (queqiao_transport::NO_RELAY): the PC asked
+    // for and when. A click on it again within DIRECT_ONCE connects directly this once; the switch stays on and never
+    // gives way by itself (the security check of 2026-11-29, L-3).
+    let mut direct_once: Option<(String, Instant)> = None;
     let test_deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match list.next(15) {
@@ -514,12 +525,32 @@ fn device_list(
                     // path too, as a person's click does (2026-11-27: it took a session on the list's own thread
                     // instead, so no test ever ran a session through its link, which carries the ICE restarts).
                     Some(target) if target.controllable => {
-                        match start_peer(account, &target, options, Addresses::All, lines) {
+                        let saved = RelayChoice::load();
+                        let direct = saved.always
+                            && direct_once.take().is_some_and(|(id, at)| {
+                                id == target.id && at.elapsed() < DIRECT_ONCE
+                            });
+                        let relay = if direct {
+                            lines.push(
+                                "relay choice: direct this once, at the person's click".into(),
+                            );
+                            RelayChoice {
+                                always: false,
+                                ..saved.clone()
+                            }
+                        } else {
+                            saved.clone()
+                        };
+                        match start_peer(account, &target, options, Addresses::All, relay, lines) {
                             Ok((peer, started, session_id)) => {
-                                list.set_status(&trf(
-                                    "Connected to {name}.",
-                                    &[("name", &target.name)],
-                                ));
+                                list.set_status(&if direct {
+                                    trf(
+                                        "Connected to {name} directly, this once (“Always through a relay server” stays on).",
+                                        &[("name", &target.name)],
+                                    )
+                                } else {
+                                    trf("Connected to {name}.", &[("name", &target.name)])
+                                });
                                 let (link, signal) =
                                     crate::link::pair(&target.id, &session_id, account.local_ip());
                                 running.push((
@@ -533,6 +564,18 @@ fn device_list(
                                         signal,
                                     ),
                                     link,
+                                ));
+                            }
+                            Err(error)
+                                if saved.always
+                                    && error.starts_with(queqiao_transport::NO_RELAY) =>
+                            {
+                                passed = false;
+                                lines.push(format!("session failed: {error}"));
+                                direct_once = Some((target.id.clone(), Instant::now()));
+                                list.set_status(&trf(
+                                    "No relay server can carry a session to {name} now, and “Always through a relay server” is on. Click {name} again within a minute to connect directly this once.",
+                                    &[("name", &target.name)],
                                 ));
                             }
                             Err(error) => {
@@ -918,6 +961,9 @@ fn remember(device_id: &str, device_name: &str, began: String, since: Instant) {
     });
 }
 
+/// How long a second click on a PC connects directly this once, after "Always through a relay server" found no relay.
+const DIRECT_ONCE: Duration = Duration::from_secs(60);
+
 /// Connects to `target` through the server: the hellos, offer, answer and candidates (signalling needs the account,
 /// so this is on its thread). The peer and when it started.
 fn start_peer(
@@ -925,6 +971,7 @@ fn start_peer(
     target: &Device,
     options: &Options,
     addresses: Addresses,
+    relay: RelayChoice,
     lines: &mut Vec<String>,
 ) -> Result<(Peer, Instant, String), String> {
     let Some(id) = hello_to(account, target, options, lines)? else {
@@ -935,8 +982,8 @@ fn start_peer(
     };
     let mut signal = account.session(&target.id, AccountRole::Agent, &id);
     let started = Instant::now();
-    // As the control center's Network group was left (the relay switch and the relay server).
-    let relay = queqiao_core::viewer_settings::RelayChoice::load();
+    // `relay`: as the control center's Network group was left (the relay switch and the relay server), or direct this
+    // once at the person's click.
     let peer = Peer::start_with_relay(Role::Viewer, &mut signal, addresses, relay)
         .map_err(|e| e.to_string())?;
     Ok((peer, started, id))

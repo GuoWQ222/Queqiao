@@ -387,8 +387,19 @@ pub(crate) fn session(
 ) -> Result<bool, String> {
     let started = Instant::now();
     // As the control center's Network group was left (the relay switch and the relay server).
-    let peer = Peer::start_with_relay(Role::Viewer, signal, addresses, RelayChoice::load())
-        .map_err(|e| e.to_string())?;
+    let relay = RelayChoice::load();
+    let always = relay.always;
+    let peer = Peer::start_with_relay(Role::Viewer, signal, addresses, relay).map_err(|e| {
+        let error = e.to_string();
+        if always && error.starts_with(queqiao_transport::NO_RELAY) {
+            // Opened from the desktop (--open): the switch never gives way by itself; the device list offers the
+            // direct connection once (the security check of 2026-11-29, L-3).
+            lines.push(format!("session failed: {error}"));
+            tr("No relay server can carry this session now, and “Always through a relay server” is on. In the device list, clicking the PC twice connects directly this once.").to_string()
+        } else {
+            error
+        }
+    })?;
     run_session(
         options, device, context, peer, started, agent, signal, lines,
     )
@@ -944,7 +955,9 @@ pub(crate) fn run_session(
     // The Network group (the user, 2026-11-29: a relay switch and a choice of relay server): the choice the session
     // started with, the relay servers the account offers, whether a change reaches this session; looked at again once
     // a second (the account learns the relays' names from its sessions where its server does not list them).
-    let mut relay_panel = relay_panel_now(&peer, signal, peer.relay_choice());
+    // The kept choice, which the session started with, or which a session started directly this once (the device list,
+    // past "Always through a relay server") leaves on: a change made here keeps the switch as it was kept.
+    let mut relay_panel = relay_panel_now(&peer, signal, RelayChoice::load());
     let mut relay_checked = Instant::now();
     lines.push(format!(
         "relay choice: always through a relay {}, relay server {}; relay servers the account offers: {}",

@@ -307,17 +307,18 @@ pub(crate) fn gather(
                 notes.push(format!("no relay: {reason}"));
                 if relay_only {
                     return Err(Error(format!(
-                        "only the relay may carry the session (always through a relay server, or QUEQIAO_FORCE=network:relay) but {reason}"
+                        "{}: only a relay may (always through a relay server, or QUEQIAO_FORCE=network:relay), but {reason}",
+                        crate::NO_RELAY
                     )));
                 }
                 None
             }
         },
         None if relay_only => {
-            return Err(Error(
-                "only the relay may carry the session (QUEQIAO_FORCE=network:relay) but there is no TURN server"
-                    .into(),
-            ));
+            return Err(Error(format!(
+                "{}: only a relay may (always through a relay server, or QUEQIAO_FORCE=network:relay), but the account server gave none",
+                crate::NO_RELAY
+            )));
         }
         None => None,
     };

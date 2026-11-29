@@ -10,7 +10,9 @@
 #   3. r1 frozen (SIGSTOP: its link stays open, so for a few seconds it is still handed out): the next session's ends
 #      ask r1, get no answer, ask r2 too and are relayed through r2;
 #   4. r1 running again but taken out (remove-relay): the server drops it at its next report, and the next session
-#      goes through r2 without asking r1.
+#      goes through r2 without asking r1;
+#   5. r2 taken out too (no relay at all): a viewer set to always through a relay does not start the session and
+#      offers nothing direct.
 # Everything the programs keep goes into the test's own folder (XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR).
 # Prints the steps and RELAYS_PASS or RELAYS_FAIL <why>. Needs Xvfb, xclock.
 # Usage: scripts/run_relays_linux.sh (CARGO_TARGET_DIR from the environment).
@@ -175,6 +177,27 @@ check "$out/agent.txt" "asking 127.0.0.1:$turn2 too" "the agent asked r2 when r1
 [ "$(grep -c "relayed through 127.0.0.1:$turn2" "$out/agent.txt")" -ge 2 ] \
     && echo "STEP_PASS the agent relayed sessions 2 and 3 through r2" \
     || { echo "STEP_FAIL the agent relayed sessions 2 and 3 through r2"; failed="$failed agent-r2"; }
+
+# 5. No relay at all (r2 taken out too): "Always through a relay server" offers nothing direct and the session does not
+# start (the security check of 2026-11-29, L-3: it went direct then, unsaid).
+"$bin/queqiao-server" remove-relay r2 --data "$data" > "$out/remove2.txt" 2>&1
+wait_for "$out/server.txt" "relay r2 left" 15
+check "$out/server.txt" "relay r2 left" "the last relay taken out"
+printf '{"relay":{"always":true}}\n' > "$XDG_CONFIG_HOME/queqiao/viewer_settings.json"
+# shellcheck disable=SC2086
+DISPLAY=:95 "$bin/queqiao-agent" $account --test-device strict --sessions 1 --seconds 30 \
+    --report "$out/agent_strict.txt" > "$out/agent_strict.out" 2>&1 < /dev/null &
+strict=$!
+pids+=($strict)
+sleep 3
+# shellcheck disable=SC2086
+DISPLAY=:96 "$bin/queqiao-viewer" $account --test-device viewer-strict --device strict --seconds 8 --width 640 \
+    --report "$out/viewer_strict.txt" > "$out/viewer_strict.out" 2>&1 < /dev/null
+rm -f "$XDG_CONFIG_HOME/queqiao/viewer_settings.json"
+kill "$strict" 2> /dev/null
+check "$out/viewer_strict.txt" "session failed: no relay server can carry this session" "no relay: the session did not start"
+check "$out/viewer_strict.txt" "ERROR No relay server can carry this session now" "no relay: the person is told"
+absent "$out/viewer_strict.txt" "candidate host" "no relay: nothing direct offered"
 
 if [ -n "$failed" ]; then
     finish "RELAYS_FAIL$failed"

@@ -1123,9 +1123,10 @@ fn chosen_relay(relay: &RelayChoice) -> Option<String> {
 
 /// The session's relays as `relay` wants them, with the test switches over it (the user, 2026-11-29: a relay switch and
 /// a choice of relay server): the chosen relay first (the others after it, should it not answer), and whether this side
-/// offers only the relay. "Always through a relay server" without a relay for the session (a direct connection, a
-/// server without one) offers everything; the test switch network:relay insists (gathering then fails, as a test
-/// wants). One line each in `notes`.
+/// offers only the relay. "Always through a relay server" without a relay for the session offers nothing direct
+/// either, as the test switch network:relay: the start fails ([`crate::NO_RELAY`]), and gathering again keeps the
+/// current candidates and tries again later (the security check of 2026-11-29, L-3: it offered every address then,
+/// unsaid). One line each in `notes`.
 fn arrange(servers: &mut IceServers, relay: &RelayChoice, notes: &mut Vec<String>) -> bool {
     if let Some(wanted) = chosen_relay(relay) {
         notes.push(match servers.put_first(&wanted) {
@@ -1141,11 +1142,11 @@ fn arrange(servers: &mut IceServers, relay: &RelayChoice, notes: &mut Vec<String
     if !relay.always {
         return false;
     }
-    if servers.turn.is_none() {
-        notes.push("always through a relay server, but this session has no relay: direct".into());
-        return false;
-    }
-    notes.push("only the relay is offered (always through a relay server)".into());
+    notes.push(if servers.turn.is_none() {
+        "always through a relay server, but this session has no relay: nothing direct is offered either".into()
+    } else {
+        "only the relay is offered (always through a relay server)".into()
+    });
     true
 }
 
@@ -2806,6 +2807,30 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    /// "Always through a relay server" offers only the relay, and nothing direct without one either: the start fails
+    /// then instead of going direct unsaid (the security check of 2026-11-29, L-3). Off, everything is offered.
+    #[test]
+    fn always_through_a_relay_offers_nothing_direct_even_without_one() {
+        use queqiao_core::viewer_settings::RelayChoice;
+        let always = RelayChoice {
+            always: true,
+            server: String::new(),
+        };
+        let mut notes = Vec::new();
+        let mut none = crate::IceServers::default();
+        assert!(super::arrange(&mut none, &always, &mut notes));
+        assert!(
+            notes[0].contains("nothing direct is offered either"),
+            "{notes:?}"
+        );
+        let mut none = crate::IceServers::default();
+        assert!(!super::arrange(
+            &mut none,
+            &RelayChoice::default(),
+            &mut notes
+        ));
+    }
+
     #[test]
     fn a_selected_path_that_carries_nothing_is_told_once() {
         use std::time::{Duration, Instant};

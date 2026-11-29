@@ -401,11 +401,14 @@ fn tool_items() -> Vec<PanelItem> {
 pub(crate) fn network_items(relay: &RelayPanel) -> Vec<PanelItem> {
     let mut items = vec![
         PanelItem::heading(tr("Connection")),
-        PanelItem::check(MENU_RELAY_ALWAYS, tr("Always through a relay server")).detail(if relay.live {
-            tr("Off: direct when possible, through a relay when not. A change reconnects the session at once.")
-        } else {
-            tr("Off: direct when possible, through a relay when not. This session has no relay server: changes apply from the next session.")
-        }),
+        PanelItem::check(MENU_RELAY_ALWAYS, tr("Always through a relay server")).detail(
+            match (relay.choice.always, relay.live) {
+                (false, true) => tr("Off: direct when possible, through a relay when not. A change reconnects the session at once."),
+                (false, false) => tr("Off: direct when possible, through a relay when not. This session has no relay server: changes apply from the next session."),
+                (true, true) => tr("On: only through a relay server; without one the session does not start. A change reconnects the session at once."),
+                (true, false) => tr("On: only through a relay server; without one the session does not start. This session has no relay server: changes apply from the next session."),
+            },
+        ),
         PanelItem::Separator,
         PanelItem::heading(tr("Relay server")),
         PanelItem::radio(MENU_RELAY_AUTO, tr("Automatic")).detail(tr(

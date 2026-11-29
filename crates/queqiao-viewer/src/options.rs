@@ -338,6 +338,9 @@ pub(crate) fn test_switch(
             "restart" => Command::Restart,
             "ctrl-alt-del" => Command::CtrlAltDel,
             "restart-queqiao" => Command::RestartQueqiao,
+            // That PC's speakers "on" again without this session having muted them: they stay as they are (the
+            // security check of 2026-11-29, L-2).
+            "unmute-speakers" => Command::MuteSpeakers(false),
             _ => return None,
         }),
         "--trust-new-key" => options.trust_new_key = args.next(),
