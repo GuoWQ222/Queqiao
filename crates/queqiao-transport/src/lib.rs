@@ -117,9 +117,16 @@ mod path_tests {
     fn an_icmp_report_is_not_a_failure() {
         use std::io::{Error, ErrorKind};
         assert!(super::icmp_report(&Error::from(ErrorKind::ConnectionReset)));
-        assert!(!super::icmp_report(&Error::from(ErrorKind::AddrNotAvailable)));
-        assert!(!super::icmp_report(&Error::from(ErrorKind::NetworkUnreachable)));
+        assert!(!super::icmp_report(&Error::from(
+            ErrorKind::AddrNotAvailable
+        )));
+        assert!(!super::icmp_report(&Error::from(
+            ErrorKind::NetworkUnreachable
+        )));
         // "Time exceeded" is Windows' own code; elsewhere the same number is no such report.
-        assert_eq!(super::icmp_report(&Error::from_raw_os_error(10052)), cfg!(windows));
+        assert_eq!(
+            super::icmp_report(&Error::from_raw_os_error(10052)),
+            cfg!(windows)
+        );
     }
 }
