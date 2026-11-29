@@ -202,6 +202,9 @@ class Engine private constructor(context: Context) {
 
     fun showScreen(n: Int) = command(JSONObject().put("screen", n))
 
+    /** The picture's short side at most `shortSide` pixels (1080, 720), or 0 for the PC's own screen size. */
+    fun resolution(shortSide: Int) = command(JSONObject().put("resolution", shortSide))
+
     fun muteSpeakers(mute: Boolean) = command(JSONObject().put("mute_speakers", mute))
 
     /** The phone's clipboard text to the PC's clipboard. */

@@ -1,0 +1,904 @@
+package com.queqiao.app
+
+import android.content.Context
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+
+/*
+ * The session's controls: a quick rail on the screen's edge (the right in landscape, the bottom in portrait) and the
+ * control center it opens: quick tiles, the input mode, and pages for the picture, security and privacy, shortcut keys
+ * and the network. Also the figures shown on the picture and the gesture guide of a first session.
+ */
+
+/** The control center's pages. */
+enum class ControlPage {
+    Main, Display, Security, More, Shortcuts, Network;
+
+    /** The page a back goes to: More for the network status (it opens from there), else the main page. */
+    val parent: ControlPage get() = if (this == Network) More else Main
+}
+
+/** The session's choices, for as long as the session screen is open (some kept for the next session). */
+class SessionChoices(context: Context) {
+    private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+
+    var mode by mutableStateOf(SessionView.Mode.Touch)
+    var turning by mutableStateOf(Turning.load(context))
+    var keyboard by mutableStateOf(false)
+    /** Nothing goes to the PC: the picture only (zoom and pan still work). */
+    var viewOnly by mutableStateOf(false)
+    /** The PC's sound plays on the phone. */
+    var phoneSound by mutableStateOf(true)
+    /** The PC's own speakers are muted for the session. */
+    var pcMuted by mutableStateOf(false)
+    /** The PC's monitors are dark for anyone there. */
+    var privacy by mutableStateOf(false)
+    var quality by mutableStateOf("balanced")
+    var fps by mutableStateOf(60)
+    /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
+    var resolution by mutableStateOf(0)
+
+    var railHidden by mutableStateOf(prefs.getBoolean(RAIL_HIDDEN, false))
+        private set
+    var showFigures by mutableStateOf(prefs.getBoolean(SHOW_FIGURES, false))
+        private set
+    val guideSeen: Boolean get() = prefs.getBoolean(GUIDE_SEEN, false)
+
+    fun hideRail(hidden: Boolean) {
+        railHidden = hidden
+        prefs.edit().putBoolean(RAIL_HIDDEN, hidden).apply()
+    }
+
+    fun figuresOnPicture(show: Boolean) {
+        showFigures = show
+        prefs.edit().putBoolean(SHOW_FIGURES, show).apply()
+    }
+
+    fun guideDone() = prefs.edit().putBoolean(GUIDE_SEEN, true).apply()
+
+    companion object {
+        private const val RAIL_HIDDEN = "rail_hidden"
+        private const val SHOW_FIGURES = "show_figures"
+        /** Set by the session test too, so the guide never covers what it checks. */
+        const val GUIDE_SEEN = "guide_seen"
+    }
+}
+
+/** What the controls do: the core's commands, the picture view's keys and keyboard, the phone's sound. */
+class SessionActions(
+    private val engine: Engine,
+    private val choices: SessionChoices,
+    private val audio: AudioPlayer,
+    private val context: Context,
+    private val view: () -> SessionView?,
+) {
+    fun disconnect() = engine.disconnect()
+
+    fun keys(vararg codes: Int) {
+        view()?.combo(*codes)
+    }
+
+    fun keyboard() {
+        choices.keyboard = !choices.keyboard
+        view()?.showKeyboard(choices.keyboard)
+    }
+
+    /** Auto-rotate, then held in landscape, then in portrait, then auto again. */
+    fun rotate() {
+        val next = Turning.entries[(choices.turning.ordinal + 1) % Turning.entries.size]
+        choices.turning = next
+        Turning.save(context, next)
+    }
+
+    fun viewOnly() {
+        choices.viewOnly = !choices.viewOnly
+        view()?.viewOnly = choices.viewOnly
+    }
+
+    fun phoneSound() {
+        choices.phoneSound = !choices.phoneSound
+        audio.muted = !choices.phoneSound
+    }
+
+    fun mutePc(mute: Boolean = !choices.pcMuted) {
+        choices.pcMuted = mute
+        engine.muteSpeakers(mute)
+    }
+
+    fun privacy(on: Boolean) {
+        choices.privacy = on
+        engine.remote(if (on) "privacy_on" else "privacy_off")
+    }
+
+    fun clipboard() {
+        val sent = engine.sendPhoneClipboard()
+        android.widget.Toast.makeText(
+            context, if (sent) R.string.clipboard_sent else R.string.clipboard_empty, android.widget.Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    fun lock() = engine.remote("lock")
+
+    /** Ctrl+Alt+Del is input too: nothing in view only. */
+    fun ctrlAltDel() {
+        if (!choices.viewOnly) engine.remote("ctrl_alt_del")
+    }
+
+    fun picture(fps: Int = choices.fps, quality: String = choices.quality) {
+        choices.fps = fps
+        choices.quality = quality
+        engine.picture(fps, quality)
+    }
+
+    fun resolution(shortSide: Int) {
+        choices.resolution = shortSide
+        engine.resolution(shortSide)
+    }
+
+    fun screen(n: Int) = engine.showScreen(n)
+}
+
+private val RAIL = 68.dp
+private val BAR = 64.dp
+
+// The quick rail.
+
+@Composable
+fun QuickRail(
+    landscape: Boolean,
+    choices: SessionChoices,
+    panelOpen: Boolean,
+    onControls: () -> Unit,
+    actions: SessionActions,
+    modifier: Modifier = Modifier,
+) {
+    if (choices.railHidden) {
+        // Only a magpie tab half off the edge: the rail comes back from it.
+        Box(
+            modifier
+                .then(if (landscape) Modifier.offset(x = 14.dp) else Modifier.offset(y = 14.dp))
+                .safeDrawingPadding()
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Q.Night.copy(alpha = 0.78f))
+                .border(1.5.dp, Q.Gold, CircleShape)
+                .clickable { choices.hideRail(false) }
+                .testTag("rail_show"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.magpie), stringResource(R.string.rail_show), Modifier.size(24.dp))
+        }
+        return
+    }
+    val items: @Composable () -> Unit = {
+        RailItem(stringResource(R.string.rail_controls), panelOpen, "rail_controls", onClick = onControls) {
+            Image(painterResource(R.drawable.magpie), null, Modifier.size(26.dp))
+        }
+        // In view only the keys go nowhere: those buttons are dimmed and do nothing.
+        val input = !choices.viewOnly
+        RailItem(
+            stringResource(R.string.keyboard), choices.keyboard, "rail_keyboard", enabled = input,
+            onClick = actions::keyboard,
+        ) { RailIcon(QIcons.Keyboard, choices.keyboard) }
+        RailItem(stringResource(R.string.rail_desktop), false, "rail_desktop", enabled = input, onClick = {
+            actions.keys(Keys.WIN, 0x20)
+        }) { RailIcon(QIcons.Desktop, false) }
+        RailItem(stringResource(R.string.rail_windows), false, "rail_windows", enabled = input, onClick = {
+            actions.keys(Keys.WIN, Keys.TAB)
+        }) { RailIcon(QIcons.Windows, false) }
+    }
+    val hide: @Composable () -> Unit = {
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable { choices.hideRail(true) }
+                .testTag("rail_hide"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (landscape) QIcons.ChevronRight else QIcons.ChevronDown, stringResource(R.string.rail_hide),
+                tint = Q.NightMuted, modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+    if (landscape) {
+        Column(
+            modifier
+                .fillMaxHeight()
+                .width(RAIL)
+                .background(Q.Night.copy(alpha = 0.88f))
+                .safeDrawingPadding()
+                .padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            items()
+            hide()
+        }
+    } else {
+        Row(
+            modifier
+                .fillMaxWidth()
+                .background(Q.Night.copy(alpha = 0.88f))
+                .navigationBarsPadding()
+                .height(BAR)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            items()
+            hide()
+        }
+    }
+}
+
+@Composable
+private fun RailIcon(icon: ImageVector, on: Boolean) {
+    Icon(icon, null, tint = if (on) Q.Gold else Q.NightText, modifier = Modifier.size(24.dp))
+}
+
+@Composable
+private fun RailItem(
+    label: String,
+    on: Boolean,
+    tag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (on) Q.NightSelected else Color.Transparent)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .widthIn(min = 52.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        icon()
+        Spacer(Modifier.height(4.dp))
+        Text(label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+// The control center.
+
+/**
+ * The control center: a panel left of the rail in landscape (at most 46% of the width), a sheet above the bar in
+ * portrait (at most [TOOLS_MAX_SHARE] of the height); its pages scroll.
+ */
+@Composable
+fun ControlCenter(
+    landscape: Boolean,
+    page: ControlPage,
+    onPage: (ControlPage) -> Unit,
+    onGuide: () -> Unit,
+    engine: Engine,
+    device: Device,
+    connectedAt: Long,
+    choices: SessionChoices,
+    actions: SessionActions,
+    modifier: Modifier = Modifier,
+) {
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    val screenHeight = LocalConfiguration.current.screenHeightDp
+    val shape = if (landscape) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    val frame = if (landscape) {
+        modifier
+            .safeDrawingPadding()
+            .padding(end = RAIL + 8.dp, top = 8.dp, bottom = 8.dp)
+            .width(minOf(400, (screenWidth * 0.46f).toInt()).dp)
+            .fillMaxHeight()
+    } else {
+        modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = BAR)
+            .heightIn(max = (screenHeight * TOOLS_MAX_SHARE).dp)
+    }
+    Column(
+        frame
+            .testTag("tools")
+            .clip(shape)
+            .background(Q.Night)
+            // Taps on the panel stay on it (the scrim behind closes it, the picture never gets them). A gesture
+            // handler, not a clickable: a clickable would merge the panel's texts into one node for TalkBack.
+            .pointerInput(Unit) { detectTapGestures {} }
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        if (page != ControlPage.Main) {
+            PageBar(page, onBack = { onPage(page.parent) })
+        }
+        when (page) {
+            ControlPage.Main -> MainPage(choices, actions, onPage, onGuide)
+            ControlPage.Display -> DisplayPage(engine, choices, actions)
+            ControlPage.Security -> SecurityPage(choices, actions)
+            ControlPage.More -> MorePage(engine, actions, onPage, onGuide)
+            ControlPage.Shortcuts -> ShortcutsPage(landscape, actions)
+            ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
+        }
+    }
+}
+
+@Composable
+private fun PageBar(page: ControlPage, onBack: () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(36.dp)) {
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onBack)
+                .testTag("tools_back"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(QIcons.ChevronLeft, stringResource(R.string.back), tint = Q.NightText, modifier = Modifier.size(22.dp))
+        }
+        Text(
+            stringResource(
+                when (page) {
+                    ControlPage.Display -> R.string.page_display
+                    ControlPage.Security -> R.string.page_security
+                    ControlPage.More -> R.string.page_more
+                    ControlPage.Shortcuts -> R.string.page_shortcuts
+                    else -> R.string.page_network
+                },
+            ),
+            color = Q.NightText, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+private fun delayColor(rttMs: Double?): Color = when {
+    rttMs == null -> Q.NightMuted
+    rttMs < 120 -> Q.Online
+    rttMs < 250 -> Q.Gold
+    else -> Q.Danger
+}
+
+@Composable
+private fun MainPage(
+    choices: SessionChoices,
+    actions: SessionActions,
+    onPage: (ControlPage) -> Unit,
+    onGuide: () -> Unit,
+) {
+    // 1. Quick tiles.
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Tile(QIcons.Power, stringResource(R.string.disconnect), false, "tile_disconnect", tint = Q.Danger) {
+            actions.disconnect()
+        }
+        Tile(QIcons.Rotate, stringResource(choices.turning.label), choices.turning != Turning.Auto, "tile_rotate") {
+            actions.rotate()
+        }
+        Tile(
+            if (choices.phoneSound) QIcons.Sound else QIcons.SoundOff, stringResource(R.string.tile_sound),
+            choices.phoneSound, "tile_sound",
+        ) { actions.phoneSound() }
+        Tile(QIcons.Eye, stringResource(R.string.tile_view_only), choices.viewOnly, "tile_view_only") {
+            actions.viewOnly()
+        }
+    }
+    // 2. The input mode.
+    SectionTitle(stringResource(R.string.input_title))
+    Segmented(
+        listOf(
+            Triple(stringResource(R.string.mode_touch), "mode_touch", choices.mode == SessionView.Mode.Touch),
+            Triple(stringResource(R.string.mode_mouse), "mode_mouse", choices.mode == SessionView.Mode.Mouse),
+        ),
+    ) { index -> choices.mode = if (index == 0) SessionView.Mode.Touch else SessionView.Mode.Mouse }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(if (choices.mode == SessionView.Mode.Touch) R.string.caption_touch else R.string.caption_mouse),
+            color = Q.NightMuted, fontSize = 12.sp, modifier = Modifier.weight(1f),
+        )
+        Text(
+            stringResource(R.string.guide_open), color = Q.Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onGuide)
+                .testTag("guide_open")
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        )
+    }
+    // 3. The pages.
+    val qualityName = stringResource(
+        when (choices.quality) {
+            "smooth" -> R.string.smooth
+            "sharp" -> R.string.sharp
+            else -> R.string.balanced
+        },
+    )
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        PageRow(
+            QIcons.Picture, stringResource(R.string.page_display),
+            stringResource(R.string.summary_picture, qualityName, choices.fps), "page_display",
+        ) { onPage(ControlPage.Display) }
+        PageRow(
+            QIcons.Shield, stringResource(R.string.page_security),
+            stringResource(if (choices.privacy) R.string.summary_privacy_on else R.string.summary_off), "page_security",
+        ) { onPage(ControlPage.Security) }
+        PageRow(QIcons.More, stringResource(R.string.page_more), "", "page_more", last = true) {
+            onPage(ControlPage.More)
+        }
+    }
+    // 4. The PC's shortcuts.
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        PageRow(QIcons.Keys, stringResource(R.string.page_shortcuts), "", "page_shortcuts", last = true) {
+            onPage(ControlPage.Shortcuts)
+        }
+    }
+}
+
+@Composable
+private fun Tile(
+    icon: ImageVector,
+    label: String,
+    on: Boolean,
+    tag: String,
+    tint: Color? = null,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .size(76.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (on) Q.NightSelected else Q.NightChip)
+            .border(1.dp, if (on) Q.Gold else Q.NightChip, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, tint = tint ?: if (on) Q.Gold else Q.NightText, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, color = Q.NightMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+}
+
+/** A row of choices, the chosen one gold; `options`: label, test tag, chosen. */
+@Composable
+private fun Segmented(options: List<Triple<String, String, Boolean>>, onChoose: (Int) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Q.NightChip)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEachIndexed { index, (label, tag, chosen) ->
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (chosen) Q.Gold else Color.Transparent)
+                    .clickable { onChoose(index) }
+                    .testTag(tag),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label, color = if (chosen) Q.OnGold else Q.NightText, fontSize = 13.sp,
+                    fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    tag: String,
+    last: Boolean = false,
+    dot: Color? = null,
+    onClick: () -> Unit,
+) {
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .testTag(tag)
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, tint = Q.Gold, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(title, color = Q.NightText, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            if (dot != null) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+                Spacer(Modifier.width(6.dp))
+            }
+            if (summary.isNotEmpty()) {
+                Text(summary, color = Q.NightMuted, fontSize = 12.sp, maxLines = 1)
+                Spacer(Modifier.width(4.dp))
+            }
+            Icon(QIcons.ChevronRight, null, tint = Q.NightMuted, modifier = Modifier.size(18.dp))
+        }
+        if (!last) Box(Modifier.fillMaxWidth().padding(start = 48.dp).height(1.dp).background(Q.Night.copy(alpha = 0.6f)))
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, caption: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Q.NightChip)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Q.NightText, fontSize = 15.sp)
+            if (caption.isNotEmpty()) Text(caption, color = Q.NightMuted, fontSize = 12.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            on, onChange, modifier = Modifier.testTag(tag),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Q.OnGold, checkedTrackColor = Q.Gold,
+                uncheckedThumbColor = Q.NightMuted, uncheckedTrackColor = Q.Night, uncheckedBorderColor = Q.NightMuted,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ActionRow(icon: ImageVector, title: String, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Q.NightChip)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Q.Gold, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(title, color = Q.NightText, fontSize = 15.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+// The pages.
+
+@Composable
+private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: SessionActions) {
+    val figures by engine.figures.collectAsState()
+    val screens by engine.screens.collectAsState()
+    SectionTitle(stringResource(R.string.section_frame))
+    Text(stringResource(R.string.fps_label), color = Q.NightText, fontSize = 13.sp)
+    Segmented(
+        listOf(
+            Triple("30", "fps_30", choices.fps == 30),
+            Triple("60", "fps_60", choices.fps == 60),
+        ),
+    ) { index -> actions.picture(fps = if (index == 0) 30 else 60) }
+    Text(stringResource(R.string.quality_label), color = Q.NightText, fontSize = 13.sp)
+    val qualities = listOf("smooth" to R.string.smooth, "balanced" to R.string.balanced, "sharp" to R.string.sharp)
+    Segmented(
+        qualities.map { (key, label) -> Triple(stringResource(label), "quality_$key", choices.quality == key) },
+    ) { index -> actions.picture(quality = qualities[index].first) }
+    Text(
+        stringResource(
+            when (choices.quality) {
+                "smooth" -> R.string.caption_smooth
+                "sharp" -> R.string.caption_sharp
+                else -> R.string.caption_balanced
+            },
+        ),
+        color = Q.NightMuted, fontSize = 12.sp,
+    )
+    val perMinute = (figures.mbps * 60 / 8).roundToInt()
+    if (perMinute > 0) {
+        Text(stringResource(R.string.data_now, perMinute), color = Q.NightMuted, fontSize = 12.sp)
+    }
+    SectionTitle(stringResource(R.string.screens_label))
+    Text(stringResource(R.string.resolution_label), color = Q.NightText, fontSize = 13.sp)
+    val sizes = listOf(0 to stringResource(R.string.res_own), 1080 to "1080p", 720 to "720p")
+    Segmented(
+        sizes.map { (short, label) -> Triple(label, if (short == 0) "res_own" else "res_$short", choices.resolution == short) },
+    ) { index -> actions.resolution(sizes[index].first) }
+    if (screens.count > 1) {
+        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+            for (n in 0 until screens.count) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { actions.screen(n) }
+                        .testTag("screen_${n + 1}")
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val chosen = screens.current == n
+                    Box(
+                        Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .border(2.dp, if (chosen) Q.Gold else Q.NightMuted, CircleShape)
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(if (chosen) Q.Gold else Color.Transparent),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.screen_n, n + 1), color = Q.NightText, fontSize = 15.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecurityPage(choices: SessionChoices, actions: SessionActions) {
+    SwitchRow(
+        stringResource(R.string.privacy_screen), stringResource(R.string.caption_privacy), choices.privacy,
+        "privacy_switch",
+    ) { actions.privacy(it) }
+    SwitchRow(
+        stringResource(R.string.mute_pc_speakers), stringResource(R.string.caption_mute), choices.pcMuted, "mute_switch",
+    ) { actions.mutePc(it) }
+    ActionRow(QIcons.Lock, stringResource(R.string.lock_now), "lock_row") { actions.lock() }
+}
+
+@Composable
+private fun MorePage(engine: Engine, actions: SessionActions, onPage: (ControlPage) -> Unit, onGuide: () -> Unit) {
+    val figures by engine.figures.collectAsState()
+    ActionRow(QIcons.Clipboard, stringResource(R.string.clipboard_row), "clipboard_row") { actions.clipboard() }
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        PageRow(
+            QIcons.Network, stringResource(R.string.page_network),
+            figures.rttMs?.let { "%.0f ms".format(it) } ?: "", "page_network", last = true,
+            dot = delayColor(figures.rttMs),
+        ) { onPage(ControlPage.Network) }
+    }
+    ActionRow(QIcons.Guide, stringResource(R.string.guide_open), "guide_row", onClick = onGuide)
+}
+
+@Composable
+private fun ShortcutsPage(landscape: Boolean, actions: SessionActions) {
+    ActionRow(QIcons.Keys, stringResource(R.string.send_cad), "cad_row") { actions.ctrlAltDel() }
+    val keys = listOf(
+        "Esc" to intArrayOf(Keys.ESC), "Tab" to intArrayOf(Keys.TAB), "Win" to intArrayOf(Keys.WIN),
+        "Ctrl+C" to intArrayOf(Keys.CTRL, 0x2E), "Ctrl+V" to intArrayOf(Keys.CTRL, 0x2F),
+        "Ctrl+Z" to intArrayOf(Keys.CTRL, 0x2C), "Alt+Tab" to intArrayOf(Keys.ALT, Keys.TAB),
+        "Alt+F4" to intArrayOf(Keys.ALT, Keys.F[3]), "Win+D" to intArrayOf(Keys.WIN, 0x20),
+        "Win+Tab" to intArrayOf(Keys.WIN, Keys.TAB), "←" to intArrayOf(Keys.LEFT), "↑" to intArrayOf(Keys.UP),
+        "↓" to intArrayOf(Keys.DOWN), "→" to intArrayOf(Keys.RIGHT), "Del" to intArrayOf(Keys.DELETE),
+        "F5" to intArrayOf(Keys.F[4]),
+    )
+    val perRow = if (landscape) 4 else 3
+    keys.chunked(perRow).forEach { row ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { (label, codes) ->
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Q.NightChip)
+                        .clickable { actions.keys(*codes) }
+                        .testTag("key_$label"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = Q.NightText, fontSize = 13.sp, maxLines = 1)
+                }
+            }
+            repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choices: SessionChoices) {
+    val figures by engine.figures.collectAsState()
+    val state by engine.session.collectAsState()
+    val chinese = LocalConfiguration.current.locales[0].language == "zh"
+    val place = if (chinese) state.relayZh else state.relay
+    val relayed = figures.relayed || state.relayed
+    val decoding = VideoDecoder.decoding
+    // The figures come once a second: the time connected moves with them.
+    val seconds = if (connectedAt > 0) ((System.currentTimeMillis() - connectedAt) / 1000).coerceAtLeast(0) else 0
+    val connected = if (seconds >= 3600) {
+        "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        "%d:%02d".format(seconds / 60, seconds % 60)
+    }
+    val rows = listOf(
+        Triple(
+            R.string.net_path, "net_path",
+            when {
+                !relayed -> stringResource(R.string.net_direct)
+                place.isNotEmpty() -> stringResource(R.string.net_relayed, place)
+                else -> stringResource(R.string.net_relayed_plain)
+            },
+        ),
+        Triple(R.string.net_rtt, "net_round_trip", figures.rttMs?.let { "%.0f ms".format(it) } ?: "—"),
+        Triple(R.string.net_fps, "net_frame_rate", "%.0f fps".format(figures.fps)),
+        Triple(R.string.net_rate, "net_data_rate", "%.1f Mbit/s".format(figures.mbps)),
+        Triple(
+            R.string.net_picture, "net_picture",
+            decoding?.let { "${it.codec} ${it.width}×${it.height}" } ?: "—",
+        ),
+        Triple(
+            R.string.net_decoder, "net_decoder",
+            decoding?.let {
+                it.decoder + " " + stringResource(if (it.software) R.string.decoder_software else R.string.decoder_hardware)
+            } ?: "—",
+        ),
+        Triple(R.string.net_connected, "net_connected_for", if (connectedAt > 0) connected else "—"),
+        Triple(R.string.net_pc, "net_pc", device.name),
+    )
+    Column(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Q.NightChip)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        rows.forEach { (label, tag, value) ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.Top) {
+                Text(stringResource(label), color = Q.NightMuted, fontSize = 13.sp, modifier = Modifier.width(112.dp))
+                Text(value, color = Q.NightText, fontSize = 13.sp, modifier = Modifier.weight(1f).testTag(tag))
+            }
+        }
+    }
+    SwitchRow(stringResource(R.string.net_overlay), "", choices.showFigures, "net_overlay") {
+        choices.figuresOnPicture(it)
+    }
+}
+
+// On the picture.
+
+/** The figures in the picture's corner ("42 ms · 60 fps · 3.1 Mbit/s"), when chosen on the Network page. */
+@Composable
+fun FiguresOnPicture(engine: Engine, modifier: Modifier = Modifier) {
+    val figures by engine.figures.collectAsState()
+    val delay = figures.rttMs?.let { "%.0f ms · ".format(it) } ?: ""
+    Text(
+        delay + "%.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps),
+        color = Q.NightText, fontSize = 11.sp,
+        modifier = modifier
+            .safeDrawingPadding()
+            .padding(8.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Q.Night.copy(alpha = 0.7f))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("figures_on_picture"),
+    )
+}
+
+/** The gestures, two steps, over a dimmed screen: by itself once, then from the control center. */
+@Composable
+fun GestureGuide(onDone: () -> Unit) {
+    var step by remember { mutableStateOf(0) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .pointerInput(Unit) { detectTapGestures {} },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.padding(24.dp)) {
+            Column(
+                Modifier
+                    .widthIn(max = 420.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Q.Night)
+                    .border(1.dp, Q.Gold.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    .padding(20.dp)
+                    .testTag("guide"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(painterResource(R.drawable.magpie), null, Modifier.size(26.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        stringResource(if (step == 0) R.string.guide_touch_title else R.string.guide_more_title),
+                        color = Q.Gold, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+                val lines = if (step == 0) {
+                    listOf(R.string.guide_tap, R.string.guide_hold, R.string.guide_drag, R.string.guide_two_tap)
+                } else {
+                    listOf(R.string.guide_two_fingers, R.string.guide_mouse)
+                }
+                lines.forEach { line ->
+                    Row {
+                        Box(Modifier.padding(top = 7.dp).size(6.dp).clip(CircleShape).background(Q.Gold))
+                        Spacer(Modifier.width(10.dp))
+                        Text(stringResource(line), color = Q.NightText, fontSize = 14.sp)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 0..1) {
+                        Box(
+                            Modifier
+                                .padding(end = 6.dp)
+                                .size(if (i == step) 16.dp else 6.dp, 6.dp)
+                                .clip(CircleShape)
+                                .background(if (i == step) Q.Gold else Q.NightMuted),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    GoldButton(
+                        stringResource(if (step == 0) R.string.guide_next else R.string.guide_done),
+                        Modifier.testTag(if (step == 0) "guide_next" else "guide_done"),
+                    ) {
+                        if (step == 0) step = 1 else onDone()
+                    }
+                }
+            }
+        }
+    }
+}

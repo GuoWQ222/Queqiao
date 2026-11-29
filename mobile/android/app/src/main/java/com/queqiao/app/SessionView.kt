@@ -41,6 +41,30 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             overlay.invalidate()
         }
 
+    /** View only: nothing goes to the PC (taps, moves, scrolls, keys, text); zoom and pan of the picture still do. */
+    @Volatile var viewOnly = false
+
+    // Every input to the PC goes through these.
+    private fun move(x: Float, y: Float) {
+        if (!viewOnly) engine.move(x, y)
+    }
+
+    private fun button(name: String, down: Boolean) {
+        if (!viewOnly) engine.button(name, down)
+    }
+
+    private fun wheel(notches: Int) {
+        if (!viewOnly) engine.wheel(notches)
+    }
+
+    private fun key(code: Int, down: Boolean) {
+        if (!viewOnly) engine.key(code, Keys.extended(code), down)
+    }
+
+    private fun typeText(text: String) {
+        if (!viewOnly) engine.typeText(text)
+    }
+
     /** The picture's size (from the decoder), 0 until the first frame. */
     @Volatile var pictureWidth = 0
         private set
@@ -231,7 +255,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 }
                 if (mode == Mode.Touch) {
                     val (rx, ry) = toRemote(x, y)
-                    engine.move(rx, ry)
+                    move(rx, ry)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -265,7 +289,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 if (moved) {
                     if (mode == Mode.Touch) {
                         val (rx, ry) = toRemote(x, y)
-                        engine.move(rx, ry)
+                        move(rx, ry)
                     } else {
                         val s = shown()
                         // Touchpad: the pointer moves by the finger's movement, faster for fast moves.
@@ -275,7 +299,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                         val gain = 1.2f + min(2f, speed / 25f)
                         pointerX = (pointerX + dx * gain).coerceIn(0f, 1f)
                         pointerY = (pointerY + dy * gain).coerceIn(0f, 1f)
-                        engine.move(pointerX, pointerY)
+                        move(pointerX, pointerY)
                         followPointer()
                         overlay.invalidate()
                     }
@@ -298,7 +322,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                     } else if (!moved) {
                         if (mode == Mode.Touch) {
                             val (rx, ry) = toRemote(x, y)
-                            engine.move(rx, ry)
+                            move(rx, ry)
                         }
                         click("left")
                         lastTapTime = SystemClock.uptimeMillis()
@@ -341,7 +365,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 wheelRest += dy / (40f * resources.displayMetrics.density) * 120f
                 val notches = wheelRest.toInt()
                 if (notches != 0) {
-                    engine.wheel(notches)
+                    wheel(notches)
                     wheelRest -= notches
                 }
             }
@@ -382,12 +406,12 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     private fun press(down: Boolean) {
         leftDown = down
-        engine.button("left", down)
+        button("left", down)
     }
 
     private fun click(button: String) {
-        engine.button(button, true)
-        engine.button(button, false)
+        button(button, true)
+        button(button, false)
     }
 
     // The keyboard: the phone's keyboard types into the PC.
@@ -448,7 +472,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         val down = event.action == KeyEvent.ACTION_DOWN
         val code = Keys.forKeyCode(event.keyCode)
         if (code != null) {
-            engine.key(code, Keys.extended(code), down)
+            key(code, down)
             return true
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
@@ -466,18 +490,18 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
      * as such: TypeText).
      */
     fun type(text: String) {
-        if (text.isNotEmpty()) engine.typeText(text)
+        if (text.isNotEmpty()) typeText(text)
     }
 
     fun tap(code: Int) {
-        engine.key(code, Keys.extended(code), true)
-        engine.key(code, Keys.extended(code), false)
+        key(code, true)
+        key(code, false)
     }
 
     /** Key combinations: all keys down in order, then up in reverse. */
     fun combo(vararg codes: Int) {
-        for (c in codes) engine.key(c, Keys.extended(c), true)
-        for (c in codes.reversed()) engine.key(c, Keys.extended(c), false)
+        for (c in codes) key(c, true)
+        for (c in codes.reversed()) key(c, false)
     }
 
     /** The pointer drawn in mouse mode (the PC's own pointer is not in the picture). */

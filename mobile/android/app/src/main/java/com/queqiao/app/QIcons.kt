@@ -1,0 +1,249 @@
+package com.queqiao.app
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+/**
+ * Queqiao's own line icons for the session's controls (24 x 24, drawn with a 1.8 stroke and tinted where they are
+ * shown): simple shapes, so the app needs no icon library.
+ */
+object QIcons {
+    private fun icon(name: String, draw: PathBuilder.() -> Unit): ImageVector =
+        ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathBuilder = draw,
+            )
+        }.build()
+
+    /** A rectangle with rounded corners, clockwise from the top left. */
+    private fun PathBuilder.box(left: Float, top: Float, right: Float, bottom: Float, r: Float) {
+        moveTo(left + r, top)
+        lineTo(right - r, top)
+        arcTo(r, r, 0f, false, true, right, top + r)
+        lineTo(right, bottom - r)
+        arcTo(r, r, 0f, false, true, right - r, bottom)
+        lineTo(left + r, bottom)
+        arcTo(r, r, 0f, false, true, left, bottom - r)
+        lineTo(left, top + r)
+        arcTo(r, r, 0f, false, true, left + r, top)
+        close()
+    }
+
+    private fun PathBuilder.dot(x: Float, y: Float) {
+        moveTo(x, y)
+        lineTo(x + 0.01f, y)
+    }
+
+    val Keyboard = icon("keyboard") {
+        box(2.5f, 6f, 21.5f, 18f, 2.5f)
+        for (x in listOf(6.5f, 10f, 13.5f, 17f)) dot(x, 9.8f)
+        for (x in listOf(6.5f, 17f)) dot(x, 13.2f)
+        moveTo(9.5f, 14.8f)
+        lineTo(14.5f, 14.8f)
+    }
+
+    val Desktop = icon("desktop") {
+        box(3f, 4f, 21f, 15.5f, 2f)
+        moveTo(12f, 15.5f)
+        lineTo(12f, 19.5f)
+        moveTo(8f, 19.5f)
+        lineTo(16f, 19.5f)
+    }
+
+    val Windows = icon("windows") {
+        box(3f, 7.5f, 15.5f, 19f, 1.8f)
+        moveTo(7.5f, 7.5f)
+        lineTo(7.5f, 6.8f)
+        arcTo(1.8f, 1.8f, 0f, false, true, 9.3f, 5f)
+        lineTo(19.2f, 5f)
+        arcTo(1.8f, 1.8f, 0f, false, true, 21f, 6.8f)
+        lineTo(21f, 13.7f)
+        arcTo(1.8f, 1.8f, 0f, false, true, 19.2f, 15.5f)
+        lineTo(15.5f, 15.5f)
+    }
+
+    val Rotate = icon("rotate") {
+        // Most of a circle, and an arrow head at its open end.
+        moveTo(19.5f, 12f)
+        arcTo(7.5f, 7.5f, 0f, true, true, 16.8f, 6.2f)
+        moveTo(17.5f, 2.8f)
+        lineTo(17.2f, 6.6f)
+        lineTo(13.5f, 6.5f)
+    }
+
+    val Sound = icon("sound") {
+        moveTo(4f, 9.5f)
+        lineTo(7.5f, 9.5f)
+        lineTo(11.5f, 5.5f)
+        lineTo(11.5f, 18.5f)
+        lineTo(7.5f, 14.5f)
+        lineTo(4f, 14.5f)
+        close()
+        moveTo(15f, 9f)
+        arcTo(4f, 4f, 0f, false, true, 15f, 15f)
+        moveTo(17.5f, 6.5f)
+        arcTo(7.5f, 7.5f, 0f, false, true, 17.5f, 17.5f)
+    }
+
+    val SoundOff = icon("sound_off") {
+        moveTo(4f, 9.5f)
+        lineTo(7.5f, 9.5f)
+        lineTo(11.5f, 5.5f)
+        lineTo(11.5f, 18.5f)
+        lineTo(7.5f, 14.5f)
+        lineTo(4f, 14.5f)
+        close()
+        moveTo(15f, 9.5f)
+        lineTo(20f, 14.5f)
+        moveTo(20f, 9.5f)
+        lineTo(15f, 14.5f)
+    }
+
+    /** A monitor with its speaker silenced: the PC's own speakers muted. */
+    val MutePc = icon("mute_pc") {
+        box(2.5f, 4f, 17f, 14f, 1.8f)
+        moveTo(9.75f, 14f)
+        lineTo(9.75f, 18f)
+        moveTo(6.5f, 18f)
+        lineTo(13f, 18f)
+        moveTo(17.5f, 15.5f)
+        lineTo(21.5f, 19.5f)
+        moveTo(21.5f, 15.5f)
+        lineTo(17.5f, 19.5f)
+    }
+
+    val Clipboard = icon("clipboard") {
+        box(5f, 4.5f, 19f, 21f, 2f)
+        box(9f, 2.8f, 15f, 6.2f, 1f)
+        moveTo(8.5f, 11f)
+        lineTo(15.5f, 11f)
+        moveTo(8.5f, 15f)
+        lineTo(13.5f, 15f)
+    }
+
+    val Lock = icon("lock") {
+        box(5f, 10.5f, 19f, 20.5f, 2f)
+        moveTo(8f, 10.5f)
+        lineTo(8f, 7.5f)
+        arcTo(4f, 4f, 0f, false, true, 16f, 7.5f)
+        lineTo(16f, 10.5f)
+        moveTo(12f, 14.5f)
+        lineTo(12f, 16.5f)
+    }
+
+    /** The end of the session: an open ring and a bar (a power button). */
+    val Power = icon("power") {
+        moveTo(12f, 3.5f)
+        lineTo(12f, 11.5f)
+        moveTo(7.3f, 6.3f)
+        arcTo(7.5f, 7.5f, 0f, true, false, 16.7f, 6.3f)
+    }
+
+    val Picture = icon("picture") {
+        box(3f, 5f, 21f, 19f, 2f)
+        moveTo(3.5f, 16f)
+        lineTo(8.5f, 11f)
+        lineTo(12f, 14.5f)
+        lineTo(14.5f, 12f)
+        lineTo(20.5f, 18f)
+        dot(15.5f, 8.8f)
+    }
+
+    val Shield = icon("shield") {
+        moveTo(12f, 3f)
+        lineTo(19f, 5.8f)
+        lineTo(19f, 11.5f)
+        curveTo(19f, 16f, 16f, 19.3f, 12f, 21f)
+        curveTo(8f, 19.3f, 5f, 16f, 5f, 11.5f)
+        lineTo(5f, 5.8f)
+        close()
+        moveTo(9f, 12f)
+        lineTo(11.2f, 14.2f)
+        lineTo(15.2f, 10f)
+    }
+
+    /** A key cap seen from above. */
+    val Keys = icon("keys") {
+        box(3.5f, 3.5f, 20.5f, 20.5f, 3f)
+        box(7f, 7f, 17f, 15f, 1.5f)
+        moveTo(9.5f, 18f)
+        lineTo(14.5f, 18f)
+    }
+
+    /** Signal bars: the network. */
+    val Network = icon("network") {
+        moveTo(5f, 19f)
+        lineTo(5f, 16f)
+        moveTo(9.7f, 19f)
+        lineTo(9.7f, 12.5f)
+        moveTo(14.3f, 19f)
+        lineTo(14.3f, 9f)
+        moveTo(19f, 19f)
+        lineTo(19f, 5f)
+    }
+
+    /** An open eye: watch only. */
+    val Eye = icon("eye") {
+        moveTo(2.5f, 12f)
+        curveTo(5f, 7.5f, 8.3f, 5.5f, 12f, 5.5f)
+        curveTo(15.7f, 5.5f, 19f, 7.5f, 21.5f, 12f)
+        curveTo(19f, 16.5f, 15.7f, 18.5f, 12f, 18.5f)
+        curveTo(8.3f, 18.5f, 5f, 16.5f, 2.5f, 12f)
+        close()
+        moveTo(15f, 12f)
+        arcTo(3f, 3f, 0f, true, true, 15f, 11.99f)
+    }
+
+    /** Four small tiles: more. */
+    val More = icon("more") {
+        box(4f, 4f, 10.5f, 10.5f, 2f)
+        box(13.5f, 4f, 20f, 10.5f, 2f)
+        box(4f, 13.5f, 10.5f, 20f, 2f)
+        box(13.5f, 13.5f, 20f, 20f, 2f)
+    }
+
+    /** A finger's touch with rings: the gestures. */
+    val Guide = icon("guide") {
+        moveTo(14f, 12f)
+        arcTo(2f, 2f, 0f, true, true, 14f, 11.99f)
+        moveTo(17f, 12f)
+        arcTo(5f, 5f, 0f, true, true, 12f, 7f)
+        moveTo(20.5f, 12f)
+        arcTo(8.5f, 8.5f, 0f, true, true, 12f, 3.5f)
+    }
+
+    val ChevronRight = icon("chevron_right") {
+        moveTo(9.5f, 6f)
+        lineTo(15.5f, 12f)
+        lineTo(9.5f, 18f)
+    }
+
+    val ChevronLeft = icon("chevron_left") {
+        moveTo(14.5f, 6f)
+        lineTo(8.5f, 12f)
+        lineTo(14.5f, 18f)
+    }
+
+    val ChevronDown = icon("chevron_down") {
+        moveTo(6f, 9.5f)
+        lineTo(12f, 15.5f)
+        lineTo(18f, 9.5f)
+    }
+
+    val Close = icon("close") {
+        moveTo(6.5f, 6.5f)
+        lineTo(17.5f, 17.5f)
+        moveTo(17.5f, 6.5f)
+        lineTo(6.5f, 17.5f)
+    }
+}

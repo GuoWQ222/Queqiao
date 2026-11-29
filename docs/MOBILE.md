@@ -94,6 +94,18 @@ Status (this file records what is done as it lands):
   leaving the session gives the device list back to the phone's own setting. The PC's picture does not depend on it:
   a phone never asks the PC for a shape, the PC sends its screen as it is and the phone fits it. The Android emulator
   test holds it in landscape from the tools while the phone stays upright, the picture going on, then back.
+- 2026-11-29: the session controls rearranged in the Android app (an original
+  design; the iOS app's version is written but not yet built or tested). A quick rail on the screen's edge (right in landscape, bottom in portrait; it hides to a magpie tab):
+  Controls, Keyboard, Desktop (Win+D), Windows (Win+Tab). The control center it opens (a panel in landscape, a sheet of
+  at most 60% of the height in portrait):
+  - tiles: Disconnect, Rotate (auto, landscape, portrait), Sound, View only (nothing goes to the PC; zoom and pan do);
+  - Input: touch or mouse, with the gestures said and a gesture guide (shown once by itself);
+  - pages: Display (frame rate and quality, data a minute, resolution, screens), Security (privacy screen, the PC's
+    speakers muted, lock the PC), More (the phone's clipboard to the PC, the network status, the gesture guide),
+    Shortcuts (Ctrl+Alt+Del and keys).
+  The network status: path and relay, round trip, frame rate, data rate, the picture's codec and size, the decoder (and
+  whether hardware), the time connected, the PC; optionally the figures on the picture. Our own icons and wording, the
+  night blue and gold of the apps.
 - 2026-11-29: the Android decoder renders into its own texture, drawn on the screen by a small GLES renderer:
   turning the phone, split screen and zoom only change the renderer's window or where it draws, never the decoder
   (the frozen landscape picture). The decoder is chosen from the phone's list (hardware first, with the low-latency

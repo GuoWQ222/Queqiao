@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -500,31 +501,56 @@ enum class Turning(val key: String, val label: Int, val requested: Int) {
 fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     val state by engine.session.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
-    var turning by remember { mutableStateOf(Turning.load(context)) }
-    // Held as chosen while the session is open; the device list turns as the phone's own setting says again.
-    androidx.compose.runtime.LaunchedEffect(turning) { (context as? Activity)?.requestedOrientation = turning.requested }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     var view by remember { mutableStateOf<SessionView?>(null) }
-    var toolbar by remember { mutableStateOf(false) }
-    var keyboard by remember { mutableStateOf(false) }
-    var mode by rememberSaveable { mutableStateOf(SessionView.Mode.Touch) }
-    var muted by rememberSaveable { mutableStateOf(false) }
+    val choices = remember { SessionChoices(context) }
     var password by remember { mutableStateOf("") }
     val audio = remember { AudioPlayer(engine.handle) }
+    val actions = remember { SessionActions(engine, choices, audio, context) { view } }
+    // Held as chosen while the session is open; the device list turns as the phone's own setting says again.
+    androidx.compose.runtime.LaunchedEffect(choices.turning) {
+        (context as? Activity)?.requestedOrientation = choices.turning.requested
+    }
+    var panel by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(ControlPage.Main) }
+    var guide by remember { mutableStateOf(false) }
+    // When the picture first came (for the Network page's time connected).
+    var connectedAt by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(state.stage) {
+        if (state.stage == "picture" && connectedAt == 0L) {
+            connectedAt = System.currentTimeMillis()
+            // The gestures, once: the first session with a picture.
+            if (!choices.guideSeen) guide = true
+        }
+    }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
             audio.stop()
             onLeave()
         }
     }
-    BackHandler { toolbar = !toolbar }
+    val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    // Back: the guide away, a page back to the control center's main page, the control center closed or opened.
+    BackHandler {
+        when {
+            guide -> {
+                guide = false
+                choices.guideDone()
+            }
+            panel && page != ControlPage.Main -> page = ControlPage.Main
+            else -> panel = !panel
+        }
+    }
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { context -> SessionView(context, engine).also { view = it } },
             modifier = Modifier.fillMaxSize().testTag("picture"),
-            update = { it.mode = mode },
+            update = {
+                it.mode = choices.mode
+                it.viewOnly = choices.viewOnly
+            },
         )
         if (state.stage != "picture") {
             Column(
@@ -557,49 +583,50 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 }
             }
         }
-        // The floating ball: opens the session's tools.
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 10.dp)
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Q.Night.copy(alpha = 0.78f))
-                .border(1.5.dp, Q.Gold, CircleShape)
-                .clickable { toolbar = !toolbar }
-                .testTag("ball"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(painterResource(R.drawable.magpie), null, Modifier.size(26.dp))
+        if (choices.showFigures && state.stage == "picture") {
+            FiguresOnPicture(engine, Modifier.align(Alignment.TopStart))
         }
-        if (toolbar) {
-            Toolbar(
-                engine = engine,
-                state = state,
-                mode = mode,
-                muted = muted,
-                keyboard = keyboard,
-                turning = turning,
-                onMode = { mode = it },
-                onTurning = {
-                    turning = it
-                    Turning.save(context, it)
-                },
-                onKeyboard = {
-                    keyboard = !keyboard
-                    view?.showKeyboard(keyboard)
-                    toolbar = false
-                },
-                onMute = {
-                    muted = !muted
-                    audio.muted = muted
-                },
-                onKeys = { codes -> view?.combo(*codes) },
-                onCommand = { engine.remote(it) },
-                onClose = { toolbar = false },
-                onDisconnect = { engine.disconnect() },
-                modifier = Modifier.align(Alignment.BottomCenter),
+        if (panel) {
+            // A tap on the picture beside the control center closes it.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        panel = false
+                    },
             )
+            ControlCenter(
+                landscape = landscape,
+                page = page,
+                onPage = { page = it },
+                onGuide = {
+                    panel = false
+                    guide = true
+                },
+                engine = engine,
+                device = device,
+                connectedAt = connectedAt,
+                choices = choices,
+                actions = actions,
+                modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
+            )
+        }
+        QuickRail(
+            landscape = landscape,
+            choices = choices,
+            panelOpen = panel,
+            onControls = {
+                panel = !panel
+                page = ControlPage.Main
+            },
+            actions = actions,
+            modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
+        )
+        if (guide) {
+            GestureGuide {
+                guide = false
+                choices.guideDone()
+            }
         }
     }
     if (state.passwordNeeded) {
@@ -627,172 +654,5 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     }
 }
 
-@Composable
-fun Toolbar(
-    engine: Engine,
-    state: SessionState,
-    mode: SessionView.Mode,
-    muted: Boolean,
-    keyboard: Boolean,
-    turning: Turning,
-    onMode: (SessionView.Mode) -> Unit,
-    onTurning: (Turning) -> Unit,
-    onKeyboard: () -> Unit,
-    onMute: () -> Unit,
-    onKeys: (IntArray) -> Unit,
-    onCommand: (String) -> Unit,
-    onClose: () -> Unit,
-    onDisconnect: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var keysOpen by remember { mutableStateOf(false) }
-    var pictureOpen by remember { mutableStateOf(false) }
-    val figures by engine.figures.collectAsState()
-    val screens by engine.screens.collectAsState()
-    var quality by rememberSaveable { mutableStateOf("balanced") }
-    var fps by rememberSaveable { mutableStateOf(60) }
-    var speakersMuted by rememberSaveable { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    // At most 60% of the screen's height, scrolled when the tools need more (a phone on its side): the picture still
-    // shows above them (the user, 2026-11-29: "limit the height").
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * TOOLS_MAX_SHARE).dp
-    Column(
-        modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .testTag("tools")
-            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-            .background(Q.Night)
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // The figures, as the desktop's card: the way, the delay, frames a second, data.
-            val relayed = figures.relayed || state.relayed
-            // The relay's place after the way (the user, 2026-11-26: "add the relay's name"), in the phone's language.
-            val chinese = LocalConfiguration.current.locales[0].language == "zh"
-            val place = if (chinese) state.relayZh else state.relay
-            val way = if (relayed) {
-                stringResource(R.string.path_relayed) + if (place.isNotEmpty()) " · $place" else ""
-            } else {
-                stringResource(R.string.path_direct)
-            }
-            val delay = figures.rttMs?.let { " · %.0f ms".format(it) } ?: ""
-            Text(
-                way + delay + " · %.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps),
-                color = Q.NightMuted, fontSize = 13.sp, modifier = Modifier.weight(1f).testTag("figures"),
-            )
-            Text("✕", color = Q.NightText, fontSize = 18.sp, modifier = Modifier.clickable(onClick = onClose).padding(4.dp))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolChip(stringResource(R.string.mode_touch), mode == SessionView.Mode.Touch, Modifier.weight(1f)) {
-                onMode(SessionView.Mode.Touch)
-            }
-            ToolChip(stringResource(R.string.mode_mouse), mode == SessionView.Mode.Mouse, Modifier.weight(1f)) {
-                onMode(SessionView.Mode.Mouse)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (choice in Turning.entries) {
-                ToolChip(stringResource(choice.label), turning == choice, Modifier.weight(1f).testTag("turn_${choice.key}")) {
-                    onTurning(choice)
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolChip(stringResource(R.string.keyboard), keyboard, Modifier.weight(1f).testTag("keyboard"), onClick = onKeyboard)
-            ToolChip(stringResource(R.string.keys), keysOpen, Modifier.weight(1f)) { keysOpen = !keysOpen }
-            ToolChip(stringResource(if (muted) R.string.sound_off else R.string.sound_on), !muted, Modifier.weight(1f), onClick = onMute)
-        }
-        if (keysOpen) {
-            val keys = listOf(
-                "Esc" to intArrayOf(Keys.ESC), "Tab" to intArrayOf(Keys.TAB), "Win" to intArrayOf(Keys.WIN),
-                "Ctrl+C" to intArrayOf(Keys.CTRL, 0x2E), "Ctrl+V" to intArrayOf(Keys.CTRL, 0x2F),
-                "Ctrl+Z" to intArrayOf(Keys.CTRL, 0x2C), "Alt+Tab" to intArrayOf(Keys.ALT, Keys.TAB),
-                "Alt+F4" to intArrayOf(Keys.ALT, Keys.F[3]), "Win+D" to intArrayOf(Keys.WIN, 0x20),
-                "←" to intArrayOf(Keys.LEFT), "↑" to intArrayOf(Keys.UP), "↓" to intArrayOf(Keys.DOWN),
-                "→" to intArrayOf(Keys.RIGHT), "Del" to intArrayOf(Keys.DELETE), "F5" to intArrayOf(Keys.F[4]),
-            )
-            keys.chunked(5).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { (label, codes) ->
-                        ToolChip(label, false, Modifier.weight(1f)) { onKeys(codes) }
-                    }
-                    repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolChip(stringResource(R.string.picture), pictureOpen, Modifier.weight(1f)) { pictureOpen = !pictureOpen }
-            ToolChip(stringResource(R.string.send_clipboard), false, Modifier.weight(1f)) {
-                val sent = engine.sendPhoneClipboard()
-                android.widget.Toast.makeText(
-                    context, if (sent) R.string.clipboard_sent else R.string.clipboard_empty, android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            }
-            ToolChip(stringResource(R.string.pc_speakers_off), speakersMuted, Modifier.weight(1f)) {
-                speakersMuted = !speakersMuted
-                engine.muteSpeakers(speakersMuted)
-            }
-        }
-        if (pictureOpen) {
-            // Quality and frame rate (as the desktop's session bar), and the PC's screens.
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((key, label) in listOf("smooth" to R.string.smooth, "balanced" to R.string.balanced, "sharp" to R.string.sharp)) {
-                    ToolChip(stringResource(label), quality == key, Modifier.weight(1f)) {
-                        quality = key
-                        engine.picture(fps, quality)
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (rate in listOf(30, 60)) {
-                    ToolChip("$rate fps", fps == rate, Modifier.weight(1f)) {
-                        fps = rate
-                        engine.picture(fps, quality)
-                    }
-                }
-            }
-            if (screens.count > 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (n in 0 until screens.count) {
-                        ToolChip(stringResource(R.string.screen_n, n + 1), screens.current == n, Modifier.weight(1f)) {
-                            engine.showScreen(n)
-                        }
-                    }
-                }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolChip("Ctrl+Alt+Del", false, Modifier.weight(1f)) { onCommand("ctrl_alt_del") }
-            ToolChip(stringResource(R.string.lock), false, Modifier.weight(1f)) { onCommand("lock") }
-            ToolChip(stringResource(R.string.privacy_screen), false, Modifier.weight(1f)) { onCommand("privacy_on") }
-        }
-        Button(
-            onClick = onDisconnect,
-            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("disconnect"),
-            shape = RoundedCornerShape(8.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Q.Danger, contentColor = androidx.compose.ui.graphics.Color.White),
-        ) { Text(stringResource(R.string.disconnect), fontWeight = FontWeight.Bold) }
-    }
-}
-
 /** The share of the screen's height the session tools may cover at most. */
 const val TOOLS_MAX_SHARE = 0.6f
-
-@Composable
-fun ToolChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Q.NightSelected else Q.NightChip)
-            .border(1.dp, if (selected) Q.Gold else Q.NightChip, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = if (selected) Q.Gold else Q.NightText, fontSize = 13.sp, maxLines = 1)
-    }
-}

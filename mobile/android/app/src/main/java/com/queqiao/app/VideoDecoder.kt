@@ -281,6 +281,8 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         fedSinceOutput.set(0)
         lastOutputAt.set(SystemClock.elapsedRealtime())
         Log.i(TAG, "decoding ${mimeOf(number)} ${width}x$height with ${name.ifEmpty { "the default decoder" }}")
+        val software = name.isNotEmpty() && Decoders.softwareByName(name)
+        decoding = Decoding(codecName(number), width, height, name.ifEmpty { "default" }, software)
     }
 
     /** The same decoder for a new stream of [shape]: flushed, a new epoch. False if it failed (then a new one). */
@@ -463,8 +465,20 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         if (width > 0 && height > 0) onSize(width, height)
     }
 
+    /** What decodes the picture now, for the session's Network page. */
+    data class Decoding(val codec: String, val width: Int, val height: Int, val decoder: String, val software: Boolean)
+
     companion object {
         private const val TAG = "Queqiao"
+
+        /** The decoder of the session now (null before the first one starts). */
+        @Volatile @JvmStatic var decoding: Decoding? = null
+
+        fun codecName(codec: Int): String = when (codec) {
+            2 -> "H.265"
+            1 -> "AV1"
+            else -> "H.264"
+        }
         /** A decoder that took this many frames and showed none for STALL_MS lost its pictures. */
         private const val STALL_FRAMES = 3
         /** A keyframe and this many frames in all with no picture for STALL_MS: the decoder does not decode. */

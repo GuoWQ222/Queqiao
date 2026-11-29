@@ -143,6 +143,9 @@ class SessionTest {
     private fun session() {
         val device = arg("device")
         // A saved login from an earlier run: log out first.
+        // The gesture guide of a first session never covers what the test checks.
+        rule.activity.getSharedPreferences("session", android.content.Context.MODE_PRIVATE).edit()
+            .putBoolean(SessionChoices.GUIDE_SEEN, true).commit()
         rule.waitUntil(20_000) { rule.exists("user") || rule.exists("menu") }
         if (rule.exists("menu")) {
             rule.onNodeWithTag("menu").performClick()
@@ -190,28 +193,50 @@ class SessionTest {
             view?.type("queqiao 鹊桥\n")
         }
         Thread.sleep(2000)
-        rule.onNodeWithTag("ball").performClick()
-        rule.waitUntil(5_000) { rule.exists("disconnect") }
-        picture("toolbar")
-        // The session tools' orientation row: held in landscape while the phone stays upright, the picture going on;
-        // then back to the phone's own setting (upright here: the rotation the test froze last).
-        press("turn_landscape")
+        // The control center from the rail: its tiles, the input mode, its pages.
+        press("rail_controls")
+        rule.waitUntil(5_000) { rule.exists("tile_disconnect") }
+        picture("controls")
+        // In portrait the control center covers at most 60% of the screen's height, the picture showing above it.
+        val toolsHigh = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.height
+        val screenHigh = rule.onRoot().fetchSemanticsNode().boundsInRoot.height
+        assertTrue("the tools $toolsHigh px high of $screenHigh", toolsHigh <= screenHigh * (TOOLS_MAX_SHARE + 0.01f))
+        press("page_display")
+        rule.waitUntil(5_000) { rule.exists("quality_sharp") }
+        picture("controls_display")
+        press("tools_back")
+        // The network status opens from More, and goes back there.
+        press("page_more")
+        rule.waitUntil(5_000) { rule.exists("page_network") }
+        press("page_network")
+        rule.waitUntil(5_000) { rule.exists("net_path") }
+        picture("controls_network")
+        press("tools_back")
+        rule.waitUntil(5_000) { rule.exists("clipboard_row") }
+        press("tools_back")
+        rule.waitUntil(5_000) { rule.exists("tile_rotate") }
+        // The rotate tile: held in landscape while the phone stays upright, the picture going on; then through
+        // portrait back to the phone's own setting (upright here: the rotation the test froze last).
+        press("tile_rotate")
         rule.waitUntil(10_000) { landscape() }
         Thread.sleep(1500)
         val held = VideoDecoder.shownTotal
         val heldDrawn = Renderer.drawnTotal
         rule.waitUntil(15_000) { VideoDecoder.shownTotal - held >= 10 && Renderer.drawnTotal - heldDrawn >= 10 }
         picture("held_landscape")
-        // The tools cover at most 60% of the screen's height, the picture showing above them.
-        val tools = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.height
-        val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot.height
-        assertTrue("the tools $tools px high of $screen", tools <= screen * (TOOLS_MAX_SHARE + 0.01f))
-        press("turn_auto")
+        // In landscape the control center is a panel beside the rail: at most half the screen's width.
+        val toolsWide = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.width
+        val screenWide = rule.onRoot().fetchSemanticsNode().boundsInRoot.width
+        assertTrue("the tools $toolsWide px wide of $screenWide", toolsWide <= screenWide * 0.5f)
+        press("tile_rotate")
         rule.waitUntil(10_000) { !landscape() }
-        press("disconnect")
+        press("tile_rotate")
+        Thread.sleep(1000)
+        assertTrue("upright again", !landscape())
+        press("tile_disconnect")
         // Back on the device list. The test's agent takes one session (--sessions 1) and quits: its card then shows it
         // offline (Wake up), not Connect.
-        rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("ball") }
+        rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("rail_controls") }
         picture("after")
     }
 
