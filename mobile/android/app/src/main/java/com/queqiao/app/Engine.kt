@@ -77,9 +77,6 @@ class Engine private constructor(context: Context) {
     private val _helping = MutableStateFlow(false)
     /** A help request is waiting for its answer. */
     val helping: StateFlow<Boolean> = _helping
-    private val _created = MutableStateFlow("")
-    /** The user name of an account the login just made (one form for logging in and signing up), else empty. */
-    val created: StateFlow<String> = _created
     private val app = context.applicationContext
     var ownDeviceId = ""
         private set
@@ -117,16 +114,37 @@ class Engine private constructor(context: Context) {
 
     fun command(json: JSONObject): Boolean = Core.command(handle, json.toString())
 
+    /** The login page: an account that exists (a name the server does not know is refused, never made). */
     fun logIn(server: String, pin: String, user: String, password: String) {
         _busy.value = true
         _error.value = ""
-        command(
-            JSONObject().put(
-                "login",
-                JSONObject().put("server", server.trim()).put("pin", pin.trim().lowercase())
-                    .put("user", user.trim()).put("password", password),
-            ),
-        )
+        command(JSONObject().put("login", loginFields(server, pin, user, password)))
+    }
+
+    /** The sign-up page: a new account, the password typed twice (the core checks both and the server's rules). */
+    fun signUp(server: String, pin: String, user: String, password: String, repeat: String) {
+        _busy.value = true
+        _error.value = ""
+        command(JSONObject().put("sign_up", loginFields(server, pin, user, password).put("repeat", repeat)))
+    }
+
+    private fun loginFields(server: String, pin: String, user: String, password: String): JSONObject =
+        JSONObject().put("server", server.trim()).put("pin", pin.trim().lowercase())
+            .put("user", user.trim()).put("password", password)
+
+    /** What the last page was told, cleared (going from the login page to the sign-up page or back). */
+    fun clearError() {
+        _error.value = ""
+    }
+
+    /** Why the core did not send the login or sign-up form (its "problem"), in the phone's language. */
+    private fun problemText(problem: String): String? = when (problem) {
+        "server" -> app.getString(R.string.fill_in_server)
+        "missing" -> app.getString(R.string.fill_in_login)
+        "name" -> app.getString(R.string.name_rules)
+        "password" -> app.getString(R.string.password_rules)
+        "repeat" -> app.getString(R.string.passwords_differ)
+        else -> null
     }
 
     fun logOut() {
@@ -143,11 +161,6 @@ class Engine private constructor(context: Context) {
 
     /** Ends another device's session with [device] (the being-controlled banner's Disconnect). */
     fun endControl(device: Device) = command(JSONObject().put("end_control", device.id))
-
-    /** The account this login made, shown once (a name typed wrong makes one too), then cleared. */
-    fun createdSeen() {
-        _created.value = ""
-    }
 
     fun disconnect() {
         command(JSONObject().put("disconnect", JSONObject()))
@@ -215,7 +228,6 @@ class Engine private constructor(context: Context) {
             event.has("logged_in") -> {
                 val login = event.getJSONObject("logged_in")
                 ownDeviceId = login.optString("device")
-                if (login.optBoolean("created")) _created.value = login.optString("user")
                 _busy.value = false
                 _error.value = ""
                 if (_screen.value is Screen.Login) _screen.value = Screen.Devices
@@ -238,7 +250,7 @@ class Engine private constructor(context: Context) {
                 val error = event.getJSONObject("error")
                 _busy.value = false
                 _helping.value = false
-                _error.value = error.optString("message")
+                _error.value = problemText(error.optString("problem")) ?: error.optString("message")
                 if (error.optString("what") == "server" && _screen.value is Screen.Devices) {
                     _error.value = error.optString("message")
                 }

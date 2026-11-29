@@ -3,12 +3,11 @@
     <string name="app_name">Queqiao</string>
     <string name="login_subtitle">Remote control of your own devices</string>
     <string name="login_title">Log in</string>
-    <string name="login_hint">Log in, or sign up with a new user name.</string>
-    <string name="user">Account</string>
+    <string name="login_hint">Log in to your account</string>
+    <string name="user">User name</string>
     <string name="password">Password</string>
-    <string name="server">Server</string>
+    <string name="server">Server (host:port)</string>
     <string name="pin">Server key (SHA-256)</string>
-    <string name="other_server">Another server…</string>
     <string name="log_in">Log in</string>
     <string name="log_out">Log out</string>
     <string name="my_devices">My devices</string>
@@ -63,9 +62,16 @@
     <string name="take_over_text">Taking control will disconnect %1$s. Do you want to continue?</string>
     <string name="busy_helper">%1$s is in a session with someone helping from another account.</string>
     <string name="busy_controller">%1$s is controlling %2$s now.</string>
-    <!-- One form for logging in and signing up. -->
-    <string name="created_title">New account</string>
-    <string name="created_text">A new account \"%1$s\" was made with this password, and you are logged in. If you meant an account you already have, log out and check the user name.</string>
-    <string name="ok">OK</string>
+    <!-- Logging in and signing up are two pages, as on the desktop (2026-11-27). -->
+    <string name="create_account">Create account</string>
+    <string name="sign_up_hint">Create a new account</string>
+    <string name="repeat_password">Repeat the password</string>
+    <string name="to_sign_up">No account yet? Create one</string>
+    <string name="to_log_in">Already have an account? Log in</string>
+    <string name="name_rules">A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit.</string>
+    <string name="password_rules">A password has 8 to 128 characters and is not the user name.</string>
+    <string name="passwords_differ">The two passwords are not the same.</string>
+    <string name="fill_in_server">Please fill in the server and its key.</string>
+    <string name="fill_in_login">Please enter a user name and a password.</string>
     <string name="copyright">© 2026 GuoWQ222. All rights reserved.</string>
 </resources>

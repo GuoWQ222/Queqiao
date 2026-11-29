@@ -1,7 +1,7 @@
-//! The core of Queqiao's phone and tablet apps (docs/MOBILE.md): the account (log in, the saved login, the device
-//! list), one session at a time as a viewer through the server (signalling, the WebRTC transport, the data channel),
-//! and input. The pictures and the sound go to the app as they come (H.264/H.265 in Annex B, Opus packets): the phone
-//! decodes them with its own hardware (MediaCodec, VideoToolbox).
+//! The core of Queqiao's phone and tablet apps (docs/MOBILE.md): the account (log in, sign up, the saved login, the
+//! device list), one session at a time as a viewer through the server (signalling, the WebRTC transport, the data
+//! channel), and input. The pictures and the sound go to the app as they come (H.264/H.265 in Annex B, Opus packets):
+//! the phone decodes them with its own hardware (MediaCodec, VideoToolbox).
 //!
 //! An engine thread does the work; the app talks to it through `Core`: commands as JSON (`command`), events as JSON
 //! (`next_event`), frames and sound packets from their own queues (`next_frame`, `next_audio`). `ffi` gives the same
@@ -90,13 +90,115 @@ impl<T> Queue<T> {
     }
 }
 
+/// The login form's fields, as the app sends them (the desktop's `LoginFields`).
+struct LoginFields {
+    server: String,
+    pin: String,
+    user: String,
+    password: String,
+}
+
+/// Why the login or sign-up page cannot send its form yet (the desktop's `missing_login_field` and `sign_up_problem`,
+/// crates/queqiao-display/src/model.rs). The app is told the `code` and says it in its own language; the server checks
+/// a new account again (queqiao-server's check_new_account).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    /// The server or its key not filled in (a build without a server built in).
+    Server,
+    /// The user name or the password not filled in.
+    Missing,
+    /// A new user name that breaks the server's rules.
+    Name,
+    /// A new password that breaks the server's rules.
+    Password,
+    /// The password typed again is not the same.
+    Repeat,
+}
+
+impl Problem {
+    fn code(self) -> &'static str {
+        match self {
+            Problem::Server => "server",
+            Problem::Missing => "missing",
+            Problem::Name => "name",
+            Problem::Password => "password",
+            Problem::Repeat => "repeat",
+        }
+    }
+
+    /// The desktop's text (English; the apps have it in Chinese too).
+    fn message(self) -> &'static str {
+        match self {
+            Problem::Server => "Please fill in the server and its key.",
+            Problem::Missing => "Please enter a user name and a password.",
+            Problem::Name => {
+                "A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit."
+            }
+            Problem::Password => "A password has 8 to 128 characters and is not the user name.",
+            Problem::Repeat => "The two passwords are not the same.",
+        }
+    }
+}
+
+/// What the login page needs before it is sent: every field filled in.
+fn login_problem(fields: &LoginFields) -> Option<Problem> {
+    if fields.server.is_empty() || fields.pin.is_empty() {
+        Some(Problem::Server)
+    } else if fields.user.is_empty() || fields.password.is_empty() {
+        Some(Problem::Missing)
+    } else {
+        None
+    }
+}
+
+/// What the sign-up page needs before it is sent: every field, the server's rules for a new account, the password
+/// typed twice the same.
+fn sign_up_problem(fields: &LoginFields, repeat: &str) -> Option<Problem> {
+    if let Some(missing) = login_problem(fields) {
+        return Some(missing);
+    }
+    let user = &fields.user;
+    let name_ok = (3..=32).contains(&user.len())
+        && user
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !name_ok {
+        return Some(Problem::Name);
+    }
+    let length = fields.password.chars().count();
+    if !(8..=128).contains(&length) || fields.password.eq_ignore_ascii_case(user) {
+        return Some(Problem::Password);
+    }
+    if fields.password != repeat {
+        return Some(Problem::Repeat);
+    }
+    None
+}
+
+/// How `Engine::log_in` logs in.
+#[derive(Clone, Copy)]
+enum LogIn<'a> {
+    /// The saved login (its refresh token).
+    Saved,
+    /// The login page: an account that exists, with its password. A name the server does not know is refused, never
+    /// made into an account (the desktop's "Log in", 2026-11-27).
+    Password(&'a str, &'a str),
+    /// The sign-up page: a new account with this name and password (`ClientMessage::Register`).
+    SignUp(&'a str, &'a str),
+}
+
 /// What the app asks for (JSON, see `Core::command`).
 enum Request {
-    Login {
-        server: String,
-        pin: String,
-        user: String,
-        password: String,
+    /// The login page.
+    Login(LoginFields),
+    /// The sign-up page: its fields and the password typed again.
+    SignUp {
+        fields: LoginFields,
+        repeat: String,
     },
     Resume,
     LogOut,
@@ -186,7 +288,8 @@ impl Core {
         }
     }
 
-    /// A command as JSON: {"login": {"server", "pin", "user", "password"}}, {"resume": {}}, {"log_out": {}},
+    /// A command as JSON: {"login": {"server", "pin", "user", "password"}} (an account that exists),
+    /// {"sign_up": {"server", "pin", "user", "password", "repeat"}} (a new account), {"resume": {}}, {"log_out": {}},
     /// {"decoders": {"hevc": bool}}, {"connect": {"device": id, "take_over": bool}}, {"end_control": id}, {"disconnect": {}}, {"move": {"x", "y"}} (0..1 of the picture),
     /// {"button": {"button": "left"|"right"|"middle", "down": bool}}, {"wheel": {"delta", "horizontal"}},
     /// {"key": {"scancode", "extended", "down"}}, {"command": "ctrl_alt_del"|"lock"|...}, {"password": text},
@@ -263,12 +366,17 @@ fn parse(json: &str) -> Option<Request> {
     };
     let number = |key: &str| body.get(key).and_then(Value::as_f64).unwrap_or(0.0);
     let flag = |key: &str| body.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let fields = || LoginFields {
+        server: text("server"),
+        pin: text("pin"),
+        user: text("user"),
+        password: text("password"),
+    };
     Some(match name.as_str() {
-        "login" => Request::Login {
-            server: text("server"),
-            pin: text("pin"),
-            user: text("user"),
-            password: text("password"),
+        "login" => Request::Login(fields()),
+        "sign_up" => Request::SignUp {
+            fields: fields(),
+            repeat: text("repeat"),
         },
         "resume" => Request::Resume,
         "log_out" => Request::LogOut,
@@ -474,21 +582,34 @@ impl Engine {
 
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Login {
-                server,
-                pin,
-                user,
-                password,
-            } => {
+            Request::Login(fields) => {
+                if let Some(problem) = login_problem(&fields) {
+                    self.emit_problem("login", problem);
+                    return;
+                }
                 let mut login = SavedLogin {
-                    server,
-                    pin,
+                    server: fields.server,
+                    pin: fields.pin,
                     refresh_token: None,
                 };
-                self.log_in(&mut login, Some((&user, &password)));
+                self.log_in(&mut login, LogIn::Password(&fields.user, &fields.password));
+            }
+            Request::SignUp { fields, repeat } => {
+                if let Some(problem) = sign_up_problem(&fields, &repeat) {
+                    self.emit_problem("sign_up", problem);
+                    return;
+                }
+                let mut login = SavedLogin {
+                    server: fields.server,
+                    pin: fields.pin,
+                    refresh_token: None,
+                };
+                self.log_in(&mut login, LogIn::SignUp(&fields.user, &fields.password));
             }
             Request::Resume => match SavedLogin::load(AccountRole::Viewer) {
-                Some(mut login) if login.refresh_token.is_some() => self.log_in(&mut login, None),
+                Some(mut login) if login.refresh_token.is_some() => {
+                    self.log_in(&mut login, LogIn::Saved)
+                }
                 _ => self.emit(json!({"logged_out": {}})),
             },
             Request::LogOut => {
@@ -554,8 +675,17 @@ impl Engine {
         }
     }
 
-    fn log_in(&mut self, login: &mut SavedLogin, password: Option<(&str, &str)>) {
-        let device = match DeviceIdentity::load_or_create() {
+    /// A form the core would not send (`login_problem`, `sign_up_problem`): the app says why, by the code.
+    fn emit_problem(&self, what: &str, problem: Problem) {
+        self.emit(json!({"error": {
+            "what": what,
+            "problem": problem.code(),
+            "message": problem.message(),
+        }}));
+    }
+
+    fn log_in(&mut self, login: &mut SavedLogin, how: LogIn<'_>) {
+        let mut device = match DeviceIdentity::load_or_create() {
             Ok(mut device) => {
                 if !self.device_name.is_empty() {
                     device.name = self.device_name.clone();
@@ -567,13 +697,31 @@ impl Engine {
                 return;
             }
         };
-        // One form for logging in and signing up (the user, 2026-11-26): a name the server does not know makes the
-        // account ("created" then, for the app to say so: a name typed wrong makes one too).
-        let result = match password {
-            Some((user, password)) => {
-                Account::log_in_or_create(login, &device, AccountRole::Viewer, user, password)
+        // Logging in and signing up are pages of their own, as on the desktop (the user, 2026-11-27: a name typed
+        // wrong in the one form of 11-26 made an account): "Log in" only logs in, "Create account" only makes one.
+        let attempt = |login: &mut SavedLogin, device: &DeviceIdentity| match how {
+            LogIn::Saved => Account::connect(login, device, AccountRole::Viewer, None),
+            LogIn::Password(user, password) => {
+                Account::connect(login, device, AccountRole::Viewer, Some((user, password)))
             }
-            None => Account::connect(login, &device, AccountRole::Viewer, None),
+            LogIn::SignUp(user, password) => {
+                Account::register(login, device, AccountRole::Viewer, user, password)
+            }
+        };
+        let mut result = attempt(login, &device);
+        // This phone's device is another account's (logging out leaves it on that account, offline): a new device
+        // for this one (DeviceIdentity::renew), as the desktop does.
+        if !matches!(how, LogIn::Saved)
+            && let Err(error) = &result
+            && queqiao_account::belongs_elsewhere(&error.0)
+            && let Ok(renewed) = device.renew()
+        {
+            device = renewed;
+            result = attempt(login, &device);
+        }
+        let what = match how {
+            LogIn::SignUp(..) => "sign_up",
+            _ => "login",
         };
         match result {
             Ok(account) => {
@@ -587,7 +735,7 @@ impl Engine {
                 self.account = Some(account);
             }
             Err(error) => {
-                self.emit(json!({"error": {"what": "login", "message": error.to_string()}}));
+                self.emit(json!({"error": {"what": what, "message": error.to_string()}}));
             }
         }
     }
@@ -928,5 +1076,112 @@ mod tests {
             parse(r#"{"end_control": "pc-1"}"#),
             Some(Request::EndControl(device)) if device == "pc-1"
         ));
+    }
+
+    fn fields(user: &str, password: &str) -> LoginFields {
+        LoginFields {
+            server: "example.org:47100".into(),
+            pin: "ab".repeat(32),
+            user: user.into(),
+            password: password.into(),
+        }
+    }
+
+    #[test]
+    fn the_login_and_sign_up_pages_are_two_requests() {
+        let login = r#"{"login": {"server": "example.org:47100", "pin": "ab", "user": "alice", "password": "pw"}}"#;
+        assert!(matches!(
+            parse(login),
+            Some(Request::Login(LoginFields { server, pin, user, password }))
+                if server == "example.org:47100" && pin == "ab" && user == "alice" && password == "pw"
+        ));
+        let sign_up = r#"{"sign_up": {"server": "s:1", "user": "alice", "password": "pw1", "repeat": "pw2"}}"#;
+        assert!(matches!(
+            parse(sign_up),
+            Some(Request::SignUp { fields, repeat })
+                if fields.user == "alice" && fields.password == "pw1" && repeat == "pw2"
+        ));
+        // No "repeat": empty, so the sign-up page's check stops it.
+        let Some(Request::SignUp { fields, repeat }) = parse(
+            r#"{"sign_up": {"server": "s:1", "pin": "ab", "user": "alice", "password": "a-long-password"}}"#,
+        ) else {
+            panic!("sign_up not read");
+        };
+        assert_eq!(sign_up_problem(&fields, &repeat), Some(Problem::Repeat));
+    }
+
+    #[test]
+    fn the_login_page_needs_every_field() {
+        assert_eq!(login_problem(&fields("alice", "pw")), None);
+        // An existing account's name and password are not held to the rules for new ones (older accounts).
+        assert_eq!(login_problem(&fields("w", "short")), None);
+        assert_eq!(login_problem(&fields("", "pw")), Some(Problem::Missing));
+        assert_eq!(login_problem(&fields("alice", "")), Some(Problem::Missing));
+        let mut no_server = fields("alice", "pw");
+        no_server.server.clear();
+        assert_eq!(login_problem(&no_server), Some(Problem::Server));
+        let mut no_key = fields("alice", "pw");
+        no_key.pin.clear();
+        assert_eq!(login_problem(&no_key), Some(Problem::Server));
+    }
+
+    #[test]
+    fn the_sign_up_page_checks_what_the_server_would_refuse() {
+        // As the desktop's sign_up_problem (crates/queqiao-display/src/model.rs).
+        let good = "a-long-password";
+        assert_eq!(sign_up_problem(&fields("alice", good), good), None);
+        assert_eq!(
+            sign_up_problem(&fields("wen.2-2_x", good), good),
+            None,
+            "dots, dashes and underscores after the first"
+        );
+        // Typed twice, differently.
+        assert_eq!(
+            sign_up_problem(&fields("alice", good), "a-long-passwrod"),
+            Some(Problem::Repeat)
+        );
+        // The server's rules: the name, the password's length, not the name.
+        let long_name = "w".repeat(33);
+        for name in ["w", "-wen", "wen 22", "wén22", long_name.as_str()] {
+            assert_eq!(
+                sign_up_problem(&fields(name, good), good),
+                Some(Problem::Name),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            sign_up_problem(&fields("alice", "short"), "short"),
+            Some(Problem::Password)
+        );
+        let long = "p".repeat(129);
+        assert_eq!(
+            sign_up_problem(&fields("alice", &long), &long),
+            Some(Problem::Password)
+        );
+        assert_eq!(
+            sign_up_problem(&fields("Password1", "password1"), "password1"),
+            Some(Problem::Password)
+        );
+        // Nothing typed; no server.
+        assert_eq!(sign_up_problem(&fields("", ""), ""), Some(Problem::Missing));
+        let mut no_server = fields("alice", good);
+        no_server.server.clear();
+        assert_eq!(sign_up_problem(&no_server, good), Some(Problem::Server));
+    }
+
+    #[test]
+    fn each_problem_has_the_code_the_apps_know() {
+        // MainActivity.kt / Engine.kt and Engine.swift say these in the phone's language.
+        let all = [
+            (Problem::Server, "server"),
+            (Problem::Missing, "missing"),
+            (Problem::Name, "name"),
+            (Problem::Password, "password"),
+            (Problem::Repeat, "repeat"),
+        ];
+        for (problem, code) in all {
+            assert_eq!(problem.code(), code);
+            assert!(problem.message().ends_with('.'));
+        }
     }
 }

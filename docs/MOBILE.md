@@ -6,8 +6,8 @@ repository).
 
 ## How they are built
 
-- **One Rust core for both** (`crates/queqiao-mobile`): the account (log in, saved login, the device list, its
-  changes), sessions as a viewer through the server (signalling, the WebRTC transport, the data channel and its
+- **One Rust core for both** (`crates/queqiao-mobile`): the account (log in, sign up, saved login, the device list,
+  its changes), sessions as a viewer through the server (signalling, the WebRTC transport, the data channel and its
   streams), input, the clipboard and files: the crates the desktop viewer already uses (`queqiao-core`,
   `queqiao-account`, `queqiao-transport`, `queqiao-files`), with the platform parts they lack on Android and iOS
   (network interfaces, the settings folder given by the app). The apps call it through a small C interface (JSON
@@ -35,7 +35,11 @@ repository).
 ## What they do
 
 Controlling a PC (both apps):
-- [x] Log in, saved login, the device list (online, offline, this device), remove a device
+- [x] Log in and sign up as on the desktop: two pages, a link under the button from one to the other; "Log in" only
+      logs in to an account that exists, "Create account" asks for the password twice and checks the server's rules
+      for a new name and password first. The server is the one the app was built for (QUEQIAO_DEFAULT_SERVER and
+      _PIN); no way to another server (its fields show only in a build without one: a developer's, the CI tests')
+- [x] Saved login, the device list (online, offline, this device), remove a device
 - [x] Connect; remote help with a help ID and code (the invitation link: not yet); wake a PC up (Wake-on-LAN through
       another device of the account)
 - [x] The PC's Windows password when it is locked or signed out (as on the desktop)
@@ -76,3 +80,12 @@ Status (this file records what is done as it lands):
   a stand-in PC (examples/test_agent: 867 frames shown, the typed text received); Windows typing on the test laptop
   (examples/type_text_probe, Chinese keyboard layout: TYPE_TEXT_PASS). The Android emulator test (log in, connect,
   frames, input) runs in android.yml.
+- 2026-11-29: both apps' login screens as the desktop's (1ce858d, the user: "Android login page is outdated. We no
+  longer use another server... Missing signup page"): no "Another server..." link; a sign-up page of its own (user
+  name, the password twice, the server's rules said and checked by the core: {"sign_up": ...} sends
+  ClientMessage::Register); {"login": ...} only logs in (Account::connect: a name typed wrong no longer makes an
+  account); the "New account" message of the one form is gone. A phone whose device is another account's (logged
+  out of it) takes a new device for the account it logs in to or makes, as the desktop does (DeviceIdentity::renew).
+  The Android emulator test goes to the sign-up page and back (a second password that differs is stopped in the
+  app's language) before it logs in. Checked: the core's tests and the APK on the Linux build machine; the iOS app is
+  built by ios.yml only (no Mac here).

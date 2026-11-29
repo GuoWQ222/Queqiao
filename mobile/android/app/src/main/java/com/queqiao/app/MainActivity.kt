@@ -127,19 +127,42 @@ fun GoldButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
     }
 }
 
+/**
+ * Logging in and signing up, two pages as on the desktop (the user, 2026-11-27: "separate the login and signup page"):
+ * "Log in" only logs in to an account that exists; "Create account" asks for the password twice and checks the
+ * server's rules first (the core's sign_up). A link under the button goes from one page to the other. The server is
+ * the one the app was built for; its fields show only in a build without one (a developer's, the tests'), with no
+ * way to another server otherwise (2026-11-27: a way for a scammer to talk someone onto theirs).
+ */
 @Composable
 fun LoginScreen(engine: Engine) {
     val busy by engine.busy.collectAsState()
     val error by engine.error.collectAsState()
+    val showServer = BuildConfig.DEFAULT_SERVER.isEmpty() || BuildConfig.DEFAULT_PIN.isEmpty()
     var server by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_SERVER) }
     var pin by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_PIN) }
     var user by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
-    var showServer by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_SERVER.isEmpty()) }
-    val ready = !busy && user.isNotBlank() && password.isNotEmpty() && server.isNotBlank()
-    val logIn = { if (ready) engine.logIn(server, pin, user, password) }
-    // The keyboard's Go key on the last field logs in (the button may sit under the keyboard).
-    val go = KeyboardActions(onGo = { logIn() })
+    var repeat by rememberSaveable { mutableStateOf("") }
+    // The sign-up page (else the login page).
+    var signUp by rememberSaveable { mutableStateOf(false) }
+    val ready = !busy && user.isNotBlank() && password.isNotEmpty() && server.isNotBlank() &&
+        (!signUp || repeat.isNotEmpty())
+    val submit = {
+        if (ready) {
+            if (signUp) engine.signUp(server, pin, user, password, repeat) else engine.logIn(server, pin, user, password)
+        }
+    }
+    // To the other page: the password typed again is cleared, and so is what the last page was told.
+    val switchPage = {
+        signUp = !signUp
+        repeat = ""
+        engine.clearError()
+    }
+    // Back on the sign-up page goes to the login page.
+    BackHandler(enabled = signUp && !busy) { switchPage() }
+    // The keyboard's Go key on the last field sends the form (the button may sit under the keyboard).
+    val go = KeyboardActions(onGo = { submit() })
     Column(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White).imePadding()) {
         Header(stringResource(R.string.login_subtitle))
         Column(
@@ -149,8 +172,14 @@ fun LoginScreen(engine: Engine) {
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(stringResource(R.string.login_title), color = Q.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(stringResource(R.string.login_hint), color = Q.Secondary, fontSize = 14.sp)
+            Text(
+                stringResource(if (signUp) R.string.create_account else R.string.login_title),
+                color = Q.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            )
+            Text(
+                stringResource(if (signUp) R.string.sign_up_hint else R.string.login_hint),
+                color = Q.Secondary, fontSize = 14.sp,
+            )
             OutlinedTextField(
                 user, { user = it }, Modifier.fillMaxWidth().testTag("user"),
                 label = { Text(stringResource(R.string.user)) }, singleLine = true,
@@ -161,10 +190,22 @@ fun LoginScreen(engine: Engine) {
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
-                    imeAction = if (showServer) ImeAction.Next else ImeAction.Go,
+                    imeAction = if (signUp || showServer) ImeAction.Next else ImeAction.Go,
                 ),
                 keyboardActions = go,
             )
+            if (signUp) {
+                OutlinedTextField(
+                    repeat, { repeat = it }, Modifier.fillMaxWidth().testTag("repeat"),
+                    label = { Text(stringResource(R.string.repeat_password)) }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = if (showServer) ImeAction.Next else ImeAction.Go,
+                    ),
+                    keyboardActions = go,
+                )
+            }
             if (showServer) {
                 OutlinedTextField(
                     server, { server = it }, Modifier.fillMaxWidth().testTag("server"),
@@ -177,16 +218,27 @@ fun LoginScreen(engine: Engine) {
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = go,
                 )
-            } else {
-                Text(
-                    stringResource(R.string.other_server), color = Q.Accent, fontSize = 14.sp,
-                    modifier = Modifier.clickable { showServer = true },
-                )
             }
-            if (error.isNotEmpty()) Text(error, color = Q.Danger, fontSize = 14.sp, modifier = Modifier.testTag("error"))
+            if (error.isNotEmpty()) {
+                Text(error, color = Q.Danger, fontSize = 14.sp, modifier = Modifier.testTag("error"))
+            } else if (signUp) {
+                // The sign-up page says the rules for a new user name (as the desktop's status line).
+                Text(stringResource(R.string.name_rules), color = Q.Secondary, fontSize = 13.sp)
+            }
             GoldButton(
-                stringResource(R.string.log_in), Modifier.fillMaxWidth().testTag("login"), enabled = ready,
-            ) { logIn() }
+                stringResource(if (signUp) R.string.create_account else R.string.log_in),
+                Modifier.fillMaxWidth().testTag(if (signUp) "create_account" else "login"), enabled = ready,
+            ) { submit() }
+            Text(
+                stringResource(if (signUp) R.string.to_log_in else R.string.to_sign_up),
+                color = if (busy) Q.Disabled else Q.Accent, fontSize = 14.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !busy) { switchPage() }
+                    .padding(vertical = 6.dp)
+                    .testTag("switch_page"),
+            )
             if (busy) {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Q.Accent, modifier = Modifier.size(28.dp))
@@ -206,7 +258,6 @@ fun LoginScreen(engine: Engine) {
 fun DevicesScreen(engine: Engine) {
     val devices by engine.devices.collectAsState()
     val error by engine.error.collectAsState()
-    val created by engine.created.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Device?>(null) }
     // Connect on a PC another device of the account controls: asked first.
@@ -272,15 +323,6 @@ fun DevicesScreen(engine: Engine) {
         )
     }
     takingOver?.let { device -> TakeOverDialog(device.controlledBy, { takingOver = null }) { engine.connect(device, true) } }
-    if (created.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { engine.createdSeen() },
-            title = { Text(stringResource(R.string.created_title)) },
-            text = { Text(stringResource(R.string.created_text, created)) },
-            confirmButton = { TextButton({ engine.createdSeen() }) { Text(stringResource(R.string.ok)) } },
-            modifier = Modifier.testTag("created"),
-        )
-    }
 }
 
 /** "Taking control will disconnect {controller}. Do you want to continue?" with Take Control and Cancel. */

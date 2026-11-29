@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The Android app end to end, in an emulator that is already running (adb sees it): a queqiao-server of its own on
 # 127.0.0.1 (the emulator reaches it as 10.0.2.2), the Linux agent on Xvfb :91 logged in as the test's user, the app
-# and its test installed, then SessionTest (mobile/android/app/src/androidTest): log in, the PC listed, connect, at
-# least 30 frames decoded and shown, a tap, a swipe and typing sent, disconnect. Checks the agent's report too: a
-# session, frames sent, input events received. The pictures the test took and every log go to OUT (default
+# and its test installed, then SessionTest (mobile/android/app/src/androidTest): the sign-up page's own check and
+# back, log in, the PC listed, connect, at least 30 frames decoded and shown, a tap, a swipe and typing sent,
+# disconnect. Checks the agent's report too: a session, frames sent, input events received. The pictures the test took and every log go to OUT (default
 # /tmp/android_e2e).
 # Needs: the APKs built (scripts/build_android.sh debug, then gradle assembleDebugAndroidTest), queqiao-server and
 # queqiao-agent built (cargo build --release --features queqiao-agent/test-switches: the options), Xvfb, xclock, adb.
@@ -59,7 +59,7 @@ adb logcat > "$out/logcat.txt" 2>&1 &
 pids+=($!)
 adb shell am instrument -w -e server "10.0.2.2:$port" -e pin "$pin" -e user tester -e password "$password" \
     -e device "$device" com.queqiao.app.test/androidx.test.runner.AndroidJUnitRunner > "$out/instrument.txt" 2>&1
-for name in login devices session toolbar after failure; do
+for name in login sign_up devices session toolbar after failure; do
     adb exec-out run-as com.queqiao.app cat "files/test_pictures/$name.png" > "$out/$name.png" 2> /dev/null
     head -c 4 "$out/$name.png" 2> /dev/null | grep -q PNG || rm -f "$out/$name.png"
 done

@@ -19,45 +19,69 @@ struct QueqiaoApp: App {
     }
 }
 
+/// Logging in and signing up, two pages as on the desktop (the user, 2026-11-27: "separate the login and signup page"):
+/// "Log in" only logs in to an account that exists; "Create account" asks for the password twice and checks the
+/// server's rules first (the core's sign_up). A link under the button goes from one page to the other. The server is
+/// the one the app was built for; its fields show only in a build without one (a developer's), with no way to another
+/// server otherwise (2026-11-27: a way for a scammer to talk someone onto theirs).
 struct LoginView: View {
+    private static let builtInServer = Bundle.main.object(forInfoDictionaryKey: "QueqiaoServer") as? String ?? ""
+    private static let builtInPin = Bundle.main.object(forInfoDictionaryKey: "QueqiaoPin") as? String ?? ""
+
     @EnvironmentObject var engine: Engine
-    @State private var server = Bundle.main.object(forInfoDictionaryKey: "QueqiaoServer") as? String ?? ""
-    @State private var pin = Bundle.main.object(forInfoDictionaryKey: "QueqiaoPin") as? String ?? ""
+    @State private var server = LoginView.builtInServer
+    @State private var pin = LoginView.builtInPin
     @State private var user = ""
     @State private var password = ""
-    @State private var showServer = (Bundle.main.object(forInfoDictionaryKey: "QueqiaoServer") as? String ?? "").isEmpty
+    @State private var repeatPassword = ""
+    /// The sign-up page (else the login page).
+    @State private var signUp = false
+    private let showServer = LoginView.builtInServer.isEmpty || LoginView.builtInPin.isEmpty
 
     var body: some View {
         VStack(spacing: 0) {
             Header(subtitle: "Remote control of your own devices") { EmptyView() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Log in").font(.system(size: 22, weight: .bold)).foregroundColor(Q.text)
-                    // One form for logging in and signing up (the user, 2026-11-26): a new name makes the account.
-                    Text("Log in, or sign up with a new user name.")
-                        .font(.system(size: 14)).foregroundColor(Q.secondary)
-                    field("Account", text: $user, id: "user")
-                    // The keyboard's Go key logs in (the button may sit under the keyboard).
+                    Text(title).font(.system(size: 22, weight: .bold)).foregroundColor(Q.text)
+                    Text(hint).font(.system(size: 14)).foregroundColor(Q.secondary)
+                    field("User name", text: $user, id: "user")
+                    // The keyboard's Go key sends the form (the button may sit under the keyboard).
                     SecureField("Password", text: $password)
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.go)
-                        .onSubmit(logIn)
+                        .onSubmit(submit)
                         .accessibilityIdentifier("password")
+                    if signUp {
+                        SecureField("Repeat the password", text: $repeatPassword)
+                            .textFieldStyle(.roundedBorder)
+                            .submitLabel(.go)
+                            .onSubmit(submit)
+                            .accessibilityIdentifier("repeat")
+                    }
                     if showServer {
-                        field("Server", text: $server, id: "server", keyboard: .URL)
+                        field("Server (host:port)", text: $server, id: "server", keyboard: .URL)
                         field("Server key (SHA-256)", text: $pin, id: "pin")
                             .submitLabel(.go)
-                            .onSubmit(logIn)
-                    } else {
-                        Button("Another server…") { showServer = true }
-                            .font(.system(size: 14)).foregroundColor(Q.accent)
+                            .onSubmit(submit)
                     }
                     if !engine.error.isEmpty {
                         Text(engine.error).font(.system(size: 14)).foregroundColor(Q.danger)
                             .accessibilityIdentifier("error")
+                    } else if signUp {
+                        // The sign-up page says the rules for a new user name (as the desktop's status line).
+                        Text("A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit.")
+                            .font(.system(size: 13)).foregroundColor(Q.secondary)
                     }
-                    GoldButton(title: "Log in", enabled: ready, action: logIn)
-                    .accessibilityIdentifier("login")
+                    GoldButton(title: signUp ? "Create account" : "Log in", enabled: ready, action: submit)
+                        .accessibilityIdentifier(signUp ? "create_account" : "login")
+                    Button(action: switchPage) {
+                        Text(switchTitle).font(.system(size: 14))
+                            .foregroundColor(engine.busy ? Q.disabled : Q.accent)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(engine.busy)
+                    .accessibilityIdentifier("switch_page")
                     if engine.busy {
                         HStack { Spacer(); ProgressView(); Spacer() }
                     }
@@ -72,10 +96,32 @@ struct LoginView: View {
         .background(Color.white)
     }
 
-    private var ready: Bool { !engine.busy && !user.isEmpty && !password.isEmpty && !server.isEmpty }
+    private var title: LocalizedStringKey { signUp ? "Create account" : "Log in" }
 
-    private func logIn() {
-        if ready { engine.logIn(server: server, pin: pin, user: user, password: password) }
+    private var hint: LocalizedStringKey { signUp ? "Create a new account" : "Log in to your account" }
+
+    private var switchTitle: LocalizedStringKey {
+        signUp ? "Already have an account? Log in" : "No account yet? Create one"
+    }
+
+    private var ready: Bool {
+        !engine.busy && !user.isEmpty && !password.isEmpty && !server.isEmpty && (!signUp || !repeatPassword.isEmpty)
+    }
+
+    private func submit() {
+        guard ready else { return }
+        if signUp {
+            engine.signUp(server: server, pin: pin, user: user, password: password, repeatPassword: repeatPassword)
+        } else {
+            engine.logIn(server: server, pin: pin, user: user, password: password)
+        }
+    }
+
+    /// To the other page: the password typed again is cleared, and so is what the last page was told.
+    private func switchPage() {
+        signUp.toggle()
+        repeatPassword = ""
+        engine.error = ""
     }
 
     private func field(_ title: LocalizedStringKey, text: Binding<String>, id: String,
@@ -137,13 +183,6 @@ struct DevicesView: View {
                     if let device = takingOver { engine.connect(device, takeOver: true) }
                     takingOver = nil
                 })
-            // The account this login made (a name typed wrong makes one too): said once.
-            .alert("New account", isPresented: Binding(get: { !engine.created.isEmpty },
-                                                       set: { if !$0 { engine.created = "" } })) {
-                Button("OK") { engine.created = "" }
-            } message: {
-                Text("A new account \"\(engine.created)\" was made with this password, and you are logged in. If you meant an account you already have, log out and check the user name.")
-            }
         }
         .background(Color.white)
         .alert(item: $removing) { device in

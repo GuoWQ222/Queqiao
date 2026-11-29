@@ -62,8 +62,6 @@ final class Engine: ObservableObject {
     @Published var currentScreen = 0
     /// A help request waits for its answer.
     @Published var helping = false
-    /// The user name of an account the login just made (one form for logging in and signing up), else empty.
-    @Published var created = ""
     private(set) var ownDeviceId = ""
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
@@ -98,15 +96,45 @@ final class Engine: ObservableObject {
         return qq_command(core, text) != 0
     }
 
+    /// The login page: an account that exists (a name the server does not know is refused, never made).
     func logIn(server: String, pin: String, user: String, password: String) {
         busy = true
         error = ""
-        command(["login": [
+        command(["login": loginFields(server: server, pin: pin, user: user, password: password)])
+    }
+
+    /// The sign-up page: a new account, the password typed twice (the core checks both and the server's rules).
+    func signUp(server: String, pin: String, user: String, password: String, repeatPassword: String) {
+        busy = true
+        error = ""
+        var fields = loginFields(server: server, pin: pin, user: user, password: password)
+        fields["repeat"] = repeatPassword
+        command(["sign_up": fields])
+    }
+
+    private func loginFields(server: String, pin: String, user: String, password: String) -> [String: Any] {
+        [
             "server": server.trimmingCharacters(in: .whitespaces),
             "pin": pin.trimmingCharacters(in: .whitespaces).lowercased(),
             "user": user.trimmingCharacters(in: .whitespaces),
             "password": password,
-        ]])
+        ]
+    }
+
+    /// Why the core did not send the login or sign-up form (its "problem"), in the phone's language.
+    private static func problemText(_ problem: String) -> String? {
+        switch problem {
+        case "server": return NSLocalizedString("Please fill in the server and its key.", comment: "")
+        case "missing": return NSLocalizedString("Please enter a user name and a password.", comment: "")
+        case "name":
+            return NSLocalizedString(
+                "A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit.",
+                comment: "")
+        case "password":
+            return NSLocalizedString("A password has 8 to 128 characters and is not the user name.", comment: "")
+        case "repeat": return NSLocalizedString("The two passwords are not the same.", comment: "")
+        default: return nil
+        }
     }
 
     func logOut() { command(["log_out": [String: Any]()]) }
@@ -189,7 +217,6 @@ final class Engine: ObservableObject {
     private func onEvent(_ event: [String: Any]) {
         if let loggedIn = event["logged_in"] as? [String: Any] {
             ownDeviceId = loggedIn["device"] as? String ?? ""
-            if loggedIn["created"] as? Bool == true { created = loggedIn["user"] as? String ?? "" }
             busy = false
             error = ""
             if screen == .login { screen = .devices }
@@ -213,7 +240,7 @@ final class Engine: ObservableObject {
         } else if let failure = event["error"] as? [String: Any] {
             busy = false
             helping = false
-            error = failure["message"] as? String ?? ""
+            error = Engine.problemText(failure["problem"] as? String ?? "") ?? failure["message"] as? String ?? ""
         } else if let s = event["session"] as? [String: Any] {
             var state = session
             switch s["state"] as? String ?? "" {

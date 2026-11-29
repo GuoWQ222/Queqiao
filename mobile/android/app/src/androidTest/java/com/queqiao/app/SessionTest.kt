@@ -4,6 +4,7 @@ import android.app.UiAutomation
 import android.graphics.Bitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -24,10 +25,10 @@ import java.io.File
 
 /**
  * The app as a person uses it, against a real server and a PC (scripts/run_android_e2e.sh starts both and passes
- * them as instrumentation arguments: server, pin, user, password, device): log in, the PC in the device list,
- * connect, the picture decoded and shown, the phone turned to landscape and back with the picture going on,
- * touches and typing sent, disconnect. Pictures of each screen go to the
- * app's files (pulled by the script).
+ * them as instrumentation arguments: server, pin, user, password, device): the sign-up page and back, log in, the
+ * PC in the device list, connect, the picture decoded and shown, the phone turned to landscape and back with the
+ * picture going on, touches and typing sent, disconnect. Pictures of each screen go to the app's files (pulled by
+ * the script).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -86,9 +87,22 @@ class SessionTest {
         picture("login")
         rule.onNodeWithTag("user").performTextInput(arg("user"))
         rule.onNodeWithTag("password").performTextInput(arg("password"))
-        if (!rule.exists("server")) rule.onNodeWithText(rule.activity.getString(R.string.other_server)).performClick()
+        // The test's own server: typed into the server's fields, which only a build without a server built in has
+        // (QUEQIAO_DEFAULT_SERVER unset, as in android.yml): the app has no way to another server otherwise.
+        assertTrue("the server's fields (a build without QUEQIAO_DEFAULT_SERVER)", rule.exists("server"))
         rule.onNodeWithTag("server").performTextInput(arg("server"))
         rule.onNodeWithTag("pin").performTextInput(arg("pin"))
+        // The sign-up page and back: the password typed twice, a different second one stopped before anything is
+        // sent (the core's sign_up check, in the app's language); back on the login page the fields are kept.
+        rule.onNodeWithTag("switch_page").performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.exists("repeat") && rule.exists("create_account") }
+        rule.onNodeWithTag("repeat").performTextInput(arg("password") + "x")
+        rule.onNodeWithTag("create_account").performScrollTo().performClick()
+        rule.waitUntil(10_000) { rule.exists("error") }
+        rule.onNodeWithTag("error").assertTextEquals(rule.activity.getString(R.string.passwords_differ))
+        picture("sign_up")
+        rule.onNodeWithTag("switch_page").performScrollTo().performClick()
+        rule.waitUntil(5_000) { rule.exists("login") && !rule.exists("repeat") && !rule.exists("error") }
         // The keyboard is up and the form scrolls above it: the button is out of sight until scrolled to.
         rule.onNodeWithTag("login").performScrollTo().performClick()
         rule.waitUntil(40_000) { rule.exists("connect:$device") || rule.exists("error") }
