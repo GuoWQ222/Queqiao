@@ -285,7 +285,7 @@ fun DevicesScreen(engine: Engine) {
         }
         val others = devices.filter { it.id != engine.ownDeviceId }
         LazyColumn(
-            Modifier.fillMaxSize().navigationBarsPadding().imePadding(),
+            Modifier.fillMaxSize().navigationBarsPadding().imePadding().testTag("devices"),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

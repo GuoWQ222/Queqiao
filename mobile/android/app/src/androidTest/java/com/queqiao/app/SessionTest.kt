@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
@@ -75,6 +76,14 @@ class SessionTest {
         picture(name)
     }
 
+    /**
+     * The PC's card in the device list, scrolled to: the list is lazy, and a card below the screen does not exist until
+     * scrolled to (an account with several PCs: a real phone of the Test Lab run, its PC fifth, failed here).
+     */
+    private fun listed(device: String): Boolean = rule.exists("devices") && runCatching {
+        rule.onNodeWithTag("devices").performScrollToNode(hasTestTag("connect:$device"))
+    }.isSuccess
+
     private fun landscape() =
         rule.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
@@ -108,7 +117,7 @@ class SessionTest {
         rule.waitUntil(5_000) { rule.exists("login") && !rule.exists("repeat") && !rule.exists("error") }
         // The keyboard is up and the form scrolls above it: the button is out of sight until scrolled to.
         rule.onNodeWithTag("login").performScrollTo().performClick()
-        rule.waitUntil(40_000) { rule.exists("connect:$device") || rule.exists("error") }
+        rule.waitUntil(40_000) { listed(device) || rule.exists("error") }
         assertTrue("logged in and the PC listed", rule.exists("connect:$device"))
         picture("devices")
 
