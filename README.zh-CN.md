@@ -2,7 +2,7 @@
   <img src="docs/images/logo.png" alt="" width="120">
 </p>
 
-<h1 align="center">Queqiao</h1>
+<h1 align="center">鹊桥</h1>
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
@@ -22,7 +22,7 @@
   <img src="docs/images/main-window.png" alt="Queqiao 主窗口左侧列出账号下的设备，右侧显示所选电脑正由另一台设备控制" width="760">
 </p>
 
-<p align="center"><i>Queqiao 的名字来自七夕传说中的鹊桥。喜鹊在银河上架起桥，让牛郎和织女得以相会。</i></p>
+<p align="center"><i>“鹊桥”一名取自七夕传说。喜鹊在银河上架起桥，让牛郎和织女得以相会。</i></p>
 
 ---
 
