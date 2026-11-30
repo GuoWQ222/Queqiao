@@ -61,3 +61,39 @@ winit = { version = "0.30", default-features = false, features = ["x11", "waylan
 # The tray icon: a StatusNotifierItem over D-Bus (pure Rust); the icon's PNG images.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 png = "0.17"
+
+# macOS: the privacy screen (src/mac/privacy.rs; area "displays"): AppKit windows on the main thread, the capture's
+# list of windows left out of the picture.
+[target.'cfg(target_os = "macos")'.dependencies]
+queqiao-capture.workspace = true
+objc2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSString",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSCell",
+    "NSColor",
+    "NSControl",
+    "NSFont",
+    "NSGraphics",
+    "NSImage",
+    "NSImageView",
+    "NSResponder",
+    "NSScreen",
+    "NSText",
+    "NSTextField",
+    "NSView",
+    "NSWindow",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGWindowLevel",
+] }
