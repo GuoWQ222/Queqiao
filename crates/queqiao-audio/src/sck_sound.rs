@@ -7,8 +7,10 @@
 //!
 //! The sample handler runs on a dispatch queue of its own and fills a ring (ring.rs) that `read` drains; a stream the
 //! system stops (the permission taken away, the display gone) reports the reason at the next `read`, and the capture
-//! opens it again.
+//! opens it again. The stream has a picture output too (its pictures only counted): a stream without one may give no
+//! sound. [`SystemSound::report`] says what came, for probes.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -47,6 +49,20 @@ struct Shared {
     stopped: Mutex<Option<String>>,
     /// The rate the system delivers, when not 48 kHz, and its resampler.
     resampler: Mutex<Option<(f64, Resampler)>>,
+    /// What came, for reports.
+    counts: Counts,
+}
+
+#[derive(Default)]
+struct Counts {
+    pictures: AtomicU64,
+    sounds: AtomicU64,
+    /// Frames of sound taken into the ring, and how many of them were not silent.
+    frames: AtomicU64,
+    loud: AtomicU64,
+    /// The first sound format seen, and the last reason a sound buffer was not taken.
+    format: Mutex<Option<String>>,
+    skipped: Mutex<Option<String>>,
 }
 
 define_class!(
@@ -66,8 +82,16 @@ define_class!(
             sample_buffer: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
+            let shared = self.ivars();
             if kind == SCStreamOutputType::Audio {
-                take(self.ivars(), sample_buffer);
+                shared.counts.sounds.fetch_add(1, Ordering::Relaxed);
+                if let Err(reason) = take(shared, sample_buffer)
+                    && let Ok(mut skipped) = shared.counts.skipped.lock()
+                {
+                    *skipped = Some(reason);
+                }
+            } else {
+                shared.counts.pictures.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -87,6 +111,19 @@ impl SoundOutput {
         let this = Self::alloc().set_ivars(shared);
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// What a system sound stream gave (see [`SystemSound::report`]).
+#[derive(Clone, Debug, Default)]
+pub struct SoundCounts {
+    pub pictures: u64,
+    pub sounds: u64,
+    pub frames: u64,
+    pub loud: u64,
+    pub format: Option<String>,
+    pub skipped: Option<String>,
+    pub stopped: Option<String>,
+    pub includes_own: bool,
 }
 
 /// The system's sound, captured until dropped.
@@ -147,6 +184,7 @@ impl SystemSound {
             ring: Mutex::new(Ring::new(SAMPLE_RATE as usize * CHANNELS)),
             stopped: Mutex::new(None),
             resampler: Mutex::new(None),
+            counts: Counts::default(),
         });
         let output = SoundOutput::new(shared.clone());
         let stream = unsafe {
@@ -158,14 +196,16 @@ impl SystemSound {
             )
         };
         let queue = DispatchQueue::new("queqiao.system-sound", None);
-        unsafe {
-            stream.addStreamOutput_type_sampleHandlerQueue_error(
-                ProtocolObject::from_ref(&*output),
-                SCStreamOutputType::Audio,
-                Some(&queue),
-            )
+        for kind in [SCStreamOutputType::Audio, SCStreamOutputType::Screen] {
+            unsafe {
+                stream.addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    kind,
+                    Some(&queue),
+                )
+            }
+            .map_err(|error| format!("the Mac's sound: {}", describe(&error)))?;
         }
-        .map_err(|error| format!("the Mac's sound: {}", describe(&error)))?;
         let (sender, started) = mpsc::channel();
         let handler = RcBlock::new(move |error: *mut NSError| {
             let _ = sender.send(unsafe { error.as_ref() }.map(describe));
@@ -181,6 +221,24 @@ impl SystemSound {
             }),
             Ok(Some(error)) => Err(format!("the Mac's sound: {error}")),
             Err(_) => Err("the Mac's sound: the capture did not start".into()),
+        }
+    }
+
+    /// What the stream gave so far: pictures, sound buffers, frames of sound (and how many not silent), the format,
+    /// and why sound was not taken if it was not.
+    pub(crate) fn report(&self) -> SoundCounts {
+        let counts = &self.shared.counts;
+        let text =
+            |value: &Mutex<Option<String>>| value.lock().ok().and_then(|value| value.clone());
+        SoundCounts {
+            pictures: counts.pictures.load(Ordering::Relaxed),
+            sounds: counts.sounds.load(Ordering::Relaxed),
+            frames: counts.frames.load(Ordering::Relaxed),
+            loud: counts.loud.load(Ordering::Relaxed),
+            format: text(&counts.format),
+            skipped: text(&counts.skipped),
+            stopped: text(&self.shared.stopped),
+            includes_own: self.own,
         }
     }
 
@@ -252,20 +310,30 @@ struct Buffers {
     buffers: [AudioBuffer; 8],
 }
 
-/// Takes one sample buffer's sound into the ring, interleaved, at 48 kHz.
-fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) {
-    let Some(format) = (unsafe { sample_buffer.format_description() }) else {
-        return;
-    };
+/// Takes one sample buffer's sound into the ring, interleaved, at 48 kHz; why not when it cannot.
+fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) -> Result<(), String> {
+    let format =
+        unsafe { sample_buffer.format_description() }.ok_or("a sound buffer without a format")?;
     let description: Option<&AudioStreamBasicDescription> =
         unsafe { CMAudioFormatDescriptionGetStreamBasicDescription(&format).as_ref() };
-    let Some(description) = description.copied() else {
-        return;
-    };
+    let description = description
+        .copied()
+        .ok_or("a sound buffer without an audio format")?;
     const FLOAT: u32 = 0x1;
     const NON_INTERLEAVED: u32 = 0x20;
+    if let Ok(mut seen) = shared.counts.format.lock()
+        && seen.is_none()
+    {
+        *seen = Some(format!(
+            "{} Hz, {} channels, {} bits, flags {:#x}",
+            description.mSampleRate,
+            description.mChannelsPerFrame,
+            description.mBitsPerChannel,
+            description.mFormatFlags
+        ));
+    }
     if description.mFormatFlags & FLOAT == 0 || description.mBitsPerChannel != 32 {
-        return;
+        return Err("sound not in 32-bit float".into());
     }
     let mut list = Buffers {
         count: 0,
@@ -289,8 +357,11 @@ fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) {
     };
     // The block holds the samples until it is released (here, at the end).
     let _block = std::ptr::NonNull::new(block).map(|block| unsafe { CFRetained::from_raw(block) });
-    if status != 0 || list.count == 0 {
-        return;
+    if status != 0 {
+        return Err(format!("its samples unreadable (status {status})"));
+    }
+    if list.count == 0 {
+        return Err("a sound buffer with no samples".into());
     }
     let buffers = &list.buffers[..(list.count as usize).min(8)];
     let floats = |buffer: &AudioBuffer| -> &[f32] {
@@ -329,18 +400,31 @@ fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) {
         &interleaved
     } else {
         let Ok(mut resampler) = shared.resampler.lock() else {
-            return;
+            return Err("the resampler broke".into());
         };
         if resampler.as_ref().is_none_or(|(at, _)| *at != rate) {
             *resampler = Some((rate, Resampler::new(rate, f64::from(SAMPLE_RATE))));
         }
         let Some((_, resampler)) = resampler.as_mut() else {
-            return;
+            return Err("the resampler broke".into());
         };
         resampler.process(&interleaved, &mut resampled);
         &resampled
     };
+    let frames = samples.len() / CHANNELS;
+    shared
+        .counts
+        .frames
+        .fetch_add(frames as u64, Ordering::Relaxed);
+    let loud = samples
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .filter(|frame| frame.iter().any(|sample| sample.abs() > 1e-4))
+        .count();
+    shared.counts.loud.fetch_add(loud as u64, Ordering::Relaxed);
     if let Ok(mut ring) = shared.ring.lock() {
         ring.push_dropping_oldest(samples);
     }
+    Ok(())
 }

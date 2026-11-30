@@ -13,7 +13,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ use objc2_core_audio_types::{
 use objc2_core_foundation::{CFRetained, CFString};
 
 use crate::ring::{Resampler, Ring};
-use crate::sck_sound::SystemSound;
+use crate::sck_sound::{SoundCounts, SystemSound};
 use crate::{CHANNELS, SAMPLE_RATE, VirtualMicrophone};
 
 /// The UID of the virtual microphone's feed (an output device hidden from every list): what is played into it comes
@@ -74,6 +74,8 @@ const NAME: u32 = code(b"lnam");
 const STREAMS: u32 = code(b"stm#");
 const ALIVE: u32 = code(b"livn");
 const MUTE: u32 = code(b"mute");
+const RUNNING_SOMEWHERE: u32 = code(b"gone");
+const NOMINAL_RATE: u32 = code(b"nsrt");
 
 // Audio units (AUComponent.h, AudioUnitProperties.h): their scopes are numbered, unlike the HAL's.
 const UNIT_GLOBAL: u32 = 0;
@@ -377,6 +379,8 @@ struct Shared {
     recorded: Mutex<Vec<f32>>,
     /// The channels an input unit records (1 or 2).
     channels: u32,
+    /// Frames the device asked a playback unit for (for reports: whether the device plays at all).
+    pulled: AtomicU64,
 }
 
 /// An output unit, playing or recording.
@@ -520,6 +524,9 @@ unsafe extern "C-unwind" fn render(
         return 0;
     }
     let length = (frames as usize * CHANNELS).min(buffer.mDataByteSize as usize / 4);
+    shared
+        .pulled
+        .fetch_add(u64::from(frames), Ordering::Relaxed);
     let out = unsafe { std::slice::from_raw_parts_mut(buffer.mData.cast::<f32>(), length) };
     let taken = match shared.ring.try_lock() {
         Ok(mut ring) => ring.pop_into(out),
@@ -653,6 +660,7 @@ impl Stream {
             unit: AtomicPtr::new(std::ptr::null_mut()),
             recorded: Mutex::new(Vec::new()),
             channels: CHANNELS as u32,
+            pulled: AtomicU64::new(0),
         });
         let unit = Unit::new(subtype, shared.clone(), bound)?;
         if let Some(id) = bound {
@@ -704,6 +712,7 @@ impl Stream {
             unit: AtomicPtr::new(std::ptr::null_mut()),
             recorded: Mutex::new(vec![0.0; most as usize * channels as usize]),
             channels,
+            pulled: AtomicU64::new(0),
         });
         let unit = Unit::new(code(b"ahal"), shared.clone(), Some(id))?;
         unit.set(ENABLE_IO, UNIT_INPUT, 1, &1u32)?;
@@ -791,6 +800,81 @@ impl Stream {
     }
 }
 
+/// What [`mac_sound_round`] saw: a tone played into an output while the system's sound was captured.
+#[derive(Clone, Debug)]
+pub struct SoundRound {
+    /// The output the tone went to.
+    pub output: String,
+    /// Frames the output asked for (0: it does not play, or no tone was played from here).
+    pub pulled: u64,
+    /// What the system's sound stream gave, or why it did not open.
+    pub capture: Result<SoundCounts, String>,
+}
+
+/// The default output and its state (running, rate), for probes.
+pub fn mac_default_output() -> String {
+    match default_device(OUTPUT) {
+        Ok((id, name)) => {
+            let running = read::<u32>(id, address(RUNNING_SOMEWHERE, GLOBAL, MAIN));
+            let rate = read::<f64>(id, address(NOMINAL_RATE, GLOBAL, MAIN));
+            format!("{name} (running somewhere: {running:?}, rate {rate:?} Hz)")
+        }
+        Err(error) => error,
+    }
+}
+
+/// For probes: the system's sound captured for `duration`, while this process plays a 1 kHz tone into `output` (None:
+/// the default output) when `tone` (another program may be playing instead), with what the stream gave.
+pub fn mac_sound_round(output: Option<&str>, tone: bool, duration: Duration) -> SoundRound {
+    // This process's tone is what is to be heard.
+    let _own = tone.then(OwnSound::wanted);
+    let name = output.unwrap_or("the default output").to_string();
+    let render = match tone.then(|| Stream::render(output)).transpose() {
+        Ok(stream) => stream,
+        Err(error) => {
+            return SoundRound {
+                output: name,
+                pulled: 0,
+                capture: Err(format!("no tone: {error}")),
+            };
+        }
+    };
+    let sound = SystemSound::start();
+    let step = 2.0 * std::f32::consts::PI * crate::TEST_TONE_HZ / SAMPLE_RATE as f32;
+    let mut phase = 0f32;
+    let mut samples = vec![0f32; crate::FRAME * CHANNELS];
+    let mut heard = Vec::new();
+    let until = Instant::now() + duration;
+    while Instant::now() < until {
+        while let Some(render) = &render
+            && render
+                .padding()
+                .is_ok_and(|queued| queued < 3 * crate::FRAME as u32)
+        {
+            for pair in samples.chunks_mut(CHANNELS) {
+                pair.fill(0.25 * phase.sin());
+                phase = (phase + step) % (2.0 * std::f32::consts::PI);
+            }
+            if render.write(&samples).is_err() {
+                break;
+            }
+        }
+        if let Ok(sound) = &sound {
+            let _ = sound.read(&mut heard);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pulled = match render.as_ref().map(|render| &render.inner) {
+        Some(Inner::Render(unit)) => unit.shared.pulled.load(Ordering::Relaxed),
+        _ => 0,
+    };
+    SoundRound {
+        output: render.map_or(name, |render| render.name.clone()),
+        pulled,
+        capture: sound.map(|sound| sound.report()),
+    }
+}
+
 /// The shared state of a unit opened only to read its device's format.
 fn placeholder() -> Shared {
     Shared {
@@ -798,6 +882,7 @@ fn placeholder() -> Shared {
         unit: AtomicPtr::new(std::ptr::null_mut()),
         recorded: Mutex::new(Vec::new()),
         channels: CHANNELS as u32,
+        pulled: AtomicU64::new(0),
     }
 }
 

@@ -39,8 +39,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
-pub use coreaudio::{MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID};
+pub use coreaudio::{
+    MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID, SoundRound,
+    mac_default_output, mac_sound_round,
+};
 pub use device::{render_devices, set_mute};
+#[cfg(target_os = "macos")]
+pub use sck_sound::SoundCounts;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
