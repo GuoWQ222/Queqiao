@@ -43,7 +43,7 @@ mod autostart;
 mod power;
 #[cfg(windows)]
 mod update;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod update_copy;
 #[cfg(windows)]
 mod win;
@@ -76,6 +76,28 @@ mod wol_check;
 #[cfg(target_os = "linux")]
 use linux as platform;
 
+// macOS (docs/MACOS.md): the program (mac.rs) and the same modules as Linux', for what the session uses of them.
+#[cfg(target_os = "macos")]
+#[path = "mac/autostart.rs"]
+mod autostart;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+#[path = "mac/power.rs"]
+mod power;
+/// Super Screen on macOS: a virtual display for the session (area 5's module, with the Linux one's API).
+#[cfg(target_os = "macos")]
+#[path = "mac/super_screen.rs"]
+mod super_screen;
+#[cfg(target_os = "macos")]
+#[path = "mac/update.rs"]
+mod update;
+#[cfg(target_os = "macos")]
+#[path = "mac/wol_check.rs"]
+mod wol_check;
+#[cfg(target_os = "macos")]
+use mac as platform;
+
 #[cfg(windows)]
 fn main() {
     win::main()
@@ -84,4 +106,9 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main()
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main()
 }

@@ -1,0 +1,437 @@
+//! The macOS program (docs/MACOS.md): the agent with an account (account.rs, shared with Windows and Linux), or by IP
+//! address (M2, `--connect` / `--listen` in a test build), with the session shared with them (session.rs). launchd
+//! starts it from the package's LaunchAgent in each person's session, and at the login window, where it runs as root
+//! and is the agent for the login window (the device the person handed over comes from the Queqiao service). Also
+//! what the session and the account mode need from this system: the picture to encode, the error text, the privacy
+//! test (not here yet), Finder, the viewer.
+//!
+//! AppKit wants the program's main thread: it runs the event loop there (queqiao_display's main loop, area 3's), and
+//! the agent itself runs on a thread of its own.
+//!
+//! Assumes from the other areas, with the names Linux has: queqiao_capture's `BgraImage`, `Context`, `Device`,
+//! `Duplicator`, `Frame` (a frame in memory, rows of `stride` bytes, B G R A); queqiao_display's `run_main_loop`
+//! (runs AppKit on the main thread and the given work on another, and ends the process with the work's exit code),
+//! `show_running_main`, `show_info`, `show_error`, `Hwnd`, `Rect`.
+
+pub(crate) mod daemon;
+pub(crate) mod keep_awake;
+pub(crate) mod permissions;
+pub(crate) mod session_state;
+pub(crate) mod unlock;
+
+use std::ffi::{CString, c_void};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use queqiao_capture::{BgraImage, Context, Device, Duplicator, Frame};
+use queqiao_transport::{Signal, Signaling};
+
+use crate::options::{Options, parse};
+use crate::service_link::{Links, ServiceLink};
+use crate::session::{Permissions, session};
+use crate::{autostart, lock_gate, ui, wol_check};
+
+/// The exit code that has launchd start the agent again at once (its LaunchAgent keeps it alive unless it ends with
+/// 0): a Screen Recording grant takes effect only in a process started after it.
+const EXIT_RESTART: i32 = 5;
+
+/// This process's account name (from the user database, not the environment).
+pub(crate) fn own_account() -> Option<String> {
+    session_state::account_name(unsafe { libc::getuid() })
+}
+
+/// The picture to encode next: an image in memory (as on Linux).
+pub(crate) type Latest = BgraImage;
+
+pub(crate) fn upload(_device: &Device, image: &BgraImage) -> Result<Latest, String> {
+    Ok(BgraImage {
+        width: image.width,
+        height: image.height,
+        pixels: image.pixels.clone(),
+    })
+}
+
+/// Copies a captured frame into `latest`, which outlives the frame (a frame is valid until the next capture).
+pub(crate) fn keep_frame(_context: &Context, latest: &mut Latest, frame: &Frame) {
+    let row = frame.width as usize * 4;
+    latest.width = frame.width;
+    latest.height = frame.height;
+    latest.pixels.resize(row * frame.height as usize, 0);
+    for (target, source) in latest
+        .pixels
+        .chunks_exact_mut(row)
+        .zip(frame.pixels().chunks(frame.stride))
+    {
+        target.copy_from_slice(&source[..row]);
+    }
+}
+
+pub(crate) fn describe(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The privacy test's colour (magenta, 0x00BBGGRR) and square, as on Windows.
+pub(crate) const PRIVACY_TEST_COLOR: u32 = 0x00FF_00FF;
+
+pub(crate) fn privacy_test_area(left: i32, top: i32) -> queqiao_display::Rect {
+    queqiao_display::Rect {
+        left: left + 100,
+        top: top + 100,
+        right: left + 420,
+        bottom: top + 300,
+    }
+}
+
+pub(crate) fn privacy_check(_duplicator: &mut Duplicator, _ui: &ui::Ui) -> String {
+    "privacy test: not on macOS yet".into()
+}
+
+/// `name` in the library at `path`, loaded if it is not yet (None: not there). For the private frameworks looked up at
+/// run time: what this macOS lacks makes a feature say so, never a crash.
+pub(crate) fn symbol(path: &str, name: &str) -> Option<*mut c_void> {
+    let (path, name) = (CString::new(path).ok()?, CString::new(name).ok()?);
+    let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+    if library.is_null() {
+        return None;
+    }
+    let found = unsafe { libc::dlsym(library, name.as_ptr()) };
+    (!found.is_null()).then_some(found)
+}
+
+/// Started by launchd at the login window: root, with nobody at the console.
+fn login_window_agent() -> bool {
+    autostart::launched_by_launchd()
+        && unsafe { libc::geteuid() } == 0
+        && session_state::at_login_window()
+}
+
+/// A Screen Recording grant waits for a new process: when launchd keeps this agent alive, it ends in a moment (after the
+/// viewer has its answer) and launchd starts it again.
+pub(crate) fn restart_for_permission(lines: &mut Vec<String>) -> bool {
+    if !autostart::launched_by_launchd() {
+        return false;
+    }
+    lines.push(
+        "Screen Recording was granted since this agent started: restarting to put it in effect"
+            .into(),
+    );
+    let _ = std::thread::Builder::new()
+        .name("queqiao-restart".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            std::process::exit(EXIT_RESTART);
+        });
+    true
+}
+
+pub(crate) fn main() {
+    // A fresh copy asked what this program may do (permissions.rs): it answers and ends, before anything else.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == [permissions::PROBE_OPTION] {
+        println!("{}", permissions::answer_probe());
+        std::process::exit(0);
+    }
+    queqiao_core::platform::install_crash_log("queqiao-agent");
+    // launchd's start at sign-in, which this person turned off.
+    if autostart::turned_off_for_this_start() {
+        std::process::exit(0);
+    }
+    // The command line first, without AppKit (--version answers anywhere, also without a window server).
+    let banner = queqiao_core::banner(env!("CARGO_PKG_NAME"));
+    let Some(options) = parse(std::env::args().skip(1)) else {
+        println!("{banner}");
+        if cfg!(feature = "test-switches") {
+            println!(
+                "usage: queqiao-agent [--server <host:port> --pin <fingerprint> --user <name> --password <password>] [--sessions N]"
+            );
+            println!("       queqiao-agent --connect <viewer-ip:port> | --listen <ip:port>");
+            println!("       common: [--seconds N] [--fps N] [--report <file>] [--verify-input]");
+        } else {
+            println!("usage: queqiao-agent (started at sign-in; it takes no options)");
+        }
+        let asked_version = std::env::args().nth(1).as_deref() == Some("--version");
+        std::process::exit(if asked_version { 0 } else { 2 });
+    };
+    queqiao_display::run_main_loop(move || agent_main(options, banner))
+}
+
+/// The agent, on its own thread: what Linux' main does; the exit code.
+fn agent_main(mut options: Options, banner: String) -> i32 {
+    // The login window's agent: launchd says so, not an option.
+    options.logon = login_window_agent();
+    let mut lines = vec![banner];
+    let mut already_running = false;
+    let passed = match run(&options, &mut lines) {
+        Ok(passed) => passed,
+        Err(error) => {
+            already_running = error == autostart::ALREADY_RUNNING;
+            lines.push(format!("ERROR {error}"));
+            false
+        }
+    };
+    lines.push(format!("RESULT {}", if passed { "PASS" } else { "FAIL" }));
+    match &options.report {
+        Some(path) => {
+            let _ = std::fs::write(path, lines.join("\n") + "\n");
+        }
+        None => lines.iter().for_each(|line| println!("{line}")),
+    }
+    // 4: another agent runs for this user (as on Windows). launchd's start then ends as the person's quit does (0), or
+    // launchd would start it again and again.
+    if passed || (already_running && autostart::launched_by_launchd()) {
+        0
+    } else if already_running {
+        4
+    } else {
+        1
+    }
+}
+
+fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
+    lines.extend(queqiao_core::platform::prepare_process());
+    // A screen's resolution an earlier session changed and could not put back (it ended unexpectedly): back now.
+    if !options.logon {
+        lines.extend(queqiao_capture::display_mode::pending_restore());
+    }
+    if options.wol_check {
+        let check = wol_check::check();
+        lines.extend(wol_check::report(&check));
+        lines.push("--- the advice shown in the tray:".into());
+        lines.extend(wol_check::advice(&check).lines().map(str::to_string));
+        return Ok(true);
+    }
+    // Windows' own (integrity levels): refused by name rather than left unheeded.
+    if options.test_start_program {
+        return Err("not on macOS: --test-start-program".into());
+    }
+    // Pipes the service hands over exist on Windows and Linux only: launchd starts this agent, which connects to the
+    // service's socket itself.
+    if options.service_channel.is_some() || options.desktop_channel.is_some() {
+        return Err("not on macOS: --service-channel, --desktop-channel (the agent connects to the Queqiao service itself)".into());
+    }
+    let mut links = Links::default();
+    match ServiceLink::connect_service() {
+        Ok(service) => {
+            links.service = Some(service);
+            lines.push("connected to the Queqiao service".into());
+        }
+        Err(error) => lines.push(format!("without the Queqiao service: {error}")),
+    }
+    session_state::watch();
+    lines.push(permissions::report());
+    let handed = if options.logon {
+        let service = links
+            .service
+            .as_mut()
+            .ok_or("the agent for the login window needs the Queqiao service")?;
+        // Nothing handed over (the person does not allow control at the login window): nothing to do here until the
+        // next login window (exit 0, which launchd does not repeat).
+        let identity = match service.identity(Duration::from_secs(10)) {
+            Ok(identity) => identity,
+            Err(error) => {
+                lines.push(format!(
+                    "the login window: not set up for control ({error})"
+                ));
+                return Ok(true);
+            }
+        };
+        // Nobody is signed in: a viewer gives the password of the one who set this up.
+        lock_gate::set_sign_in_owner(&identity.owner_account);
+        lines.push(format!(
+            "the agent for the login window, as {} ({})",
+            identity.device_name, identity.device_id
+        ));
+        Some(identity)
+    } else {
+        // The system's own prompts, once per program (after each update again: builds are signed ad hoc).
+        if permissions::screen_recording() == permissions::ScreenAccess::Missing
+            && !permissions::ask_screen_recording()
+        {
+            lines.push("Screen Recording: asked the person (System Settings)".into());
+        }
+        if !permissions::accessibility() && !permissions::ask_accessibility() {
+            lines.push("Accessibility: asked the person (System Settings)".into());
+        }
+        None
+    };
+    // Started without options (at sign-in, or by hand): one agent per user; opened again, it shows the running one.
+    if !options.logon
+        && options.server.is_none()
+        && options.connect.is_none()
+        && options.listen.is_none()
+        && let Err(error) = autostart::claim_single_instance()
+    {
+        if !autostart::launched_by_launchd() && queqiao_display::show_running_main() {
+            lines.push("Queqiao runs already here: its main window is shown".into());
+            return Ok(true);
+        }
+        return Err(error);
+    }
+    let end = options
+        .seconds
+        .map(|s| Instant::now() + Duration::from_secs(s));
+    // Nothing happens unseen: the menu bar icon (or the main window) whenever the agent runs, a banner during every
+    // session. At the login window: only what the person allowed (sessions from the account's devices without asking),
+    // nothing that needs someone signed in (clipboard, files, command lines).
+    let settings = match &handed {
+        Some(handed) => ui::Settings {
+            allow_account_control: handed.allow_account_control,
+            ask_before_session: false,
+            share_clipboard: false,
+            receive_files: false,
+            allow_terminal: false,
+            ..ui::Settings::default()
+        },
+        None => ui::Settings::load(),
+    };
+    // "Keep this Mac awake" as the person chose it, made the system's again (it may have been changed meanwhile).
+    if handed.is_none() && !settings.keep_awake.is_empty() {
+        let mode = keep_awake::mode_from_word(&settings.keep_awake);
+        lines.push(match keep_awake::set_mode(mode) {
+            Ok(done) => done,
+            Err(error) => format!("keep awake: {error}"),
+        });
+    }
+    let mut shown = settings.clone();
+    shown.ask_before_session |= options.ask;
+    let ui = if options.logon {
+        ui::Ui::headless()?
+    } else {
+        ui::Ui::start(&shown, options.ui_pictures.clone())?
+    };
+    if options.show && !options.logon {
+        ui.show_main(None);
+    }
+    lines.push(format!(
+        "menu bar icon {}; this account's devices may control this Mac: {}; ask first: {}",
+        if ui.tray_shown { "shown" } else { "not shown" },
+        if settings.allow_account_control {
+            "yes"
+        } else {
+            "no"
+        },
+        if shown.ask_before_session {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    lines.push(format!(
+        "clipboard {}, files {}, command lines {}",
+        if settings.share_clipboard {
+            "shared"
+        } else {
+            "not shared"
+        },
+        if settings.receive_files {
+            "accepted"
+        } else {
+            "refused"
+        },
+        if settings.allow_terminal {
+            "allowed"
+        } else {
+            "refused"
+        },
+    ));
+    if options.connect.is_none() && options.listen.is_none() {
+        return crate::account::run_account(options, end, &ui, settings, &mut links, handed, lines);
+    }
+    let mut signal = match (&options.connect, &options.listen) {
+        (Some(address), _) => Signal::connect(address, Duration::from_secs(60)),
+        (None, Some(address)) => Signal::listen(address, Duration::from_secs(120)),
+        (None, None) => unreachable!("checked above"),
+    }
+    .map_err(|e| e.to_string())?;
+    let hello = signal.hello("agent").map_err(|e| e.to_string())?;
+    let viewer = signal.peer_address().map_err(|e| e.to_string())?;
+    // The precise reason when this Mac cannot be seen (as the account mode tells its viewers).
+    if let Some(reason) = permissions::capture_refusal(false) {
+        lines.push(format!("refused the viewer: {reason}"));
+        let _ = signal.send("error", &reason);
+        return Ok(false);
+    }
+    let mut deferred = Vec::new();
+    let outcome = session(
+        options,
+        &mut signal,
+        &viewer.to_string(),
+        "direct",
+        end,
+        &ui,
+        Permissions {
+            clipboard: settings.share_clipboard,
+            files: settings.receive_files,
+            terminal: settings.allow_terminal,
+            helper: false,
+            gnome_direct: false,
+            fec: hello.fec,
+            codec_first: hello.codec,
+            shapes_again: hello.shapes,
+            controller: viewer.to_string(),
+        },
+        &mut links,
+        &mut deferred,
+        lines,
+    )?;
+    Ok(outcome.passed)
+}
+
+/// Opens a folder in Finder (the received files).
+pub(crate) fn open_folder(folder: &std::path::Path) {
+    if let Ok(child) = Command::new("/usr/bin/open")
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        reap(child);
+    }
+}
+
+/// The owner of a message box shown without a window of its own.
+pub(crate) fn no_owner() -> queqiao_display::Hwnd {
+    queqiao_display::Hwnd(0)
+}
+
+/// The viewer beside this program (Queqiao.app/Contents/MacOS holds both).
+fn viewer_program() -> Option<PathBuf> {
+    let here = std::env::current_exe()
+        .ok()?
+        .with_file_name("queqiao-viewer");
+    here.is_file().then_some(here)
+}
+
+/// Starts the viewer for the main window (a session to a device, or helping someone). The arguments go to it as they
+/// are (no shell in between).
+pub(crate) fn open_viewer(arguments: &[&str], lines: &mut Vec<String>) {
+    let Some(program) = viewer_program() else {
+        queqiao_display::show_error(
+            queqiao_core::text::tr("Queqiao"),
+            queqiao_core::text::tr("The Queqiao viewer is not installed for you on this PC."),
+        );
+        return;
+    };
+    match Command::new(&program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => {
+            lines.push(format!("main window: the viewer started ({})", child.id()));
+            reap(child);
+        }
+        Err(error) => lines.push(format!("main window: the viewer did not start: {error}")),
+    }
+}
+
+/// Waits for a started program on a thread of its own, so it leaves no zombie behind when it ends.
+fn reap(mut child: Child) {
+    let _ = std::thread::Builder::new()
+        .name("queqiao-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}

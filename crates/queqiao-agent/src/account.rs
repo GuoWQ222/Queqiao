@@ -706,6 +706,30 @@ pub(crate) fn run_account(
                     ));
                     continue;
                 }
+                // macOS: the precise reason when this Mac cannot be seen now (Screen Recording not allowed or not yet
+                // in effect, no display), before anyone is asked.
+                #[cfg(target_os = "macos")]
+                {
+                    use crate::mac::permissions::{self, ScreenAccess};
+                    // The login window's agent runs as root, outside any person's permissions.
+                    let screen = if options.logon {
+                        ScreenAccess::Granted
+                    } else {
+                        permissions::screen_recording()
+                    };
+                    let restarts = screen == ScreenAccess::NotYetEffective
+                        && crate::autostart::launched_by_launchd();
+                    if let Some(reason) =
+                        permissions::refusal(permissions::displays(), screen, restarts)
+                    {
+                        let _ = signal.send("error", &reason);
+                        lines.push(format!("refused viewer {from_name}: {reason}"));
+                        if restarts {
+                            crate::mac::restart_for_permission(lines);
+                        }
+                        continue;
+                    }
+                }
                 // Someone of another account is asked about, unless this PC lets the help code alone in or the
                 // person allowed their request a moment ago.
                 let asked_already = helper.is_some()

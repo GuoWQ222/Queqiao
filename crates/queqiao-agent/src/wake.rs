@@ -43,6 +43,52 @@ pub fn macs() -> Vec<String> {
     macs
 }
 
+/// The MAC addresses ("AA-BB-CC-DD-EE-FF") of this Mac's Ethernet and Wi-Fi cards that are up (the "en" interfaces;
+/// AirDrop's, bridges and tunnels are others), from the link-level addresses getifaddrs lists.
+#[cfg(target_os = "macos")]
+pub fn macs() -> Vec<String> {
+    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+        return Vec::new();
+    }
+    let mut macs = Vec::new();
+    let mut entry = list;
+    while let Some(item) = unsafe { entry.as_ref() } {
+        entry = item.ifa_next;
+        let up = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+        if item.ifa_flags & up != up || item.ifa_addr.is_null() || item.ifa_name.is_null() {
+            continue;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr(item.ifa_name) }.to_bytes();
+        if !name.starts_with(b"en")
+            || i32::from(unsafe { (*item.ifa_addr).sa_family }) != libc::AF_LINK
+        {
+            continue;
+        }
+        let link = item.ifa_addr.cast::<libc::sockaddr_dl>();
+        let (name_length, address_length) =
+            unsafe { (usize::from((*link).sdl_nlen), usize::from((*link).sdl_alen)) };
+        if address_length != 6 {
+            continue;
+        }
+        // The address follows the interface's name in sdl_data (which is longer than its declared 12 bytes).
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&raw const (*link).sdl_data).cast::<u8>().add(name_length),
+                6,
+            )
+        };
+        let mac: Vec<String> = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        let mac = mac.join("-");
+        if mac != "00-00-00-00-00-00" && !macs.contains(&mac) {
+            macs.push(mac);
+        }
+    }
+    unsafe { libc::freeifaddrs(list) };
+    macs.sort();
+    macs
+}
+
 /// The MAC addresses ("AA-BB-CC-DD-EE-FF") of this PC's Ethernet and Wi-Fi cards that are up.
 #[cfg(windows)]
 pub fn macs() -> Vec<String> {

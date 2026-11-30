@@ -1,0 +1,251 @@
+//! Updates on macOS (docs/MACOS.md): Queqiao comes as an installer package (.pkg) that root installs, so only the
+//! Queqiao service updates it, as on Linux. The person's agent looks at the update feed two minutes after it starts and
+//! then once a day (or when the person asks), on a thread of its own: the manifest for the macOS package
+//! (queqiao_update::MANIFEST_PKG), signed by the release key, a later version; the package is downloaded into the
+//! person's caches (`~/Library/Caches/Queqiao/updates`) and checked, and handed to the service between sessions, which
+//! checks all of it again itself and installs it (`installer -pkg`). A version the service tried is not tried again for
+//! a week (its `update_tried.txt`, which the agent reads). The newest manifest seen (`update_seen.txt` in the person's
+//! Queqiao folder) keeps an older feed served again from being taken.
+//!
+//! Tests point it elsewhere (builds with the `test-switches` feature only): `update.conf` in the person's Queqiao
+//! folder with `feed=<address>` (HTTPS, or HTTP on this Mac) and `first_check_seconds=<n>`.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+const DAY: Duration = Duration::from_secs(24 * 3600);
+/// After a failed check (no network, the feed unreachable), the next one.
+const AFTER_FAILURE: Duration = Duration::from_secs(3600);
+/// What the service notes of the versions it tried (readable by all).
+const SERVICE_TRIED: &str = "/Library/Application Support/Queqiao/update_tried.txt";
+/// The package's LaunchDaemon: there when Queqiao was installed from the package.
+const SERVICE_PLIST: &str = "/Library/LaunchDaemons/com.queqiao.service.plist";
+
+pub enum Found {
+    UpToDate {
+        by_hand: bool,
+    },
+    Ready {
+        version: String,
+        notes: String,
+        installer: PathBuf,
+        /// The manifest's exact bytes and signature, for the service (it checks them itself).
+        manifest: Vec<u8>,
+        signature: String,
+        by_hand: bool,
+    },
+    Failed {
+        error: String,
+        by_hand: bool,
+    },
+    /// This version was tried here and did not keep running.
+    Skipped {
+        version: String,
+        by_hand: bool,
+    },
+}
+
+pub struct Updater {
+    requests: Sender<()>,
+    results: Receiver<Found>,
+    /// The account loop's side of the account server's copy of the feed (crate::update_copy).
+    link: crate::update_copy::Link,
+}
+
+impl Updater {
+    /// Only with the service (`through_service`): it alone installs packages.
+    pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
+        let (requests, wanted) = mpsc::channel::<()>();
+        let (found, results) = mpsc::channel();
+        let (asker, link) = crate::update_copy::pair();
+        let feed = feed();
+        let first_check = if cfg!(feature = "test-switches") {
+            setting("first_check_seconds").and_then(|value| value.parse::<u64>().ok())
+        } else {
+            None
+        };
+        let first = Duration::from_secs(first_check.unwrap_or(120));
+        let manifest = package_manifest();
+        lines.push(match (manifest, through_service) {
+            (Some(manifest), true) => format!(
+                "updates: {manifest} from {feed} (else the account server's copy), first look in {} s",
+                first.as_secs()
+            ),
+            (None, _) => "updates: Queqiao was not installed from a package here: none".into(),
+            (_, false) => "updates: through the Queqiao service only (it is not running)".into(),
+        });
+        let _ = std::thread::Builder::new()
+            .name("queqiao-update".into())
+            .spawn(move || {
+                let mut wait = first;
+                loop {
+                    let by_hand = match wanted.recv_timeout(wait) {
+                        Ok(()) => true,
+                        Err(RecvTimeoutError::Timeout) => false,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    };
+                    let result = match (manifest, through_service) {
+                        (Some(manifest), true) => look(&feed, manifest, &asker, by_hand),
+                        (None, _) => Found::Failed {
+                            error: "Queqiao was not installed from a package on this PC".into(),
+                            by_hand,
+                        },
+                        (_, false) => Found::Failed {
+                            error: "updates go through the Queqiao service, which does not run"
+                                .into(),
+                            by_hand,
+                        },
+                    };
+                    wait = if matches!(result, Found::Failed { .. }) {
+                        AFTER_FAILURE
+                    } else {
+                        DAY
+                    };
+                    if found.send(result).is_err() {
+                        return;
+                    }
+                }
+            });
+        Updater {
+            requests,
+            results,
+            link,
+        }
+    }
+
+    /// The manifest the update thread asks the account server for (crate::update_copy), if it does.
+    pub fn server_ask(&self) -> Option<String> {
+        self.link.asked()
+    }
+
+    /// No account connection to ask through.
+    pub fn server_unreachable(&self, why: &str) {
+        self.link.answer(Err(why.to_string()));
+    }
+
+    /// The account server's answer (`AccountEvent::Update`).
+    pub fn server_update(&self, manifest: String, signature: String) {
+        self.link.answer_update(manifest, signature);
+    }
+
+    /// Looks now (the person chose "Check for updates...").
+    pub fn request(&self) {
+        let _ = self.requests.send(());
+    }
+
+    pub fn try_result(&self) -> Option<Found> {
+        self.results.try_recv().ok()
+    }
+}
+
+/// The macOS package's manifest when Queqiao was installed from it; None otherwise (a build run by hand).
+fn package_manifest() -> Option<&'static str> {
+    Path::new(SERVICE_PLIST)
+        .is_file()
+        .then_some(queqiao_update::MANIFEST_PKG)
+}
+
+fn config_folder() -> Option<PathBuf> {
+    queqiao_core::config_folder().ok()
+}
+
+fn look(feed: &str, manifest: &str, asker: &crate::update_copy::Asker, by_hand: bool) -> Found {
+    let seen_file = config_folder().map(|folder| folder.join("update_seen.txt"));
+    let newest_seen = seen_file
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let checked = crate::update_copy::check(feed, manifest, asker, newest_seen);
+    if let Ok((checked, _)) = &checked
+        && checked.published > newest_seen
+        && let Some(file) = &seen_file
+    {
+        if let Some(folder) = file.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let _ = std::fs::write(file, checked.published.to_string());
+    }
+    match checked.map(|(checked, from)| (checked.offer, from)) {
+        Ok((None, _)) => Found::UpToDate { by_hand },
+        Ok((Some(offer), _)) if tried_before(&offer.manifest.version) => Found::Skipped {
+            version: offer.manifest.version,
+            by_hand,
+        },
+        Ok((Some(offer), from)) => {
+            match queqiao_update::download(from.as_deref(), &offer.manifest, &folder()) {
+                Ok(installer) => Found::Ready {
+                    version: offer.manifest.version,
+                    notes: offer.manifest.notes,
+                    installer,
+                    manifest: offer.raw,
+                    signature: offer.signature,
+                    by_hand,
+                },
+                Err(error) => Found::Failed { error, by_hand },
+            }
+        }
+        Err(error) => Found::Failed { error, by_hand },
+    }
+}
+
+/// Where downloaded packages go.
+fn folder() -> PathBuf {
+    queqiao_core::platform::home_folder()
+        .map(|home| home.join("Library").join("Caches"))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Queqiao")
+        .join("updates")
+}
+
+/// Never: a person's agent does not install packages itself (root does, through the service).
+pub fn installed_here() -> bool {
+    false
+}
+
+/// Whether the service tried `version` lately and it did not keep running.
+fn tried_before(version: &str) -> bool {
+    std::fs::read_to_string(SERVICE_TRIED).is_ok_and(|note| {
+        queqiao_update::tried_recently(&note, version, queqiao_update::unix_now())
+            && queqiao_update::newer(version, queqiao_core::VERSION)
+    })
+}
+
+pub fn apply(_installer: &Path, _version: &str) -> Result<(), String> {
+    Err("on macOS, updates are installed by the Queqiao service".into())
+}
+
+/// Hands the package to the service (it checks it itself, installs it, which restarts the service with this agent).
+pub fn apply_through_service(
+    service: &mut crate::service_link::ServiceLink,
+    installer: &Path,
+    _version: &str,
+    manifest: &[u8],
+    signature: &str,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let bytes = std::fs::read(installer).map_err(|e| format!("{}: {e}", installer.display()))?;
+    let reply = service.update(manifest, signature, bytes)?;
+    lines.push(format!("updates: the Queqiao service: {reply}"));
+    Ok(())
+}
+
+/// A test setting (test builds only) from `update.conf` in the person's Queqiao folder.
+fn setting(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(config_folder()?.join("update.conf")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix(&format!("{name}=")))
+        .map(|value| value.trim().to_string())
+}
+
+/// The update feed: Queqiao's own; tests point it elsewhere (test builds only, so that a program of the person cannot
+/// steer or stall the updates of a shipped Queqiao).
+fn feed() -> String {
+    if !cfg!(feature = "test-switches") {
+        return queqiao_update::FEED.to_string();
+    }
+    setting("feed")
+        .filter(|feed| queqiao_update::check_feed(feed).is_ok())
+        .unwrap_or_else(|| queqiao_update::FEED.to_string())
+}

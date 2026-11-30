@@ -16,7 +16,7 @@ use queqiao_display::{
     TransferRow,
 };
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 type Area = queqiao_display::Rect;
 #[cfg(windows)]
 type Area = windows::Win32::Foundation::RECT;
@@ -492,6 +492,10 @@ pub struct Settings {
     /// its question (someone helping from another account is asked all the same). Off unless the person turns it on.
     #[serde(default)]
     pub gnome_direct: bool,
+    /// macOS, "keep this Mac awake": "never" (the Mac's own sleep settings), "always", or "power" (on the power
+    /// adapter); the Queqiao service makes it the system's (mac/keep_awake.rs). Empty: never asked.
+    #[serde(default)]
+    pub keep_awake: String,
 }
 
 /// The check for the settings password's stored form.
@@ -533,7 +537,7 @@ impl Settings {
         let sealed = unhex(&self.fixed_help_code)?;
         #[cfg(windows)]
         let plain = queqiao_update::release::unprotect(&sealed).ok()?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let plain = queqiao_account::unprotect_secret(&sealed).ok()?;
         String::from_utf8(plain)
             .ok()
@@ -547,7 +551,7 @@ impl Settings {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Some(code) => queqiao_account::protect_secret(code.as_bytes())?
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -585,6 +589,7 @@ impl Default for Settings {
             help_mode: help_mode_both(),
             help_files: false,
             gnome_direct: false,
+            keep_awake: String::new(),
         }
     }
 }

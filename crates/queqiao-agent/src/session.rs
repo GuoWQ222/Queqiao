@@ -166,7 +166,7 @@ pub(crate) struct GpuEncoders {
 /// The screen's GPU device on each system.
 #[cfg(windows)]
 type GpuDevice = windows::Win32::Graphics::Direct3D11::ID3D11Device;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 type GpuDevice = queqiao_capture::Device;
 
 impl GpuEncoders {
@@ -855,7 +855,7 @@ pub(crate) fn session(
     // screens again) and the display may sleep again.
     #[cfg(windows)]
     leave_super_screen(links);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     crate::super_screen::leave(lines);
     ui::record_session_details(viewer, &local_time, &lines[first.min(lines.len())..]);
     outcome
@@ -1170,6 +1170,9 @@ fn session_with(
     ui.session_started(viewer)
         .map_err(|e| format!("the banner could not be shown, so the session is refused: {e}"))?;
     let _banner = BannerGuard(ui);
+    // macOS: the display wakes and the Mac stays awake while the session lasts.
+    #[cfg(target_os = "macos")]
+    let _awake = crate::mac::keep_awake::SessionAwake::start(lines);
     let frequency = qpc_frequency() as f64;
     let ms = |ticks: i64| ticks as f64 * 1000.0 / frequency;
 
@@ -1181,6 +1184,12 @@ fn session_with(
     let mut unseen: Option<(String, String)> = None;
     // The agent for the sign-in screen tells at once (the service ends it as soon as someone signs in there).
     let mut sign_in_told = false;
+    // macOS: the login window shows no other program's window (no banner there), so the next person to sign in is
+    // told, as on Linux.
+    #[cfg(target_os = "macos")]
+    if options.logon {
+        unseen = Some((queqiao_core::local_time_minutes(), "Greeter".into()));
+    }
     if let Some(link) = links.desktop.as_mut() {
         for name in link.poll_desktop() {
             lines.push(format!("input desktop: {name}"));
@@ -1302,6 +1311,12 @@ fn session_with(
     };
     let peer = Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?;
     lines.extend(peer.candidates().iter().cloned());
+    // macOS: the viewer learns at once why its mouse and keyboard would do nothing (Accessibility not allowed).
+    #[cfg(target_os = "macos")]
+    if let Some(reason) = crate::mac::permissions::input_refusal() {
+        lines.push(format!("input: {reason}"));
+        peer.send_data(Message::Notice(reason).encode());
+    }
     // Parity for the video: lost packets are rebuilt at once instead of after a round trip.
     peer.send_fec(fec);
     lines.push(if fec {
@@ -1935,9 +1950,11 @@ fn session_with(
                     // Only while asked for, and never from someone helping.
                     Some(Message::Password(password)) if !helper && gate.closed() => {
                         let right = match links.service.as_mut() {
-                            // Linux: the service checks it (PAM as root; it decides whose password it is).
+                            // Linux and macOS: the service checks it (PAM or Open Directory as root; it decides whose
+                            // password it is).
                             Some(service)
-                                if cfg!(target_os = "linux") && options.test_password.is_none() =>
+                                if cfg!(any(target_os = "linux", target_os = "macos"))
+                                    && options.test_password.is_none() =>
                             {
                                 gate.check_by(&password, |password| {
                                     service.check_password(password).unwrap_or(false)
@@ -1958,6 +1975,17 @@ fn session_with(
                                 "lock: the viewer gave this PC's account password ({} frames sent before)",
                                 stats.sent
                             ));
+                            // macOS: the password is typed at the lock screen (docs/MACOS.md, auto unlock).
+                            #[cfg(target_os = "macos")]
+                            if !gate.signed_out_mode() && !options.test_locked {
+                                let note = match crate::mac::unlock::start(password.clone()) {
+                                    Ok(()) => "the password is typed at that Mac's lock screen"
+                                        .to_string(),
+                                    Err(error) => format!("that Mac stays locked: {error}"),
+                                };
+                                lines.push(format!("lock: {note}"));
+                                peer.send_data(Message::Notice(note).encode());
+                            }
                             force_keyframe = true;
                             waiting.get_or_insert((0, qpc_now()));
                         } else {
@@ -2122,11 +2150,11 @@ fn session_with(
                             // On at this size already: only the scale changes (the virtual screen stays).
                             #[cfg(windows)]
                             let changed = rescale_super_screen(scale);
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let changed = crate::super_screen::rescale(scale);
-                            #[cfg(not(any(windows, target_os = "linux")))]
+                            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                             let changed: Result<String, String> =
-                                Err("Super Screen is on Windows and Linux only".into());
+                                Err("Super Screen is on Windows, Linux and macOS only".into());
                             changed.map(|line| {
                                 lines.push(line);
                                 None
@@ -2156,7 +2184,7 @@ fn session_with(
                                             std::thread::sleep(Duration::from_millis(200));
                                         }
                                     }
-                                    #[cfg(target_os = "linux")]
+                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     crate::super_screen::leave(lines);
                                     Ok(Some((
                                         before,
@@ -2177,7 +2205,7 @@ fn session_with(
                                     Some((index, "Super Screen on"))
                                 })
                             }
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 let before = super_screen.unwrap_or(screen_index);
                                 crate::super_screen::enter(mode, scale, lines, || {
@@ -2188,10 +2216,10 @@ fn session_with(
                                     Some((index, "Super Screen on"))
                                 })
                             }
-                            #[cfg(not(any(windows, target_os = "linux")))]
+                            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                             {
                                 let _ = (mode, scale);
-                                Err("Super Screen is on Windows and Linux only".to_string())
+                                Err("Super Screen is on Windows, Linux and macOS only".to_string())
                             }
                         };
                         let note = match outcome {
@@ -2475,6 +2503,17 @@ fn session_with(
                             microphone = None;
                             "the microphone from you stopped".to_string()
                         } else {
+                            // macOS: Queqiao's own virtual microphone, put in place by the service (root) the first
+                            // time (it restarts Core Audio, which takes a moment).
+                            #[cfg(target_os = "macos")]
+                            lines.push(format!(
+                                "microphone: {}",
+                                crate::mac::daemon::ask(
+                                    &queqiao_local::ToService::InstallMicrophone,
+                                    Duration::from_secs(30)
+                                )
+                                .unwrap_or_else(|error| error)
+                            ));
                             match queqiao_audio::virtual_microphone() {
                                 Some(cable) => {
                                     let player = queqiao_audio::Player::start(Some(cable.speaker.clone()), false);

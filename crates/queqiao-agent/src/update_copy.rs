@@ -102,7 +102,7 @@ pub fn check(
 mod tests {
     use super::*;
 
-    /// The account server may hand out what queqiao-update reads: the same three manifests.
+    /// The account server may hand out what queqiao-update reads: the same four manifests.
     #[test]
     fn the_server_hands_out_the_manifests_the_programs_read() {
         assert_eq!(
@@ -110,7 +110,8 @@ mod tests {
             [
                 queqiao_update::MANIFEST,
                 queqiao_update::MANIFEST_DEB,
-                queqiao_update::MANIFEST_RPM
+                queqiao_update::MANIFEST_RPM,
+                queqiao_update::MANIFEST_PKG
             ]
         );
     }

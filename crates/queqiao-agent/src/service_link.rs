@@ -1,7 +1,9 @@
 //! The agent's side of the channels the service hands it when it starts the agent (`--service-channel`,
 //! `--desktop-channel`): requests to the service (Ctrl+Alt+Del, restarting Queqiao), and the desktop helper, which
 //! shows and works the sign-in, lock, Ctrl+Alt+Del and UAC screens that this agent, running as the person, may not.
-//! Without the service (started by hand or at sign-in), both are absent and those screens end a session.
+//! Without the service (started by hand or at sign-in), both are absent and those screens end a session. On macOS
+//! the agent connects to the service's socket instead (launchd starts both apart), and has no desktop helper: it
+//! captures and controls the login window and the lock screen itself.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
@@ -42,7 +44,19 @@ pub struct ServiceLink {
 
 impl ServiceLink {
     fn open(argument: &str) -> Result<ServiceLink, String> {
-        let (mut reader, writer) = ends(argument, "--service-channel")?.split();
+        let (reader, writer) = ends(argument, "--service-channel")?.split();
+        Ok(ServiceLink::over(reader, writer))
+    }
+
+    /// macOS: launchd starts the service and this agent apart, so the agent connects to the service's socket (only
+    /// when its other end is root, mac/daemon.rs).
+    #[cfg(target_os = "macos")]
+    pub fn connect_service() -> Result<ServiceLink, String> {
+        let connection = crate::mac::daemon::connect()?;
+        Ok(ServiceLink::over(connection.reader, connection.writer))
+    }
+
+    fn over(mut reader: queqiao_local::Reader, writer: Writer) -> ServiceLink {
         let (sender, replies) = mpsc::channel();
         let (notice_sender, notices) = mpsc::channel();
         std::thread::spawn(move || {
@@ -57,11 +71,11 @@ impl ServiceLink {
                 }
             }
         });
-        Ok(ServiceLink {
+        ServiceLink {
             writer,
             replies,
             notices,
-        })
+        }
     }
 
     /// The agent at the sign-in screen: who to be, as the service hands it over right after the start.
@@ -164,8 +178,9 @@ impl ServiceLink {
         self.writer.write(&ToService::Restart.encode())
     }
 
-    /// Linux: whether `password` is that of the account this agent is for, as the service checks it (PAM, as root;
-    /// which account is the service's choice). It can take a few seconds (PAM's delay after a wrong one).
+    /// Linux and macOS: whether `password` is that of the account this agent is for, as the service checks it (PAM or
+    /// Open Directory, as root; which account is the service's choice). It can take a few seconds (the system's delay
+    /// after a wrong one).
     #[cfg_attr(windows, allow(dead_code))]
     pub fn check_password(&mut self, password: &str) -> Result<bool, String> {
         while self.replies.try_recv().is_ok() {}

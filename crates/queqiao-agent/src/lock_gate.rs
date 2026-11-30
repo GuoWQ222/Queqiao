@@ -7,7 +7,9 @@
 //!
 //! On Linux (docs/LINUX.md) the gate is the same; the session counts as locked when logind says so (LockedHint), and
 //! the password is checked by PAM: by the Queqiao service where it started this agent (it decides whose password it
-//! is), else by this agent for its own account.
+//! is), else by this agent for its own account. On macOS (docs/MACOS.md) the window server says whether the screen is
+//! locked, Open Directory checks the password (the service's check first, as on Linux), and a right one is then typed
+//! at the lock screen (mac/unlock.rs).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -323,6 +325,23 @@ fn password_ok(password: &str, account: Option<&str>) -> bool {
     }
     crate::linux::own_account()
         .is_some_and(|user| queqiao_core::pam::password_ok(&user, password).unwrap_or(false))
+}
+
+/// Whether this Mac's screen is locked (the window server's session; docs/MACOS.md); None at the login window, where
+/// the agent for it is closed from the start anyway (`LockGate::signed_out`).
+#[cfg(target_os = "macos")]
+fn session_locked() -> Option<bool> {
+    crate::mac::session_state::screen_locked()
+}
+
+/// The password of the login window's owner (the one who set it up) or of this agent's own account, as Open Directory
+/// checks it. The agents ask the Queqiao service first where it runs (it counts wrong ones for all of them).
+#[cfg(target_os = "macos")]
+fn password_ok(password: &str, account: Option<&str>) -> bool {
+    let Some(user) = account.map(str::to_string).or_else(crate::mac::own_account) else {
+        return false;
+    };
+    queqiao_core::directory::password_ok(&user, password).unwrap_or(false)
 }
 
 #[cfg(test)]
