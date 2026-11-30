@@ -89,8 +89,35 @@ class SessionChoices(context: Context) {
     var fps by mutableStateOf(60)
     /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
     var resolution by mutableStateOf(0)
+    /** The highest bitrate, kbit/s, instead of the quality's; 0: the quality's. */
+    var maxBitrate by mutableStateOf(0)
+    /** The small window (picture in picture) by itself when the app is left during a session (kept; off by default). */
+    var smallWindowAuto by mutableStateOf(prefs.getBoolean(SMALL_WINDOW_AUTO, false))
+        private set
+
+    fun smallWindowAuto(on: Boolean) {
+        smallWindowAuto = on
+        prefs.edit().putBoolean(SMALL_WINDOW_AUTO, on).apply()
+    }
     /** Windows' scale (%) chosen for a Super Screen; null: from its size ([superScaleFor]). */
     var superScale by mutableStateOf<Int?>(null)
+
+    /** Moves go as movement while that PC hides its pointer (kept for the next session; on by default). */
+    var gameMouse by mutableStateOf(prefs.getBoolean(GAME_MOUSE, true))
+        private set
+    /** Mouse counts per dp, times this, while moves go as movement (kept; one of [SENSITIVITIES]). */
+    var sensitivity by mutableStateOf(prefs.getFloat(SENSITIVITY, 1f))
+        private set
+
+    fun gameMouse(on: Boolean) {
+        gameMouse = on
+        prefs.edit().putBoolean(GAME_MOUSE, on).apply()
+    }
+
+    fun sensitivity(value: Float) {
+        sensitivity = value
+        prefs.edit().putFloat(SENSITIVITY, value).apply()
+    }
 
     var railHidden by mutableStateOf(prefs.getBoolean(RAIL_HIDDEN, false))
         private set
@@ -113,6 +140,12 @@ class SessionChoices(context: Context) {
     companion object {
         private const val RAIL_HIDDEN = "rail_hidden"
         private const val SHOW_FIGURES = "show_figures"
+        private const val GAME_MOUSE = "game_mouse"
+        private const val SMALL_WINDOW_AUTO = "small_window_auto"
+        private const val SENSITIVITY = "sensitivity"
+
+        /** The sensitivities offered while moves go as movement. */
+        val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
         /** Set by the session test too, so the guide never covers what it checks. */
         const val GUIDE_SEEN = "guide_seen"
     }
@@ -188,6 +221,17 @@ class SessionActions(
         if (fpsChanged && now.on) {
             engine.superScreen(now.width, now.height, fps, choices.superScale ?: superScaleFor(now.height))
         }
+    }
+
+    /** The highest bitrate in kbit/s (0: the quality's). */
+    fun maxBitrate(kbit: Int) {
+        choices.maxBitrate = kbit
+        engine.command(org.json.JSONObject().put("max_bitrate", kbit))
+    }
+
+    /** The picture in a small window over other apps (picture in picture). */
+    fun smallWindow() {
+        (context as? android.app.Activity)?.let { enterSmallWindow(it) }
     }
 
     fun resolution(shortSide: Int) {
@@ -375,6 +419,7 @@ fun ControlCenter(
     page: ControlPage,
     onPage: (ControlPage) -> Unit,
     onGuide: () -> Unit,
+    onFiles: () -> Unit,
     engine: Engine,
     device: Device,
     connectedAt: Long,
@@ -414,10 +459,10 @@ fun ControlCenter(
             PageBar(page, onBack = { onPage(page.parent) })
         }
         when (page) {
-            ControlPage.Main -> MainPage(choices, actions, onPage, onGuide)
+            ControlPage.Main -> MainPage(choices, actions, onPage, onGuide, onFiles)
             ControlPage.Display -> DisplayPage(engine, choices, actions)
-            ControlPage.Security -> SecurityPage(choices, actions)
-            ControlPage.More -> MorePage(engine, actions, onPage, onGuide)
+            ControlPage.Security -> SecurityPage(engine, choices, actions)
+            ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
             ControlPage.Shortcuts -> ShortcutsPage(landscape, actions)
             ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
         }
@@ -466,6 +511,7 @@ private fun MainPage(
     actions: SessionActions,
     onPage: (ControlPage) -> Unit,
     onGuide: () -> Unit,
+    onFiles: () -> Unit,
 ) {
     // 1. Quick tiles.
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -481,6 +527,10 @@ private fun MainPage(
         ) { actions.phoneSound() }
         Tile(QIcons.Eye, stringResource(R.string.tile_view_only), choices.viewOnly, "tile_view_only") {
             actions.viewOnly()
+        }
+        Tile(QIcons.Transfer, stringResource(R.string.tile_files), false, "tile_files") { onFiles() }
+        Tile(QIcons.Picture, stringResource(R.string.small_window), false, "tile_small_window") {
+            actions.smallWindow()
         }
     }
     // 2. The input mode.
@@ -504,6 +554,22 @@ private fun MainPage(
                 .testTag("guide_open")
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         )
+    }
+    // While that PC hides its pointer (games): movement instead of positions, and how much.
+    SwitchRow(
+        stringResource(R.string.game_mouse), stringResource(R.string.caption_game_mouse), choices.gameMouse,
+        "game_mouse_switch",
+    ) { choices.gameMouse(it) }
+    if (choices.gameMouse) {
+        Text(stringResource(R.string.sensitivity), color = Q.NightText, fontSize = 13.sp)
+        val labels = listOf(
+            R.string.sensitivity_low, R.string.sensitivity_normal, R.string.sensitivity_high, R.string.sensitivity_max,
+        )
+        Segmented(
+            SessionChoices.SENSITIVITIES.mapIndexed { i, value ->
+                Triple(stringResource(labels[i]), "sensitivity_$i", choices.sensitivity == value)
+            },
+        ) { index -> choices.sensitivity(SessionChoices.SENSITIVITIES[index]) }
     }
     // 3. The pages.
     val qualityName = stringResource(
@@ -687,12 +753,11 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
     val screens by engine.screens.collectAsState()
     SectionTitle(stringResource(R.string.section_frame))
     Text(stringResource(R.string.fps_label), color = Q.NightText, fontSize = 13.sp)
-    Segmented(
-        listOf(
-            Triple("30", "fps_30", choices.fps == 30),
-            Triple("60", "fps_60", choices.fps == 60),
-        ),
-    ) { index -> actions.picture(fps = if (index == 0) 30 else 60) }
+    // 90 and 120 where the phone's screen shows them; the PC sends at most what its own
+    // screen (or the Super Screen) shows.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val rates = remember { frameRates(phoneMaxRefresh(context)) }
+    Segmented(rates.map { Triple("$it", "fps_$it", choices.fps == it) }) { index -> actions.picture(fps = rates[index]) }
     Text(stringResource(R.string.quality_label), color = Q.NightText, fontSize = 13.sp)
     val qualities = listOf("smooth" to R.string.smooth, "balanced" to R.string.balanced, "sharp" to R.string.sharp)
     Segmented(
@@ -708,9 +773,26 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
         ),
         color = Q.NightMuted, fontSize = 12.sp,
     )
+    Text(stringResource(R.string.bitrate_label), color = Q.NightText, fontSize = 13.sp)
+    Segmented(
+        BITRATE_CAPS.map { kbit ->
+            Triple(
+                if (kbit == 0) stringResource(R.string.bitrate_preset) else "${kbit / 1000}M", "bitrate_$kbit",
+                choices.maxBitrate == kbit,
+            )
+        },
+    ) { index -> actions.maxBitrate(BITRATE_CAPS[index]) }
     val perMinute = (figures.mbps * 60 / 8).roundToInt()
     if (perMinute > 0) {
         Text(stringResource(R.string.data_now, perMinute), color = Q.NightMuted, fontSize = 12.sp)
+    }
+    // The phone's decoder holds the picture to fewer lines (the core asked the PC for that).
+    val limit by engine.decoderLimit.collectAsState()
+    if (limit > 0) {
+        Text(
+            stringResource(R.string.decoder_limit_note, limit), color = Q.NightMuted, fontSize = 12.sp,
+            modifier = Modifier.testTag("decoder_limit"),
+        )
     }
     SectionTitle(stringResource(R.string.screens_label))
     Text(stringResource(R.string.resolution_label), color = Q.NightText, fontSize = 13.sp)
@@ -750,6 +832,20 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
 
 /** The scales offered for a Super Screen. */
 val SUPER_SCALES = listOf(100, 125, 150, 200)
+
+/** The bitrate caps offered, kbit/s (0: the quality's own). */
+val BITRATE_CAPS = listOf(0, 5_000, 10_000, 20_000, 40_000)
+
+/** The frame rates offered on a phone whose screen refreshes at most [maxHz]: 30 and 60, and 90 and 120 if it shows them. */
+fun frameRates(maxHz: Float): List<Int> = listOf(30, 60) + listOf(90, 120).filter { maxHz >= it - 1 }
+
+/** The phone screen's highest refresh rate (60 when it cannot be read). */
+fun phoneMaxRefresh(context: Context): Float = try {
+    val displays = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+    displays.getDisplay(android.view.Display.DEFAULT_DISPLAY).supportedModes.maxOf { it.refreshRate }
+} catch (_: Exception) {
+    60f
+}
 
 /**
  * The scale (%) for a Super Screen `lines` high, shown on a phone: things as large as on a laptop's 720 lines at 100 %
@@ -802,7 +898,11 @@ private fun SuperScreenSection(engine: Engine, choices: SessionChoices, actions:
 }
 
 @Composable
-private fun SecurityPage(choices: SessionChoices, actions: SessionActions) {
+private fun SecurityPage(engine: Engine, choices: SessionChoices, actions: SessionActions) {
+    val sync by engine.syncClipboard.collectAsState()
+    SwitchRow(
+        stringResource(R.string.sync_clipboard), stringResource(R.string.caption_sync_clipboard), sync, "clipboard_switch",
+    ) { engine.setSyncClipboard(it) }
     SwitchRow(
         stringResource(R.string.privacy_screen), stringResource(R.string.caption_privacy), choices.privacy,
         "privacy_switch",
@@ -814,9 +914,19 @@ private fun SecurityPage(choices: SessionChoices, actions: SessionActions) {
 }
 
 @Composable
-private fun MorePage(engine: Engine, actions: SessionActions, onPage: (ControlPage) -> Unit, onGuide: () -> Unit) {
+private fun MorePage(
+    engine: Engine,
+    choices: SessionChoices,
+    actions: SessionActions,
+    onPage: (ControlPage) -> Unit,
+    onGuide: () -> Unit,
+) {
     val figures by engine.figures.collectAsState()
     ActionRow(QIcons.Clipboard, stringResource(R.string.clipboard_row), "clipboard_row") { actions.clipboard() }
+    SwitchRow(
+        stringResource(R.string.small_window_auto), stringResource(R.string.caption_small_window_auto),
+        choices.smallWindowAuto, "small_window_auto",
+    ) { choices.smallWindowAuto(it) }
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
         PageRow(
             QIcons.Network, stringResource(R.string.page_network),
@@ -888,6 +998,12 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
         Triple(R.string.net_rtt, "net_round_trip", figures.rttMs?.let { "%.0f ms".format(it) } ?: "—"),
         Triple(R.string.net_fps, "net_frame_rate", "%.0f fps".format(figures.fps)),
         Triple(R.string.net_rate, "net_data_rate", "%.1f Mbit/s".format(figures.mbps)),
+        Triple(R.string.net_loss, "net_loss", figures.lossPercent?.let { "%.1f %%".format(it) } ?: "—"),
+        Triple(
+            R.string.net_frame_delay, "net_frame_delay",
+            figures.frameDelayMs(VideoDecoder.decodeMs)?.let { "%.0f ms".format(it) } ?: "—",
+        ),
+        Triple(R.string.net_data_used, "net_data_used", "%.1f MB".format(figures.mbTotal)),
         Triple(
             R.string.net_picture, "net_picture",
             decoding?.let { "${it.codec} ${it.width}×${it.height}" } ?: "—",
@@ -921,13 +1037,15 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
 
 // On the picture.
 
-/** The figures in the picture's corner ("42 ms · 60 fps · 3.1 Mbit/s"), when chosen on the Network page. */
+/** The figures in the picture's corner ("42 ms · 60 fps · 3.1 Mbit/s", and the loss), when chosen on the Network page. */
 @Composable
 fun FiguresOnPicture(engine: Engine, modifier: Modifier = Modifier) {
     val figures by engine.figures.collectAsState()
     val delay = figures.rttMs?.let { "%.0f ms · ".format(it) } ?: ""
+    // The loss once there is some.
+    val loss = figures.lossPercent?.takeIf { it >= 0.1 }?.let { " · %.1f %% loss".format(it) } ?: ""
     Text(
-        delay + "%.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps),
+        delay + "%.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps) + loss,
         color = Q.NightText, fontSize = 11.sp,
         modifier = modifier
             .safeDrawingPadding()

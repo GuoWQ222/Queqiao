@@ -3,13 +3,21 @@ package com.queqiao.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaFormat
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
+import android.net.Uri
+import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.concurrent.thread
 
 /** One device of the account, as the list shows it. */
@@ -45,8 +53,31 @@ data class SessionState(
     val mayTakeOver: Boolean = false,
 )
 
-/** The session's figures, once a second (as the desktop's card). */
-data class Figures(val fps: Double = 0.0, val mbps: Double = 0.0, val rttMs: Double? = null, val relayed: Boolean = false)
+/**
+ * The session's figures, once a second (as the desktop's card): frames a second, Mbit/s, round trip; the incoming
+ * video's packet loss (%), the PC's time per frame (capture to sent, ms) and the data received since the start (MB).
+ */
+data class Figures(
+    val fps: Double = 0.0,
+    val mbps: Double = 0.0,
+    val rttMs: Double? = null,
+    val relayed: Boolean = false,
+    val lossPercent: Double? = null,
+    val agentMs: Double? = null,
+    val mbTotal: Double = 0.0,
+) {
+    /**
+     * About how long a change on the PC takes to show here: the PC's time for the frame, half the round trip, the
+     * phone's decoding ([decodeMs]); null until the round trip is known.
+     */
+    fun frameDelayMs(decodeMs: Double): Double? = rttMs?.let { (agentMs ?: 0.0) + it / 2 + decodeMs }
+}
+
+/** Something the app tells about files once (a toast): [at] tells two alike apart. */
+data class FilesNote(val text: String, val at: Long = System.nanoTime())
+
+/** That PC's pointer as it last showed it: its picture and the point in it that points (null bitmap: none yet). */
+data class RemotePointer(val bitmap: Bitmap? = null, val hotX: Int = 0, val hotY: Int = 0)
 
 /** The PC's screens: how many and which one is shown. */
 data class Screens(val count: Int = 1, val current: Int = 0)
@@ -78,6 +109,37 @@ class Engine private constructor(context: Context) {
     val superScreen: StateFlow<SuperScreen> = _superScreen
     private val _screens = MutableStateFlow(Screens())
     val screens: StateFlow<Screens> = _screens
+    private val _pointer = MutableStateFlow(RemotePointer())
+    /** That PC's pointer shape (drawn where the phone's pointer is in mouse mode). */
+    val pointer: StateFlow<RemotePointer> = _pointer
+    private val _pointerVisible = MutableStateFlow(true)
+    /** False while that PC hides its pointer (a game, a video): moves go relative then ("smart mouse"). */
+    val pointerVisible: StateFlow<Boolean> = _pointerVisible
+    private val _decoderLimit = MutableStateFlow(0)
+    /** The picture's short side the phone's decoder holds it to (0: none), for the Display page to say so. */
+    val decoderLimit: StateFlow<Int> = _decoderLimit
+    private val _metered = MutableStateFlow(false)
+    /** The phone's network now is metered (mobile data, a phone's hotspot): the app warns about the data. */
+    val metered: StateFlow<Boolean> = _metered
+    private val prefs = context.getSharedPreferences("engine", Context.MODE_PRIVATE)
+    private val _syncClipboard = MutableStateFlow(prefs.getBoolean(SYNC_CLIPBOARD, true))
+    /** The clipboard is shared with the PC both ways (the Security page's switch; on until turned off). */
+    val syncClipboard: StateFlow<Boolean> = _syncClipboard
+    /** The text last put on the phone's clipboard from the PC, and the last sent to it (not sent back or again). */
+    @Volatile private var clipFromPc: String? = null
+    @Volatile private var clipSent: String? = null
+    private val _transfers = MutableStateFlow<List<TransferJob>>(emptyList())
+    /** The session's file transfers, oldest first (the core's jobs). */
+    val transfers: StateFlow<List<TransferJob>> = _transfers
+    private val _listing = MutableStateFlow<RemoteListing?>(null)
+    /** The PC's folder last listed; null while the one asked for is coming. */
+    val listing: StateFlow<RemoteListing?> = _listing
+    private val _filesNote = MutableStateFlow<FilesNote?>(null)
+    /** Why files could not go, or that a transfer was cut off: said once. */
+    val filesNote: StateFlow<FilesNote?> = _filesNote
+    /** Where files from the PC go (PhoneStorage.receiveFolder: the shared Download/Queqiao where the app may write). */
+    @Volatile var receiveFolder: File = PhoneStorage.ownFolder(context)
+        private set
     private val _helping = MutableStateFlow(false)
     /** A help request is waiting for its answer. */
     val helping: StateFlow<Boolean> = _helping
@@ -95,8 +157,15 @@ class Engine private constructor(context: Context) {
                 }
             }
         }
-        // What this phone decodes in hardware: with H.265 the PC's "Automatic" may send it.
-        command(JSONObject().put("decoders", JSONObject().put("hevc", hardwareHevc())))
+        // What this phone decodes in hardware, and what its decoders take: with H.265 the PC's "Automatic" may send it;
+        // the PC is never asked for a picture larger than the decoders decode as fast as it comes.
+        val decoders = JSONObject().put("hevc", hardwareHevc())
+        DeviceCodecs.limits(MediaFormat.MIMETYPE_VIDEO_AVC)?.let { decoders.put("h264", it) }
+        DeviceCodecs.limits(MediaFormat.MIMETYPE_VIDEO_HEVC)?.let { decoders.put("h265", it) }
+        command(JSONObject().put("decoders", decoders))
+        // Where files from the PC go: checked on disk, so not on the caller's thread.
+        thread(name = "queqiao-files-folder", isDaemon = true) { refreshFilesFolder() }
+        watchNetwork()
         // The saved login, if there is one.
         command(JSONObject().put("resume", JSONObject()))
     }
@@ -148,9 +217,14 @@ class Engine private constructor(context: Context) {
 
     /** A session with [device]; [takeOver]: from the device of the account controlling it (the person confirmed). */
     fun connect(device: Device, takeOver: Boolean = false) {
+        _transfers.value = emptyList()
+        _listing.value = null
         _session.value = SessionState()
         _figures.value = Figures()
         _superScreen.value = SuperScreen()
+        _pointer.value = RemotePointer()
+        _pointerVisible.value = true
+        _decoderLimit.value = 0
         _screen.value = Screen.Session(device)
         command(JSONObject().put("connect", JSONObject().put("device", device.id).put("take_over", takeOver)))
     }
@@ -193,6 +267,158 @@ class Engine private constructor(context: Context) {
 
     /** Text typed on the PC as characters (any language). */
     fun typeText(text: String) = command(JSONObject().put("text", text))
+
+    /** A relative pointer move in mouse counts (that PC's pointer hidden: games read movement, not positions). */
+    fun delta(dx: Int, dy: Int) = command(JSONObject().put("delta", JSONObject().put("dx", dx).put("dy", dy)))
+
+    /**
+     * The app left the phone's screen ([paused]) or came back: the PC makes no pictures and sends no sound meanwhile;
+     * back, a keyframe at once, and the sound when [sound] (the app's switch).
+     */
+    fun pause(paused: Boolean, sound: Boolean) =
+        command(JSONObject().put("pause", JSONObject().put("paused", paused).put("sound", sound)))
+
+    fun setSyncClipboard(on: Boolean) {
+        _syncClipboard.value = on
+        prefs.edit().putBoolean(SYNC_CLIPBOARD, on).apply()
+    }
+
+    /**
+     * The app has the phone's focus again during a session: the phone's clipboard text goes to the PC when it is new
+     * (not what came from the PC, not sent already) and the clipboard is shared. Android lets an app read the
+     * clipboard only while it has the focus (10+), so this is when. True when something was sent (the app says so).
+     */
+    fun clipboardOnFocus(): Boolean {
+        if (!_syncClipboard.value || _screen.value !is Screen.Session) return false
+        val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = try {
+            manager.primaryClip
+        } catch (_: Exception) {
+            null
+        }
+        // A clip its app marked sensitive (a password from a password manager, Android 13+) is never sent by itself.
+        if (clip?.description?.extras?.getBoolean(SENSITIVE_CLIP, false) == true) return false
+        val text = try {
+            clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (text.isNullOrEmpty() || text == clipFromPc || text == clipSent) return false
+        clipSent = text
+        sendClipboard(text)
+        return true
+    }
+
+    /**
+     * The phone's default network watched (Android's callback): a new one during a
+     * session makes the core look at its network at once (not at its next check, up to 2 s later); and whether it is
+     * metered (mobile data, a hotspot) for the data warning.
+     */
+    private fun watchNetwork() {
+        val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        try {
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                private var current: Network? = null
+
+                override fun onAvailable(network: Network) {
+                    if (current != null && current != network) networkChanged()
+                    current = network
+                }
+
+                override fun onLost(network: Network) {
+                    if (current == network) {
+                        current = null
+                        networkChanged()
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    _metered.value = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun networkChanged() {
+        if (_screen.value is Screen.Session) command(JSONObject().put("network_changed", JSONObject()))
+    }
+
+    // Files (Files.kt, the core's files.rs).
+
+    /** A session is open with a PC that files can go to and come from. */
+    val sessionOpen: Boolean
+        get() = _screen.value is Screen.Session && _session.value.stage.let { it == "connected" || it == "picture" }
+
+    /** Where files from the PC go, found again (the storage permission given, say) and told to the core. */
+    fun refreshFilesFolder() {
+        val folder = PhoneStorage.receiveFolder(app)
+        receiveFolder = folder
+        command(JSONObject().put("files_folder", folder.absolutePath))
+    }
+
+    /** The PC's folder [path] ("" : its places): the listing comes into [listing]. */
+    fun listFolder(path: String) {
+        _listing.value = null
+        command(JSONObject().put("list_folder", path))
+    }
+
+    /** The PC's files and folders [paths] to the phone's folder. */
+    fun fetch(paths: List<String>) =
+        command(JSONObject().put("fetch", JSONObject().put("paths", JSONArray(paths))))
+
+    /**
+     * The phone's documents [uris] (picked) to the PC's folder [folder] ("" : its Queqiao downloads folder). Opened off
+     * the caller's thread (a cloud document may be copied first).
+     */
+    fun sendFiles(uris: List<Uri>, folder: String) {
+        if (uris.isEmpty()) return
+        thread(name = "queqiao-send-files", isDaemon = true) { sendOpened(openFiles(uris), folder) }
+    }
+
+    /**
+     * Documents opened for the core (blocking: a cloud document is copied first): their descriptors and names as
+     * "send_files" takes them. Those that cannot be opened are told (a toast).
+     */
+    fun openFiles(uris: List<Uri>): JSONArray {
+        val files = JSONArray()
+        var unopened = 0
+        for (uri in uris) {
+            val opened = PhoneStorage.openForCore(app, uri)
+            if (opened == null) {
+                unopened++
+                continue
+            }
+            files.put(JSONObject().put("fd", opened.first).put("name", opened.second))
+        }
+        if (unopened > 0) _filesNote.value = FilesNote(app.resources.getQuantityString(R.plurals.files_unopened, unopened, unopened))
+        return files
+    }
+
+    /** Opened documents ([openFiles]) to the PC's folder [folder]: the core owns their descriptors from here. */
+    fun sendOpened(files: JSONArray, folder: String) {
+        if (files.length() == 0) return
+        command(JSONObject().put("send_files", JSONObject().put("files", files).put("folder", folder)))
+    }
+
+    fun pauseTransfer(id: Int, paused: Boolean) =
+        command(JSONObject().put("pause_transfer", JSONObject().put("id", id).put("paused", paused)))
+
+    fun cancelTransfer(id: Int) = command(JSONObject().put("cancel_transfer", id))
+
+    fun clearTransfers() = command(JSONObject().put("clear_transfers", JSONObject()))
+
+    /** The foreground service while files move (FileTransferService), with their progress. */
+    private fun keepAliveFor(jobs: List<TransferJob>) {
+        val active = jobs.filter { !it.finished }
+        if (active.isEmpty()) {
+            FileTransferService.stop(app)
+            return
+        }
+        val bytes = active.sumOf { it.bytes }
+        val done = active.sumOf { it.bytesDone }
+        FileTransferService.update(app, active.size, if (bytes > 0) (done * 100 / bytes).toInt() else -1)
+    }
 
     /** Helping someone: their help ID and code (empty: the person there is asked). */
     fun help(id: String, code: String) {
@@ -283,6 +509,10 @@ class Engine private constructor(context: Context) {
                         mayTakeOver = s.optBoolean("may_take_over"),
                     )
                     "ended" -> {
+                        FileTransferService.stop(app)
+                        if (s.optBoolean("files_cut_off")) {
+                            _filesNote.value = FilesNote(app.getString(R.string.files_cut_off))
+                        }
                         if (_screen.value is Screen.Session) _screen.value = Screen.Devices
                         state.copy(stage = "ended", message = s.optString("why"))
                     }
@@ -296,9 +526,11 @@ class Engine private constructor(context: Context) {
                 }
             }
             event.has("clipboard") -> {
-                // The PC's clipboard on the phone.
+                // The PC's clipboard on the phone, when shared.
                 val text = event.optString("clipboard")
                 _clipboard.value = text
+                if (!_syncClipboard.value) return
+                clipFromPc = text
                 Handler(Looper.getMainLooper()).post {
                     val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     manager.setPrimaryClip(ClipData.newPlainText("Queqiao", text))
@@ -311,6 +543,9 @@ class Engine private constructor(context: Context) {
                     mbps = s.optDouble("mbps", 0.0),
                     rttMs = if (s.isNull("rtt_ms")) null else s.optDouble("rtt_ms"),
                     relayed = s.optBoolean("relayed"),
+                    lossPercent = if (s.isNull("loss") || !s.has("loss")) null else s.optDouble("loss"),
+                    agentMs = if (s.isNull("agent_ms") || !s.has("agent_ms")) null else s.optDouble("agent_ms"),
+                    mbTotal = s.optDouble("mb_total", 0.0),
                 )
             }
             event.has("super_screen") -> {
@@ -320,9 +555,24 @@ class Engine private constructor(context: Context) {
                     note = s.optString("note"),
                 )
             }
+            event.has("pointer") -> {
+                val p = event.getJSONObject("pointer")
+                _pointer.value = pointerOf(p) ?: return
+            }
+            event.has("pointer_visible") -> _pointerVisible.value = event.optBoolean("pointer_visible", true)
+            event.has("decoder_limit") -> _decoderLimit.value = event.optInt("decoder_limit")
             event.has("screens") -> {
                 val s = event.getJSONObject("screens")
                 _screens.value = Screens(s.optJSONArray("sizes")?.length() ?: 1, s.optInt("current"))
+            }
+            event.has("transfers") -> {
+                val jobs = TransferJob.listOf(event.getJSONArray("transfers"))
+                _transfers.value = jobs
+                keepAliveFor(jobs)
+            }
+            event.has("listing") -> _listing.value = RemoteListing.of(event.getJSONObject("listing"))
+            event.has("files_problem") -> {
+                _filesNote.value = FilesNote(app.getString(R.string.files_problem, event.optString("files_problem")))
             }
             event.has("help_granted") -> {
                 val g = event.getJSONObject("help_granted")
@@ -336,6 +586,30 @@ class Engine private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: Engine? = null
+        private const val SYNC_CLIPBOARD = "sync_clipboard"
+        /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13+), by its value so older SDK levels compile the same. */
+        private const val SENSITIVE_CLIP = "android.content.extra.IS_SENSITIVE"
+
+        /** A pointer event's picture: straight ARGB pixels (little-endian, base64) into a Bitmap. */
+        fun pointerOf(p: JSONObject): RemotePointer? = try {
+            val width = p.getInt("width")
+            val height = p.getInt("height")
+            val bytes = Base64.decode(p.getString("argb"), Base64.DEFAULT)
+            if (width <= 0 || height <= 0 || bytes.size < width * height * 4) {
+                null
+            } else {
+                val pixels = IntArray(width * height) { i ->
+                    (bytes[4 * i].toInt() and 0xFF) or ((bytes[4 * i + 1].toInt() and 0xFF) shl 8) or
+                        ((bytes[4 * i + 2].toInt() and 0xFF) shl 16) or ((bytes[4 * i + 3].toInt() and 0xFF) shl 24)
+                }
+                RemotePointer(
+                    Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888),
+                    p.optInt("hot_x"), p.optInt("hot_y"),
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
 
         fun get(context: Context): Engine =
             instance ?: synchronized(this) {

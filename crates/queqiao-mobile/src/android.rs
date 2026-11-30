@@ -1,5 +1,5 @@
-//! The core for Android: the native methods of `com.queqiao.app.Core` (JNI). Frames and sound packets are copied into
-//! direct ByteBuffers the app keeps (no copy on the Java side).
+//! The core for Android: the native methods of `com.queqiao.app.Core` (JNI). Frames, sound packets and the sound's
+//! samples are copied into direct ByteBuffers the app keeps (no copy on the Java side).
 
 use std::time::Duration;
 
@@ -133,4 +133,41 @@ pub extern "system" fn Java_com_queqiao_app_Core_nextAudio(
     unsafe { std::ptr::copy_nonoverlapping(packet.data.as_ptr(), address, packet.data.len()) };
     let _ = env.set_long_array_region(&time, 0, &[packet.time_48khz as jlong]);
     packet.data.len() as jint
+}
+
+/// The PC's sound for the speaker: `frames` stereo frames of 16-bit samples (48 kHz, native byte order) from the
+/// jitter buffer into `out` (a direct ByteBuffer), always all of them (made up or silent where nothing came). 1 while
+/// sound plays, 0 when it has been idle a while (nothing came, or the session paused: the player may pause its
+/// output and ask again a little later), -1 if `out` is too small.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_pullAudio(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out: JByteBuffer,
+    frames: jint,
+) -> jint {
+    let Some(core) = core(handle) else {
+        return -1;
+    };
+    let samples = frames.max(0) as usize * 2;
+    let (Ok(address), Ok(capacity)) = (
+        env.get_direct_buffer_address(&out),
+        env.get_direct_buffer_capacity(&out),
+    ) else {
+        return -1;
+    };
+    if capacity < samples * 2 {
+        return -1;
+    }
+    let playing = if address.cast::<i16>().is_aligned() {
+        let pcm = unsafe { std::slice::from_raw_parts_mut(address.cast::<i16>(), samples) };
+        core.playout().pull_i16(pcm)
+    } else {
+        let mut pcm = vec![0i16; samples];
+        let playing = core.playout().pull_i16(&mut pcm);
+        unsafe { std::ptr::copy_nonoverlapping(pcm.as_ptr().cast::<u8>(), address, samples * 2) };
+        playing
+    };
+    jint::from(playing)
 }

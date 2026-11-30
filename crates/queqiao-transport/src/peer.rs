@@ -159,6 +159,8 @@ enum Command {
     RestartOffer,
     RestartAnswer(String),
     AcceptRestart(String),
+    /// Look at this side's network now, not at the next `NETWORK_CHECK` (the phone's system said its network changed).
+    CheckNetwork,
     Close,
 }
 
@@ -194,6 +196,9 @@ struct Sending {
     backlog_us: AtomicU64,
     /// 0 until measured.
     rtt_us: AtomicU64,
+    /// The loss of the video coming in (str0m's receiver stats, once a second), in hundredths of a percent plus one:
+    /// 0 until measured.
+    loss_in: AtomicU64,
 }
 
 pub struct Peer {
@@ -691,6 +696,21 @@ impl Peer {
         self.command(Command::RequestKeyframe);
     }
 
+    /// This side's system says its network changed (Android's network callback): checked at once instead of at the
+    /// next `NETWORK_CHECK` (up to 2 s later), so a phone that left Wi-Fi starts its ICE restart sooner.
+    pub fn check_network_now(&self) {
+        self.command(Command::CheckNetwork);
+    }
+
+    /// The share of the incoming video's packets lost, as the receiver counted them over the last second (None until
+    /// measured): the phone apps' figures.
+    pub fn video_loss(&self) -> Option<f32> {
+        match self.sending.loss_in.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some((n - 1) as f32 / 10_000.0),
+        }
+    }
+
     /// After this side's network changed ([`PeerEvent::NetworkChanged`]), or its relay choice
     /// ([`Peer::set_relay_choice`]): gathers again on `local_ip` (the address the server connection leaves from now)
     /// with `servers` (this session's, asked for again) as the relay choice says: new sockets, relay allocation and NAT
@@ -834,6 +854,9 @@ fn set_sctp_timeouts() {
 ///   biggest keyframe can be split over"; its default of 30 gives up on a 1440p keyframe at the first loss, which
 ///   costs a new keyframe, a bigger burst and more loss);
 /// - keep the last 4096 sent video packets for retransmission (NACK), so a keyframe can still be repaired;
+/// - hand over sound packets as they come, without holding them back behind a missing one (str0m's default holds up
+///   to 15, 150 ms of 10 ms packets, at every loss): the players put them in order by their times themselves (the
+///   phones' jitter buffer, the desktop's player) and conceal what is lost;
 /// - bandwidth estimation (transport-wide congestion control) from `start`, which also paces the packets out
 ///   instead of sending a keyframe as one burst;
 /// - 4 MB of data-channel buffer (str0m's default of 128 kB refuses writes beyond it, which dropped file chunks)
@@ -842,6 +865,7 @@ fn set_sctp_timeouts() {
 pub fn tune(config: RtcConfig, start: Bitrate) -> RtcConfig {
     config
         .set_reordering_size_video(2048)
+        .set_reordering_size_audio(0)
         .set_send_buffer_video(4096)
         .enable_bwe(Some(start))
         .set_sctp_max_buffered_amount(4 << 20)
@@ -1889,6 +1913,12 @@ impl Network {
                 })
             }
             Event::MediaIngressStats(stats) if Some(stats.mid) == self.mid => {
+                if let Some(loss) = stats.loss {
+                    let hundredths = (f64::from(loss).clamp(0.0, 1.0) * 10_000.0).round() as u64;
+                    self.sending
+                        .loss_in
+                        .store(hundredths + 1, Ordering::Relaxed);
+                }
                 let (received, rebuilt, unrecoverable) = (
                     self.fec_rx.parity_received,
                     self.fec_rx.rebuilt,
@@ -2011,6 +2041,7 @@ impl Network {
                     self.ask_keyframe(mid);
                 }
             }
+            Command::CheckNetwork => self.restart.next_check = Instant::now(),
             Command::Fec(on) => {
                 // Tests (QUEQIAO_FORCE=fec:off): no parity, to measure without it.
                 let off = queqiao_core::forced("fec").as_deref() == Some("off");

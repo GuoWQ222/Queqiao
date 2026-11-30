@@ -557,6 +557,7 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::RestartQueqiao
         | Command::Microphone(_)
         | Command::LockAfter(_)
+        | Command::Pause(_)
         | Command::VideoCodec { .. }
         | Command::Picture { .. } => "changed".into(),
     }
@@ -1334,6 +1335,10 @@ fn session_with(
     // The GDI snapshot is the first picture to send; its screen time is unknown (0).
     let mut waiting: Option<(i64, i64)> = Some((0, qpc_now()));
     let mut force_keyframe = false;
+    // The viewer's app is not on its screen (Command::Pause, a phone's app in the background): no pictures are made
+    // until it is shown again. How often, for the report.
+    let mut paused = false;
+    let mut pauses = 0u32;
     let mut last_encode: Option<Instant> = None;
     let mut closed = None;
 
@@ -2543,6 +2548,28 @@ fn session_with(
                             }
                         }
                     }
+                    Some(Message::Command(Command::Pause(on))) => {
+                        if on != paused {
+                            paused = on;
+                            if on {
+                                pauses += 1;
+                            } else {
+                                // Shown again: the screen as it is now, as a keyframe, at once (the viewer's decoder
+                                // may have been made again meanwhile, and nothing was sent while paused).
+                                force_keyframe = true;
+                                waiting = Some((0, qpc_now()));
+                            }
+                            lines.push(format!(
+                                "{} ms: the viewer's app {}",
+                                started.elapsed().as_millis(),
+                                if on {
+                                    "left its screen: no pictures until it is back"
+                                } else {
+                                    "is on its screen again: a keyframe now"
+                                }
+                            ));
+                        }
+                    }
                     Some(Message::Command(Command::LockAfter(on))) => {
                         lock_requested = on;
                         lines.push(format!(
@@ -3087,6 +3114,7 @@ fn session_with(
         if connected_after.is_some()
             && waiting.is_none()
             && !gate.closed()
+            && !paused
             && refresh_affordable
             && refresh.due(
                 Instant::now(),
@@ -3107,6 +3135,7 @@ fn session_with(
             && Instant::now() >= due
             && waiting.is_some()
             && !gate.closed()
+            && !paused
             && held.held(Instant::now(), stats.captured, interval)
         {
             rate_fit.frame(Instant::now());
@@ -3118,6 +3147,7 @@ fn session_with(
             && !start_waits
             && Instant::now() >= due
             && !gate.closed()
+            && !paused
             && let Some((screen_time, captured_time)) = waiting.take()
         {
             let budget_bitrate = rate_fit.effective(encoder.bitrate());
@@ -3226,6 +3256,11 @@ fn session_with(
             slow_notes += 1;
             lines.push(format!("{} ms: {note}", started.elapsed().as_millis()));
         }
+    }
+    if pauses > 0 {
+        lines.push(format!(
+            "the viewer's app left its screen {pauses} times (no pictures meanwhile)"
+        ));
     }
     // The drawing on this PC's screen goes with the session.
     let drawing_report = drawing.report();

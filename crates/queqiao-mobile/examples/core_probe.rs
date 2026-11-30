@@ -1,5 +1,8 @@
 //! The mobile core as the apps use it, on a desktop (scripts/run_mobile_core_probe.sh): logs in, waits for the device
-//! in the list, connects, counts frames and sound packets, sends a click and typing, disconnects. The events it got
+//! in the list, connects, counts frames and sound packets, sends a click and typing, leaves the screen for a moment
+//! (the app paused) and comes back, disconnects. With QQ_PROBE_SEND, QQ_PROBE_FETCH and QQ_PROBE_RECEIVED set, it also
+//! sends a file as the Android app does (an open descriptor, under a name of its own), lists the PC's folder holding
+//! QQ_PROBE_FETCH and fetches that file into QQ_PROBE_RECEIVED (the script compares both copies). The events it got
 //! are printed as they come.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
@@ -18,6 +21,12 @@ fn main() {
     }
     let seconds: u64 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(10);
     let core = Core::start(&args[1], "core probe");
+    // Files both ways (the script compares the copies): sent by descriptor, fetched after listing its folder.
+    let send_path = std::env::var("QQ_PROBE_SEND").ok();
+    let fetch_path = std::env::var("QQ_PROBE_FETCH").ok();
+    if let Ok(received) = std::env::var("QQ_PROBE_RECEIVED") {
+        core.command(&json!({ "files_folder": received }).to_string());
+    }
     let events = |core: &Core, until: Instant, done: &mut dyn FnMut(&Value) -> bool| -> bool {
         while Instant::now() < until {
             if let Some(event) = core.next_event(Duration::from_millis(100)) {
@@ -70,7 +79,35 @@ fn main() {
     let started = Instant::now();
     let (mut frames, mut keyframes, mut audio, mut bytes) = (0u64, 0u64, 0u64, 0usize);
     let mut sent_input = false;
+    // The app leaving the phone's screen halfway (not when helping): paused for PAUSE, then back; a keyframe must come
+    // within KEYFRAME_AFTER_RESUME of coming back (the agent's report says it paused: the script checks).
+    const PAUSE: Duration = Duration::from_millis(2500);
+    const KEYFRAME_AFTER_RESUME: Duration = Duration::from_secs(2);
+    let (mut paused_at, mut resumed_at, mut keyframe_after_resume) =
+        (None::<Instant>, None::<Instant>, None);
+    let mut frames_while_paused = 0u64;
+    let files_test = !args[6].starts_with("help:") && send_path.is_some() && fetch_path.is_some();
+    let (mut files_started, mut listed, mut files_done) = (false, false, false);
+    let mut last_transfers = Value::Null;
     while started.elapsed() < Duration::from_secs(seconds) {
+        if files_test && sent_input && !files_started {
+            files_started = true;
+            start_files(&core, send_path.as_deref(), fetch_path.as_deref());
+        }
+        if help.is_none()
+            && sent_input
+            && paused_at.is_none()
+            && started.elapsed() >= Duration::from_secs(seconds / 2)
+        {
+            core.command(&json!({"pause": {"paused": true, "sound": true}}).to_string());
+            paused_at = Some(Instant::now());
+        }
+        if let (Some(at), None) = (paused_at, resumed_at)
+            && at.elapsed() >= PAUSE
+        {
+            core.command(&json!({"pause": {"paused": false, "sound": true}}).to_string());
+            resumed_at = Some(Instant::now());
+        }
         while let Some(event) = core.next_event(Duration::ZERO) {
             println!("event: {event}");
             if event.contains("\"stats\"")
@@ -83,9 +120,38 @@ fn main() {
                 println!("CORE_PROBE_FAIL help: {event}");
                 return;
             }
-            if event.contains("\"failed\"") {
+            if event.contains("\"failed\"") && !event.contains("\"transfers\"") {
                 println!("CORE_PROBE_FAIL the session failed");
                 return;
+            }
+            let value: Value = serde_json::from_str(&event).unwrap_or(Value::Null);
+            if let Some(problem) = value.get("files_problem") {
+                println!("CORE_PROBE_FAIL files: {problem}");
+                return;
+            }
+            // The PC's folder listed: the file to fetch is in it, then fetched.
+            if let (Some(listing), Some(path)) = (value.get("listing"), fetch_path.as_deref())
+                && !listed
+            {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let found = listing["entries"]
+                    .as_array()
+                    .is_some_and(|entries| entries.iter().any(|e| e["name"] == name.as_str()));
+                if !found {
+                    println!("CORE_PROBE_FAIL files: {name} not in the listing {listing}");
+                    return;
+                }
+                listed = true;
+                core.command(&json!({"fetch": {"paths": [path]}}).to_string());
+            }
+            if let Some(jobs) = value.get("transfers").and_then(Value::as_array)
+                && !jobs.is_empty()
+            {
+                files_done = jobs.len() == 2 && jobs.iter().all(|job| job["state"] == "done");
+                last_transfers = Value::Array(jobs.clone());
             }
         }
         if let Some(frame) = core.next_frame(Duration::from_millis(20)) {
@@ -93,6 +159,16 @@ fn main() {
             bytes += frame.data.len();
             if keyframe(&frame.data) {
                 keyframes += 1;
+                if let Some(at) = resumed_at
+                    && keyframe_after_resume.is_none()
+                {
+                    keyframe_after_resume = Some(at.elapsed());
+                }
+            }
+            if paused_at.is_some_and(|at| at.elapsed() > Duration::from_millis(300))
+                && resumed_at.is_none()
+            {
+                frames_while_paused += 1;
             }
         }
         while core.next_audio(Duration::ZERO).is_some() {
@@ -128,10 +204,70 @@ fn main() {
         return;
     }
     println!("{figures} seconds of figures with a round trip");
+    if files_test {
+        if !files_done {
+            println!("CORE_PROBE_FAIL files: not both done: {last_transfers}");
+            return;
+        }
+        let summary: Vec<String> = last_transfers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|job| {
+                let way = if job["sending"] == true {
+                    "sent"
+                } else {
+                    "fetched"
+                };
+                format!("{way} {} ({} bytes)", job["name"], job["bytes_done"])
+            })
+            .collect();
+        println!("files: {}", summary.join(", "));
+    }
+    if resumed_at.is_some() {
+        println!(
+            "paused {} ms: {frames_while_paused} frames meanwhile, a keyframe {} after coming back",
+            PAUSE.as_millis(),
+            keyframe_after_resume.map_or("never".to_string(), |d| format!("{} ms", d.as_millis()))
+        );
+        if frames_while_paused > 0 {
+            println!("CORE_PROBE_FAIL {frames_while_paused} frames came while paused");
+            return;
+        }
+        if !keyframe_after_resume.is_some_and(|d| d <= KEYFRAME_AFTER_RESUME) {
+            println!(
+                "CORE_PROBE_FAIL no keyframe within {} ms of coming back",
+                KEYFRAME_AFTER_RESUME.as_millis()
+            );
+            return;
+        }
+    }
     if frames >= 30 && keyframes >= 1 {
         println!("CORE_PROBE_PASS frames={frames} keyframes={keyframes} audio={audio}");
     } else {
         println!("CORE_PROBE_FAIL frames={frames} keyframes={keyframes}");
+    }
+}
+
+/// Sends `send` as the Android app does (an open descriptor the core takes, under a name of its own) and lists the
+/// PC's folder holding `fetch` (fetched when the listing comes).
+fn start_files(core: &Core, send: Option<&str>, fetch: Option<&str>) {
+    #[cfg(unix)]
+    if let Some(path) = send {
+        use std::os::fd::IntoRawFd;
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let fd = file.into_raw_fd();
+                core.command(
+                    &json!({"send_files": {"files": [{"fd": fd, "name": "phone_upload.bin"}], "folder": ""}})
+                        .to_string(),
+                );
+            }
+            Err(error) => println!("CORE_PROBE_FAIL files: {path}: {error}"),
+        }
+    }
+    if let Some(folder) = fetch.and_then(|path| std::path::Path::new(path).parent()) {
+        core.command(&json!({ "list_folder": folder.to_string_lossy() }).to_string());
     }
 }
 

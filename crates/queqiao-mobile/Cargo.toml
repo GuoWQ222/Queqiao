@@ -13,7 +13,12 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 queqiao-core.workspace = true
 queqiao-account.workspace = true
 queqiao-transport.workspace = true
+# Files both ways over the session's files stream (QUIC), as the desktop viewer sends and fetches them.
+queqiao-files.workspace = true
 serde_json = { workspace = true }
+# libopus built from its source (CMake; on Android with the NDK's toolchain file): the PC's sound decoded and made up
+# where packets are missing, behind the jitter buffer (src/jitter.rs, src/pcm.rs).
+opusic-sys = "0.7"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }
@@ -21,10 +26,6 @@ jni = { version = "0.21", default-features = false }
 # str0m's crypto on Android and iOS: OpenSSL built from source for the phone (no system OpenSSL there).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 openssl = { version = "0.10", features = ["vendored"] }
-
-# The PC's sound decoded into samples for iOS (src/pcm.rs); Android decodes Opus with MediaCodec.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-opusic-sys = "0.7"
 
 [dev-dependencies]
 # examples/test_agent: a stand-in PC streaming a test picture (the iOS Simulator's tests on a Mac).

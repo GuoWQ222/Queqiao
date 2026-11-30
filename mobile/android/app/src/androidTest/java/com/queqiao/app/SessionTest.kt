@@ -244,11 +244,58 @@ class SessionTest {
         press("tile_rotate")
         Thread.sleep(1000)
         assertTrue("upright again", !landscape())
+        files()
+        press("rail_controls")
+        rule.waitUntil(5_000) { rule.exists("tile_disconnect") }
         press("tile_disconnect")
         // Back on the device list. The test's agent takes one session (--sessions 1) and quits: its card then shows it
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("rail_controls") }
         picture("after")
+    }
+
+    /**
+     * The files screen: the PC's places listed, then a small file of its /etc (the test's PCs run Linux) chosen and
+     * downloaded to the phone, where it must arrive whole (Download/Queqiao, or the app's own folder). The permissions
+     * the screen asks for with a first transfer (storage on Android 10 and older, notifications on 13+) are given
+     * first: the system's dialogs would wait for a person.
+     */
+    private fun files() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.packageName
+        // "pm grant" through the shell (UiAutomation.grantRuntimePermission needs Android 9; the test runs on 8.1 too),
+        // read to its end so it has finished.
+        fun grant(permission: String) =
+            instrumentation.uiAutomation.executeShellCommand("pm grant $app $permission").use { output ->
+                java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+            }
+        if (android.os.Build.VERSION.SDK_INT < 30) grant(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (android.os.Build.VERSION.SDK_INT >= 33) grant(android.Manifest.permission.POST_NOTIFICATIONS)
+        press("tile_files")
+        rule.waitUntil(20_000) { rule.exists("files_screen") && (rule.exists("files_list") || rule.exists("files_note")) }
+        assertTrue("the PC's places listed", rule.exists("files_list"))
+        picture("files_places")
+        val engine = Engine.get(rule.activity)
+        engine.listFolder("/etc")
+        rule.waitUntil(20_000) { engine.listing.value?.path == "/etc" }
+        val entries = engine.listing.value!!.entries
+        val small = listOf("hostname", "os-release", "hosts", "passwd")
+            .firstNotNullOfOrNull { name -> entries.firstOrNull { it.isFile && it.label == name } }
+            ?: entries.first { it.isFile && it.size in 1..100_000 }
+        rule.onNodeWithTag("files_list").performScrollToNode(hasTestTag("file_pick:${small.label}"))
+        press("file_pick:${small.label}")
+        rule.waitUntil(5_000) { rule.exists("files_download") }
+        press("files_download")
+        rule.waitUntil(60_000) { engine.transfers.value.any { it.name == small.label && it.finished } }
+        val job = engine.transfers.value.first { it.name == small.label }
+        picture("files_transfers")
+        assertTrue("the download is done: ${job.state} ${job.reason}", job.state == "done")
+        val arrived = File(job.arrived ?: "")
+        assertTrue("$arrived arrived whole (${arrived.length()} of ${small.size} bytes)", arrived.isFile && arrived.length() == small.size)
+        Log.i(TAG, "files: ${small.path} fetched to $arrived (${arrived.length()} bytes)")
+        arrived.delete()
+        press("files_close")
+        rule.waitUntil(5_000) { !rule.exists("files_screen") }
     }
 
     private fun findSession(): SessionView? {

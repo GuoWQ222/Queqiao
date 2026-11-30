@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the mobile core (crates/queqiao-mobile) for Android: libqueqiao_mobile.so for arm64-v8a, armeabi-v7a
 # (phones whose Android is 32-bit only, such as the cheapest Galaxy A and Realme C models) and x86_64 (the emulator),
-# with the NDK (NDK_HOME, default ~/android/android-ndk-r27c), API level 26.
+# with the NDK (NDK_HOME, default ~/android/android-ndk-r27c), API level 26, and CMake (for libopus).
 # Usage: scripts/build_mobile_core.sh [out folder, default target/android-libs]. Prints CORE_BUILT <folder> or
 # CORE_FAIL <target>.
 set -u
@@ -13,6 +13,8 @@ out=${1:-$target_dir/android-libs}
 api=26
 bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 export PATH="$bin:$PATH"
+# libopus (opusic-sys) is built with CMake, through the NDK's toolchain file: it finds the NDK and the API level here.
+export ANDROID_NDK_HOME=$ndk ANDROID_PLATFORM=android-$api
 # Rust's target, Android's ABI, the NDK's compiler (its name differs from Rust's for 32-bit ARM).
 for triple in "aarch64-linux-android arm64-v8a aarch64-linux-android" \
     "armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi" \

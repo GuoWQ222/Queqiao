@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Received files opened in another app (PhoneStorage.open): the shared Download/Queqiao, the app's own folder. -->
+<paths>
+    <external-path name="shared" path="Download/Queqiao/" />
+    <external-files-path name="own" path="Download/Queqiao/" />
+    <files-path name="received" path="received/" />
+</paths>

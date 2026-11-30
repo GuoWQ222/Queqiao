@@ -32,6 +32,12 @@ port=$(( 47600 + RANDOM % 300 ))
 pids+=($!)
 for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.2; done
 device=$(cat /proc/sys/kernel/hostname)
+# Files both ways: the agent saves what comes into its own download folder (user-dirs.dirs), the probe fetches a file of
+# the agent's machine into a folder of its own; both copies compared after the run.
+printf 'XDG_DOWNLOAD_DIR="%s"\n' "$out/agent_dl" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+mkdir -p "$out/pc_share" "$out/probe_received"
+head -c 3000000 /dev/urandom > "$out/phone_upload.bin"
+head -c 2000000 /dev/urandom > "$out/pc_share/report.bin"
 DISPLAY=:93 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
     --sessions 1 --seconds 90 --report "$out/agent_report.txt" > "$out/agent.txt" 2>&1 &
 agent=$!
@@ -46,13 +52,21 @@ sleep 1
 # The probe's own folder: its device key apart from the agent's.
 probe_folder=$out/probe
 mkdir -p "$probe_folder"
-"$bin/examples/core_probe" "$probe_folder" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-10}" \
+QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_PROBE_RECEIVED=$out/probe_received \
+    "$bin/examples/core_probe" "$probe_folder" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-14}" \
     > "$out/probe.txt" 2>&1
 for _ in $(seq 40); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
 grep -v '^event: ' "$out/probe.txt" | tail -5
 grep '^event: ' "$out/probe.txt" | cut -c1-160 | head -12
 cat "$out/agent_report.txt" 2> /dev/null | head -20
 grep -q CORE_PROBE_PASS "$out/probe.txt" || finish "MOBILE_CORE_FAIL probe"
+# The phone's file arrived whole in the agent's download folder, the PC's file in the phone's folder.
+cmp -s "$out/phone_upload.bin" "$out/agent_dl/Queqiao/phone_upload.bin" || finish "MOBILE_CORE_FAIL the phone's file did not arrive whole: $(ls -l "$out/agent_dl/Queqiao" 2>&1 | tail -3)"
+cmp -s "$out/pc_share/report.bin" "$out/probe_received/report.bin" || finish "MOBILE_CORE_FAIL the fetched file did not arrive whole: $(ls -l "$out/probe_received" 2>&1 | tail -3)"
+grep '^files: ' "$out/probe.txt"
+# The app left the screen halfway: the agent made no pictures meanwhile (its report says so).
+grep -q "the viewer's app left its screen 1 times" "$out/agent_report.txt" || finish "MOBILE_CORE_FAIL the agent did not pause"
+
 inputs=$(grep -o 'input: [0-9]* events' "$out/agent_report.txt" | head -1 | cut -d' ' -f2)
 [ "${inputs:-0}" -ge 7 ] || finish "MOBILE_CORE_FAIL the agent received ${inputs:-no} input events (7 sent)"
 grep -q "input: [0-9]* events, 0 refused" "$out/agent_report.txt" || finish "MOBILE_CORE_FAIL the agent refused input: $(grep -o "input: .*" "$out/agent_report.txt")"

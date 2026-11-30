@@ -644,6 +644,26 @@ impl Outbox {
             .collect()
     }
 
+    /// Queues a file the program opened already (a phone's picked document has no path to open it by), sent as
+    /// `name`; `before` as for `add_files`. Only regular files: a pipe's size is not known before it ends.
+    pub fn add_open(
+        &mut self,
+        file: File,
+        name: String,
+        before: impl Fn(u32) -> Vec<FileMessage>,
+    ) -> Result<(u32, u64), String> {
+        let meta = file.metadata().map_err(|e| format!("{name}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{name}: not a regular file"));
+        }
+        let size = meta.len();
+        let id = self.add_files(vec![(PathBuf::from(&name), name, size)], 0, before)[0];
+        if let Some(queued) = self.files.back_mut() {
+            queued.file = Some(file);
+        }
+        Ok((id, size))
+    }
+
     /// A message from the receiver.
     pub fn handle(&mut self, message: &FileMessage) {
         let find = |files: &mut VecDeque<Outgoing>, id: u32| files.iter().position(|f| f.id == id);
@@ -715,10 +735,14 @@ impl Outbox {
             if file.stage != Stage::Queued || file.paused {
                 continue;
             }
-            // Opened now (at most OFFER_AHEAD at once): its size as it is now.
-            let opened = File::open(&file.path)
-                .and_then(|opened| Ok((opened.metadata()?.len(), opened)))
-                .map_err(|e| format!("{}: {e}", file.path.display()));
+            // Opened now (at most OFFER_AHEAD at once), or by the program already (`add_open`): its size as it is now.
+            let opened = match file.file.take() {
+                Some(opened) => opened.metadata().map(|meta| (meta.len(), opened)),
+                None => {
+                    File::open(&file.path).and_then(|opened| Ok((opened.metadata()?.len(), opened)))
+                }
+            }
+            .map_err(|e| format!("{}: {e}", file.path.display()));
             match opened {
                 Ok((size, opened)) => {
                     file.file = Some(opened);
@@ -1547,6 +1571,30 @@ impl Transfers {
     /// Sends `path` into the folder `folder` of the other side (as it writes paths); returns the job.
     pub fn send_into(&mut self, path: &Path, folder: &str) -> u32 {
         self.send_job(path, folder, 0)
+    }
+
+    /// Sends a file the program opened already (a phone's picked document: no path to read it by), as `name`, into the
+    /// other side's folder `folder` ("" : its downloads folder); returns the job, or why the file cannot go.
+    pub fn send_open(&mut self, file: File, name: &str, folder: &str) -> Result<u32, String> {
+        let into = folder.to_string();
+        let (id, size) = self.outbox.add_open(file, name.to_string(), |id| {
+            if into.is_empty() {
+                Vec::new()
+            } else {
+                vec![FileMessage::Into {
+                    id,
+                    folder: into.clone(),
+                }]
+            }
+        })?;
+        let job = self.new_job(name.to_string(), true, name.to_string(), into);
+        if let Some(entry) = self.job_mut(job) {
+            entry.ids.insert(id);
+            entry.job.files = 1;
+            entry.job.bytes = size;
+            entry.known = true;
+        }
+        Ok(job)
     }
 
     /// Sends `paths` as one clipboard copy: once they arrived, the other side's clipboard holds them.
@@ -2961,6 +3009,54 @@ mod browsing {
         viewer.opened();
         agent.opened();
         (viewer, agent)
+    }
+
+    /// A phone's picked document goes as an open file (no path to read it by): under the name given, into the
+    /// downloads folder there or a folder named; a folder (not a regular file) is refused before anything goes.
+    #[test]
+    fn a_file_opened_by_the_program_goes_under_its_own_name() {
+        let root = std::env::temp_dir().join(format!("queqiao-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("here")).unwrap();
+        let target = root.join("there").join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let picked = root.join("here").join("1000000034");
+        std::fs::write(&picked, vec![7u8; 40_000]).unwrap();
+        let (mut viewer, mut agent) = sides(&root, true);
+
+        let job = viewer
+            .send_open(File::open(&picked).unwrap(), "IMG_0034.jpg", "")
+            .unwrap();
+        let into = viewer
+            .send_open(
+                File::open(&picked).unwrap(),
+                "note.txt",
+                &target.to_string_lossy(),
+            )
+            .unwrap();
+        let started = viewer.jobs();
+        assert_eq!(started.len(), 2);
+        assert_eq!((started[0].files, started[0].bytes), (1, 40_000));
+        pump(&mut viewer, &mut agent);
+        assert_eq!(
+            std::fs::read(root.join("agent_downloads").join("IMG_0034.jpg"))
+                .unwrap()
+                .len(),
+            40_000
+        );
+        assert_eq!(
+            std::fs::read(target.join("note.txt")).unwrap().len(),
+            40_000
+        );
+        for id in [job, into] {
+            let job = viewer.jobs().into_iter().find(|j| j.id == id).unwrap();
+            assert_eq!(job.state, JobState::Done, "{job:?}");
+            assert_eq!(job.bytes_done, 40_000);
+        }
+        let folder = File::open(root.join("here")).unwrap();
+        assert!(viewer.send_open(folder, "here", "").is_err());
+        assert_eq!(viewer.jobs().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

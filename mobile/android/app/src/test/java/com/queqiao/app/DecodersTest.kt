@@ -108,6 +108,63 @@ class DecodersTest {
     }
 
     @Test
+    fun setupsStepDownFromEverythingToPlain() {
+        val vendor = mapOf("vendor.qti-ext-dec-low-latency.enable" to Decoders.TYPE_INTEGER)
+        val full = Decoders.formatKeys(true, vendor, Setup.Full, operatingRate = true)
+        assertEquals(Short.MAX_VALUE.toInt(), full["operating-rate"])
+        assertEquals(1, full["vendor.qti-ext-dec-low-latency.enable"])
+        // Standard: Android's own keys only, no vendor keys and no operating rate.
+        val standard = Decoders.formatKeys(true, vendor, Setup.Standard, operatingRate = true)
+        assertEquals(mapOf<String, Number>("low-latency" to 1, "priority" to 0), standard)
+        assertEquals(emptyMap<String, Number>(), Decoders.formatKeys(true, vendor, Setup.Plain, operatingRate = true))
+        assertEquals(listOf(Setup.Full, Setup.Standard, Setup.Plain), Setup.values().toList())
+    }
+
+    @Test
+    fun theHighestOperatingRateIsForQualcommHardwareOnly() {
+        assertTrue(Decoders.operatingRate("c2.qti.avc.decoder.low_latency"))
+        assertTrue(Decoders.operatingRate("OMX.qcom.video.decoder.hevc"))
+        assertFalse(Decoders.operatingRate("OMX.qcom.video.decoder.hevcswvdec"))
+        assertFalse(Decoders.operatingRate("c2.exynos.h264.decoder"))
+        assertFalse(Decoders.operatingRate("c2.android.avc.decoder"))
+    }
+
+    @Test
+    fun theRealTimeSizeIsTheLargestTheDecoderTakesAtThatRate() {
+        // A decoder that does 1080p at 60 and 4K at 30 (pixels a second as its answer).
+        val supported = { w: Int, h: Int, fps: Double -> w.toLong() * h * fps <= 1920L * 1080 * 60 }
+        assertEquals(1920 to 1080, Decoders.realTimeSize(60.0, supported))
+        assertEquals(2560 to 1440, Decoders.realTimeSize(30.0, supported))
+        assertEquals(3840 to 2160, Decoders.realTimeSize(30.0) { w, h, fps -> w.toLong() * h * fps <= 3840L * 2160 * 30 })
+        assertEquals(0 to 0, Decoders.realTimeSize(60.0) { _, _, _ -> false })
+    }
+
+    @Test
+    fun physicalKeysAreThePcsKeys() {
+        assertEquals(0x1E to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_A))
+        assertEquals(0x2C to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_Z))
+        assertEquals(0x0B to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_0))
+        assertEquals(0x02 to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_1))
+        assertEquals(Keys.CTRL to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_CTRL_RIGHT))
+        assertEquals(Keys.CTRL to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_CTRL_LEFT))
+        assertEquals(0x36 to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_SHIFT_RIGHT))
+        assertEquals(Keys.LEFT to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_DPAD_LEFT))
+        assertEquals(Keys.ENTER to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_NUMPAD_ENTER))
+        assertEquals(0x49 to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_NUMPAD_9))
+        assertNull(Keys.forPhysical(android.view.KeyEvent.KEYCODE_VOLUME_UP))
+    }
+
+    @Test
+    fun touchCurvesFollowTheFingersSpeed() {
+        assertEquals(1.2f, SessionView.touchpadGain(0f), 1e-6f)
+        assertEquals(3.2f, SessionView.touchpadGain(5f), 1e-6f)
+        assertTrue(SessionView.touchpadGain(0.5f) in 1.9f..2.1f)
+        assertEquals(1f, SessionView.scrollBoost(0.3f), 0f)
+        assertEquals(2f, SessionView.scrollBoost(1f), 0f)
+        assertEquals(3f, SessionView.scrollBoost(2f), 0f)
+    }
+
+    @Test
     fun everyVendorGroupHasKeys() {
         assertEquals(
             setOf("Qualcomm", "MediaTek", "Samsung", "HiSilicon", "NVIDIA", "Amlogic", "generic"),

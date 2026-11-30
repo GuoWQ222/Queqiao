@@ -6,6 +6,7 @@
 pub mod account;
 pub mod hotkeys;
 pub mod invitation;
+pub mod moves;
 /// A Linux account's password, checked by PAM (the lock screen's gate, the sign-in screen).
 #[cfg(target_os = "linux")]
 #[path = "pam_linux.rs"]

@@ -12,9 +12,12 @@ repository).
   `queqiao-account`, `queqiao-transport`, `queqiao-files`), with the platform parts they lack on Android and iOS
   (network interfaces, the settings folder given by the app). The apps call it through a small C interface (JSON
   events in, JSON commands out; frames as bytes): JNI on Android, a static library in an XCFramework on iOS.
-- **Pictures and sound are decoded by the phone**: the core hands over H.264/H.265 frames (Annex B) and Opus packets;
-  Android decodes them with MediaCodec (into a SurfaceView), iOS with VideoToolbox (AVSampleBufferDisplayLayer) and
-  AudioToolbox. Hardware decoding, no codec library to build.
+- **Pictures are decoded by the phone**: the core hands over H.264/H.265 frames (Annex B); Android decodes them with
+  MediaCodec (into a SurfaceView), iOS with VideoToolbox (AVSampleBufferDisplayLayer). Hardware decoding, no video
+  codec library to build. **The sound is decoded in the core** with libopus (built from its source): on Android
+  through the core's jitter buffer (`crates/queqiao-mobile/src/jitter.rs`: packets put in order, losses made up, the
+  delay kept to what the network's jitter needs), whose samples a low-latency AudioTrack plays; iOS takes the packets
+  decoded one by one (`qq_next_audio_pcm`) into AVAudioEngine for now. The picture is never held back for the sound.
 - **The apps' own interfaces** in Queqiao's look (night blue, star gold, the magpie): Jetpack Compose on Android,
   SwiftUI on iOS.
 
@@ -48,7 +51,8 @@ Controlling a PC (both apps):
 - [x] The phone's keyboard, typing any language (Unicode text to the PC); a key bar: Esc, Tab, Ctrl, Alt, Shift, Win,
       F1-F12, arrows, Home/End, Delete, Ctrl+Alt+Del, copy/paste/undo, Win+D and the like
 - [ ] Game keys: on-screen buttons and a stick mapped to keys (custom layouts, saved), and a virtual gamepad
-- [ ] Hardware keyboards, mice and gamepads attached to the phone or tablet
+- [ ] Hardware keyboards, mice and gamepads attached to the phone or tablet (done 2026-11-29: keyboards and mice; not
+      yet: gamepads)
 - [ ] Quality (smooth, balanced, sharp, custom bitrate), frame rate (30, 60, up to what the screen shows), codec
       (H.264, H.265, AV1 where the phone decodes it), resolution
 - [x] Several screens: switch between them
@@ -56,7 +60,8 @@ Controlling a PC (both apps):
 - [ ] Privacy screen, lock the PC, restart it, end the session; lock after the session (done: privacy screen, lock,
       end; not yet: restart, lock after)
 - [ ] Clipboard both ways (text: done; images: not yet)
-- [ ] Files both ways (pick on the phone, save from the PC; the transfer list)
+- [ ] Files both ways (pick on the phone, save from the PC; the transfer list) (done 2026-11-30 on Android: browse the
+      PC, download, upload, share to the PC, the transfer list; not yet: iOS, folders from the phone)
 - [x] The session's figures (direct or relayed, delay, frame rate, data), as the desktop's card
 - [ ] Landscape and portrait, full screen, the picture fitted or 1:1 (done: the session tools let the phone turn as
       its own setting says, or hold it in landscape or in portrait, kept for the next session; full screen, fitted)
@@ -106,6 +111,70 @@ Status (this file records what is done as it lands):
   The network status: path and relay, round trip, frame rate, data rate, the picture's codec and size, the decoder (and
   whether hardware), the time connected, the PC; optionally the figures on the picture. Our own icons and wording, the
   night blue and gold of the apps.
+- 2026-11-29: the Android app made better in many places, our own
+  implementation (the user: "implement our own code"):
+  - Leaving the app pauses the session: `Command::Pause` (new; agents before it ignore it) and the PC's sound off; the
+    PC makes no pictures until the app is back, then a keyframe at once. Before,
+    the PC went on capturing, encoding and sending, and the phone decoding, in the background.
+  - The phone's decoders' limits (largest size, the largest decoded at 60 and at 30 frames a second, read from
+    MediaCodec) go to the core, which never asks the PC for more: the picture's size is held to what the decoder takes
+    (`decoder_short_side`, by pixels a second: a phone-shaped Super Screen counts as many pixels as a 16:9 one) and a
+    Super Screen is made no larger; the Display page says so.
+  - Typing: a plain text field to the phone's keyboard, so Pinyin and other input methods, handwriting and voice
+    compose as anywhere; only what is committed goes to the PC. (A password-type field before: many keyboards switch to
+    Latin letters there.)
+  - That PC's pointer: its own shape drawn in mouse mode (`PointerShape::argb`), nothing while it is hidden, and moves
+    as movement then ("Game mouse", with a sensitivity; the "smart mouse").
+  - A keyboard attached to the phone sends keys down and up as the PC's scancodes (shortcuts, held keys in games); a
+    mouse moves the pointer where it points, its buttons (side buttons too) and wheel are the PC's, its right button no
+    longer leaves the session; Ctrl+Alt+Enter keeps it inside the picture (pointer capture).
+  - Touch: the system's touch slop, the touchpad's speed-up by the finger's speed in time (not per touch event: 120 and
+    240 Hz screens differ), faster two-finger scrolling for faster fingers; pointer moves at most one each 4 ms
+    (`queqiao_core::moves`, the desktop viewer's, now shared).
+  - The core's frame queue: a decoder 120 frames behind gets none of them and the picture starts again at a keyframe
+    (it dropped only the oldest before: broken pictures until the next keyframe).
+  - Decoders set up in steps when one refuses a format (everything, then Android's own low-latency keys, then plain),
+    Qualcomm's at the highest operating rate (dropped for a decoder that then fails).
+  - Android's network callback tells the core at once when the phone's network changes (it looked every 2 s).
+  - Figures: packet loss, frame delay (the PC's time per frame, half the round trip, the phone's decoding), data used.
+    On mobile data: said once, and asked once when the picture uses 8 Mbit/s or more ("Lower quality", "Not again
+    this session").
+  - The clipboard shared both ways behind a switch (Security page): the phone's text goes to the PC when the app comes
+    back (Android lets an app read it only then).
+  - 90 and 120 frames a second where the phone's screen shows them (the screen asked to refresh at the stream's rate),
+    a bitrate cap, a small window (picture in picture; by itself on leaving the app when chosen).
+  - The PC's sound through a jitter buffer in the core (`jitter.rs`):
+    packets put in order, a lost one made up by libopus (from the next packet's in-band FEC when the PC sends some,
+    else concealment), the delay following the network's jitter between 30 and 150 ms, drift corrected one pitch
+    period at a time; a low-latency AudioTrack plays it, rebuilt when the output changes (headphones, Bluetooth). Sound
+    packets are no longer held back behind a missing one by the transport (up to 150 ms before): every player puts
+    them in order itself.
+  Left out on purpose: more loss handling (in-budget parity, a KCP-like input channel, a random-loss estimate) and
+  resolution tiers (the user dropped them on 2026-11-29); TLS relays and automatic relay switching wait for the user.
+- 2026-11-30: files both ways in the Android app (the user: "Implement the file transfer on Android"),
+  over the desktop viewer's files protocol and jobs (`queqiao_files`, on
+  the session's files stream: QUIC where both sides offer it):
+  - The session tools' Files tile opens a screen over the picture: the PC's folders from its places (drives, Desktop,
+    Documents, Downloads) down; files and folders chosen there go to the phone; "Upload from phone" sends documents
+    picked in Android's document picker into the folder shown (from the places: the PC's Downloads\Queqiao). The
+    transfer list shows each with its progress, pause, cancel, and opens what came in an app that shows it.
+  - Files from the PC go into Download/Queqiao, where the Files app shows them: Android 11 and later let the app make
+    its own files there by path (checked on the phone once: make, rename, remove); Android 10 and older ask for the
+    storage permission with the first download, else the app's own folder.
+  - The phone's documents go as open descriptors (Android's picker gives no path): the core sends a file it was handed
+    open (`Transfers::send_open`, new), under its display name. A document its provider streams (cloud, no size) is
+    copied to the cache first and removed from there at once.
+  - Shared from another app ("Send to PC" in the share sheet): to the PC of the open session.
+  - A foreground service (data sync) keeps transfers going with the app in the background, its notification
+    showing the progress; notifications are asked for with the first transfer (Android 13+).
+  - The phone never serves: the PC cannot list, fetch from or name folders on it; and it takes only the files it
+    fetched (the PC's clipboard copies of files, which the desktop viewer takes, would fill its storage over mobile data
+    too; a PC of another account it helps must not drop files on it). Only content:// documents of other apps are sent
+    (a file:// path or the app's own provider in a share would send Queqiao's own files). The core: {"files_folder"}, {"send_files"}, {"list_folder"}, {"fetch"},
+    {"pause_transfer"}, {"cancel_transfer"}, {"clear_transfers"}; the {"transfers": [...]}, {"listing": {...}} and
+    {"files_problem"} events (crates/queqiao-mobile/src/files.rs).
+  - Not yet: rename, delete or new folders on the PC from the phone (the desktop's window has them), whole folders
+    from the phone, iOS.
 - 2026-11-29: Super Screen from the Android app: the
   Display page's switch asks first (the PC's own monitors go dark), then the PC shows a virtual screen of the phone's
   own resolution as it is now, held on its side (long x short side; 2340 x 1080 on a

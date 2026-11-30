@@ -8,6 +8,7 @@
 //! to C (iOS), `android` to Java/Kotlin through JNI.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,17 +18,21 @@ use queqiao_account::{
     Account, AccountEvent, ClientMessage, DeviceIdentity, SavedLogin, new_session_id,
 };
 use queqiao_core::account::Role as AccountRole;
+use queqiao_core::moves::MoveGate;
 use queqiao_core::protocol::{
-    CodecPreference, Command as RemoteCommand, InputEvent, Message, MouseButton, Quality,
-    VideoCodec, hevc,
+    CodecPreference, Command as RemoteCommand, InputEvent, Message, MouseButton,
+    POINTER_SHAPES_KEPT, PointerShape, Quality, VideoCodec, hevc,
 };
-use queqiao_transport::{Addresses, Peer, PeerEvent, Restarter, Role, Signaling, busy_controller};
+use queqiao_transport::{
+    Addresses, Peer, PeerEvent, Restarter, Role, Signaling, Stream, busy_controller,
+};
 use serde_json::{Value, json};
 
 #[cfg(target_os = "android")]
 mod android;
 pub mod ffi;
-#[cfg(not(target_os = "android"))]
+pub mod files;
+pub mod jitter;
 pub mod pcm;
 
 /// Why a session ended when the PC left it.
@@ -88,7 +93,17 @@ impl<T> Queue<T> {
             items.clear();
         }
     }
+
+    fn len(&self) -> usize {
+        self.items.lock().map_or(0, |items| items.len())
+    }
 }
+
+/// Frames waiting for the app's decoder at most (2 s at 60 fps). A decoder that far behind gets none of them: they
+/// are dropped together and the picture starts again from a keyframe (`Engine::on_peer`). Dropping only the oldest,
+/// as the queue did before 2026-11-29, gave the decoder frames whose predecessors it never got: broken pictures that
+/// nothing repaired until the next keyframe.
+const FRAME_QUEUE: usize = 120;
 
 /// The login form's fields, as the app sends them (the desktop's `LoginFields`).
 struct LoginFields {
@@ -191,6 +206,153 @@ enum LogIn<'a> {
     SignUp(&'a str, &'a str),
 }
 
+/// What the phone's decoder of one codec takes (the app reads it from MediaCodec), each a size held landscape: its
+/// largest, and the largest it decodes in real time at 60 and at 30 frames a second (0 x 0: not known).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodeLimit {
+    pub max: (u32, u32),
+    pub at60: (u32, u32),
+    pub at30: (u32, u32),
+}
+
+impl DecodeLimit {
+    /// How much a picture of `long` x `short` pixels must be scaled (at most 1) for this decoder at `fps` frames a
+    /// second (0: as many as the screen shows, taken as 60): within its largest width and height, and within the
+    /// pixels a second it decodes in real time (its real-time size at that rate, any shape: a phone-shaped Super
+    /// Screen of 19.5:9 takes what a 16:9 size does).
+    fn scale(&self, long: u32, short: u32, fps: u8) -> f64 {
+        let known = |(width, height): (u32, u32)| width > 0 && height > 0;
+        let mut scale = 1.0f64;
+        if known(self.max) {
+            let (max_long, max_short) = (self.max.0.max(self.max.1), self.max.0.min(self.max.1));
+            scale = scale
+                .min(f64::from(max_long) / f64::from(long))
+                .min(f64::from(max_short) / f64::from(short));
+        }
+        let real_time = if fps == 0 || fps > 30 {
+            self.at60
+        } else {
+            self.at30
+        };
+        // Above 60 (a 90 or 120 Hz phone): the same pixels a second, fewer per frame.
+        let faster = if fps > 60 { 60.0 / f64::from(fps) } else { 1.0 };
+        if known(real_time) {
+            let area = f64::from(real_time.0) * f64::from(real_time.1) * faster;
+            scale = scale.min((area / (f64::from(long) * f64::from(short))).sqrt());
+        }
+        scale
+    }
+}
+
+/// The limits of the phone's decoders (2026-11-29): the PC
+/// is never asked for a picture the phone cannot decode as fast as it comes (a 4K screen, or a Super Screen at a QHD+
+/// phone's size, on a phone whose decoder does 1080p at 60).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DecodeLimits {
+    pub h264: DecodeLimit,
+    pub h265: DecodeLimit,
+}
+
+/// The short side to ask the PC for (`Command::Resolution`) so that its screen of `screen` pixels, scaled, fits what
+/// the phone decodes at `fps` with the codecs it may get (H.264, and H.265 when `hevc`): 0 when it fits as it is.
+/// An even number, at least 240.
+pub fn decoder_short_side(screen: (u32, u32), limits: &DecodeLimits, hevc: bool, fps: u8) -> u16 {
+    let scale = decoder_scale(screen, limits, hevc, fps);
+    if scale >= 1.0 {
+        return 0;
+    }
+    let short = screen.0.min(screen.1);
+    (((f64::from(short) * scale) as u32 & !1).clamp(240, 8192)) as u16
+}
+
+/// How much a picture of `size` must be scaled (at most 1) for every decoder it may meet (H.264, and H.265 when
+/// `hevc`) at `fps`; 1 when nothing is known.
+fn decoder_scale(size: (u32, u32), limits: &DecodeLimits, hevc: bool, fps: u8) -> f64 {
+    let (long, short) = (size.0.max(size.1), size.0.min(size.1));
+    if long == 0 || short == 0 {
+        return 1.0;
+    }
+    let codecs: &[DecodeLimit] = if hevc {
+        &[limits.h264, limits.h265]
+    } else {
+        &[limits.h264]
+    };
+    codecs
+        .iter()
+        .map(|limit| limit.scale(long, short, fps))
+        .fold(1.0, f64::min)
+}
+
+/// A Super Screen of `width` x `height` made no larger than the phone decodes at `fps` (both sides scaled alike,
+/// even numbers): the PC's virtual screen is then the picture the phone gets, not a larger one shrunk on the way.
+fn fit_super_screen(
+    width: u16,
+    height: u16,
+    limits: &DecodeLimits,
+    hevc: bool,
+    fps: u8,
+) -> (u16, u16) {
+    if width == 0 || height == 0 {
+        return (width, height);
+    }
+    let scale = decoder_scale((u32::from(width), u32::from(height)), limits, hevc, fps);
+    if scale >= 1.0 {
+        return (width, height);
+    }
+    let side = |n: u16| ((f64::from(n) * scale) as u16 & !1).max(2);
+    (side(width), side(height))
+}
+
+/// The short side asked of the PC: the app's choice and the decoder's limit together (0: no limit).
+fn wanted_short_side(app: u16, decoder: u16) -> u16 {
+    match (app, decoder) {
+        (0, limit) | (limit, 0) => limit,
+        (app, limit) => app.min(limit),
+    }
+}
+
+/// Bytes as standard base64 (the pointer's pixels in a JSON event).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A decoder's limit as the app sends it: {"max": [w, h], "at60": [w, h], "at30": [w, h]}.
+fn decode_limit(value: Option<&Value>) -> DecodeLimit {
+    let size = |key: &str| {
+        value
+            .and_then(|limit| limit.get(key))
+            .and_then(Value::as_array)
+            .and_then(|pair| {
+                let side = |i: usize| {
+                    pair.get(i)
+                        .and_then(Value::as_u64)
+                        .map(|n| n.min(16384) as u32)
+                };
+                Some((side(0)?, side(1)?))
+            })
+            .unwrap_or((0, 0))
+    };
+    DecodeLimit {
+        max: size("max"),
+        at60: size("at60"),
+        at30: size("at30"),
+    }
+}
+
 /// What the app asks for (JSON, see `Core::command`).
 enum Request {
     /// The login page.
@@ -203,10 +365,22 @@ enum Request {
     Resume,
     LogOut,
     /// What the phone decodes in hardware, as the app asked its system (sent once after `start`): with H.265 the PC's
-    /// "Automatic" may send it; without this request H.264 only.
+    /// "Automatic" may send it; without this request H.264 only. And the decoders' limits (`DecodeLimits`).
     Decoders {
         hevc: bool,
+        limits: DecodeLimits,
     },
+    /// The app left the phone's screen (true) or is shown again (false); `sound`: the PC's sound is wanted on the
+    /// phone when shown (the app's own switch).
+    Pause {
+        paused: bool,
+        sound: bool,
+    },
+    /// The phone's system says its network changed (Android's network callback): the transport looks at once.
+    NetworkChanged,
+    /// The picture's short side at most this (the app's choice; 0: the PC's own size). The core asks the PC for this
+    /// or less: what the phone's decoder takes (`decoder_short_side`).
+    Resolution(u16),
     /// A device to control; `take_over`: from the device of the account controlling it now (the person confirmed).
     Connect {
         device: String,
@@ -231,6 +405,24 @@ enum Request {
     /// A keyframe from the PC now: the app's decoder lost its pictures (a surface made again, the phone turned, a
     /// decoder that stalled). The transport spaces the requests 600 ms apart.
     Keyframe,
+    /// Where files from the PC go (the app's choice: the phone's Download/Queqiao where it may write there).
+    FilesFolder(PathBuf),
+    /// The phone's files to the PC's folder `folder` ("" : its Queqiao downloads folder): opened by the app (picked
+    /// documents) or by path.
+    SendFiles {
+        picks: Vec<files::Pick>,
+        folder: String,
+    },
+    /// The PC's folder to list ("" : its places), files and folders to fetch from it; a job paused or resumed,
+    /// cancelled; the finished ones off the list.
+    ListFolder(String),
+    Fetch(Vec<String>),
+    PauseTransfer {
+        id: u32,
+        paused: bool,
+    },
+    CancelTransfer(u32),
+    ClearTransfers,
     Stop,
 }
 
@@ -240,6 +432,7 @@ pub struct Core {
     events: Mutex<Receiver<String>>,
     frames: Arc<Queue<Frame>>,
     audio: Arc<Queue<AudioPacket>>,
+    playout: Arc<jitter::Playout>,
     stopped: Arc<AtomicBool>,
     #[cfg(not(target_os = "android"))]
     opus: Mutex<Option<pcm::Decoder>>,
@@ -258,16 +451,24 @@ impl Core {
         let (events_out, events) = mpsc::channel();
         let frames = Arc::new(Queue::new());
         let audio = Arc::new(Queue::new());
+        let playout = Arc::new(jitter::Playout::new());
         let stopped = Arc::new(AtomicBool::new(false));
         let engine = Engine {
             requests: incoming,
             events: events_out,
             frames: frames.clone(),
             audio: audio.clone(),
+            playout: playout.clone(),
             device_name: device_name.to_string(),
             account: None,
             session: None,
             hevc: false,
+            limits: DecodeLimits::default(),
+            files_folder: if folder.is_empty() {
+                std::env::temp_dir().join("queqiao-received")
+            } else {
+                PathBuf::from(folder).join("received")
+            },
         };
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -282,6 +483,7 @@ impl Core {
             events: Mutex::new(events),
             frames,
             audio,
+            playout,
             stopped,
             #[cfg(not(target_os = "android"))]
             opus: Mutex::new(None),
@@ -290,14 +492,21 @@ impl Core {
 
     /// A command as JSON: {"login": {"server", "pin", "user", "password"}} (an account that exists),
     /// {"sign_up": {"server", "pin", "user", "password", "repeat"}} (a new account), {"resume": {}}, {"log_out": {}},
-    /// {"decoders": {"hevc": bool}}, {"connect": {"device": id, "take_over": bool}}, {"end_control": id}, {"disconnect": {}}, {"move": {"x", "y"}} (0..1 of the picture),
-    /// {"button": {"button": "left"|"right"|"middle", "down": bool}}, {"wheel": {"delta", "horizontal"}},
+    /// {"decoders": {"hevc": bool, "h264"/"h265": {"max", "at60", "at30": [w, h]}}}, {"connect": {"device": id,
+    /// "take_over": bool}}, {"end_control": id}, {"disconnect": {}}, {"move": {"x", "y"}} (0..1 of the picture),
+    /// {"delta": {"dx", "dy"}} (relative, mouse counts: the PC's pointer hidden), {"pause": {"paused", "sound"}},
+    /// {"network_changed": {}},
+    /// {"button": {"button": "left"|"right"|"middle"|"x1"|"x2", "down": bool}}, {"wheel": {"delta", "horizontal"}},
     /// {"key": {"scancode", "extended", "down"}}, {"command": "ctrl_alt_del"|"lock"|...}, {"password": text},
     /// {"clipboard": text}, {"text": typed text, as characters on the PC}, {"remove_device": id},
     /// {"help": {"id", "code"}}, {"wake": id}, {"picture": {"fps", "quality": "smooth"|"balanced"|"sharp"}},
     /// {"resolution": short side or 0}, {"super_screen": {"width", "height", "refresh", "scale"}} (0 x 0: off), {"screen":
     /// n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
-    /// {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one). False for something it does not know.
+    /// {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one).
+    /// Files (files.rs): {"files_folder": path} (where they go), {"send_files": {"files": [{"fd", "name"} or {"path"}],
+    /// "folder": the PC's folder or ""}} (an "fd" detached by the app: the core owns it from here), {"list_folder":
+    /// the PC's path or ""}, {"fetch": {"paths": [...]}}, {"pause_transfer": {"id", "paused"}}, {"cancel_transfer":
+    /// id}, {"clear_transfers": {}}. False for something it does not know.
     pub fn command(&self, json: &str) -> bool {
         match parse(json) {
             Some(request) => self.requests.send(request).is_ok(),
@@ -316,6 +525,11 @@ impl Core {
 
     pub fn next_audio(&self, timeout: Duration) -> Option<AudioPacket> {
         self.audio.pop(timeout)
+    }
+
+    /// The PC's sound as samples, through the jitter buffer (`jitter`): what the app's sound thread plays.
+    pub fn playout(&self) -> &jitter::Playout {
+        &self.playout
     }
 
     /// The next sound packet decoded into `pcm` (48 kHz stereo float, interleaved): the samples per channel (0 for a
@@ -381,7 +595,22 @@ fn parse(json: &str) -> Option<Request> {
         },
         "resume" => Request::Resume,
         "log_out" => Request::LogOut,
-        "decoders" => Request::Decoders { hevc: flag("hevc") },
+        "decoders" => Request::Decoders {
+            hevc: flag("hevc"),
+            limits: DecodeLimits {
+                h264: decode_limit(body.get("h264")),
+                h265: decode_limit(body.get("h265")),
+            },
+        },
+        "pause" => Request::Pause {
+            paused: flag("paused"),
+            sound: flag("sound"),
+        },
+        "network_changed" => Request::NetworkChanged,
+        "delta" => Request::Input(InputEvent::MouseDelta {
+            dx: number("dx").clamp(-32768.0, 32767.0) as i16,
+            dy: number("dy").clamp(-32768.0, 32767.0) as i16,
+        }),
         "connect" => Request::Connect {
             device: text("device"),
             take_over: flag("take_over"),
@@ -396,6 +625,9 @@ fn parse(json: &str) -> Option<Request> {
             button: match text("button").as_str() {
                 "right" => MouseButton::Right,
                 "middle" => MouseButton::Middle,
+                // A mouse's side buttons (back, forward), from a mouse attached to the phone.
+                "x1" => MouseButton::X1,
+                "x2" => MouseButton::X2,
                 _ => MouseButton::Left,
             },
             down: flag("down"),
@@ -436,7 +668,7 @@ fn parse(json: &str) -> Option<Request> {
                 _ => Quality::Balanced,
             },
         }),
-        "resolution" => Request::Remote(RemoteCommand::Resolution(body.as_u64()?.min(8192) as u16)),
+        "resolution" => Request::Resolution(body.as_u64()?.min(8192) as u16),
         // A virtual screen on the PC of this size (even numbers; 0 x 0: back to its own screens), refresh rate (0: 60
         // Hz) and Windows' scale in percent (0: as Windows recommends). The PC checks the size itself.
         "super_screen" => {
@@ -455,8 +687,56 @@ fn parse(json: &str) -> Option<Request> {
         "mute_speakers" => Request::Remote(RemoteCommand::MuteSpeakers(body.as_bool()?)),
         "lock_after" => Request::Remote(RemoteCommand::LockAfter(body.as_bool()?)),
         "keyframe" => Request::Keyframe,
+        "files_folder" => Request::FilesFolder(
+            Some(PathBuf::from(body.as_str()?)).filter(|path| path.is_absolute())?,
+        ),
+        "send_files" => Request::SendFiles {
+            picks: body
+                .get("files")?
+                .as_array()?
+                .iter()
+                .filter_map(pick)
+                .collect(),
+            folder: text("folder"),
+        },
+        "list_folder" => Request::ListFolder(body.as_str()?.to_string()),
+        "fetch" => Request::Fetch(
+            body.get("paths")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        "pause_transfer" => Request::PauseTransfer {
+            id: u32::try_from(body.get("id")?.as_u64()?).ok()?,
+            paused: flag("paused"),
+        },
+        "cancel_transfer" => Request::CancelTransfer(u32::try_from(body.as_u64()?).ok()?),
+        "clear_transfers" => Request::ClearTransfers,
         _ => return None,
     })
+}
+
+/// One file of "send_files": a descriptor the app detached (taken here, so closed if the request goes no further), sent
+/// under its name (one part: a picked document's display name), or a path.
+fn pick(file: &Value) -> Option<files::Pick> {
+    if let Some(path) = file.get("path").and_then(Value::as_str) {
+        return Some(files::Pick::Path(PathBuf::from(path)));
+    }
+    let fd = file.get("fd")?.as_i64()?;
+    let name = file
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .replace(['/', '\\'], "_");
+    let opened = files::open_descriptor(fd)?;
+    Some(files::Pick::Open(
+        opened,
+        if name.is_empty() { "file".into() } else { name },
+    ))
 }
 
 /// The session in progress.
@@ -484,6 +764,26 @@ struct Session {
     /// network change (a phone moving between Wi-Fi and mobile data, most of all).
     id: String,
     restarter: Restarter,
+    /// Pointer moves at most one each 4 ms (a phone's touch screen reports 120-240 times a second).
+    move_gate: MoveGate,
+    /// The PC's pointer shapes sent in full, the first `POINTER_SHAPES_KEPT` (one shown again comes by fingerprint).
+    shapes: Vec<(u64, PointerShape)>,
+    /// The app is not on the phone's screen: the PC was told to make no pictures (`Command::Pause`).
+    paused: bool,
+    /// The short side the app chose (0: the PC's own size), the one last asked of the PC, the shown screen's size
+    /// (from `Message::Screens`), the frame rate asked for, the decoders' limits.
+    app_short_side: u16,
+    sent_short_side: Option<u16>,
+    screen: (u32, u32),
+    fps: u8,
+    limits: DecodeLimits,
+    /// The figures: the agent's time per frame over the second going on (sum, count), bytes since the start.
+    second_agent_ms: (f64, u32),
+    bytes_total: u64,
+    /// Frames dropped because the app's decoder was a whole queue behind (the session's end says how many).
+    frames_dropped: u64,
+    /// Files both ways (files.rs).
+    files: files::PhoneFiles,
 }
 
 struct Engine {
@@ -491,11 +791,15 @@ struct Engine {
     events: Sender<String>,
     frames: Arc<Queue<Frame>>,
     audio: Arc<Queue<AudioPacket>>,
+    playout: Arc<jitter::Playout>,
     device_name: String,
     account: Option<Account>,
     session: Option<Session>,
-    /// The phone decodes H.265 in hardware (the app's "decoders" request).
+    /// The phone decodes H.265 in hardware (the app's "decoders" request), and its decoders' limits.
     hevc: bool,
+    limits: DecodeLimits,
+    /// Where files from the PC go (the app's "files_folder"; until it says, a folder of the app's own).
+    files_folder: PathBuf,
 }
 
 impl Engine {
@@ -532,6 +836,27 @@ impl Engine {
                 }
             }
             self.restart_step();
+            // A pointer move waiting its turn (the move gate) goes once it is due.
+            let due = match self.session.as_mut() {
+                Some(session) => session.move_gate.due(Instant::now()),
+                None => Vec::new(),
+            };
+            for message in due {
+                self.send(message);
+            }
+            // Files: what may go now (as much as their stream has room for), then the jobs and listings for the app.
+            let file_events = match self.session.as_mut() {
+                Some(session) => {
+                    for message in session.files.take(session.peer.room(Stream::Files)) {
+                        session.peer.send_stream(Stream::Files, message);
+                    }
+                    session.files.events(Instant::now())
+                }
+                None => Vec::new(),
+            };
+            for event in file_events {
+                self.emit(event);
+            }
             // Once a second in a session: a round trip measured (Ping), and the figures for the app (as the desktop's card).
             let mut figures = None;
             if let Some(session) = self.session.as_mut()
@@ -541,6 +866,9 @@ impl Engine {
                 let seconds = session.second_started.elapsed().as_secs_f64();
                 let fps = f64::from(session.second_frames) / seconds;
                 let mbps = session.second_bytes as f64 * 8.0 / seconds / 1e6;
+                let agent_ms = (session.second_agent_ms.1 > 0)
+                    .then(|| session.second_agent_ms.0 / f64::from(session.second_agent_ms.1));
+                session.second_agent_ms = (0.0, 0);
                 session.second_frames = 0;
                 session.second_bytes = 0;
                 session.second_started = Instant::now();
@@ -558,6 +886,11 @@ impl Engine {
                     "mbps": (mbps * 100.0).round() / 100.0,
                     "rtt_ms": session.rtt_ms.map(|ms| (ms * 10.0).round() / 10.0),
                     "relayed": session.relayed,
+                    // The incoming video's packet loss (percent), the PC's time per frame (capture to sent, ms), the
+                    // data received since the start (MB): the figures show the first two.
+                    "loss": session.peer.video_loss().map(|loss| (f64::from(loss) * 1000.0).round() / 10.0),
+                    "agent_ms": agent_ms.map(|ms| (ms * 10.0).round() / 10.0),
+                    "mb_total": (session.bytes_total as f64 / 1e5).round() / 10.0,
                 }}));
             }
             if let Some(figures) = figures {
@@ -630,7 +963,26 @@ impl Engine {
                 let _ = SavedLogin::default().save(AccountRole::Viewer);
                 self.emit(json!({"logged_out": {}}));
             }
-            Request::Decoders { hevc } => self.hevc = hevc,
+            Request::Decoders { hevc, limits } => {
+                self.hevc = hevc;
+                self.limits = limits;
+                if let Some(session) = self.session.as_mut() {
+                    session.limits = limits;
+                }
+                self.apply_short_side();
+            }
+            Request::Pause { paused, sound } => self.pause(paused, sound),
+            Request::NetworkChanged => {
+                if let Some(session) = &self.session {
+                    session.peer.check_network_now();
+                }
+            }
+            Request::Resolution(short) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.app_short_side = short;
+                }
+                self.apply_short_side();
+            }
             Request::Connect { device, take_over } => self.connect(&device, take_over),
             Request::EndControl(device) => {
                 if let Some(account) = &self.account
@@ -642,13 +994,59 @@ impl Engine {
                 }
             }
             Request::Disconnect => self.end_session("ended by the person"),
-            Request::Input(event) => self.send(Message::Input(event)),
+            Request::Input(event) => {
+                let messages = match self.session.as_mut() {
+                    Some(session) => session
+                        .move_gate
+                        .send(Message::Input(event), Instant::now()),
+                    None => Vec::new(),
+                };
+                for message in messages {
+                    self.send(message);
+                }
+            }
             Request::Keyframe => {
                 if let Some(session) = &self.session {
                     session.peer.request_keyframe();
                 }
             }
-            Request::Remote(command) => self.send(Message::Command(command)),
+            Request::Remote(command) => {
+                // A Super Screen no larger than the phone decodes as fast as the PC shows it.
+                let command = match (command, self.session.as_ref()) {
+                    (
+                        RemoteCommand::SuperScreen {
+                            width,
+                            height,
+                            refresh,
+                            scale,
+                        },
+                        Some(session),
+                    ) => {
+                        let fps = if session.fps == 0 {
+                            refresh
+                        } else {
+                            session.fps.min(refresh.max(1))
+                        };
+                        let (width, height) =
+                            fit_super_screen(width, height, &session.limits, session.hevc, fps);
+                        RemoteCommand::SuperScreen {
+                            width,
+                            height,
+                            refresh,
+                            scale,
+                        }
+                    }
+                    (command, _) => command,
+                };
+                self.send(Message::Command(command));
+                // A new frame rate: the decoder's limit is for it.
+                if let RemoteCommand::Picture { fps, .. } = command
+                    && let Some(session) = self.session.as_mut()
+                {
+                    session.fps = fps;
+                    self.apply_short_side();
+                }
+            }
             Request::Password(password) => self.send(Message::Password(password)),
             Request::Clipboard(text) => self.send(Message::ClipboardText(text)),
             // Long text in pieces of at most MAX_TYPE_TEXT bytes (on character boundaries).
@@ -675,6 +1073,42 @@ impl Engine {
                 }
             }
             Request::Help { id, code } => self.help(&id, &code),
+            Request::FilesFolder(folder) => self.files_folder = folder,
+            Request::SendFiles { picks, folder } => {
+                let problems = match self.session.as_mut() {
+                    Some(session) => session.files.send(picks, &folder),
+                    // The picked files are closed (dropped with the request).
+                    None => vec!["no session".to_string()],
+                };
+                for problem in problems {
+                    self.emit(json!({"files_problem": problem}));
+                }
+            }
+            Request::ListFolder(path) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.files.list(&path);
+                }
+            }
+            Request::Fetch(paths) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.files.fetch(&paths);
+                }
+            }
+            Request::PauseTransfer { id, paused } => {
+                if let Some(session) = self.session.as_mut() {
+                    session.files.pause(id, paused);
+                }
+            }
+            Request::CancelTransfer(id) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.files.cancel(id);
+                }
+            }
+            Request::ClearTransfers => {
+                if let Some(session) = self.session.as_mut() {
+                    session.files.clear_finished();
+                }
+            }
             Request::Stop => {}
         }
     }
@@ -685,6 +1119,74 @@ impl Engine {
         {
             session.peer.send_data(message.encode());
         }
+    }
+
+    /// The app left the phone's screen, or came back:
+    /// the PC makes no pictures and sends no sound meanwhile (no data, battery or
+    /// PC encoder spent on a picture nobody sees); back, it sends a keyframe at once, and the sound if the app wants it.
+    /// Before the channel opens it is told when it does.
+    fn pause(&mut self, paused: bool, sound: bool) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.paused == paused {
+            return;
+        }
+        session.paused = paused;
+        if paused {
+            self.frames.clear();
+            self.audio.clear();
+            self.playout.clear();
+        } else {
+            session.needs_keyframe = true;
+        }
+        let mut messages = vec![Message::Command(RemoteCommand::Pause(paused))];
+        if paused {
+            messages.push(Message::Command(RemoteCommand::SoundOff));
+        } else if sound {
+            messages.push(Message::Command(RemoteCommand::SoundOn));
+        }
+        for message in messages {
+            self.send(message);
+        }
+    }
+
+    /// Asks the PC for the picture size the app chose and the phone's decoder takes, when that changed (the shown
+    /// screen, the frame rate, the app's choice, the decoders' limits). The app hears the decoder's part
+    /// ({"decoder_limit": short side, 0: none}).
+    fn apply_short_side(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if !session.channel_open {
+            return;
+        }
+        let decoder =
+            decoder_short_side(session.screen, &session.limits, session.hevc, session.fps);
+        let wanted = wanted_short_side(session.app_short_side, decoder);
+        if session.sent_short_side == Some(wanted)
+            || (session.sent_short_side.is_none() && wanted == 0)
+        {
+            return;
+        }
+        session.sent_short_side = Some(wanted);
+        self.send(Message::Command(RemoteCommand::Resolution(wanted)));
+        self.emit(json!({"decoder_limit": decoder}));
+    }
+
+    /// That PC's pointer for the app to draw: its pixels (straight ARGB, little-endian, base64), size and hot spot.
+    fn emit_pointer(&self, shape: &PointerShape) {
+        let Some(argb) = shape.argb() else {
+            return;
+        };
+        let bytes: Vec<u8> = argb.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
+        self.emit(json!({"pointer": {
+            "width": shape.width,
+            "height": shape.height,
+            "hot_x": shape.hot_x,
+            "hot_y": shape.hot_y,
+            "argb": base64(&bytes),
+        }}));
     }
 
     /// A form the core would not send (`login_problem`, `sign_up_problem`): the app says why, by the code.
@@ -844,6 +1346,7 @@ impl Engine {
             Ok(peer) => {
                 self.frames.clear();
                 self.audio.clear();
+                self.playout.clear();
                 self.session = Some(Session {
                     peer,
                     device: device.to_string(),
@@ -860,6 +1363,18 @@ impl Engine {
                     needs_keyframe: true,
                     id: id.clone(),
                     restarter: Restarter::new(Role::Viewer),
+                    move_gate: MoveGate::new(),
+                    shapes: Vec::new(),
+                    paused: false,
+                    app_short_side: 0,
+                    sent_short_side: None,
+                    screen: (0, 0),
+                    fps: 60,
+                    limits: self.limits,
+                    second_agent_ms: (0.0, 0),
+                    bytes_total: 0,
+                    frames_dropped: 0,
+                    files: files::PhoneFiles::new(self.files_folder.clone()),
                 });
             }
             Err(error) => {
@@ -907,6 +1422,16 @@ impl Engine {
                     })
                     .encode(),
                 );
+                // Left the screen while connecting: told now.
+                if session.paused {
+                    session
+                        .peer
+                        .send_data(Message::Command(RemoteCommand::Pause(true)).encode());
+                    session
+                        .peer
+                        .send_data(Message::Command(RemoteCommand::SoundOff).encode());
+                }
+                self.apply_short_side();
             }
             PeerEvent::Video {
                 data,
@@ -915,10 +1440,23 @@ impl Engine {
                 codec,
                 ..
             } => {
+                session.bytes_total += data.len() as u64;
+                // Paused (the app is not on the screen): a PC from before Command::Pause still sends; nothing is shown,
+                // so nothing is kept, and the picture starts again from a keyframe.
+                if session.paused {
+                    session.needs_keyframe = true;
+                    return None;
+                }
                 session.frames += 1;
                 session.second_frames += 1;
                 session.second_bytes += data.len();
-                if !contiguous {
+                let mut after_loss = !contiguous;
+                if self.frames.len() >= FRAME_QUEUE {
+                    self.frames.clear();
+                    session.frames_dropped += FRAME_QUEUE as u64;
+                    after_loss = true;
+                }
+                if after_loss {
                     session.needs_keyframe = true;
                 }
                 if is_keyframe(codec, &data) {
@@ -932,9 +1470,9 @@ impl Engine {
                         data,
                         codec,
                         time_90khz,
-                        after_loss: !contiguous,
+                        after_loss,
                     },
-                    120,
+                    FRAME_QUEUE,
                 );
                 if first {
                     let after = session.started.elapsed().as_millis() as u64;
@@ -942,7 +1480,11 @@ impl Engine {
                 }
             }
             PeerEvent::Audio { data, time_48khz } => {
-                self.audio.push(AudioPacket { data, time_48khz }, 100);
+                session.bytes_total += data.len() as u64;
+                if !session.paused {
+                    self.playout.push(data.clone(), time_48khz);
+                    self.audio.push(AudioPacket { data, time_48khz }, 100);
+                }
             }
             PeerEvent::Path(path) => {
                 session.relayed = path.starts_with("relayed");
@@ -972,12 +1514,48 @@ impl Engine {
                     self.emit(json!({"super_screen": {"on": on, "width": size.0, "height": size.1, "note": note}}));
                 }
                 Some(Message::Screens { current, sizes }) => {
+                    if let Some(&(width, height)) = sizes.get(usize::from(current)) {
+                        session.screen = (u32::from(width), u32::from(height));
+                    }
                     let sizes: Vec<Value> = sizes.iter().map(|(w, h)| json!([w, h])).collect();
                     self.emit(json!({"screens": {"current": current, "sizes": sizes}}));
+                    self.apply_short_side();
+                }
+                Some(Message::FrameInfo { agent_ms, .. }) => {
+                    session.second_agent_ms.0 += f64::from(agent_ms);
+                    session.second_agent_ms.1 += 1;
+                }
+                // That PC's pointer (the app draws it where the phone's pointer is): a shape in full, one kept before
+                // by its fingerprint, hidden (a game, a video) or shown again.
+                Some(Message::PointerShape(shape)) => {
+                    if session.shapes.len() < POINTER_SHAPES_KEPT {
+                        session.shapes.push((shape.fingerprint(), shape.clone()));
+                    }
+                    self.emit_pointer(&shape);
+                }
+                Some(Message::PointerShapeAgain(fingerprint)) => {
+                    let kept = session
+                        .shapes
+                        .iter()
+                        .find(|(kept, _)| *kept == fingerprint)
+                        .map(|(_, shape)| shape.clone());
+                    if let Some(shape) = kept {
+                        self.emit_pointer(&shape);
+                    }
+                }
+                Some(Message::PointerVisible(visible)) => {
+                    self.emit(json!({"pointer_visible": visible}));
                 }
                 Some(Message::Leave) => return Some(PC_LEFT.to_string()),
                 _ => {}
             },
+            // Files (files.rs): the PC's messages answered on their stream.
+            PeerEvent::StreamOpen(Stream::Files) => session.files.opened(),
+            PeerEvent::StreamData(Stream::Files, bytes) => {
+                for reply in session.files.on_message(&bytes) {
+                    session.peer.send_stream(Stream::Files, reply);
+                }
+            }
             PeerEvent::Closed(reason) => return Some(reason),
             PeerEvent::PathReport(report) => {
                 if let Some(account) = self.account.as_mut() {
@@ -1015,7 +1593,11 @@ impl Engine {
             }
             drop(session.peer);
             self.frames.clear();
-            self.emit(json!({"session": {"state": "ended", "device": session.device, "why": why, "seconds": seconds, "frames": session.frames}}));
+            // Files still on their way are cut off (what arrived of them is removed); the app's list empties.
+            let files_cut_off = session.files.busy();
+            drop(session.files);
+            self.emit(json!({"transfers": []}));
+            self.emit(json!({"session": {"state": "ended", "device": session.device, "why": why, "seconds": seconds, "frames": session.frames, "frames_dropped": session.frames_dropped, "files_cut_off": files_cut_off}}));
         }
     }
 }
@@ -1087,16 +1669,171 @@ mod tests {
         // What the phone decodes in hardware; nothing said, H.264 only.
         assert!(matches!(
             parse(r#"{"decoders": {"hevc": true}}"#),
-            Some(Request::Decoders { hevc: true })
+            Some(Request::Decoders { hevc: true, limits }) if limits == DecodeLimits::default()
         ));
         assert!(matches!(
             parse(r#"{"decoders": {}}"#),
-            Some(Request::Decoders { hevc: false })
+            Some(Request::Decoders { hevc: false, .. })
         ));
         assert!(matches!(
             parse(r#"{"end_control": "pc-1"}"#),
             Some(Request::EndControl(device)) if device == "pc-1"
         ));
+    }
+
+    #[test]
+    fn the_decoders_limits_are_read_and_cap_the_picture_asked_for() {
+        let Some(Request::Decoders { hevc, limits }) = parse(
+            r#"{"decoders": {"hevc": true, "h264": {"max": [4096, 2304], "at60": [1920, 1080], "at30": [3840, 2160]},
+                "h265": {"max": [3840, 2160], "at60": [3840, 2160], "at30": [3840, 2160]}}}"#,
+        ) else {
+            panic!("decoders not read");
+        };
+        assert!(hevc);
+        assert_eq!(limits.h264.at60, (1920, 1080));
+        assert_eq!(limits.h265.max, (3840, 2160));
+        // A 4K screen at 60: H.264 does 1080p at 60, so 1080 lines (H.265 alone would take it whole).
+        assert_eq!(decoder_short_side((3840, 2160), &limits, true, 60), 1080);
+        assert_eq!(decoder_short_side((3840, 2160), &limits, false, 60), 1080);
+        // At 30 it decodes 4K: no limit. Held portrait the same.
+        assert_eq!(decoder_short_side((3840, 2160), &limits, true, 30), 0);
+        assert_eq!(decoder_short_side((2160, 3840), &limits, true, 30), 0);
+        // A screen that fits: no limit. An ultrawide: the pixels a second decide (1920 x 1080 worth, even).
+        assert_eq!(decoder_short_side((1920, 1080), &limits, true, 60), 0);
+        assert_eq!(decoder_short_side((3440, 1440), &limits, false, 60), 930);
+        // Nothing known about the decoder, or about the screen: no limit.
+        assert_eq!(
+            decoder_short_side((3840, 2160), &DecodeLimits::default(), true, 60),
+            0
+        );
+        assert_eq!(decoder_short_side((0, 0), &limits, true, 60), 0);
+        // Only the largest size known: it is used at any rate.
+        let only_max = DecodeLimits {
+            h264: DecodeLimit {
+                max: (1920, 1088),
+                ..DecodeLimit::default()
+            },
+            ..DecodeLimits::default()
+        };
+        assert_eq!(decoder_short_side((2560, 1440), &only_max, false, 60), 1080);
+        // The app's choice and the decoder's limit together.
+        assert_eq!(wanted_short_side(0, 0), 0);
+        assert_eq!(wanted_short_side(720, 0), 720);
+        assert_eq!(wanted_short_side(0, 1080), 1080);
+        assert_eq!(wanted_short_side(1440, 1080), 1080);
+        assert_eq!(wanted_short_side(720, 1080), 720);
+        assert!(matches!(
+            parse(r#"{"resolution": 720}"#),
+            Some(Request::Resolution(720))
+        ));
+        // A QHD+ phone's Super Screen at 60 on a phone whose decoders do 1080p at 60: as many pixels, its shape.
+        let fhd = DecodeLimit {
+            max: (4096, 2160),
+            at60: (1920, 1080),
+            at30: (3840, 2160),
+        };
+        let phone = DecodeLimits {
+            h264: fhd,
+            h265: fhd,
+        };
+        let (width, height) = fit_super_screen(3120, 1440, &phone, true, 60);
+        assert!(
+            (2110..=2124).contains(&width) && (972..=982).contains(&height),
+            "{width} x {height}"
+        );
+        assert!(width % 2 == 0 && height % 2 == 0);
+        // At 30, or a size of no more pixels than 1080p, or off: as asked. (A 2340 x 1080 phone at 60 is 22 % more
+        // pixels a second than such a decoder takes: made smaller too.)
+        assert_eq!(fit_super_screen(3120, 1440, &phone, true, 30), (3120, 1440));
+        assert_eq!(fit_super_screen(2160, 960, &phone, true, 60), (2160, 960));
+        assert!(fit_super_screen(2340, 1080, &phone, true, 60).0 < 2340);
+        assert_eq!(fit_super_screen(0, 0, &phone, true, 60), (0, 0));
+        // At 120 a decoder doing 1080p at 60 takes half the pixels a frame: 2560 x 1440 becomes about 762 lines.
+        assert_eq!(decoder_short_side((2560, 1440), &limits, false, 120), 762);
+    }
+
+    #[test]
+    fn pause_network_and_relative_moves_are_read() {
+        assert!(matches!(
+            parse(r#"{"pause": {"paused": true, "sound": true}}"#),
+            Some(Request::Pause {
+                paused: true,
+                sound: true
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"pause": {"paused": false}}"#),
+            Some(Request::Pause {
+                paused: false,
+                sound: false
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"network_changed": {}}"#),
+            Some(Request::NetworkChanged)
+        ));
+        assert!(matches!(
+            parse(r#"{"delta": {"dx": -12.6, "dy": 99999}}"#),
+            Some(Request::Input(InputEvent::MouseDelta {
+                dx: -12,
+                dy: 32767
+            }))
+        ));
+    }
+
+    #[test]
+    fn the_file_requests_are_read() {
+        assert!(matches!(
+            parse(r#"{"files_folder": "/storage/emulated/0/Download/Queqiao"}"#),
+            Some(Request::FilesFolder(folder)) if folder == std::path::Path::new("/storage/emulated/0/Download/Queqiao")
+        ));
+        assert!(parse(r#"{"files_folder": "Download"}"#).is_none());
+        // By path (the probes); a descriptor that cannot be the app's is left out, the others go.
+        let Some(Request::SendFiles { picks, folder }) = parse(
+            r#"{"send_files": {"files": [{"path": "/tmp/a.txt"}, {"fd": 1, "name": "x"}, {"name": "no fd"}],
+                "folder": "C:\\Users\\me\\Desktop"}}"#,
+        ) else {
+            panic!("send_files not read");
+        };
+        assert_eq!(folder, r"C:\Users\me\Desktop");
+        assert_eq!(picks.len(), 1);
+        assert!(
+            matches!(&picks[0], files::Pick::Path(path) if path == std::path::Path::new("/tmp/a.txt"))
+        );
+        assert!(matches!(
+            parse(r#"{"list_folder": ""}"#),
+            Some(Request::ListFolder(path)) if path.is_empty()
+        ));
+        assert!(matches!(
+            parse(r#"{"fetch": {"paths": ["C:\\a.txt", "", "/home/me/b"]}}"#),
+            Some(Request::Fetch(paths)) if paths == [r"C:\a.txt", "/home/me/b"]
+        ));
+        assert!(matches!(
+            parse(r#"{"pause_transfer": {"id": 3, "paused": true}}"#),
+            Some(Request::PauseTransfer {
+                id: 3,
+                paused: true
+            })
+        ));
+        assert!(parse(r#"{"pause_transfer": {"id": -1}}"#).is_none());
+        assert!(matches!(
+            parse(r#"{"cancel_transfer": 7}"#),
+            Some(Request::CancelTransfer(7))
+        ));
+        assert!(matches!(
+            parse(r#"{"clear_transfers": {}}"#),
+            Some(Request::ClearTransfers)
+        ));
+    }
+
+    #[test]
+    fn pixels_go_as_standard_base64() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xFF, 0x00, 0x80]), "/wCA");
     }
 
     fn fields(user: &str, password: &str) -> LoginFields {

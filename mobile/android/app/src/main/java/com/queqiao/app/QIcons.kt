@@ -246,4 +246,101 @@ object QIcons {
         moveTo(17.5f, 6.5f)
         lineTo(6.5f, 17.5f)
     }
+
+    /** A folder: a tab on the left of its top edge. */
+    val Folder = icon("folder") {
+        moveTo(3f, 7f)
+        arcTo(2f, 2f, 0f, false, true, 5f, 5f)
+        lineTo(9.5f, 5f)
+        lineTo(11.5f, 7.5f)
+        lineTo(19f, 7.5f)
+        arcTo(2f, 2f, 0f, false, true, 21f, 9.5f)
+        lineTo(21f, 17f)
+        arcTo(2f, 2f, 0f, false, true, 19f, 19f)
+        lineTo(5f, 19f)
+        arcTo(2f, 2f, 0f, false, true, 3f, 17f)
+        close()
+    }
+
+    /** A page with a folded corner. */
+    val File = icon("file") {
+        moveTo(6f, 3f)
+        lineTo(14f, 3f)
+        lineTo(19f, 8f)
+        lineTo(19f, 21f)
+        lineTo(6f, 21f)
+        close()
+        moveTo(14f, 3f)
+        lineTo(14f, 8f)
+        lineTo(19f, 8f)
+    }
+
+    /** A drive: a flat box with a light. */
+    val Drive = icon("drive") {
+        box(3f, 8f, 21f, 16f, 2f)
+        dot(17f, 12f)
+        moveTo(6.5f, 12f)
+        lineTo(11f, 12f)
+    }
+
+    /** Files both ways (the files tile): two arrows. */
+    val Transfer = icon("transfer") {
+        moveTo(7f, 4f)
+        lineTo(7f, 16f)
+        moveTo(3.5f, 12.5f)
+        lineTo(7f, 16f)
+        lineTo(10.5f, 12.5f)
+        moveTo(17f, 20f)
+        lineTo(17f, 8f)
+        moveTo(13.5f, 11.5f)
+        lineTo(17f, 8f)
+        lineTo(20.5f, 11.5f)
+    }
+
+    /** To the PC: an arrow up out of a tray. */
+    val Upload = icon("upload") {
+        moveTo(12f, 15f)
+        lineTo(12f, 4f)
+        moveTo(7.5f, 8.5f)
+        lineTo(12f, 4f)
+        lineTo(16.5f, 8.5f)
+        moveTo(4f, 14f)
+        lineTo(4f, 19f)
+        lineTo(20f, 19f)
+        lineTo(20f, 14f)
+    }
+
+    /** To the phone: an arrow down into a tray. */
+    val Download = icon("download") {
+        moveTo(12f, 4f)
+        lineTo(12f, 15f)
+        moveTo(7.5f, 10.5f)
+        lineTo(12f, 15f)
+        lineTo(16.5f, 10.5f)
+        moveTo(4f, 14f)
+        lineTo(4f, 19f)
+        lineTo(20f, 19f)
+        lineTo(20f, 14f)
+    }
+
+    val Pause = icon("pause") {
+        moveTo(9f, 6f)
+        lineTo(9f, 18f)
+        moveTo(15f, 6f)
+        lineTo(15f, 18f)
+    }
+
+    val Play = icon("play") {
+        moveTo(8f, 5f)
+        lineTo(19f, 12f)
+        lineTo(8f, 19f)
+        close()
+    }
+
+    /** A circle with a tick: chosen. */
+    val Check = icon("check") {
+        moveTo(5f, 12.5f)
+        lineTo(10f, 17.5f)
+        lineTo(19.5f, 7f)
+    }
 }

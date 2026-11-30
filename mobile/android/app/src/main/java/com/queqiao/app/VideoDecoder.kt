@@ -47,6 +47,8 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
     @Volatile private var running = true
     @Volatile var framesShown = 0L
         private set
+    /** When each frame went into the decoder (its presentation time, µs), until its picture comes out. */
+    private val queuedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     /** A started decoder: its codec, which decoder of its chain it is, its epoch and what it was set up for. */
     private class Active(val codec: MediaCodec, val name: String, val epoch: Int, val config: Configured)
@@ -199,15 +201,21 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         return false
     }
 
-    private class Opened(val codec: MediaCodec, val adaptive: Boolean)
+    private class Opened(val codec: MediaCodec, val adaptive: Boolean, val operatingRate: Boolean = false)
+
+    /** Decoders given the highest operating rate that then failed: not given it again this session. */
+    private val noOperatingRate = HashSet<String>()
+    /** Whether the decoder now runs at the highest operating rate (set at install). */
+    @Volatile private var activeOperatingRate = false
 
     /**
      * The decoder [name] made, set up for [width] x [height] with the low-latency settings and started on [output].
-     * One that refuses that format is made again with the plainest one (codec and size only); null if it does not
-     * start at all.
+     * One that refuses that format is made again with less ([Setup]: Android's own low-latency keys only, then codec
+     * and size only); null if it does not start at all.
      */
     private fun open(name: String, mime: String, width: Int, height: Int, sized: Boolean): Opened? {
-        for (plain in listOf(false, true)) {
+        for (setup in Setup.values()) {
+            val plain = setup == Setup.Plain
             val codec = try {
                 if (name.isEmpty()) MediaCodec.createDecoderByType(mime) else MediaCodec.createByCodecName(name)
             } catch (e: Exception) {
@@ -228,8 +236,9 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
                     format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputSize(width, height))
                     val lowLatency = Build.VERSION.SDK_INT >= 30 &&
                         caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
-                    val vendor = vendorParameters(codec)
-                    val keys = Decoders.formatKeys(lowLatency, vendor)
+                    val vendor = if (setup == Setup.Full) vendorParameters(codec) else emptyMap()
+                    val rate = setup == Setup.Full && Decoders.operatingRate(name) && name !in noOperatingRate
+                    val keys = Decoders.formatKeys(lowLatency, vendor, setup, rate)
                     for ((key, value) in keys) {
                         if (value is Long) format.setLong(key, value) else format.setInteger(key, value.toInt())
                     }
@@ -237,9 +246,9 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
                 }
                 codec.configure(format, output, null, 0)
                 codec.start()
-                return Opened(codec, adaptive)
+                return Opened(codec, adaptive, setup == Setup.Full && format.containsKey("operating-rate"))
             } catch (e: Exception) {
-                Log.w(TAG, "decoder $name did not start${if (plain) "" else " with its full format"}: $e")
+                Log.w(TAG, "decoder $name did not start with the $setup format: $e")
                 try {
                     codec.release()
                 } catch (_: Exception) {
@@ -278,6 +287,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
             adaptive = opened.adaptive,
         )
         lock.withLock { active = Active(opened.codec, name, ++epochs, config) }
+        activeOperatingRate = opened.operatingRate
         fedSinceOutput.set(0)
         lastOutputAt.set(SystemClock.elapsedRealtime())
         Log.i(TAG, "decoding ${mimeOf(number)} ${width}x$height with ${name.ifEmpty { "the default decoder" }}")
@@ -343,7 +353,11 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
             input.clear()
             input.put(buffer)
             buffer.clear()
-            codec.queueInputBuffer(index, 0, length, time90khz * 100 / 9, 0)
+            val presentationUs = time90khz * 100 / 9
+            codec.queueInputBuffer(index, 0, length, presentationUs, 0)
+            // When it went in, for the time to its picture (the figures' decode time).
+            if (queuedAt.size > 256) queuedAt.clear()
+            queuedAt[presentationUs] = SystemClock.elapsedRealtimeNanos()
         } catch (e: Exception) {
             val fault = classify(e)
             if (fault != null) {
@@ -389,6 +403,8 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         val chain = chains[current.config.codec]
         val step = chain?.fault(fault, now) ?: DecoderChain.Step.Same
         Log.w(TAG, "decoder ${current.name}: $fault; next: ${chain?.current ?: "?"} ($step)")
+        // A fault at the highest operating rate: the next start of this decoder goes without it.
+        if (activeOperatingRate && fault != Fault.Reclaimed) noOperatingRate.add(current.name)
         release()
         if (step == DecoderChain.Step.Wrapped) retryAt = now + RETRY_MS
         fedSinceOutput.set(0)
@@ -438,6 +454,11 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
                 break
             }
             codec.releaseOutputBuffer(newest, true)
+            queuedAt.remove(info.presentationTimeUs)?.let { at ->
+                val ms = (SystemClock.elapsedRealtimeNanos() - at) / 1e6
+                // Smoothed over about 16 pictures.
+                decodeMs = if (decodeMs == 0.0) ms else decodeMs + (ms - decodeMs) / 16
+            }
             framesShown++
             shownTotal++
             fedSinceOutput.set(0)
@@ -473,6 +494,9 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
 
         /** The decoder of the session now (null before the first one starts). */
         @Volatile @JvmStatic var decoding: Decoding? = null
+
+        /** From a frame going into the decoder to its picture shown, ms, smoothed (0 before the first picture). */
+        @Volatile @JvmStatic var decodeMs = 0.0
 
         fun codecName(codec: Int): String = when (codec) {
             2 -> "H.265"

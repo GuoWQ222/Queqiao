@@ -27,4 +27,11 @@ object Core {
 
     /** The next Opus packet into [out]: as [nextFrame]; time[0] in 48 kHz units. */
     @JvmStatic external fun nextAudio(handle: Long, timeoutMs: Int, out: ByteBuffer, time: LongArray): Int
+
+    /**
+     * The PC's sound from the core's jitter buffer: [frames] stereo frames of 16-bit samples (48 kHz, native byte
+     * order) into [out] (direct), always all of them (made up or silent where nothing came). 1 while sound plays, 0
+     * when it has been idle a while (nothing came, or the session paused), -1 if [out] is too small.
+     */
+    @JvmStatic external fun pullAudio(handle: Long, out: ByteBuffer, frames: Int): Int
 }

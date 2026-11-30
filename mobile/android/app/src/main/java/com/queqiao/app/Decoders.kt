@@ -3,6 +3,8 @@ package com.queqiao.app
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * One decoder of the phone, as [Decoders] weighs it (read from MediaCodecList by [DeviceCodecs]; plain values, so the
@@ -54,6 +56,12 @@ data class Configured(
 
 /** A low-latency setting a decoder may list among its vendor parameters (Android 12+), with the value given. */
 data class VendorKey(val name: String, val value: Int)
+
+/**
+ * How fully a decoder is set up, tried in this order when one refuses a format:
+ * everything for low latency, then only Android's own low-latency keys, then codec and size only.
+ */
+enum class Setup { Full, Standard, Plain }
 
 /**
  * Which decoder to use and how: the choice from the phone's list, the low-latency settings, when to switch decoders
@@ -170,18 +178,47 @@ object Decoders {
     }
 
     /**
-     * The format keys for low latency: "low-latency" when the decoder has the feature (Android 11+), "priority" 0
-     * (real time) always, and the vendor keys it lists. Name to value; a value of type Long goes in as one.
+     * The format keys for low latency at [setup]: "low-latency" when the decoder has the feature (Android 11+) and
+     * "priority" 0 (real time) unless [Setup.Plain]; at [Setup.Full] also the vendor keys it lists and, for a
+     * Qualcomm decoder ([operatingRate]), "operating-rate" at its highest (the decoder runs at full clock instead of
+     * the rate a video file needs: pictures out sooner). Name to value; a value of type Long goes in as one.
      */
-    fun formatKeys(lowLatencyFeature: Boolean, vendor: Map<String, Int>): Map<String, Number> {
+    fun formatKeys(
+        lowLatencyFeature: Boolean,
+        vendor: Map<String, Int>,
+        setup: Setup = Setup.Full,
+        operatingRate: Boolean = false,
+    ): Map<String, Number> {
         val keys = LinkedHashMap<String, Number>()
+        if (setup == Setup.Plain) return keys
         if (lowLatencyFeature) keys["low-latency"] = 1
         keys["priority"] = 0
+        if (setup != Setup.Full) return keys
+        if (operatingRate) keys["operating-rate"] = Short.MAX_VALUE.toInt()
         for ((name, key) in vendorKeys(vendor)) {
             keys[name] = if (vendor[name] == TYPE_LONG) key.value.toLong() else key.value
         }
         return keys
     }
+
+    /** Qualcomm's hardware decoders (Codec2 "c2.qti.", OpenMAX "omx.qcom."): the ones given the highest operating rate. */
+    fun operatingRate(name: String): Boolean {
+        val n = name.lowercase()
+        return (n.startsWith("c2.qti.") || n.startsWith("omx.qcom.")) && !isKnownBad(n) && !softwareByName(n)
+    }
+
+    /** Sizes tried for what a decoder does in real time, largest first (16:9, landscape). */
+    val REAL_TIME_SIZES = listOf(
+        7680 to 4320, 5120 to 2880, 3840 to 2160, 3200 to 1800, 2560 to 1440, 2240 to 1260, 1920 to 1080,
+        1600 to 900, 1280 to 720, 960 to 540, 640 to 360,
+    )
+
+    /**
+     * The largest of [REAL_TIME_SIZES] the decoder takes at [fps] frames a second ([supported]: its own answer, Android's
+     * areSizeAndRateSupported), or 0 x 0 when none.
+     */
+    fun realTimeSize(fps: Double, supported: (Int, Int, Double) -> Boolean): Pair<Int, Int> =
+        REAL_TIME_SIZES.firstOrNull { (w, h) -> supported(w, h, fps) } ?: (0 to 0)
 
     /**
      * At a keyframe of [codec] and [width] x [height] (0 when its parameter set was not read): what to do with the
@@ -273,4 +310,36 @@ object DeviceCodecs {
 
     /** Whether a hardware decoder for [mime] is there, as the decoder would choose it (the core is told for H.265). */
     fun hasHardware(mime: String): Boolean = Decoders.hardware(entries(mime, 0, 0)) != null
+
+    /**
+     * What the decoder the session would choose for [mime] takes:
+     * its largest size and the largest it decodes at 60 and at 30 frames a second, each [w, h]
+     * landscape; for the core ({"max", "at60", "at30"}). Null when the phone has no such hardware decoder.
+     */
+    fun limits(mime: String): JSONObject? = try {
+        val name = Decoders.hardware(entries(mime, 0, 0))?.name
+        val info = name?.let { n -> MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { it.name == n } }
+        val video = info?.getCapabilitiesForType(mime)?.videoCapabilities
+        if (video == null) {
+            null
+        } else {
+            val supported = { w: Int, h: Int, fps: Double ->
+                try {
+                    video.areSizeAndRateSupported(w, h, fps)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            val (w60, h60) = Decoders.realTimeSize(60.0, supported)
+            val (w30, h30) = Decoders.realTimeSize(30.0, supported)
+            val maxW = video.supportedWidths.upper
+            val maxH = video.supportedHeights.upper
+            JSONObject()
+                .put("max", JSONArray(listOf(maxOf(maxW, maxH), minOf(maxW, maxH))))
+                .put("at60", JSONArray(listOf(w60, h60)))
+                .put("at30", JSONArray(listOf(w30, h30)))
+        }
+    } catch (_: Exception) {
+        null
+    }
 }

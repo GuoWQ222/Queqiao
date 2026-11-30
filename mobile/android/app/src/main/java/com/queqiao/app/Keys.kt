@@ -69,6 +69,61 @@ object Keys {
         return null
     }
 
+    /**
+     * A key of a keyboard attached to the phone (USB, Bluetooth) by its Android key code: the PC's scancode and whether
+     * it is an extended one, or null for a key the PC has no counterpart of. Such keys go down and up as keys (not as
+     * typed text): shortcuts (Ctrl+C), held keys in games, and the
+     * PC's own layout and input method decide the characters.
+     */
+    fun forPhysical(code: Int): Pair<Int, Boolean>? {
+        PHYSICAL[code]?.let { return it }
+        return forKeyCode(code)?.let { it to extended(it) }
+    }
+
+    private val PHYSICAL: Map<Int, Pair<Int, Boolean>> = HashMap<Int, Pair<Int, Boolean>>().apply {
+        // Letters A..Z in Android's order, then their set 1 scancodes.
+        val letters = intArrayOf(
+            0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+            0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+        )
+        for (i in letters.indices) put(KeyEvent.KEYCODE_A + i, letters[i] to false)
+        // Digits 0..9 (0 is the last key of the row).
+        for (i in 1..9) put(KeyEvent.KEYCODE_0 + i, (0x01 + i) to false)
+        put(KeyEvent.KEYCODE_0, 0x0B to false)
+        put(KeyEvent.KEYCODE_MINUS, 0x0C to false)
+        put(KeyEvent.KEYCODE_EQUALS, 0x0D to false)
+        put(KeyEvent.KEYCODE_LEFT_BRACKET, 0x1A to false)
+        put(KeyEvent.KEYCODE_RIGHT_BRACKET, 0x1B to false)
+        put(KeyEvent.KEYCODE_BACKSLASH, 0x2B to false)
+        put(KeyEvent.KEYCODE_SEMICOLON, 0x27 to false)
+        put(KeyEvent.KEYCODE_APOSTROPHE, 0x28 to false)
+        put(KeyEvent.KEYCODE_GRAVE, 0x29 to false)
+        put(KeyEvent.KEYCODE_COMMA, 0x33 to false)
+        put(KeyEvent.KEYCODE_PERIOD, 0x34 to false)
+        put(KeyEvent.KEYCODE_SLASH, 0x35 to false)
+        // The right-hand modifiers are their own keys.
+        put(KeyEvent.KEYCODE_SHIFT_RIGHT, 0x36 to false)
+        put(KeyEvent.KEYCODE_CTRL_RIGHT, CTRL to true)
+        put(KeyEvent.KEYCODE_ALT_RIGHT, ALT to true)
+        put(KeyEvent.KEYCODE_META_RIGHT, 0x5C to true)
+        put(KeyEvent.KEYCODE_CAPS_LOCK, 0x3A to false)
+        put(KeyEvent.KEYCODE_NUM_LOCK, 0x45 to false)
+        put(KeyEvent.KEYCODE_SCROLL_LOCK, 0x46 to false)
+        put(KeyEvent.KEYCODE_INSERT, 0x52 to true)
+        put(KeyEvent.KEYCODE_SYSRQ, 0x37 to true)
+        put(KeyEvent.KEYCODE_MENU, 0x5D to true)
+        // The number pad.
+        put(KeyEvent.KEYCODE_NUMPAD_0, 0x52 to false)
+        val pad = intArrayOf(0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49)
+        for (i in pad.indices) put(KeyEvent.KEYCODE_NUMPAD_1 + i, pad[i] to false)
+        put(KeyEvent.KEYCODE_NUMPAD_DOT, 0x53 to false)
+        put(KeyEvent.KEYCODE_NUMPAD_ADD, 0x4E to false)
+        put(KeyEvent.KEYCODE_NUMPAD_SUBTRACT, 0x4A to false)
+        put(KeyEvent.KEYCODE_NUMPAD_MULTIPLY, 0x37 to false)
+        put(KeyEvent.KEYCODE_NUMPAD_DIVIDE, 0x35 to true)
+        put(KeyEvent.KEYCODE_NUMPAD_ENTER, ENTER to true)
+    }
+
     /** The scancode of an Android key code (a hardware keyboard, or the soft keyboard's own keys), or null. */
     fun forKeyCode(code: Int): Int? = when (code) {
         KeyEvent.KEYCODE_DEL -> BACKSPACE

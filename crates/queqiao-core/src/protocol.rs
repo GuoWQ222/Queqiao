@@ -241,6 +241,56 @@ impl PointerShape {
             && self.hot_y < self.height
             && self.data.len() == Self::expected_len(self.kind, self.width, self.height)
     }
+
+    /// The shape as straight (not premultiplied) ARGB pixels, `0xAARRGGBB`, rows top-down: what Android's
+    /// `Bitmap.createBitmap(int[], …, ARGB_8888)` and the like take (the phone apps draw that PC's pointer with it).
+    /// Pixels that Windows inverts (monochrome AND 1 / XOR 1, masked colour with alpha 0xFF) cannot be inverted
+    /// there: they are drawn black, as the Linux viewer's cursor does (an I-beam on a light page). None if the shape
+    /// is not valid.
+    pub fn argb(&self) -> Option<Vec<u32>> {
+        if !self.is_valid() {
+            return None;
+        }
+        let (width, height) = (usize::from(self.width), usize::from(self.height));
+        Some(
+            (0..width * height)
+                .map(|at| {
+                    let (x, y) = (at % width, at / width);
+                    match self.kind {
+                        PointerKind::Monochrome => {
+                            let row = width.div_ceil(8);
+                            let bit = |plane: usize| {
+                                self.data[(plane * height + y) * row + x / 8] & (0x80 >> (x % 8))
+                                    != 0
+                            };
+                            match (bit(0), bit(1)) {
+                                (false, false) => 0xFF00_0000,
+                                (false, true) => 0xFFFF_FFFF,
+                                (true, false) => 0,
+                                (true, true) => 0xFF00_0000,
+                            }
+                        }
+                        PointerKind::Color | PointerKind::MaskedColor => {
+                            let pixel = &self.data[at * 4..at * 4 + 4];
+                            let (b, g, r, a) = (
+                                u32::from(pixel[0]),
+                                u32::from(pixel[1]),
+                                u32::from(pixel[2]),
+                                u32::from(pixel[3]),
+                            );
+                            let a = match self.kind {
+                                // Alpha 0xFF: XOR with the screen (its colour shown; black XORs to nothing); 0: replaces.
+                                PointerKind::MaskedColor if a == 0xFF && (r | g | b) == 0 => 0,
+                                PointerKind::MaskedColor => 0xFF,
+                                _ => a,
+                            };
+                            (a << 24) | (r << 16) | (g << 8) | b
+                        }
+                    }
+                })
+                .collect(),
+        )
+    }
 }
 
 /// The video codec of a stream.
@@ -363,6 +413,11 @@ pub enum Command {
     Microphone(bool),
     /// Lock that PC when this session ends (true), as its own setting may also say.
     LockAfter(bool),
+    /// The viewer's app has left the screen (true: a phone's app in the background) or is shown again (false). While
+    /// paused that PC makes no pictures (its screen is not encoded or sent); shown again, it sends a keyframe of the
+    /// screen at once. Its sound goes on or stops by `SoundOn`/`SoundOff`, as before. Agents before this ignore it
+    /// (the picture goes on).
+    Pause(bool),
     /// The picture's codec as the viewer wants it, and whether it can decode AV1 (H.264 it always can), what H.265 it
     /// decodes (`hevc` bits; 0 from viewers before H.265), and whether it wants 4:4:4 colour and 10 bits (H.265).
     VideoCodec {
@@ -500,6 +555,7 @@ impl Message {
                     Command::RestartQueqiao => out.push(13),
                     Command::Microphone(on) => out.extend([15, u8::from(on)]),
                     Command::LockAfter(on) => out.extend([16, u8::from(on)]),
+                    Command::Pause(on) => out.extend([19, u8::from(on)]),
                     Command::VideoCodec {
                         prefer,
                         can_decode_av1,
@@ -757,6 +813,11 @@ impl Message {
                     _ => return None,
                 }),
                 16 => Command::LockAfter(match rest.get(1)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                }),
+                19 => Command::Pause(match rest.get(1)? {
                     0 => false,
                     1 => true,
                     _ => return None,
@@ -1081,6 +1142,49 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_shape_becomes_straight_argb_pixels() {
+        // Colour: B, G, R, A in, 0xAARRGGBB out, not premultiplied.
+        let colour = PointerShape {
+            kind: PointerKind::Color,
+            width: 2,
+            height: 1,
+            hot_x: 0,
+            hot_y: 0,
+            data: vec![0x30, 0x20, 0x10, 0x80, 0, 0, 0, 0],
+        };
+        assert_eq!(colour.argb(), Some(vec![0x8010_2030, 0]));
+        // Monochrome 2 x 2 (AND rows, then XOR rows, one byte each): black, white, see-through, inverted (black).
+        let mono = PointerShape {
+            kind: PointerKind::Monochrome,
+            width: 2,
+            height: 2,
+            hot_x: 1,
+            hot_y: 1,
+            data: vec![0b0000_0000, 0b1100_0000, 0b0100_0000, 0b0100_0000],
+        };
+        assert_eq!(
+            mono.argb(),
+            Some(vec![0xFF00_0000, 0xFFFF_FFFF, 0, 0xFF00_0000])
+        );
+        // Masked colour: alpha 0 replaces (opaque), alpha 0xFF black XORs to nothing (see-through).
+        let masked = PointerShape {
+            kind: PointerKind::MaskedColor,
+            width: 2,
+            height: 1,
+            hot_x: 0,
+            hot_y: 0,
+            data: vec![0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF],
+        };
+        assert_eq!(masked.argb(), Some(vec![0xFFFF_FFFF, 0]));
+        // Not valid: nothing.
+        let wrong = PointerShape {
+            data: vec![0; 3],
+            ..colour
+        };
+        assert_eq!(wrong.argb(), None);
+    }
+
+    #[test]
     fn a_pointer_shape_fingerprint_names_its_kind_size_hot_spot_and_pixels() {
         let shape = PointerShape {
             kind: PointerKind::Color,
@@ -1139,6 +1243,8 @@ mod tests {
             Message::Command(Command::Microphone(true)),
             Message::Command(Command::Microphone(false)),
             Message::Command(Command::LockAfter(true)),
+            Message::Command(Command::Pause(true)),
+            Message::Command(Command::Pause(false)),
             Message::Command(Command::DisplayMode {
                 width: 2560,
                 height: 1440,

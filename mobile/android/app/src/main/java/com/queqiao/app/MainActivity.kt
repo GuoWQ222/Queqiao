@@ -3,6 +3,8 @@ package com.queqiao.app
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -70,6 +72,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        SmallWindow.shown.value = isInPictureInPictureMode
+    }
+
+    /** Leaving the app during a session: the small window by itself when chosen (Android 12+ does it from its params). */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31 && SmallWindow.auto) enterSmallWindow(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -77,6 +90,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             QueqiaoTheme {
                 val screen by engine.screen.collectAsState()
+                // What the file transfers have to say (a file that cannot go, one cut off by the session's end).
+                val filesNote by engine.filesNote.collectAsState()
+                androidx.compose.runtime.LaunchedEffect(filesNote) {
+                    filesNote?.let {
+                        android.widget.Toast.makeText(this@MainActivity, it.text, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
                 when (val s = screen) {
                     Screen.Login -> LoginScreen(engine)
                     Screen.Devices -> DevicesScreen(engine)
@@ -516,6 +536,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     var panel by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(ControlPage.Main) }
     var guide by remember { mutableStateOf(false) }
+    // The file transfer screen, over the picture.
+    var files by rememberSaveable { mutableStateOf(false) }
     // When the picture first came (for the Network page's time connected).
     var connectedAt by remember { mutableStateOf(0L) }
     androidx.compose.runtime.LaunchedEffect(state.stage) {
@@ -529,6 +551,86 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         onDispose {
             audio.stop()
             onLeave()
+        }
+    }
+    // The app leaving the phone's screen (another app, the home screen, the screen off) pauses the session:
+    // the PC makes no pictures and sends no sound until the app is back; then a keyframe at once.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val lifecycle = (context as? androidx.activity.ComponentActivity)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> engine.pause(true, choices.phoneSound)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> engine.pause(false, choices.phoneSound)
+                else -> {}
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    // Back in the app during a session: the phone's clipboard to the PC when new (Android lets an app read it only
+    // while it has the focus).
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    androidx.compose.runtime.LaunchedEffect(focused, state.stage) {
+        if (focused && state.stage == "picture" && engine.clipboardOnFocus()) {
+            android.widget.Toast.makeText(context, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    // Mobile data: said once when the picture comes, and asked once when the picture uses a lot of it.
+    val metered by engine.metered.collectAsState()
+    val figures by engine.figures.collectAsState()
+    var dataTold by remember { mutableStateOf(false) }
+    var highSince by remember { mutableStateOf(0L) }
+    // When it was last asked (OK: again after HIGH_DATA_AGAIN_MS), and "not again this session".
+    var highAskedAt by remember { mutableStateOf(0L) }
+    var highNever by remember { mutableStateOf(false) }
+    var highDialog by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(metered, state.stage) {
+        if (metered && state.stage == "picture" && !dataTold) {
+            dataTold = true
+            android.widget.Toast.makeText(context, R.string.mobile_data_toast, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(figures) {
+        val now = System.currentTimeMillis()
+        val mayAsk = !highNever && !highDialog && (highAskedAt == 0L || now - highAskedAt >= HIGH_DATA_AGAIN_MS)
+        if (metered && mayAsk && figures.mbps >= HIGH_DATA_MBPS) {
+            if (highSince == 0L) {
+                highSince = now
+            } else if (now - highSince >= HIGH_DATA_MS) {
+                highAskedAt = now
+                highDialog = true
+            }
+        } else {
+            highSince = 0L
+        }
+    }
+    val pointer by engine.pointer.collectAsState()
+    val pointerVisible by engine.pointerVisible.collectAsState()
+    // The small window: its shape follows the picture, and it opens by itself on leaving the app when chosen.
+    val small by SmallWindow.shown.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(choices.smallWindowAuto, state.stage) {
+        SmallWindow.auto = choices.smallWindowAuto && state.stage == "picture"
+        view?.let { v ->
+            if (v.pictureWidth > 0 && v.pictureHeight > 0) {
+                SmallWindow.aspect = android.util.Rational(v.pictureWidth, v.pictureHeight)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                (context as? Activity)?.setPictureInPictureParams(SmallWindow.params())
+            } catch (_: Exception) {
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            SmallWindow.auto = false
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    (context as? Activity)?.setPictureInPictureParams(SmallWindow.params())
+                } catch (_: Exception) {
+                }
+            }
         }
     }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -550,6 +652,11 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             update = {
                 it.mode = choices.mode
                 it.viewOnly = choices.viewOnly
+                it.smartMouse = choices.gameMouse
+                it.sensitivity = choices.sensitivity
+                it.frameRate = choices.fps
+                if (it.remotePointer != pointer) it.remotePointer = pointer
+                if (it.pointerHidden == pointerVisible) it.pointerHidden = !pointerVisible
             },
         )
         if (state.stage != "picture") {
@@ -583,10 +690,10 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 }
             }
         }
-        if (choices.showFigures && state.stage == "picture") {
+        if (choices.showFigures && state.stage == "picture" && !small) {
             FiguresOnPicture(engine, Modifier.align(Alignment.TopStart))
         }
-        if (panel) {
+        if (panel && !small) {
             // A tap on the picture beside the control center closes it.
             Box(
                 Modifier
@@ -603,6 +710,10 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                     panel = false
                     guide = true
                 },
+                onFiles = {
+                    panel = false
+                    files = true
+                },
                 engine = engine,
                 device = device,
                 connectedAt = connectedAt,
@@ -611,7 +722,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
             )
         }
-        QuickRail(
+        if (!small) QuickRail(
             landscape = landscape,
             choices = choices,
             panelOpen = panel,
@@ -628,6 +739,34 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 choices.guideDone()
             }
         }
+        if (files && !small && state.stage == "picture") {
+            FilesScreen(engine, device) { files = false }
+        }
+    }
+    if (highDialog) {
+        val perMinute = (figures.mbps * 60 / 8).toInt()
+        AlertDialog(
+            onDismissRequest = { highDialog = false },
+            title = { Text(stringResource(R.string.high_data_title)) },
+            text = { Text(stringResource(R.string.high_data_text, figures.mbps, perMinute)) },
+            confirmButton = {
+                TextButton({
+                    highDialog = false
+                    panel = true
+                    page = ControlPage.Display
+                }) { Text(stringResource(R.string.high_data_adjust)) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton({
+                        highDialog = false
+                        highNever = true
+                    }) { Text(stringResource(R.string.high_data_never)) }
+                    TextButton({ highDialog = false }) { Text(stringResource(R.string.high_data_ok)) }
+                }
+            },
+            modifier = Modifier.testTag("high_data_dialog"),
+        )
     }
     if (state.passwordNeeded) {
         AlertDialog(
@@ -654,5 +793,37 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     }
 }
 
+/**
+ * The session's small window (Android's picture in picture)
+ * apps: [shown] while in it (the session's tools hide), [auto] when it opens by itself on leaving the app, [aspect] the
+ * picture's shape.
+ */
+object SmallWindow {
+    val shown = kotlinx.coroutines.flow.MutableStateFlow(false)
+    @Volatile var auto = false
+    @Volatile var aspect = android.util.Rational(16, 9)
+
+    /** The window's parameters: the picture's shape (within what Android allows) and whether it opens by itself. */
+    fun params(): android.app.PictureInPictureParams {
+        val ratio = aspect.toFloat().coerceIn(0.42f, 2.38f)
+        val shape = if (ratio == aspect.toFloat()) aspect else android.util.Rational((ratio * 1000).toInt(), 1000)
+        val builder = android.app.PictureInPictureParams.Builder().setAspectRatio(shape)
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(auto).setSeamlessResizeEnabled(true)
+        return builder.build()
+    }
+}
+
+/** The session's picture into the small window now; false when the phone does not allow it. */
+fun enterSmallWindow(activity: Activity): Boolean = try {
+    activity.enterPictureInPictureMode(SmallWindow.params())
+} catch (_: Exception) {
+    false
+}
+
 /** The share of the screen's height the session tools may cover at most. */
 const val TOOLS_MAX_SHARE = 0.6f
+
+/** On mobile data, a picture this many Mbit/s for [HIGH_DATA_MS] asks whether to lower the quality (once a session). */
+const val HIGH_DATA_MBPS = 8.0
+const val HIGH_DATA_MS = 5_000L
+const val HIGH_DATA_AGAIN_MS = 10 * 60_000L
