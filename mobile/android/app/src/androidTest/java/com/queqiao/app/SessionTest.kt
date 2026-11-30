@@ -236,8 +236,13 @@ class SessionTest {
         press("page_display")
         rule.waitUntil(5_000) { rule.exists("quality_sharp") }
         picture("controls_display")
-        // Super Screen: asked first, then the PC answers. A PC without it (the test's Linux agent on X11) says why
-        // in a note; one with it shows the virtual screen's size, and it is turned off again.
+        press("tools_back")
+        // Super Screen, a page of its own on the main page: asked first, then the PC answers. A PC without it (the
+        // test's Linux agent on X11) says why in a note; one with it shows the virtual screen's size, and it is turned
+        // off again.
+        rule.waitUntil(5_000) { rule.exists("page_super") }
+        press("page_super")
+        rule.waitUntil(5_000) { rule.exists("super_switch") }
         press("super_switch")
         rule.waitUntil(5_000) { rule.exists("super_confirm") }
         press("super_confirm")

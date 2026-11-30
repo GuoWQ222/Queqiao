@@ -196,6 +196,10 @@ Status (this file records what is done as it lands):
     drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
     double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
     over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
+- 2026-11-30: Super Screen one level up in the Android app's control center (the user chose it among three
+  layouts): its own page, a row on the main page directly above Display, its size on the PC said there while it is on
+  ("2656×1220", else Off); the page holds the switch (asked first, as before), the size and the scale. It is no longer
+  on the Display page. The emulator test goes there through the new row.
 - 2026-11-30: the PC's notices shown in the Android app: what the PC says during a session (why its sound does not
   come and what to do about it, its speakers muted and the like) appears whole over the top of the picture for 10 s or
   until tapped; the app showed none before (the core passed them on as {"notice"}). First for the PC's security

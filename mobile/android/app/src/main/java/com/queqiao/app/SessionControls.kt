@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 
 /** The control center's pages. */
 enum class ControlPage {
-    Main, Display, Security, More, Shortcuts, Network;
+    Main, SuperScreen, Display, Security, More, Shortcuts, Network;
 
     /** The page a back goes to: More for the network status (it opens from there), else the main page. */
     val parent: ControlPage get() = if (this == Network) More else Main
@@ -459,7 +459,8 @@ fun ControlCenter(
             PageBar(page, onBack = { onPage(page.parent) })
         }
         when (page) {
-            ControlPage.Main -> MainPage(choices, actions, onPage, onGuide, onFiles)
+            ControlPage.Main -> MainPage(engine, choices, actions, onPage, onGuide, onFiles)
+            ControlPage.SuperScreen -> SuperScreenSection(engine, choices, actions)
             ControlPage.Display -> DisplayPage(engine, choices, actions)
             ControlPage.Security -> SecurityPage(engine, choices, actions)
             ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
@@ -486,6 +487,7 @@ private fun PageBar(page: ControlPage, onBack: () -> Unit) {
         Text(
             stringResource(
                 when (page) {
+                    ControlPage.SuperScreen -> R.string.super_screen
                     ControlPage.Display -> R.string.page_display
                     ControlPage.Security -> R.string.page_security
                     ControlPage.More -> R.string.page_more
@@ -507,6 +509,7 @@ private fun delayColor(rttMs: Double?): Color = when {
 
 @Composable
 private fun MainPage(
+    engine: Engine,
     choices: SessionChoices,
     actions: SessionActions,
     onPage: (ControlPage) -> Unit,
@@ -580,6 +583,14 @@ private fun MainPage(
         },
     )
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        // Super Screen one tap from here (the user, 2026-11-30: its own page, directly above the display's), its size on
+        // the PC said while it is on.
+        val superScreen by engine.superScreen.collectAsState()
+        PageRow(
+            QIcons.Desktop, stringResource(R.string.super_screen),
+            if (superScreen.on) "${superScreen.width}×${superScreen.height}" else stringResource(R.string.summary_off),
+            "page_super",
+        ) { onPage(ControlPage.SuperScreen) }
         PageRow(
             QIcons.Picture, stringResource(R.string.page_display),
             stringResource(R.string.summary_picture, qualityName, choices.fps), "page_display",
@@ -827,7 +838,6 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
             }
         }
     }
-    SuperScreenSection(engine, choices, actions)
 }
 
 /** The scales offered for a Super Screen. */
@@ -858,7 +868,6 @@ fun superScaleFor(lines: Int): Int = SUPER_SCALES.minBy { kotlin.math.abs(it - l
 private fun SuperScreenSection(engine: Engine, choices: SessionChoices, actions: SessionActions) {
     val state by engine.superScreen.collectAsState()
     var asking by remember { mutableStateOf(false) }
-    SectionTitle(stringResource(R.string.super_screen))
     SwitchRow(
         stringResource(R.string.super_screen), stringResource(R.string.caption_super), state.on, "super_switch",
     ) { on -> if (on) asking = true else actions.superScreen(false) }
