@@ -893,7 +893,7 @@ fn mark_from_elsewhere(path: &Path) {
 
 /// Linux has no zone a program must honour; the origin is noted where browsers note theirs (the extended attribute
 /// `user.xdg.origin.url`, which file managers show). Left out where the file system has no user attributes.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_vendor = "apple")))]
 fn mark_from_elsewhere(path: &Path) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -910,6 +910,11 @@ fn mark_from_elsewhere(path: &Path) {
         )
     };
 }
+
+/// Apple's systems (the iOS app's core): no mark. Their own (com.apple.quarantine) is for apps downloading for the
+/// person in a Mac's Finder; in the iOS app's sandbox nothing reads it. (Their setxattr also takes six arguments.)
+#[cfg(target_vendor = "apple")]
+fn mark_from_elsewhere(_path: &Path) {}
 
 /// Bytes free for this user on the disk of `folder`.
 #[cfg(windows)]
@@ -2474,7 +2479,7 @@ mod tests {
     use super::*;
 
     /// The origin mark a received file got on Linux (`user.xdg.origin.url`), if any.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn origin_mark(path: &Path) -> Option<String> {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -2491,7 +2496,7 @@ mod tests {
     }
 
     /// Whether the file system of `path` keeps user attributes: one set and read back on it.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     fn user_attributes_kept(path: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -2591,7 +2596,7 @@ mod tests {
                 assert!(mark.contains("ZoneId=3"), "{mark:?}");
             }
             // Where the file system keeps user attributes (ext4, xfs, tmpfs do), the origin must be there.
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_vendor = "apple")))]
             if user_attributes_kept(&source) {
                 assert_eq!(origin_mark(path).as_deref(), Some("queqiao://transfer"));
             }
@@ -3012,7 +3017,7 @@ mod browsing {
     }
 
     /// A phone's picked document goes as an open file (no path to read it by): under the name given, into the
-    /// downloads folder there or a folder named; a folder (not a regular file) is refused before anything goes.
+    /// downloads folder there or a folder named; a folder (not a regular file) is refused before anything goes (Unix).
     #[test]
     fn a_file_opened_by_the_program_goes_under_its_own_name() {
         let root = std::env::temp_dir().join(format!("queqiao-open-{}", std::process::id()));
@@ -3053,9 +3058,13 @@ mod browsing {
             assert_eq!(job.state, JobState::Done, "{job:?}");
             assert_eq!(job.bytes_done, 40_000);
         }
-        let folder = File::open(root.join("here")).unwrap();
-        assert!(viewer.send_open(folder, "here", "").is_err());
-        assert_eq!(viewer.jobs().len(), 2);
+        // A folder opened as a file (Unix opens one; Windows refuses to).
+        #[cfg(unix)]
+        {
+            let folder = File::open(root.join("here")).unwrap();
+            assert!(viewer.send_open(folder, "here", "").is_err());
+            assert_eq!(viewer.jobs().len(), 2);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

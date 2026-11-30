@@ -1783,9 +1783,11 @@ mod tests {
 
     #[test]
     fn the_file_requests_are_read() {
+        // A full path on the machine running the test (the phone's is /storage/emulated/0/Download/Queqiao).
+        let folder = std::env::temp_dir().join("Download").join("Queqiao");
         assert!(matches!(
-            parse(r#"{"files_folder": "/storage/emulated/0/Download/Queqiao"}"#),
-            Some(Request::FilesFolder(folder)) if folder == std::path::Path::new("/storage/emulated/0/Download/Queqiao")
+            parse(&json!({ "files_folder": folder }).to_string()),
+            Some(Request::FilesFolder(f)) if f == folder
         ));
         assert!(parse(r#"{"files_folder": "Download"}"#).is_none());
         // By path (the probes); a descriptor that cannot be the app's is left out, the others go.

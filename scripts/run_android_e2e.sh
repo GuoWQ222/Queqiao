@@ -69,7 +69,8 @@ kill -INT "$agent" 2> /dev/null
 for _ in $(seq 20); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
 cat "$out/instrument.txt" | tail -15
 cat "$out/agent_report.txt" 2> /dev/null
-grep -q "^OK (1 test)" "$out/instrument.txt" || finish "ANDROID_E2E_FAIL app test"
+# Every test passed ("OK (n tests)"; the instrumentation prints FAILURES!!! otherwise).
+grep -qE "^OK \([0-9]+ tests?\)" "$out/instrument.txt" || finish "ANDROID_E2E_FAIL app test"
 frames=$(grep -o '[0-9]* frames sent' "$out/agent_report.txt" | head -1 | cut -d' ' -f1)
 inputs=$(grep -o 'input: [0-9]* events' "$out/agent_report.txt" | head -1 | cut -d' ' -f2)
 [ "${frames:-0}" -gt 0 ] || finish "ANDROID_E2E_FAIL the agent sent no frames"

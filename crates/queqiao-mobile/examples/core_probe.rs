@@ -252,6 +252,11 @@ fn main() {
 /// Sends `send` as the Android app does (an open descriptor the core takes, under a name of its own) and lists the
 /// PC's folder holding `fetch` (fetched when the listing comes).
 fn start_files(core: &Core, send: Option<&str>, fetch: Option<&str>) {
+    // Elsewhere (a Windows build of the probe) a file is not handed over as a descriptor: not sent.
+    #[cfg(not(unix))]
+    if let Some(path) = send {
+        println!("files: {path} not sent (descriptors are the Android app's way, Unix only)");
+    }
     #[cfg(unix)]
     if let Some(path) = send {
         use std::os::fd::IntoRawFd;
