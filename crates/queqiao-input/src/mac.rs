@@ -83,12 +83,16 @@ struct State {
     trusted: Option<(bool, Instant)>,
     /// The HID system's connection, for Caps Lock (opened when first needed).
     hid: Option<u32>,
+    /// Where this injector last put the pointer, and when (see [`pointer`]).
+    posted: Option<(CGPoint, Instant)>,
 }
 
 /// Injects input into the session this process runs in.
 pub struct Injector {
     screen: ScreenRect,
     double_click: Duration,
+    /// All screens together (points): relative moves stay inside.
+    desktop: (f64, f64, f64, f64),
     state: Mutex<Option<State>>,
 }
 
@@ -109,10 +113,12 @@ impl Injector {
             wheel: (0.0, 0.0),
             trusted: None,
             hid: None,
+            posted: None,
         });
         Injector {
             screen: in_points(screen),
             double_click: Duration::from_secs_f64(NSEvent::doubleClickInterval().clamp(0.1, 5.0)),
+            desktop: desktop(),
             state: Mutex::new(state),
         }
     }
@@ -145,8 +151,12 @@ impl Injector {
                 self.mouse_move(state, at, None)
             }
             InputEvent::MouseDelta { dx, dy } => {
-                let now = current_location();
-                let at = CGPoint::new(now.x + f64::from(dx), now.y + f64::from(dy));
+                let from = pointer(state);
+                let (left, top, right, bottom) = self.desktop;
+                let at = CGPoint::new(
+                    (from.x + f64::from(dx)).clamp(left, (right - 1.0).max(left)),
+                    (from.y + f64::from(dy)).clamp(top, (bottom - 1.0).max(top)),
+                );
                 self.mouse_move(state, at, Some((dx, dy)))
             }
             InputEvent::MouseButton { button, down } => self.mouse_button(state, button, down),
@@ -279,6 +289,7 @@ impl Injector {
             );
         }
         post(&event);
+        state.posted = Some((at, Instant::now()));
         Ok(())
     }
 
@@ -295,7 +306,7 @@ impl Injector {
             MouseButton::X1 => 3,
             MouseButton::X2 => 4,
         };
-        let at = current_location();
+        let at = pointer(state);
         let (press, release, _) = button_types(number);
         let clicks = if down {
             state
@@ -388,6 +399,8 @@ fn wheel(state: &mut State, delta: i16, horizontal: bool) -> Result<(), String> 
     let event =
         CGEvent::new_scroll_wheel_event2(Some(&state.source.0), unit, 2, vertical, sideways, 0)
             .ok_or("no wheel event")?;
+    // Under the pointer where this injector put it (the window server may not have moved it yet).
+    CGEvent::set_location(Some(&event), pointer(state));
     CGEvent::set_flags(
         Some(&event),
         CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
@@ -561,6 +574,31 @@ fn post(event: &CGEvent) {
         INJECTED_MARK,
     );
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
+}
+
+/// How long a position this injector posted is taken over the system's own idea of the pointer.
+const POSTED_FRESH: Duration = Duration::from_millis(500);
+
+/// Where the viewer's pointer is: where this injector last put it, if that was just now, else where the system has
+/// it. Posted events are queued, so the system's place can still be the old one right after a move: a click sent at
+/// once after its move would land there, outside what the viewer clicked (seen in the CI's session test).
+fn pointer(state: &State) -> CGPoint {
+    match state.posted {
+        Some((at, when)) if when.elapsed() < POSTED_FRESH => at,
+        _ => current_location(),
+    }
+}
+
+/// The bounding box of all active screens (left, top, right, bottom), in points.
+fn desktop() -> (f64, f64, f64, f64) {
+    screens()
+        .iter()
+        .map(|screen| {
+            let (x, y, w, h) = screen.bounds;
+            (x, y, x + w, y + h)
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        .unwrap_or((0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)))
 }
 
 /// The pointer's place now, in points.
