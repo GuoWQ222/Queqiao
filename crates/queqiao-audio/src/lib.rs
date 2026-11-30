@@ -10,14 +10,22 @@
 //!
 //! Each runs on its own thread with its own COM apartment.
 //!
-//! The devices: WASAPI on Windows (wasapi.rs), PulseAudio on Linux (pulse.rs, docs/LINUX.md), both used as `device`
-//! with the same calls.
+//! The devices: WASAPI on Windows (wasapi.rs), PulseAudio on Linux (pulse.rs, docs/LINUX.md), CoreAudio on macOS
+//! (coreaudio.rs, its system sound through ScreenCaptureKit in sck_sound.rs), all used as `device` with the same calls.
 
+#[cfg(target_os = "macos")]
+mod coreaudio;
 mod opus;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(any(target_os = "macos", test))]
+mod ring;
+#[cfg(target_os = "macos")]
+mod sck_sound;
 #[cfg(windows)]
 mod wasapi;
+#[cfg(target_os = "macos")]
+use coreaudio as device;
 #[cfg(target_os = "linux")]
 use pulse as device;
 #[cfg(windows)]
@@ -30,6 +38,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+pub use coreaudio::{MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID};
 pub use device::{render_devices, set_mute};
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -311,8 +321,9 @@ pub fn virtual_microphone() -> Option<VirtualMicrophone> {
     pair_virtual_microphone(&device::render_devices(), &device::capture_devices())
 }
 
-/// Linux: PulseAudio's own null sink, made when first needed (pulse.rs).
-#[cfg(target_os = "linux")]
+/// Linux: PulseAudio's own null sink, made when first needed (pulse.rs). macOS: Queqiao's own virtual microphone
+/// driver when installed (coreaudio.rs, drivers/queqiao-mac-mic).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn virtual_microphone() -> Option<VirtualMicrophone> {
     device::virtual_microphone()
 }
@@ -662,6 +673,9 @@ impl Tone {
                 .name("queqiao-test-tone".into())
                 .spawn(move || {
                     let _com = device::Com::init();
+                    // macOS leaves this process's own sound out of what it captures, but not the test tone's.
+                    #[cfg(target_os = "macos")]
+                    let _own = device::OwnSound::wanted();
                     let stream = match device::Stream::render(device.as_deref()) {
                         Ok(stream) => {
                             let _ = ready_sender.send(Ok(stream.name.clone()));
