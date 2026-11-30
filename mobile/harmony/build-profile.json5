@@ -1,0 +1,30 @@
+// The HarmonyOS app (docs/MOBILE.md, HarmonyOS): one module, built with hvigor against the OpenHarmony SDK of API 12
+// (scripts/build_harmony.sh). Signing: none here (an unsigned HAP); a device needs the developer's own signature
+// (DevEco Studio's automatic signing with a Huawei account, or signingConfigs below).
+{
+  "app": {
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compileSdkVersion": 12,
+        "compatibleSdkVersion": 12,
+        "runtimeOS": "OpenHarmony"
+      }
+    ],
+    "buildModeSet": [
+      { "name": "debug" },
+      { "name": "release" }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        { "name": "default", "applyToProducts": ["default"] }
+      ]
+    }
+  ]
+}

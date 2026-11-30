@@ -1,0 +1,11 @@
+# hvigor's and ohpm's outputs; the core's libraries (scripts/build_harmony_core.sh)
+/.hvigor/
+/oh_modules/
+/oh-package-lock.json5
+/local.properties
+/build/
+/entry/build/
+/entry/.cxx/
+/entry/oh_modules/
+/entry/oh-package-lock.json5
+/entry/libs/

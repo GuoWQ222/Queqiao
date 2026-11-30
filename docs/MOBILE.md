@@ -1,4 +1,4 @@
-# Queqiao on phones and tablets (iOS, Android)
+# Queqiao on phones and tablets (iOS, Android, HarmonyOS)
 
 The user asked (2026-11-26) for an iOS app and an Android app with every function and feature a remote-control phone app should
 have (nothing of anyone else's goes into this
@@ -229,3 +229,77 @@ Status (this file records what is done as it lands):
   (Fujitsu F-01L) and 13 (OPPO CPH2195) before this change; Android 10 (Galaxy S9, Exynos decoder) and 16 (Samsung
   SC-51E, Qualcomm's low-latency decoder) with it. Phones whose Android is 32-bit only (Galaxy A10, Realme C11) cannot
   install the app: it has 64-bit code only.
+
+## HarmonyOS (HarmonyOS NEXT, API 12 and later)
+
+The user asked (2026-11-30) for an app for Huawei's HarmonyOS that does what the Android app does. It is in
+`mobile/harmony` (ArkTS and ArkUI, with a C++ native module), built with hvigor into a `.hap`. HarmonyOS only controls:
+every HarmonyOS device (phone, tablet, or a HarmonyOS PC) is a viewer and is never controlled (the user, 2026-11-30:
+"Harmony OS only controls and prohibits being controlled").
+
+How it is built:
+
+- **The same Rust core** (`crates/queqiao-mobile`) for `aarch64-unknown-linux-ohos` (devices) and
+  `x86_64-unknown-linux-ohos` (the emulator), with the OpenHarmony SDK's native kit (its clang and the API 12 sysroot;
+  libopus with the kit's CMake toolchain file, OpenSSL from source as on the other phones): `scripts/build_harmony_core.sh`.
+  Rust calls these targets `target_os = "linux"` with `target_env = "ohos"`, so the desktop Linux parts are left out
+  there by `not(target_env = "ohos")`: the keyring over D-Bus (zbus; the saved login's key is a file in the app's own
+  folder, as on Android and iOS), PAM and the desktop process set-up in queqiao-core. Nothing else of desktop Linux
+  (X11, PipeWire, uinput) is in the mobile core's dependencies.
+- **The platform name "harmonyos"** (`queqiao_account::platform()`): one of `PLATFORMS` and of `PHONE_PLATFORMS` in
+  queqiao-core's account.rs, so the server keeps it and every device list leaves it out (the desktop viewer's, the
+  agent's main window, the phone apps': `Device::is_phone`). A server from before it keeps no platform for that word,
+  and such a device is listed as a PC there until the server is updated; programs from before it list a HarmonyOS
+  device as a PC even after the server is.
+- **The bridge**: a C++ NAPI module (`entry/src/main/cpp`, `libqueqiao.so`) over the core's C interface
+  (`include/queqiao_mobile.h`, as iOS uses it), the core linked as `libqueqiao_mobile.so` beside it. C++ rather than
+  Rust through napi-ohos: the video decoder, the window and the sound are C APIs of the native kit that C++ calls
+  directly from its headers, the build is the one hvigor and DevEco Studio know (CMake), and the core needs no new
+  crates. The core's events come on a thread of their own and reach ArkTS's main thread through a thread-safe function
+  (Android's "queqiao-events" thread); frames are fed by the decoder's own thread.
+- **The picture**: the AVCodec kit's `OH_VideoDecoder` (H.264 and H.265, the hardware decoder first, then the system's
+  default and its software one, each given up after repeated faults as on Android), rendering straight onto an
+  XComponent's surface; the XComponent is placed where the picture is (fitted, zoomed, moved), so zoom and pan never
+  touch the decoder. Its size comes from the keyframe's parameter set (SPS/PPS/VPS stay in the Annex B frame and go into
+  the decoder with it); a keyframe is asked of the core while one is awaited and when the decoder stalls. The decoders'
+  limits (largest size, the largest at 60 and 30 frames a second, from `OH_AVCapability`) go to the core as Android
+  sends them, so the core's `decoder_short_side` and the Display page's note work the same.
+- **The sound**: an OHAudio renderer in its low-latency (fast) mode, 48 kHz 16-bit stereo, whose write callback takes
+  the samples from the core's jitter buffer (`qq_pull_audio`, new in the C interface: what Android's JNI `pullAudio`
+  does); paused while the sound is idle, built again when its output changes, waiting after another app's interruption.
+- **The pages** in the same look and words as Android's (English and Chinese, the same strings): login and sign-up,
+  the device list (remove, wake up, the being-controlled banner, take control), help someone, the session (touch and
+  mouse modes, two-finger scroll, pinch zoom and pan, the phone's keyboard through the input method framework so any
+  language is typed, a keyboard and a mouse attached to the phone), the quick rail and the control center with its
+  pages (Super Screen, Display, Security, More, Shortcuts, Network status and the relay server), the files screen, the
+  PC's password, the PC's notices, the mobile data warnings, pause while the app is away.
+
+Where HarmonyOS differs from Android:
+- The phone's clipboard can be read only from the system's Paste button (More page): the PC's copied text comes to
+  the phone as on Android, the phone's goes to the PC with that button, never by itself.
+- Files from the PC are kept in the app's own folder; each can be opened in an app that shows it or saved where the
+  Files app shows it (the system's save dialog). A continuous task (data transfer) keeps transfers going in the
+  background.
+- Not yet: the small window (picture in picture), "Send to PC" from other apps' share sheets, a mouse's wheel and
+  pointer capture, the Ctrl+Alt+Enter immersive mouse.
+
+Building (no account and no DevEco Studio needed): the public OpenHarmony 5.0.0 SDK (API 12; `linux/*.zip` of
+`ohos-sdk-windows_linux-public.tar.gz` unpacked into one folder), hvigor 5.8.9 and its OHOS plugin from the public npm
+registry `https://repo.harmonyos.com/npm/` (`npm install @ohos/hvigor@5.8.9 @ohos/hvigor-ohos-plugin@5.8.9`), Node.js
+18, Java 17, and the Rust targets `aarch64-unknown-linux-ohos` and `x86_64-unknown-linux-ohos`:
+
+    OHOS_SDK_HOME=~/harmony/sdk/12 HVIGOR_HOME=~/harmony/hvigor NODE_HOME=~/harmony/node scripts/build_harmony.sh
+
+It prints `HAP_BUILT mobile/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`. A release for
+people needs the server built in (QUEQIAO_DEFAULT_SERVER and QUEQIAO_DEFAULT_PIN, as the Android build), or
+QUEQIAO_NO_SERVER=1. The HAP is built against the OpenHarmony SDK (`runtimeOS` "OpenHarmony", device types "default"
+and "tablet"); it uses only OpenHarmony APIs (no HarmonyOS-only kits).
+
+On a device: a HarmonyOS NEXT phone installs only a HAP signed for it. With a Huawei developer account (free), DevEco
+Studio's automatic signing makes the certificate and profile for the phone it is plugged into (USB debugging on), and
+installs it; without DevEco Studio, AppGallery Connect gives a debug certificate and a debug profile listing the
+phone's UDID, which `signingConfigs` in `mobile/harmony/build-profile.json5` then names. DevEco Studio's emulator
+(x86_64, on a Windows or Mac computer with hardware virtualization) also needs the Huawei account to download its
+images. Opened in DevEco Studio with the HarmonyOS SDK, the project may be switched to `runtimeOS` "HarmonyOS" (device
+types "phone", "tablet", "2in1"). `QQ_SIGN=1 scripts/build_harmony.sh` signs it with the SDK's OpenHarmony test key, for
+an OpenHarmony development board or emulator only.

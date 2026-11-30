@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "Queqiao's app module: the pages, the native module (src/main/cpp) and the core (libs/).",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "libqueqiao.so": "file:./src/main/cpp/types/libqueqiao"
+  }
+}

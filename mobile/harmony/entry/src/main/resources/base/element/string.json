@@ -1,0 +1,876 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "Queqiao"
+    },
+    {
+      "name": "login_subtitle",
+      "value": "Remote control of your own devices"
+    },
+    {
+      "name": "login_title",
+      "value": "Log in"
+    },
+    {
+      "name": "login_hint",
+      "value": "Log in to your account"
+    },
+    {
+      "name": "user",
+      "value": "User name"
+    },
+    {
+      "name": "password",
+      "value": "Password"
+    },
+    {
+      "name": "server",
+      "value": "Server (host:port)"
+    },
+    {
+      "name": "pin",
+      "value": "Server key (SHA-256)"
+    },
+    {
+      "name": "log_in",
+      "value": "Log in"
+    },
+    {
+      "name": "log_out",
+      "value": "Log out"
+    },
+    {
+      "name": "my_devices",
+      "value": "My devices"
+    },
+    {
+      "name": "no_devices",
+      "value": "No other devices on this account yet. Install Queqiao on a PC and log in there with this account."
+    },
+    {
+      "name": "online",
+      "value": "Online"
+    },
+    {
+      "name": "offline",
+      "value": "Offline"
+    },
+    {
+      "name": "connect",
+      "value": "Connect"
+    },
+    {
+      "name": "remove_from_account",
+      "value": "Remove from this account"
+    },
+    {
+      "name": "remove_title",
+      "value": "Remove %1$s?"
+    },
+    {
+      "name": "remove_text",
+      "value": "It leaves this account. To add it back, log in on it again."
+    },
+    {
+      "name": "remove",
+      "value": "Remove"
+    },
+    {
+      "name": "cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "back",
+      "value": "Back"
+    },
+    {
+      "name": "session_connecting",
+      "value": "Connecting to %1$s…"
+    },
+    {
+      "name": "session_waiting",
+      "value": "Connected, waiting for the picture…"
+    },
+    {
+      "name": "session_failed",
+      "value": "Could not connect: %1$s"
+    },
+    {
+      "name": "mode_touch",
+      "value": "Touch"
+    },
+    {
+      "name": "mode_mouse",
+      "value": "Mouse"
+    },
+    {
+      "name": "keyboard",
+      "value": "Keyboard"
+    },
+    {
+      "name": "privacy_screen",
+      "value": "Privacy screen"
+    },
+    {
+      "name": "disconnect",
+      "value": "Disconnect"
+    },
+    {
+      "name": "pc_password_title",
+      "value": "The PC is locked"
+    },
+    {
+      "name": "pc_password_text",
+      "value": "Type the PC's Windows password to unlock it."
+    },
+    {
+      "name": "unlock",
+      "value": "Unlock"
+    },
+    {
+      "name": "wake_up",
+      "value": "Wake up"
+    },
+    {
+      "name": "wake_sent",
+      "value": "Waking it up…"
+    },
+    {
+      "name": "help_someone",
+      "value": "Help someone"
+    },
+    {
+      "name": "help_hint",
+      "value": "Type the help ID and code their Queqiao shows. Without a code, they are asked."
+    },
+    {
+      "name": "help_id",
+      "value": "Help ID"
+    },
+    {
+      "name": "help_code",
+      "value": "Help code"
+    },
+    {
+      "name": "help_waiting",
+      "value": "Waiting for the answer…"
+    },
+    {
+      "name": "clipboard_sent",
+      "value": "The phone's clipboard is on the PC now"
+    },
+    {
+      "name": "clipboard_empty",
+      "value": "The phone's clipboard has no text"
+    },
+    {
+      "name": "turn_auto",
+      "value": "Auto-rotate"
+    },
+    {
+      "name": "turn_landscape",
+      "value": "Landscape"
+    },
+    {
+      "name": "turn_portrait",
+      "value": "Portrait"
+    },
+    {
+      "name": "smooth",
+      "value": "Smooth"
+    },
+    {
+      "name": "balanced",
+      "value": "Balanced"
+    },
+    {
+      "name": "sharp",
+      "value": "Sharp"
+    },
+    {
+      "name": "screen_n",
+      "value": "Screen %1$d"
+    },
+    {
+      "name": "being_controlled",
+      "value": "Being controlled"
+    },
+    {
+      "name": "controlled_text",
+      "value": "A device on your account is currently controlling this computer."
+    },
+    {
+      "name": "controlled_by",
+      "value": "%1$s is controlling it"
+    },
+    {
+      "name": "take_control",
+      "value": "Take Control"
+    },
+    {
+      "name": "take_over_text",
+      "value": "Taking control will disconnect %1$s. Do you want to continue?"
+    },
+    {
+      "name": "busy_helper",
+      "value": "%1$s is in a session with someone helping from another account."
+    },
+    {
+      "name": "busy_controller",
+      "value": "%1$s is controlling %2$s now."
+    },
+    {
+      "name": "create_account",
+      "value": "Create account"
+    },
+    {
+      "name": "sign_up_hint",
+      "value": "Create a new account"
+    },
+    {
+      "name": "repeat_password",
+      "value": "Repeat the password"
+    },
+    {
+      "name": "to_sign_up",
+      "value": "No account yet? Create one"
+    },
+    {
+      "name": "to_log_in",
+      "value": "Already have an account? Log in"
+    },
+    {
+      "name": "name_rules",
+      "value": "A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit."
+    },
+    {
+      "name": "password_rules",
+      "value": "A password has 8 to 128 characters and is not the user name."
+    },
+    {
+      "name": "passwords_differ",
+      "value": "The two passwords are not the same."
+    },
+    {
+      "name": "fill_in_server",
+      "value": "Please fill in the server and its key."
+    },
+    {
+      "name": "fill_in_login",
+      "value": "Please enter a user name and a password."
+    },
+    {
+      "name": "copyright",
+      "value": "© 2026 GuoWQ222. All rights reserved."
+    },
+    {
+      "name": "rail_controls",
+      "value": "Controls"
+    },
+    {
+      "name": "rail_desktop",
+      "value": "Desktop"
+    },
+    {
+      "name": "rail_windows",
+      "value": "Windows"
+    },
+    {
+      "name": "rail_hide",
+      "value": "Hide"
+    },
+    {
+      "name": "rail_show",
+      "value": "Show the controls"
+    },
+    {
+      "name": "tile_sound",
+      "value": "Sound"
+    },
+    {
+      "name": "input_title",
+      "value": "Input"
+    },
+    {
+      "name": "caption_touch",
+      "value": "Tap to click where you touch · hold for a right click · drag to drag"
+    },
+    {
+      "name": "caption_mouse",
+      "value": "Move the pointer like a touchpad · tap to click · hold to drag"
+    },
+    {
+      "name": "guide_open",
+      "value": "Gesture guide"
+    },
+    {
+      "name": "page_security",
+      "value": "Security"
+    },
+    {
+      "name": "page_network",
+      "value": "Network status"
+    },
+    {
+      "name": "summary_picture",
+      "value": "%1$s · %2$d fps"
+    },
+    {
+      "name": "summary_privacy_on",
+      "value": "Privacy screen on"
+    },
+    {
+      "name": "summary_off",
+      "value": "Off"
+    },
+    {
+      "name": "fps_label",
+      "value": "Frame rate"
+    },
+    {
+      "name": "quality_label",
+      "value": "Quality"
+    },
+    {
+      "name": "caption_smooth",
+      "value": "Lower data, steadier on weak networks"
+    },
+    {
+      "name": "caption_balanced",
+      "value": "Clear text with smooth motion"
+    },
+    {
+      "name": "caption_sharp",
+      "value": "Sharpest picture, more data"
+    },
+    {
+      "name": "resolution_label",
+      "value": "Resolution"
+    },
+    {
+      "name": "res_own",
+      "value": "PC's own"
+    },
+    {
+      "name": "data_now",
+      "value": "Data now: about %1$d MB a minute"
+    },
+    {
+      "name": "screens_label",
+      "value": "Screens"
+    },
+    {
+      "name": "caption_privacy",
+      "value": "The PC's monitors go dark for anyone there; you still see the picture"
+    },
+    {
+      "name": "mute_pc_speakers",
+      "value": "Mute the PC's speakers"
+    },
+    {
+      "name": "caption_mute",
+      "value": "Its sound still plays here"
+    },
+    {
+      "name": "lock_now",
+      "value": "Lock the PC now"
+    },
+    {
+      "name": "send_cad",
+      "value": "Send Ctrl+Alt+Del"
+    },
+    {
+      "name": "net_path",
+      "value": "Path"
+    },
+    {
+      "name": "net_direct",
+      "value": "Direct"
+    },
+    {
+      "name": "net_relayed",
+      "value": "Relayed through %1$s"
+    },
+    {
+      "name": "net_relayed_plain",
+      "value": "Relayed"
+    },
+    {
+      "name": "net_rtt",
+      "value": "Round trip"
+    },
+    {
+      "name": "net_fps",
+      "value": "Frame rate"
+    },
+    {
+      "name": "net_rate",
+      "value": "Data rate"
+    },
+    {
+      "name": "net_picture",
+      "value": "Picture"
+    },
+    {
+      "name": "net_decoder",
+      "value": "Decoder"
+    },
+    {
+      "name": "decoder_hardware",
+      "value": "(hardware)"
+    },
+    {
+      "name": "decoder_software",
+      "value": "(software)"
+    },
+    {
+      "name": "net_connected",
+      "value": "Connected for"
+    },
+    {
+      "name": "net_pc",
+      "value": "PC"
+    },
+    {
+      "name": "net_overlay",
+      "value": "Show these on the picture"
+    },
+    {
+      "name": "relay_title",
+      "value": "Relay server"
+    },
+    {
+      "name": "relay_always",
+      "value": "Always through a relay server"
+    },
+    {
+      "name": "relay_always_caption",
+      "value": "Off: direct when possible, a relay server when not"
+    },
+    {
+      "name": "relay_auto",
+      "value": "Automatic"
+    },
+    {
+      "name": "relay_none",
+      "value": "This account's server offers no relay servers by name."
+    },
+    {
+      "name": "relay_now",
+      "value": "The session reconnects with it."
+    },
+    {
+      "name": "relay_next",
+      "value": "It applies from the next session (this one has no relay server)."
+    },
+    {
+      "name": "no_relay_failed",
+      "value": "No relay server can carry this session now, and “Always through a relay server” is on."
+    },
+    {
+      "name": "connect_direct_once",
+      "value": "Connect directly this once"
+    },
+    {
+      "name": "guide_touch_title",
+      "value": "Touch mode"
+    },
+    {
+      "name": "guide_more_title",
+      "value": "Two fingers and mouse mode"
+    },
+    {
+      "name": "guide_tap",
+      "value": "Tap - click where you touch"
+    },
+    {
+      "name": "guide_hold",
+      "value": "Hold - right click"
+    },
+    {
+      "name": "guide_drag",
+      "value": "Drag - drag"
+    },
+    {
+      "name": "guide_two_tap",
+      "value": "Two-finger tap - right click"
+    },
+    {
+      "name": "guide_two_fingers",
+      "value": "Two fingers - scroll, pinch to zoom"
+    },
+    {
+      "name": "guide_mouse",
+      "value": "Mouse mode - move the pointer like a touchpad, tap to click, hold to drag"
+    },
+    {
+      "name": "guide_next",
+      "value": "Next"
+    },
+    {
+      "name": "guide_done",
+      "value": "Got it"
+    },
+    {
+      "name": "page_display",
+      "value": "Display"
+    },
+    {
+      "name": "page_more",
+      "value": "More"
+    },
+    {
+      "name": "page_shortcuts",
+      "value": "Shortcuts"
+    },
+    {
+      "name": "tile_view_only",
+      "value": "View only"
+    },
+    {
+      "name": "section_frame",
+      "value": "Frame rate & quality"
+    },
+    {
+      "name": "clipboard_row",
+      "value": "Send the phone's clipboard"
+    },
+    {
+      "name": "super_screen",
+      "value": "Super Screen"
+    },
+    {
+      "name": "caption_super",
+      "value": "The PC shows a virtual screen shaped like this phone; its own monitors go dark until you turn it off or leave"
+    },
+    {
+      "name": "super_size",
+      "value": "On the PC: %1$d × %2$d"
+    },
+    {
+      "name": "super_scale",
+      "value": "Scale"
+    },
+    {
+      "name": "super_ask_title",
+      "value": "Use Super Screen?"
+    },
+    {
+      "name": "super_ask_text",
+      "value": "The PC's own monitors go dark and its windows move to a screen shaped like this phone. Turning it off or leaving the session brings them back."
+    },
+    {
+      "name": "super_ask_yes",
+      "value": "Turn on"
+    },
+    {
+      "name": "game_mouse",
+      "value": "Game mouse"
+    },
+    {
+      "name": "caption_game_mouse",
+      "value": "When the PC hides its pointer (games, videos), moving goes as movement, not to a spot"
+    },
+    {
+      "name": "sensitivity",
+      "value": "Sensitivity"
+    },
+    {
+      "name": "sensitivity_low",
+      "value": "Low"
+    },
+    {
+      "name": "sensitivity_normal",
+      "value": "Normal"
+    },
+    {
+      "name": "sensitivity_high",
+      "value": "High"
+    },
+    {
+      "name": "sensitivity_max",
+      "value": "Max"
+    },
+    {
+      "name": "sync_clipboard",
+      "value": "Share the clipboard"
+    },
+    {
+      "name": "caption_sync_clipboard",
+      "value": "Text copied on one side can be pasted on the other"
+    },
+    {
+      "name": "decoder_limit_note",
+      "value": "This phone decodes up to %1$d lines at this frame rate, so the picture is kept to that"
+    },
+    {
+      "name": "net_loss",
+      "value": "Packet loss"
+    },
+    {
+      "name": "net_frame_delay",
+      "value": "Frame delay"
+    },
+    {
+      "name": "net_data_used",
+      "value": "Data used"
+    },
+    {
+      "name": "mobile_data_toast",
+      "value": "On mobile data: watch your data use"
+    },
+    {
+      "name": "high_data_title",
+      "value": "Using a lot of mobile data"
+    },
+    {
+      "name": "high_data_text",
+      "value": "The picture uses %1$.1f Mbit/s now, about %2$d MB a minute."
+    },
+    {
+      "name": "high_data_adjust",
+      "value": "Lower quality"
+    },
+    {
+      "name": "high_data_ok",
+      "value": "OK"
+    },
+    {
+      "name": "high_data_never",
+      "value": "Not again this session"
+    },
+    {
+      "name": "bitrate_label",
+      "value": "Bitrate cap"
+    },
+    {
+      "name": "bitrate_preset",
+      "value": "By quality"
+    },
+    {
+      "name": "small_window",
+      "value": "Small window"
+    },
+    {
+      "name": "small_window_auto",
+      "value": "Small window when you leave the app"
+    },
+    {
+      "name": "caption_small_window_auto",
+      "value": "The picture stays on top of other apps; tap it to come back"
+    },
+    {
+      "name": "close",
+      "value": "Close"
+    },
+    {
+      "name": "tile_files",
+      "value": "Files"
+    },
+    {
+      "name": "files_title",
+      "value": "Files"
+    },
+    {
+      "name": "files_tab_pc",
+      "value": "PC"
+    },
+    {
+      "name": "files_tab_transfers",
+      "value": "Transfers"
+    },
+    {
+      "name": "files_tab_transfers_going",
+      "value": "Transfers (%1$d)"
+    },
+    {
+      "name": "files_places",
+      "value": "This PC"
+    },
+    {
+      "name": "files_up",
+      "value": "Up"
+    },
+    {
+      "name": "files_empty",
+      "value": "This folder is empty"
+    },
+    {
+      "name": "files_unreadable",
+      "value": "This folder can't be opened: %1$s"
+    },
+    {
+      "name": "files_selected",
+      "value": "Selected: %1$d"
+    },
+    {
+      "name": "files_clear_selection",
+      "value": "Clear"
+    },
+    {
+      "name": "files_download",
+      "value": "Download to phone (%1$d)"
+    },
+    {
+      "name": "files_upload",
+      "value": "Upload from phone"
+    },
+    {
+      "name": "files_upload_into",
+      "value": "Into %1$s on the PC"
+    },
+    {
+      "name": "files_upload_downloads",
+      "value": "Into the PC's Downloads\\Queqiao folder"
+    },
+    {
+      "name": "files_saved_to",
+      "value": "Files from the PC are saved in %1$s"
+    },
+    {
+      "name": "files_none",
+      "value": "No transfers yet. Choose files on the PC to download, or upload files from the phone."
+    },
+    {
+      "name": "files_clear_finished",
+      "value": "Clear finished"
+    },
+    {
+      "name": "files_size_of",
+      "value": "%1$s of %2$s"
+    },
+    {
+      "name": "files_waiting",
+      "value": "Waiting"
+    },
+    {
+      "name": "files_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "files_done",
+      "value": "Done"
+    },
+    {
+      "name": "files_failed",
+      "value": "Failed: %1$s"
+    },
+    {
+      "name": "files_cancelled",
+      "value": "Cancelled"
+    },
+    {
+      "name": "files_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "files_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "files_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "files_open",
+      "value": "Open"
+    },
+    {
+      "name": "files_no_app",
+      "value": "No app on this phone opens this file"
+    },
+    {
+      "name": "files_problem",
+      "value": "A file can't be sent: %1$s"
+    },
+    {
+      "name": "files_cut_off",
+      "value": "A file transfer was cut off when the session ended"
+    },
+    {
+      "name": "files_share_label",
+      "value": "Send to PC"
+    },
+    {
+      "name": "files_share_not_file",
+      "value": "Only files can be sent to the PC this way"
+    },
+    {
+      "name": "files_share_none",
+      "value": "Connect to a PC first, then share the files again"
+    },
+    {
+      "name": "files_share_sending",
+      "value": "Sending to %1$s"
+    },
+    {
+      "name": "files_notification_title",
+      "value": "Transferring files"
+    },
+    {
+      "name": "files_count_one",
+      "value": "%1$d of %2$d file"
+    },
+    {
+      "name": "files_count_other",
+      "value": "%1$d of %2$d files"
+    },
+    {
+      "name": "files_unopened_one",
+      "value": "%1$d file couldn't be opened on the phone"
+    },
+    {
+      "name": "files_unopened_other",
+      "value": "%1$d files couldn't be opened on the phone"
+    },
+    {
+      "name": "files_notification_text_one",
+      "value": "%1$d file on its way"
+    },
+    {
+      "name": "files_notification_text_other",
+      "value": "%1$d files on their way"
+    },
+    {
+      "name": "module_desc",
+      "value": "Remote control of your own devices"
+    },
+    {
+      "name": "ability_desc",
+      "value": "Queqiao: control your own PCs"
+    },
+    {
+      "name": "paste_to_pc",
+      "value": "The phone's clipboard to the PC"
+    },
+    {
+      "name": "caption_paste_to_pc",
+      "value": "HarmonyOS lets an app read the clipboard only from its Paste button"
+    },
+    {
+      "name": "caption_sync_clipboard_ohos",
+      "value": "Text copied on the PC can be pasted on the phone; the phone's goes with Paste on the More page"
+    },
+    {
+      "name": "files_save",
+      "value": "Save"
+    },
+    {
+      "name": "files_saved",
+      "value": "Saved"
+    },
+    {
+      "name": "files_saved_to_app",
+      "value": "Files from the PC are kept in Queqiao; Save puts one where the Files app shows it"
+    },
+    {
+      "name": "data_transfer_notice",
+      "value": "Transferring files to and from the PC"
+    },
+    {
+      "name": "keyboard_none",
+      "value": "The keyboard could not be shown"
+    }
+  ]
+}
