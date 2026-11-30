@@ -8,10 +8,8 @@
 //! AppKit wants the program's main thread: it runs the event loop there (queqiao_display's main loop, area 3's), and
 //! the agent itself runs on a thread of its own.
 //!
-//! Assumes from the other areas, with the names Linux has: queqiao_capture's `BgraImage`, `Context`, `Device`,
-//! `Duplicator`, `Frame` (a frame in memory, rows of `stride` bytes, B G R A); queqiao_display's `run_main_loop`
-//! (runs AppKit on the main thread and the given work on another, and ends the process with the work's exit code),
-//! `show_running_main`, `show_info`, `show_error`, `Hwnd`, `Rect`.
+//! The capture's pictures are surfaces (IOSurface-backed pixel buffers) that go to VideoToolbox without a copy; capture
+//! is never called from the main thread (the session runs on the program's own threads).
 
 pub(crate) mod daemon;
 pub(crate) mod keep_awake;
@@ -24,7 +22,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use queqiao_capture::{BgraImage, Context, Device, Duplicator, Frame};
+use queqiao_capture::{BgraImage, Context, Device, Duplicator, Frame, Surface};
 use queqiao_transport::{Signal, Signaling};
 
 use crate::options::{Options, parse};
@@ -41,30 +39,18 @@ pub(crate) fn own_account() -> Option<String> {
     session_state::account_name(unsafe { libc::getuid() })
 }
 
-/// The picture to encode next: an image in memory (as on Linux).
-pub(crate) type Latest = BgraImage;
+/// The picture to encode next: the capture's own surface (a retained CVPixelBuffer the encoder takes without a copy;
+/// Windows: a texture on the screen's GPU, Linux: an image in memory).
+pub(crate) type Latest = Surface;
 
+/// A picture in memory (the first one before capture gives one, the desktop helper's) as a surface.
 pub(crate) fn upload(_device: &Device, image: &BgraImage) -> Result<Latest, String> {
-    Ok(BgraImage {
-        width: image.width,
-        height: image.height,
-        pixels: image.pixels.clone(),
-    })
+    Surface::from_bgra(image).map_err(describe)
 }
 
-/// Copies a captured frame into `latest`, which outlives the frame (a frame is valid until the next capture).
+/// Keeps a captured frame's picture past the frame: a retain of its surface, not a copy.
 pub(crate) fn keep_frame(_context: &Context, latest: &mut Latest, frame: &Frame) {
-    let row = frame.width as usize * 4;
-    latest.width = frame.width;
-    latest.height = frame.height;
-    latest.pixels.resize(row * frame.height as usize, 0);
-    for (target, source) in latest
-        .pixels
-        .chunks_exact_mut(row)
-        .zip(frame.pixels().chunks(frame.stride))
-    {
-        target.copy_from_slice(&source[..row]);
-    }
+    *latest = frame.surface().clone();
 }
 
 pub(crate) fn describe(error: impl std::fmt::Display) -> String {
