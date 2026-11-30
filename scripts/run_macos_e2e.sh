@@ -49,16 +49,18 @@ system_profiler SPDisplaysDataType 2> /dev/null | grep -E "Resolution|Display Ty
 
 echo "--- permissions"
 # The system's TCC database (the image's own way, configure-tccdb-macos.sh): the agent's and the viewer's paths.
+# Only on GitHub's runners (throwaway machines): never on a person's own Mac, where its permissions are theirs to give.
 now=$(date +%s)
 tcc="/Library/Application Support/com.apple.TCC/TCC.db"
-for program in "$agent" "$bin/queqiao-viewer"; do
+[ "${GITHUB_ACTIONS:-}" = true ] || echo "TCC: not a GitHub runner, the system's permissions are left as they are"
+[ "${GITHUB_ACTIONS:-}" = true ] && for program in "$agent" "$bin/queqiao-viewer"; do
     for service in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
         sudo sqlite3 "$tcc" "INSERT OR REPLACE INTO access VALUES('$service','$program',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now,NULL,NULL,'UNUSED',$now);" \
             2>> "$out/tcc.log" || echo "TCC: $service for $(basename "$program") not written (see tcc.log)"
     done
 done
 # The permission daemons read the database again when they start.
-sudo killall tccd 2> /dev/null || true
+[ "${GITHUB_ACTIONS:-}" = true ] && { sudo killall tccd 2> /dev/null || true; }
 sleep 1
 # What the agent itself is allowed now (its own check, as a viewer's session asks it).
 probe=$("$agent" --permission-probe 2>&1)
