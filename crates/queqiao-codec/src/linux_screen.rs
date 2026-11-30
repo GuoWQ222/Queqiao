@@ -17,29 +17,8 @@ use crate::{EncodeFormat, SOFTWARE_START, VideoCodec, candidate_sizes};
 /// The CUDA GPU NVENC runs on: the first (the one driving the display on most desktops).
 const CUDA_GPU: i32 = 0;
 
-/// An encoder error (Windows: `windows::core::Error`).
-#[derive(Clone, Debug)]
-pub struct Error(String);
-
-impl Error {
-    pub fn new(message: impl Into<String>) -> Error {
-        Error(message.into())
-    }
-
-    pub fn message(&self) -> String {
-        self.0.clone()
-    }
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-pub type Result<T> = std::result::Result<T, Error>;
+/// An encoder error (Windows: `windows::core::Error`), shared with macOS.
+pub use crate::error::{Error, Result};
 
 enum Backend {
     Nvenc(Box<NvencCuda>),

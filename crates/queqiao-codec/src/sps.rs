@@ -26,7 +26,7 @@ pub(crate) fn shape(codec: Codec, data: &[u8]) -> Option<Shape> {
 }
 
 /// The NAL units of an Annex-B stream (start codes 00 00 01 or 00 00 00 01).
-fn nal_units(data: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn nal_units(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= data.len() {

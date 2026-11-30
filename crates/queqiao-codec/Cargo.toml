@@ -42,3 +42,53 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = "0.13"
+
+# macOS: VideoToolbox's encoder and decoder on the capture's IOSurfaces (docs/LINUX.md's Surface), through the objc2
+# framework crates.
+[target.'cfg(target_os = "macos")'.dependencies]
+queqiao-capture.workspace = true
+libc = "0.2"
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-core-media = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "objc2-core-video",
+    "CMBase",
+    "CMBlockBuffer",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMTime",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+] }
+objc2-video-toolbox = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "objc2-core-media",
+    "objc2-core-video",
+    "VTBase",
+    "VTCompressionProperties",
+    "VTCompressionSession",
+    "VTDecompressionProperties",
+    "VTDecompressionSession",
+    "VTErrors",
+    "VTPixelTransferProperties",
+    "VTPixelTransferSession",
+    "VTSession",
+] }
+
