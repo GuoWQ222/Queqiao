@@ -86,6 +86,16 @@ pub(crate) fn attempts(
             format.name()
         ));
     }
+    // A limit below every size offered (the smallest fits a 1280x720 box): said, not an empty "no encoder".
+    if list.is_empty()
+        && let Some((long, short)) = limit
+        && let Some(&(w, h)) = candidate_sizes(screen.0, screen.1).last()
+        && !within((w, h), (long, short))
+    {
+        notes.push(format!(
+            "no size within the limit {long}x{short}: the smallest offered is {w}x{h}"
+        ));
+    }
     (list, notes)
 }
 
@@ -194,6 +204,24 @@ mod tests {
         );
         assert!(list.is_empty());
         assert!(notes[0].contains("not on macOS"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_limit_below_every_size_is_said() {
+        let (list, notes) = attempts(
+            (1280, 800),
+            Some((640, 400)),
+            30,
+            true,
+            EncoderChoice::Auto,
+            VideoCodec::H264,
+            EncodeFormat::H264,
+        );
+        assert!(list.is_empty());
+        assert_eq!(
+            notes,
+            vec!["no size within the limit 640x400: the smallest offered is 1152x720".to_string()]
+        );
     }
 
     #[test]

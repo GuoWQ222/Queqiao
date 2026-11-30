@@ -649,19 +649,33 @@ mod tests {
 
     #[test]
     fn a_smaller_picture_is_scaled_on_the_gpu() {
-        let mut encoder =
-            ScreenEncoder::with_limit(&Device, &Context, (1280, 800), 30, true, Some((640, 400)))
-                .unwrap();
+        // 2560x1600 within a 1280x720 box: 1152x720 (the ladder's smallest size), scaled by the pixel transfer.
+        let (width, height) = (2560usize, 1600usize);
+        let mut encoder = ScreenEncoder::with_limit(
+            &Device,
+            &Context,
+            (width as u32, height as u32),
+            30,
+            true,
+            Some((1280, 720)),
+        )
+        .unwrap();
+        eprintln!(
+            "{}: {:?}; {}",
+            encoder.encoder().name(),
+            encoder.notes(),
+            encoder.converter_description()
+        );
         assert_eq!(
             (encoder.config().width, encoder.config().height),
-            (640, 400)
+            (1152, 720)
         );
-        let pixels = vec![200u8; 1280 * 800 * 4];
-        let frames = encoder.encode_bgra(&pixels, 1280 * 4, false).unwrap();
+        let pixels = vec![200u8; width * height * 4];
+        let frames = encoder.encode_bgra(&pixels, width * 4, false).unwrap();
         assert!(frames[0].keyframe);
         assert_eq!(
             crate::sps::shape(crate::Codec::H264, &frames[0].data).map(|s| (s.width, s.height)),
-            Some((640, 400))
+            Some((1152, 720))
         );
     }
 }
