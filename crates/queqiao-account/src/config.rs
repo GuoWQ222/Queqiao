@@ -1,10 +1,11 @@
 //! What a device keeps between starts, in `%APPDATA%\Queqiao` (Linux: `$XDG_CONFIG_HOME/queqiao`, usually
-//! `~/.config/queqiao`):
+//! `~/.config/queqiao`; macOS: `~/Library/Application Support/Queqiao`):
 //! - `device.json`: the device's id and name, shared by its agent and viewer;
 //! - `<role>.json`: the server, the pinned certificate fingerprint and the refresh token, which is
-//!   encrypted with Windows' DPAPI for the current user (another user or PC cannot read it). On Linux with this
-//!   person's own key and ChaCha20-Poly1305; the key is kept in the desktop's keyring (the Secret Service: GNOME
-//!   Keyring, KWallet) where there is one, else in `protect.key`, readable by them only (`protect_key`).
+//!   encrypted with Windows' DPAPI for the current user (another user or PC cannot read it). On Linux and macOS with
+//!   this person's own key and ChaCha20-Poly1305; the key is kept in the desktop's keyring (the Secret Service: GNOME
+//!   Keyring, KWallet) or macOS' login keychain where there is one, else in `protect.key`, readable by them only
+//!   (`protect_key`).
 
 use std::path::PathBuf;
 
@@ -235,8 +236,34 @@ fn this_pc_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
 }
 
+/// This Mac's name as the account lists it: its computer name (System Settings > General > Sharing), else the host
+/// name without ".local".
+#[cfg(target_os = "macos")]
+fn this_pc_name() -> String {
+    let computer = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|name| !name.is_empty());
+    computer.unwrap_or_else(|| {
+        let mut buffer = [0u8; 256];
+        let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
+        let length = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+        let host = String::from_utf8_lossy(&buffer[..length]).into_owned();
+        let host = host.trim_end_matches(".local").to_string();
+        if named && !host.is_empty() {
+            host
+        } else {
+            "Mac".into()
+        }
+    })
+}
+
 /// This PC's name as the account lists it: the host name (the kernel's, as `hostname` prints it).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn this_pc_name() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .or_else(|_| std::fs::read_to_string("/etc/hostname"))
@@ -279,13 +306,19 @@ fn protect_key() -> Result<ring::aead::LessSafeKey, Error> {
     Ok(ring::aead::LessSafeKey::new(key))
 }
 
+/// Where `crate::keyring` keeps the key, as the person reads it: the Secret Service's keyring, or macOS' login
+/// keychain (keychain_mac.rs, with the same API).
 #[cfg(target_os = "linux")]
+const KEYRING: &str = "the desktop's keyring";
+#[cfg(target_os = "macos")]
+const KEYRING: &str = "the login keychain";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     let folder = folder()?;
     let path = folder.join("protect.key");
     let marker = folder.join("protect.keyring");
-    const NOTE: &str =
-        "This person's key for Queqiao's saved login is kept in the desktop's keyring.\n";
+    let note = format!("This person's key for Queqiao's saved login is kept in {KEYRING}.\n");
     // Unit tests keep out of the developer's own keyring, unless scripts/keyring_test_linux.sh gives them one.
     if cfg!(feature = "test-files")
         || (cfg!(test) && std::env::var_os("QUEQIAO_TEST_KEYRING").is_none())
@@ -297,12 +330,12 @@ fn protect_key_bytes() -> Result<Vec<u8>, Error> {
             if std::fs::read(&path).is_ok_and(|bytes| bytes == key) {
                 let _ = std::fs::remove_file(&path);
             }
-            let _ = std::fs::write(&marker, NOTE);
+            let _ = std::fs::write(&marker, &note);
             Ok(key)
         }
-        Ok(Some(_)) => Err(Error(
-            "the keyring holds something else than a key for Queqiao".into(),
-        )),
+        Ok(Some(_)) => Err(Error(format!(
+            "{KEYRING} holds something else than a key for Queqiao"
+        ))),
         Ok(None) => {
             // The keyring is there and holds none yet: this person's key (from the file, or new) goes into it.
             let key = file_key(&path)?;
@@ -311,20 +344,20 @@ fn protect_key_bytes() -> Result<Vec<u8>, Error> {
                 crate::keyring::store(&key).and_then(|()| crate::keyring::load())
                 && back == key
             {
-                let _ = std::fs::write(&marker, NOTE);
+                let _ = std::fs::write(&marker, &note);
                 let _ = std::fs::remove_file(&path);
             }
             Ok(key)
         }
         Err(error) if marker.exists() && !path.exists() => Err(Error(format!(
-            "this person's key is kept in the desktop's keyring, which cannot be used now: {error}"
+            "this person's key is kept in {KEYRING}, which cannot be used now: {error}"
         ))),
         Err(_) => file_key(&path),
     }
 }
 
-/// Elsewhere (macOS, the BSDs): the key file.
-#[cfg(all(unix, not(target_os = "linux")))]
+/// Elsewhere (the BSDs, the phones' cores): the key file.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     file_key(&folder()?.join("protect.key"))
 }
@@ -506,8 +539,25 @@ fn machine_id() -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..length]))
 }
 
+/// This Mac's hardware id (IOPlatformUUID, as `ioreg` lists it).
+#[cfg(target_os = "macos")]
+fn machine_id() -> Option<String> {
+    let output = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    // ... "IOPlatformUUID" = "12345678-ABCD-..."
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find(|line| line.contains("\"IOPlatformUUID\""))
+        .and_then(|line| line.rsplit('"').nth(1))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
 /// systemd's (or D-Bus's) id of this installation.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn machine_id() -> Option<String> {
     std::fs::read_to_string("/etc/machine-id")
         .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))

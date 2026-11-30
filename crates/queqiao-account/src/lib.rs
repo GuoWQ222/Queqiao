@@ -5,8 +5,8 @@
 //! The connection runs on its own thread ("queqiao-account"); the program talks to it through channels.
 
 mod config;
-/// Sealed for the person running this (Windows: DPAPI; Linux: their own key file and ChaCha20-Poly1305): for
-/// secrets in settings (a fixed help code).
+/// Sealed for the person running this (Windows: DPAPI; Linux and macOS: their own key, kept in the keyring or the
+/// keychain, and ChaCha20-Poly1305): for secrets in settings (a fixed help code).
 pub fn protect_secret(data: &[u8]) -> Result<Vec<u8>, String> {
     config::protect(data).map_err(|e| e.to_string())
 }
@@ -17,6 +17,10 @@ pub fn unprotect_secret(data: &[u8]) -> Result<Vec<u8>, String> {
 
 pub mod connections;
 #[cfg(target_os = "linux")]
+mod keyring;
+/// macOS: the login keychain, with the keyring's API.
+#[cfg(target_os = "macos")]
+#[path = "keychain_mac.rs"]
 mod keyring;
 mod keys;
 mod local_password;
