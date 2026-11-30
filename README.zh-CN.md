@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-3D5FAE" alt="支持 Windows、Linux、Android 和 iOS">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20HarmonyOS-3D5FAE" alt="支持 Windows、Linux、macOS、Android、iOS 和 HarmonyOS">
   <img src="https://img.shields.io/badge/%E5%BC%80%E5%8F%91%E8%AF%AD%E8%A8%80-Rust-E3B45A?logo=rust&logoColor=white" alt="使用 Rust 开发">
   <img src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2%E8%AF%AD%E8%A8%80-%E8%8B%B1%E8%AF%AD%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2FBF71" alt="支持英文和简体中文">
   <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-%E4%BF%9D%E7%95%99%E6%89%80%E6%9C%89%E6%9D%83%E5%88%A9-141A3B" alt="保留所有权利">
@@ -46,7 +46,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>🎞️ 高清低延迟画面</h4>
-      可用 NVIDIA、Intel 和 AMD 显卡进行硬件编码。支持 H.264、H.265（含 4:4:4 色度采样和 10 位色深）、AV1 及自适应码率。没有可用的硬件编码器时，可使用软件编码。会话中可调整被控电脑的分辨率，结束后自动恢复。“超级屏幕”可在被控电脑上建立你所选大小的虚拟屏幕，画面按此分辨率清晰绘制（Windows；Linux 的 GNOME）。
+      可用 NVIDIA、Intel 和 AMD 显卡进行硬件编码。支持 H.264、H.265（含 4:4:4 色度采样和 10 位色深）、AV1 及自适应码率。没有可用的硬件编码器时，可使用软件编码。会话中可调整被控电脑的分辨率，结束后自动恢复。“超级屏幕”可在被控电脑上建立你所选大小的虚拟屏幕，画面按此分辨率清晰绘制（Windows；Linux 的 GNOME；macOS）。
     </td>
     <td width="33%" valign="top">
       <h4>🌐 中转服务器</h4>
@@ -105,9 +105,10 @@
 |---|---|:---:|:---:|
 | **Windows** | Windows 10（1809 或更高版本）、Windows 11，x64 | ✅ | ✅ 安装服务后也可访问登录界面 |
 | **Linux** | glibc 2.35 或更高版本（Ubuntu 22.04+、Debian 12+、Fedora 36+），x86_64 | ✅ | ✅ 支持 X11 和 Wayland，安装服务后也可访问登录界面 |
-| **Mac** | 计划中 | 计划中 | 计划中 |
+| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | ✅ | ✅ 需安装服务，并授予“录屏与系统录音”和“辅助功能”权限 |
 | **Android** | Android 8.0 或更高版本 | 即将推出 | ❌ 不支持 |
 | **iOS / iPadOS** | iOS 15 或更高版本 | 即将推出 | ❌ 不支持，iOS 不允许应用远程控制本机 |
+| **HarmonyOS NEXT** | HarmonyOS 5（API 12）或更高版本 | 即将推出 | ❌ 不支持 |
 
 ### Linux 桌面环境（Beta）
 
@@ -130,8 +131,9 @@ Queqiao 默认选择两端都支持的视频格式，也可在会话控制中心
 | **Windows** | 各厂商通用 | Media Foundation（H.264、H.265、AV1） | Media Foundation（H.264、H.265、AV1） |
 | **Linux** | NVIDIA | NVENC（H.264、H.265、AV1） | NVDEC（H.264、H.265、AV1） |
 | **Linux** | Intel、AMD 及其他 | OpenH264（H.264，软件） | OpenH264（H.264，软件） |
+| **macOS** | Apple 芯片和 Intel | VideoToolbox（H.264、H.265） | VideoToolbox（H.264、H.265） |
 
-Windows 上，AV1 解码统一使用 Media Foundation。两种桌面平台都可以用 OpenH264 在 CPU 上编解码 H.264。
+Windows 上，AV1 解码统一使用 Media Foundation。各桌面平台都可以用 OpenH264 在 CPU 上编解码 H.264。
 
 移动主控端计划支持 Android（MediaCodec 解码）和 iOS/iPadOS（VideoToolbox 解码）。
 

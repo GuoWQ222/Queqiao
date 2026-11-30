@@ -16,12 +16,15 @@ name: macos
 
 on:
   push:
-    branches: [macos]
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.lock'
+      - 'packaging/macos/**'
+      - 'drivers/queqiao-mac-mic/**'
+      - 'scripts/*macos*'
+      - '.github/workflows/macos.yml'
   workflow_dispatch:
-  # Once the port is on main, also (path filters as android.yml and ios.yml):
-  # push:
-  #   branches: [main]
-  #   paths: ['crates/**', 'Cargo.lock', 'packaging/macos/**', 'scripts/*macos*', '.github/workflows/macos.yml']
 
 # Read only (as android.yml and ios.yml): the jobs that build and test run third-party actions (each pinned to a
 # commit) and never get a token that can write to the repository; only the small `results` job, which runs no

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-3D5FAE" alt="Platforms: Windows, Linux, Android, iOS">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20HarmonyOS-3D5FAE" alt="Platforms: Windows, Linux, macOS, Android, iOS, HarmonyOS">
   <img src="https://img.shields.io/badge/written%20in-Rust-E3B45A?logo=rust&logoColor=white" alt="Written in Rust">
   <img src="https://img.shields.io/badge/languages-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2FBF71" alt="English and Simplified Chinese">
   <img src="https://img.shields.io/badge/license-all%20rights%20reserved-141A3B" alt="License: all rights reserved">
@@ -46,7 +46,7 @@
     </td>
     <td width="33%" valign="top">
       <h4>🎞️ Sharp, fast picture</h4>
-      Hardware encoding on NVIDIA, Intel and AMD GPUs: H.264, H.265 (with 4:4:4 colour and 10-bit) and AV1, with adaptive bitrate. A software fallback runs on any PC. The controlled PC's resolution can be set for the session, and goes back afterwards. Super Screen gives it a virtual screen at the size you choose, drawn at full sharpness (Windows; Linux with GNOME).
+      Hardware encoding on NVIDIA, Intel and AMD GPUs: H.264, H.265 (with 4:4:4 colour and 10-bit) and AV1, with adaptive bitrate. A software fallback runs on any PC. The controlled PC's resolution can be set for the session, and goes back afterwards. Super Screen gives it a virtual screen at the size you choose, drawn at full sharpness (Windows; Linux with GNOME; macOS).
     </td>
     <td width="33%" valign="top">
       <h4>🌐 Relay Servers</h4>
@@ -105,9 +105,10 @@ Sessions on a phone work the same way. Choose a device and tap **Connect**. Tap 
 |---|---|:---:|:---:|
 | **Windows** | Windows 10 (1809 or later), Windows 11; x64 | ✅ | ✅ including the sign-in screen, with the service |
 | **Linux** | glibc 2.35 or later (Ubuntu 22.04+, Debian 12+, Fedora 36+); x86_64 | ✅ | ✅ on X11 and Wayland, including the sign-in screen, with the service |
-| **Mac** | Planned | Planned | Planned |
+| **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | ✅ | ✅ with the service; needs the Screen Recording and Accessibility permissions |
 | **Android** | Android 8.0 or later | Coming soon | ❌ Not supported |
 | **iOS / iPadOS** | iOS 15 or later | Coming soon | ❌ Not supported (iOS does not allow apps to remotely control the device) |
+| **HarmonyOS NEXT** | HarmonyOS 5 (API 12) or later | Coming soon | ❌ Not supported |
 
 ### Linux desktops (Beta)
 
@@ -130,8 +131,9 @@ Queqiao automatically selects a video format that both ends support. You can als
 | **Windows** | Any vendor | Media Foundation (H.264, H.265, AV1) | Media Foundation (H.264, H.265, AV1) |
 | **Linux** | NVIDIA | NVENC (H.264, H.265, AV1) | NVDEC (H.264, H.265, AV1) |
 | **Linux** | Intel, AMD and others | OpenH264 (H.264, software) | OpenH264 (H.264, software) |
+| **macOS** | Apple silicon and Intel | VideoToolbox (H.264, H.265) | VideoToolbox (H.264, H.265) |
 
-On Windows, AV1 decoding uses Media Foundation across vendors. Both desktop platforms can encode and decode H.264 on the CPU with OpenH264.
+On Windows, AV1 decoding uses Media Foundation across vendors. All desktop platforms can encode and decode H.264 on the CPU with OpenH264.
 
 Planned mobile controllers use the system decoder on Android (MediaCodec) and iOS/iPadOS (VideoToolbox).
 
