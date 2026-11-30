@@ -2888,6 +2888,7 @@ dependencies = [
  "opusic-sys",
  "queqiao-account",
  "queqiao-core",
+ "queqiao-files",
  "queqiao-transport",
  "serde_json",
 ]
