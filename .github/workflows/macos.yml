@@ -1,17 +1,29 @@
-# macOS (the port's working branch `macos`): first a baseline, each crate of the workspace (its library and programs)
-# checked for macOS on its own, so one crate's errors do not hide another's. The per-crate results are pushed to the
-# branch ci-results-macos (replaced each run). The full workflow (packaging, tests, an end-to-end session) replaces
-# this one as the port lands.
+# Queqiao on macOS (docs/MACOS.md), on GitHub's macOS runners (Apple silicon):
+# - check: formatting, clippy (the shipping programs, then the whole workspace with the test options, warnings as
+#   errors), the unit tests and every program's --version, for aarch64-apple-darwin;
+# - package: the universal .pkg (Apple silicon and Intel: the x86_64 build) by scripts/package_macos.sh, without a
+#   server built in and so never for people, installed on the runner, checked (the service and the agent run, signed,
+#   universal) and removed again (scripts/run_macos_pkg_test.sh);
+# - e2e: a queqiao-server, the macOS agent capturing the runner's screen and a viewer probe on the runner: pictures,
+#   input, files, sound; the macOS viewer against the agent where it builds (scripts/run_macos_e2e.sh). The runner's own
+#   agent holds Screen Recording and Accessibility in the image's TCC database, and the programs a job starts are
+#   asked for as it (the script's header says more).
+# Logs, the received picture and a screenshot of the runner's screen are pushed to the branch ci-results-macos
+# (replaced each run): readable without a token.
 name: macos
 
 on:
   push:
     branches: [macos]
   workflow_dispatch:
+  # Once the port is on main, also (path filters as android.yml and ios.yml):
+  # push:
+  #   branches: [main]
+  #   paths: ['crates/**', 'Cargo.lock', 'packaging/macos/**', 'scripts/*macos*', '.github/workflows/macos.yml']
 
-# Read only: the check job runs third-party actions (each pinned to a commit), which never get a token that can write
-# to the repository; only the small `results` job below, which runs no third-party code but GitHub's own download
-# action, may push the results branch.
+# Read only (as android.yml and ios.yml): the jobs that build and test run third-party actions (each pinned to a
+# commit) and never get a token that can write to the repository; only the small `results` job, which runs no
+# third-party code but GitHub's own download action, may push the results branch. No secrets are used.
 permissions:
   contents: read
 
@@ -19,53 +31,146 @@ concurrency:
   group: macos
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: never
+  FEATURES: queqiao-agent/test-switches,queqiao-viewer/test-switches,queqiao-service/test-switches
+
 jobs:
   check:
     runs-on: macos-15
     timeout-minutes: 90
-    env:
-      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - name: Rust targets
-        run: rustup target add x86_64-apple-darwin
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin && rustup component add clippy rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: check
 
-      - name: Each crate checked for macOS
+      - name: Formatting
         run: |
-          mkdir -p /tmp/macos_results/crates
-          sw_vers > /tmp/macos_results/system.txt; uname -m >> /tmp/macos_results/system.txt; rustc -V >> /tmp/macos_results/system.txt
-          : > /tmp/macos_results/summary.txt
-          for dir in crates/*/; do
-            crate=$(basename "$dir")
-            if cargo check -p "$crate" --keep-going > "/tmp/macos_results/crates/$crate.txt" 2>&1; then
-              echo "PASS $crate" >> /tmp/macos_results/summary.txt
-            else
-              echo "FAIL $crate ($(grep -c '^error' "/tmp/macos_results/crates/$crate.txt") errors)" >> /tmp/macos_results/summary.txt
-            fi
-          done
-          cat /tmp/macos_results/summary.txt
+          set -o pipefail
+          mkdir -p /tmp/macos_results/check
+          sw_vers > /tmp/macos_results/check/system.txt; rustc -V >> /tmp/macos_results/check/system.txt
+          cargo fmt --all -- --check 2>&1 | tee /tmp/macos_results/check/fmt.txt
 
-      - name: Results for ci-results-macos
-        if: always()
+      - name: Clippy, the shipping programs
         run: |
-          mkdir -p /tmp/macos_results
-          echo "run ${{ github.run_number }} of ${{ github.sha }}" > /tmp/macos_results/RUN.txt
+          set -o pipefail
+          cargo clippy --target aarch64-apple-darwin -p queqiao-agent -p queqiao-viewer -p queqiao-service --bins --tests \
+            -- -D warnings 2>&1 | tee /tmp/macos_results/check/clippy_shipping.txt
+
+      - name: Clippy, the workspace with the test options
+        run: |
+          set -o pipefail
+          cargo clippy --target aarch64-apple-darwin --workspace --features "$FEATURES" --lib --bins --tests \
+            -- -D warnings 2>&1 | tee /tmp/macos_results/check/clippy.txt
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          cargo test --target aarch64-apple-darwin --workspace --features "$FEATURES" --lib --bins --tests 2>&1 \
+            | tee /tmp/macos_results/check/test.txt
+
+      - name: Every program's --version
+        run: |
+          set -o pipefail
+          for main in crates/*/src/main.rs; do
+            name=$(basename "$(dirname "$(dirname "$main")")")
+            line=$("target/aarch64-apple-darwin/debug/$name" --version 2>&1 | head -1)
+            echo "$line"
+            case "$line" in "$name "*) ;; *) echo "VERSION_FAIL $name"; exit 1 ;; esac
+          done | tee /tmp/macos_results/check/versions.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: results
+          name: results-check
+          path: /tmp/macos_results
+          if-no-files-found: ignore
+
+  package:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: package
+
+      - name: The universal package
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/package
+          # No server built in (--no-server): this package is for the runner only, never for people.
+          bash scripts/package_macos.sh --no-server --out /tmp/macos_package 2>&1 | tee /tmp/macos_results/package/package.txt
+          grep -q PACKAGE_DONE /tmp/macos_results/package/package.txt
+
+      - name: Installed, checked and removed on the runner
+        run: |
+          set -o pipefail
+          pkg=$(ls /tmp/macos_package/Queqiao-*.pkg | head -1)
+          OUT=/tmp/macos_results/package/install bash scripts/run_macos_pkg_test.sh "$pkg" \
+            | tee /tmp/macos_results/package/install_summary.txt
+          tail -1 /tmp/macos_results/package/install_summary.txt | grep -q MACOS_PKG_PASS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: results-package
+          path: /tmp/macos_results
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        # The run's package (no server built in: for testing only).
+        with:
+          name: queqiao-macos-ci-no-server
+          path: /tmp/macos_package/Queqiao-*.pkg
+          if-no-files-found: ignore
+
+  e2e:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: e2e
+
+      - name: ffmpeg (a received picture as an image)
+        continue-on-error: true
+        run: command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > /dev/null
+
+      - name: End to end on the runner
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results
+          OUT=/tmp/macos_results/e2e bash scripts/run_macos_e2e.sh | tee /tmp/macos_results/e2e_summary.txt
+          tail -1 /tmp/macos_results/e2e_summary.txt | grep -q MACOS_E2E_PASS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: results-e2e
           path: /tmp/macos_results
           if-no-files-found: ignore
 
   results:
     # Pushes the results branch: write access only here, and no third-party code.
-    needs: check
+    needs: [check, package, e2e]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -73,13 +178,23 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: results
+          pattern: results-*
+          merge-multiple: true
           path: results
       - name: Results to ci-results-macos
         run: |
+          mkdir -p results
           cd results
-          # A fresh repository: nothing from the check job's files configures git here (no .git, hooks or config).
+          # A fresh repository: nothing from the build jobs' files configures git here (no .git, hooks or config).
           rm -rf .git
+          {
+            echo "run ${{ github.run_number }} of ${{ github.sha }}"
+            echo "check: ${{ needs.check.result }}"
+            echo "package: ${{ needs.package.result }} ($(tail -1 package/install_summary.txt 2> /dev/null || echo 'no result'))"
+            echo "e2e: ${{ needs.e2e.result }} ($(tail -1 e2e_summary.txt 2> /dev/null || echo 'no result'))"
+            echo "viewer: $(grep -h '^MACOS_VIEWER' e2e_summary.txt 2> /dev/null || echo 'no result')"
+          } > SUMMARY.txt
+          cat SUMMARY.txt
           git init -q
           git checkout -q -b results
           git add -A

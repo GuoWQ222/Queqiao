@@ -2,8 +2,8 @@
 //! in the list, connects, counts frames and sound packets, sends a click and typing, leaves the screen for a moment
 //! (the app paused) and comes back, disconnects. With QQ_PROBE_SEND, QQ_PROBE_FETCH and QQ_PROBE_RECEIVED set, it also
 //! sends a file as the Android app does (an open descriptor, under a name of its own), lists the PC's folder holding
-//! QQ_PROBE_FETCH and fetches that file into QQ_PROBE_RECEIVED (the script compares both copies). The events it got
-//! are printed as they come.
+//! QQ_PROBE_FETCH and fetches that file into QQ_PROBE_RECEIVED (the script compares both copies). With QQ_PROBE_VIDEO
+//! it writes the pictures as they came into that file. The events it got are printed as they come.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -87,6 +87,9 @@ fn main() {
         (None::<Instant>, None::<Instant>, None);
     let mut frames_while_paused = 0u64;
     let files_test = !args[6].starts_with("help:") && send_path.is_some() && fetch_path.is_some();
+    // QQ_PROBE_VIDEO: the pictures as they came (H.264 or H.265, Annex B), for a test to decode one into an image.
+    let mut video =
+        std::env::var_os("QQ_PROBE_VIDEO").and_then(|path| std::fs::File::create(path).ok());
     let (mut files_started, mut listed, mut files_done) = (false, false, false);
     let mut last_transfers = Value::Null;
     while started.elapsed() < Duration::from_secs(seconds) {
@@ -157,6 +160,9 @@ fn main() {
         if let Some(frame) = core.next_frame(Duration::from_millis(20)) {
             frames += 1;
             bytes += frame.data.len();
+            if let Some(file) = video.as_mut() {
+                let _ = std::io::Write::write_all(file, &frame.data);
+            }
             if keyframe(&frame.data) {
                 keyframes += 1;
                 if let Some(at) = resumed_at
