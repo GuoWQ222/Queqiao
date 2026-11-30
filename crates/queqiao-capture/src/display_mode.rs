@@ -623,6 +623,7 @@ mod platform {
 mod platform {
     use std::sync::Mutex;
 
+    use objc2::rc::autoreleasepool;
     use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString};
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
@@ -694,6 +695,12 @@ mod platform {
     /// The screen's modes that a desktop can use, with the low-resolution twins of HiDPI modes (macOS leaves those
     /// out unless asked).
     pub(super) fn all(display: CGDirectDisplayID) -> Vec<(ScreenMode, CFRetained<CGDisplayMode>)> {
+        // A pool of its own, as every CoreGraphics call here: the agent's threads drain none (a virtual screen's
+        // object handed out autoreleased would outlive its release).
+        autoreleasepool(|_| all_now(display))
+    }
+
+    fn all_now(display: CGDirectDisplayID) -> Vec<(ScreenMode, CFRetained<CGDisplayMode>)> {
         let key: &CFString = unsafe { kCGDisplayShowDuplicateLowResolutionModes };
         let options =
             CFDictionary::<CFString, CFBoolean>::from_slices(&[key], &[CFBoolean::new(true)]);
@@ -713,12 +720,17 @@ mod platform {
     pub(super) fn current(
         display: CGDirectDisplayID,
     ) -> Result<(ScreenMode, CFRetained<CGDisplayMode>), String> {
-        let mode = CGDisplayCopyDisplayMode(display).ok_or("the screen's mode cannot be read")?;
+        let mode = autoreleasepool(|_| CGDisplayCopyDisplayMode(display))
+            .ok_or("the screen's mode cannot be read")?;
         Ok((describe(&mode), mode))
     }
 
     /// The screen to `mode`, for this process only: macOS puts the person's own mode back when the agent ends.
     fn apply(display: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<(), String> {
+        autoreleasepool(|_| apply_now(display, mode))
+    }
+
+    fn apply_now(display: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<(), String> {
         let mut config: CGDisplayConfigRef = std::ptr::null_mut();
         let error = unsafe { CGBeginDisplayConfiguration(&mut config) };
         if error != CGError::Success || config.is_null() {
