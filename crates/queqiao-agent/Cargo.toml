@@ -85,5 +85,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "pwr_mgt"] }
 # OpenSSL (str0m's DTLS) built from its source into the programs: a Mac has no OpenSSL of its own, and Homebrew's on the
 # build machine would not be on the people's Macs. Builds that include the agent take it for the whole build (Cargo
-# unites features), the viewer's too.
+# unites features), the viewer's too. The package builds its own from the same source instead (OPENSSL_NO_VENDOR:
+# scripts/package_macos.sh), so that no folder of the build machine is baked into libcrypto.
 openssl = { version = "0.10", features = ["vendored"] }

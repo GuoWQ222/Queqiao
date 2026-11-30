@@ -111,11 +111,12 @@ account first).
 ## Packaging
 
 `scripts/package_macos.sh` (on a Mac; CI runs it): one release build per architecture (macOS 11 as the deployment
-target; OpenSSL built from its source into the programs: a Mac has none of its own), made universal with lipo, into
-`Queqiao.app`: the agent (the bundle's executable, a menu bar app: LSUIElement), the viewer and the service in
-Contents/MacOS (ScreenCaptureKit linked weakly, checked: they start on macOS 11); Info.plist with the usage descriptions
-(microphone, Downloads, Desktop, Documents), the `queqiao` URL scheme for help invitations, game controllers; the icon
-(Queqiao.icns from assets/queqiao.ico); the virtual microphone (`QueqiaoMicrophone.driver` from
+target; OpenSSL built by the script from the source the openssl-src crate carries, with /usr/local as its prefix and no
+engines or modules, linked into the programs: a Mac has none of its own), made universal with lipo, into `Queqiao.app`:
+the agent (the bundle's executable, a menu bar app: LSUIElement), the viewer and the service in Contents/MacOS
+(ScreenCaptureKit linked weakly, checked: they start on macOS 11); Info.plist with the usage descriptions (microphone,
+Downloads, Desktop, Documents), the `queqiao` URL scheme for help invitations, game controllers; the icon (Queqiao.icns
+from assets/queqiao.ico); the virtual microphone (`QueqiaoMicrophone.driver` from
 drivers/queqiao-mac-mic/scripts/build.sh, `--microphone`), which the service checks (its signature) and copies into
 `/Library/Audio/Plug-Ins/HAL` when a viewer first sends its microphone; `uninstall.sh`. Everything is signed ad hoc with
 the hardened runtime and the microphone entitlement (packaging/macos/entitlements.plist). pkgbuild makes the component

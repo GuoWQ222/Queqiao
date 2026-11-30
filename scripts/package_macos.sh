@@ -100,20 +100,56 @@ if [ $test = 0 ]; then
 fi
 # macOS 11 is the oldest the programs run on (ScreenCaptureKit from 12.3, with fallbacks before it).
 export MACOSX_DEPLOYMENT_TARGET=11.0
+mkdir -p "$out" || fail "out folder"
+out=$(cd "$out" && pwd)
+
+# OpenSSL (str0m's DTLS), built here for each architecture and linked statically, from the source the openssl-src crate
+# carries (the version Cargo.lock names): the crate's own build (the agent's "vendored") bakes its build folder into
+# libcrypto (the engines' and modules' folders, under --prefix) and its compiler flags with our -ffile-prefix-map
+# (the build machine's folders) into the version text. Here: /usr/local as the prefix (as an installed OpenSSL), no
+# engines or modules (nothing loaded at run time), and none of our C flags (OpenSSL's own file names are relative).
+# The options are the crate's, plus no-engine.
+openssl_version=$(awk '/^name = "openssl-src"$/ { getline; gsub(/"/, "", $3); print $3 }' "$ws/Cargo.lock")
+[ -n "$openssl_version" ] || fail "openssl-src's version not in Cargo.lock"
+# shellcheck disable=SC2086
+(cd "$ws" && cargo fetch -q ${CARGO_ARGS:-}) || fail "cargo fetch"
+openssl_source=$(ls -d "$cargo_home"/registry/src/*/"openssl-src-$openssl_version"/openssl 2> /dev/null | head -1)
+[ -f "$openssl_source/Configure" ] || fail "no source of OpenSSL (openssl-src $openssl_version) in $cargo_home"
+build_openssl() {
+    local arch=$1 config folder=$out/openssl-$1
+    case "$arch" in
+        aarch64) config=darwin64-arm64-cc ;;
+        x86_64) config=darwin64-x86_64-cc ;;
+    esac
+    rm -rf "$folder" && mkdir -p "$folder/source" && cp -R "$openssl_source/." "$folder/source/" || return 1
+    (
+        cd "$folder/source" || exit 1
+        unset CFLAGS CXXFLAGS
+        perl ./Configure "$config" --prefix=/usr/local --openssldir=/usr/local/ssl --libdir=lib no-shared no-module \
+            no-engine no-tests no-comp no-zlib no-zlib-dynamic no-legacy no-ssl3 no-md2 no-rc5 no-weak-ssl-ciphers \
+            no-camellia no-idea no-seed > "$folder/configure.log" 2>&1 \
+            && make -j "$(sysctl -n hw.ncpu)" build_libs > "$folder/make.log" 2>&1 \
+            && make install_dev DESTDIR="$folder/install" > "$folder/install.log" 2>&1
+    ) || { tail -20 "$folder"/*.log >&2; return 1; }
+    echo "$folder/install/usr/local"
+}
+
 programs=(queqiao-agent queqiao-viewer queqiao-service)
 built=()
 for arch in "${arches[@]}"; do
     triple=$arch-apple-darwin
+    echo "building OpenSSL $openssl_version for $triple"
+    openssl_dir=$(build_openssl "$arch") || fail "OpenSSL for $triple"
     echo "building for $triple"
-    # One cargo run for all three: the agent's vendored OpenSSL then serves the viewer too.
+    # One cargo run for all three. OpenSSL is the one built above, not the crate's own (OPENSSL_NO_VENDOR).
     # shellcheck disable=SC2086
-    (cd "$ws" && CARGO_TARGET_DIR=$build_dir QUEQIAO_VERSION=$version cargo build --release -q ${CARGO_ARGS:-} \
+    (cd "$ws" && CARGO_TARGET_DIR=$build_dir QUEQIAO_VERSION=$version OPENSSL_NO_VENDOR=1 OPENSSL_STATIC=1 \
+        OPENSSL_DIR=$openssl_dir cargo build --release -q ${CARGO_ARGS:-} \
         --target "$triple" -p queqiao-agent -p queqiao-viewer -p queqiao-service ${features[@]+"${features[@]}"}) || fail "build $triple"
     built+=("$build_dir/$triple/release")
 done
 unset CARGO_ENCODED_RUSTFLAGS CFLAGS CXXFLAGS
 
-mkdir -p "$out" || fail "out folder"
 stage=$out/macos-stage-$version
 rm -rf "$stage" && mkdir -p "$stage/root" || fail stage
 root=$stage/root
@@ -130,7 +166,8 @@ for program in "${programs[@]}"; do
     else
         cp "${inputs[0]}" "$app/Contents/MacOS/$program" || fail "copy $program"
     fi
-    strip -x "$app/Contents/MacOS/$program" 2> /dev/null || true
+    # Without the local symbols and the debug map (its object files' paths in the build folder).
+    strip -S -x "$app/Contents/MacOS/$program" 2> /dev/null || true
     chmod 755 "$app/Contents/MacOS/$program"
     lipo -info "$app/Contents/MacOS/$program"
 done
@@ -185,6 +222,8 @@ if [ $test = 0 ]; then
     for program in "${programs[@]}"; do
         for folder in "$HOME" "$cargo_home" "$rustup_home" "$target" "$ws"; do
             if grep -q -a -F -- "$folder/" "$app/Contents/MacOS/$program"; then
+                # Which texts hold it, so the source can be found.
+                strings -a "$app/Contents/MacOS/$program" | grep -F -- "$folder/" | sort -u | head -20
                 fail "$program holds the build machine's folder $folder"
             fi
         done
