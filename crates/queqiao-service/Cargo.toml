@@ -1,6 +1,6 @@
 [package]
 name = "queqiao-service"
-description = "The service (Windows: LocalSystem; Linux: root under systemd): the desktop helper for the sign-in, lock and UAC screens, and the agent of the person signed in"
+description = "The service (Windows: LocalSystem; Linux: root under systemd; macOS: a LaunchDaemon): the desktop helper for the sign-in, lock and UAC screens, and the agent of the person signed in"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,12 +10,16 @@ publish.workspace = true
 test-switches = ["queqiao-update/test-key"]
 
 [dependencies]
-queqiao-capture.workspace = true
 queqiao-core.workspace = true
-queqiao-display.workspace = true
-queqiao-input.workspace = true
 queqiao-local.workspace = true
 queqiao-update.workspace = true
+
+# The desktop helper's capture, banner and input (Windows and Linux; on macOS the agent captures the login window
+# itself).
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+queqiao-capture.workspace = true
+queqiao-display.workspace = true
+queqiao-input.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Super Screen: the agent's virtual monitors (only SYSTEM and administrators may open the driver).
@@ -42,4 +46,9 @@ windows = { workspace = true, features = [
 # capabilities; KMS capture and uinput come from queqiao-capture and queqiao-input, PAM from queqiao-core.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+libc = "0.2"
+
+# macOS (docs/MACOS.md): a LaunchDaemon; libc for processes, users and its socket's peers (Open Directory comes from
+# queqiao-core).
+[target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

@@ -1,6 +1,6 @@
-//! queqiao-service: the service on a controlled PC (Windows: LocalSystem; Linux: root under systemd, linux/mod.rs),
-//! and its desktop helper. It has no network of its own: everything from the network goes through the agent, which
-//! runs as the person signed in.
+//! queqiao-service: the service on a controlled PC (Windows: LocalSystem; Linux: root under systemd, linux/mod.rs;
+//! macOS: a LaunchDaemon, mac/mod.rs), and its desktop helper (Windows and Linux). It has no network of its own:
+//! everything from the network goes through the agent, which runs as the person signed in.
 //!
 //! - Started by Windows: in the session at the PC's screen (the console session) it keeps two processes
 //!   running, with a private channel between them: the desktop helper (SYSTEM, the only account that may see and
@@ -43,4 +43,12 @@ mod linux;
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main()
+}
+
+#[cfg(target_os = "macos")]
+mod mac;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main()
 }
