@@ -668,16 +668,31 @@ mod tests {
         for (index, row) in permissions.iter().enumerate() {
             assert_eq!(
                 row.control,
-                Control::Buttons(vec![(MENU_PERMISSION + index as u16, "Open...".into())])
+                Control::Buttons(vec![(MENU_PERMISSION + index as u16, tr("Open...").into())])
             );
         }
-        assert!(permissions[0].detail.starts_with("Allowed."));
-        assert!(permissions[1].detail.starts_with("Not allowed."));
+        // In the system's language (the PC running the tests may be set to Chinese).
+        let purpose = |index: usize| tr(PERMISSIONS[index].purpose);
+        assert_eq!(
+            permissions[0].detail,
+            trf("Allowed. {purpose}", &[("purpose", purpose(0))])
+        );
+        assert!(!PERMISSIONS[1].restart);
+        assert_eq!(
+            permissions[1].detail,
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list.",
+                &[("purpose", purpose(1))]
+            )
+        );
         // Screen Recording and Input Monitoring take effect after a restart; the page says so where not allowed.
-        assert!(
-            permission_rows(&[Some(false)])[0]
-                .detail
-                .contains("restart Queqiao")
+        assert!(PERMISSIONS[0].restart);
+        assert_eq!(
+            permission_rows(&[Some(false)])[0].detail,
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                &[("purpose", purpose(0))]
+            )
         );
         assert!(PERMISSIONS.iter().all(|p| p.pane.starts_with("Privacy_")));
         // Their ids stay below the language's and keys' (none taken twice).
