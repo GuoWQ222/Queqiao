@@ -1,5 +1,6 @@
 //! The words people see, in their language: the one chosen in Settings (Display language), else the system's:
-//! Simplified Chinese when Windows' display language is Chinese (Linux: LANG), English otherwise.
+//! Simplified Chinese when Windows' display language is Chinese (Linux: LANG; macOS: the preferred languages), English
+//! otherwise.
 //! `QUEQIAO_LANG=en` or `zh` decides above both (tests). Reports and logs stay English (tests read them).
 //!
 //! A text is looked up by its English wording, so code reads as English; one without a translation shows in
@@ -124,9 +125,25 @@ fn system_language() -> Language {
     }
 }
 
+/// macOS: the first of the person's preferred languages in System Settings ("zh-Hans-CN" is Chinese); the locale's
+/// variables only where that list cannot be read (programs launchd starts get no LANG).
+#[cfg(target_os = "macos")]
+fn system_language() -> Language {
+    match crate::platform::preferred_language() {
+        Some(tag) if tag.starts_with("zh") => Language::Chinese,
+        Some(_) => Language::English,
+        None => locale_language(),
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn system_language() -> Language {
+    locale_language()
+}
+
 /// The locale's language, as programs read it: LC_ALL, else LC_MESSAGES, else LANG ("zh_CN.UTF-8" is Chinese).
 #[cfg(not(windows))]
-fn system_language() -> Language {
+fn locale_language() -> Language {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))

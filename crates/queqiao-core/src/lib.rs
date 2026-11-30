@@ -4,6 +4,10 @@
 //! start-up, and the test switch that forces fallback paths. Planned (docs/DESIGN.md): identity.
 
 pub mod account;
+/// A macOS account's password, checked by Open Directory (the lock screen's gate, the login window).
+#[cfg(target_os = "macos")]
+#[path = "directory_mac.rs"]
+pub mod directory;
 pub mod hotkeys;
 pub mod invitation;
 pub mod moves;
@@ -15,6 +19,9 @@ pub mod pam;
 pub mod platform;
 #[cfg(target_os = "linux")]
 #[path = "platform_linux.rs"]
+pub mod platform;
+#[cfg(target_os = "macos")]
+#[path = "platform_mac.rs"]
 pub mod platform;
 pub mod protocol;
 pub mod stun;
@@ -42,9 +49,24 @@ pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
     Ok(folder)
 }
 
+/// `~/Library/Application Support/Queqiao`, where this person's Queqiao keeps its files on macOS (docs/MACOS.md):
+/// made for this person only (0700), as `%APPDATA%` is.
+#[cfg(target_os = "macos")]
+pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let folder = platform::support_folder()
+        .ok_or_else(|| std::io::Error::other("no home folder for this account"))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    Ok(folder)
+}
+
 /// `$XDG_CONFIG_HOME/queqiao` (`~/.config/queqiao`), where this person's Queqiao keeps its files: made for this person
 /// only (0700), as `%APPDATA%` is.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let base = std::env::var_os("XDG_CONFIG_HOME")
