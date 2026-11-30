@@ -69,8 +69,61 @@ pub(crate) fn privacy_test_area(left: i32, top: i32) -> queqiao_display::Rect {
     }
 }
 
-pub(crate) fn privacy_check(_duplicator: &mut Duplicator, _ui: &ui::Ui) -> String {
-    "privacy test: not on macOS yet".into()
+/// The privacy test's square in points (privacy_test_area): at least this many of the capture's pixels show it when
+/// it is not hidden from capture (more on a Retina screen).
+const PRIVACY_TEST_POINTS: usize = 320 * 200;
+
+/// Pixels of `image` near the test colour (magenta): the capture's pictures come through NV12, which shifts it a little.
+fn privacy_test_pixels(image: &BgraImage) -> usize {
+    image
+        .pixels
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] >= 230 && pixel[1] <= 25 && pixel[2] >= 230)
+        .count()
+}
+
+/// The privacy test (as on Windows): with the dark screen's test square up, the capture must not see it while it is
+/// hidden from capture, and must see it once the exclusion is turned off for a moment (so the test proves the
+/// exclusion, not a square that was never drawn).
+pub(crate) fn privacy_check(duplicator: &mut Duplicator, ui: &ui::Ui) -> String {
+    let look = |duplicator: &mut Duplicator| {
+        std::thread::sleep(Duration::from_millis(400));
+        let snapshot = duplicator
+            .snapshot_image()
+            .map_or(usize::MAX, |image| privacy_test_pixels(&image));
+        let (mut frames, mut most) = (0, 0);
+        let until = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < until {
+            if let Ok(Some(frame)) = duplicator.acquire(50)
+                && let Ok(image) = duplicator.copy_to_cpu(&frame)
+            {
+                frames += 1;
+                most = most.max(privacy_test_pixels(&image));
+            }
+        }
+        (snapshot, frames, most)
+    };
+    let hidden = look(duplicator);
+    let shown = match ui.set_privacy_excluded(false) {
+        Ok(()) => look(duplicator),
+        Err(error) => return format!("privacy test: FAIL (turning the exclusion off: {error})"),
+    };
+    let _ = ui.set_privacy_excluded(true);
+    let seen = |pixels: usize| pixels != usize::MAX && pixels * 100 >= PRIVACY_TEST_POINTS * 90;
+    let unseen = |pixels: usize| pixels * 100 <= PRIVACY_TEST_POINTS;
+    let passed =
+        unseen(hidden.0) && unseen(hidden.2) && seen(shown.0) && (shown.1 == 0 || seen(shown.2));
+    format!(
+        "privacy test: {} (test colour pixels, the square {PRIVACY_TEST_POINTS} points: hidden from capture: \
+         snapshot {}, capture {} in {} frames; not hidden: snapshot {}, capture {} in {} frames)",
+        if passed { "PASS" } else { "FAIL" },
+        hidden.0,
+        hidden.2,
+        hidden.1,
+        shown.0,
+        shown.2,
+        shown.1
+    )
 }
 
 /// `name` in the library at `path`, loaded if it is not yet (None: not there). For the private frameworks looked up at
