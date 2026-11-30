@@ -50,8 +50,8 @@ mod probe {
         accessibility_trusted, cursor_position, key_is_down, set_cursor_position,
     };
 
-    /// What the listening tap saw: (event type, key code, click state, flags, user data, typed text).
-    type Seen = (u32, i64, i64, u64, i64, String);
+    /// What the listening tap saw: (event type, key code, click state, flags, user data, typed text, location).
+    type Seen = (u32, i64, i64, u64, i64, String, (f64, f64));
 
     static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
 
@@ -85,6 +85,10 @@ mod probe {
                 CGEvent::flags(e).0,
                 field(CGEventField::EventSourceUserData),
                 text,
+                {
+                    let at = CGEvent::location(e);
+                    (at.x, at.y)
+                },
             ));
         }
         event.as_ptr()
@@ -238,6 +242,34 @@ mod probe {
             check(
                 seen.iter().all(|s| s.4 == INJECTED_MARK),
                 "every event marked as Queqiao's",
+                report,
+            );
+        }
+
+        // A click sent at once after its move lands where the move went, not where the pointer was (posted events
+        // are queued: the session test's click once missed its window so).
+        take_seen();
+        let _ = injector.inject(&InputEvent::MouseMove { x: 49152, y: 49152 });
+        for down in [true, false] {
+            let _ = injector.inject(&InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down,
+            });
+        }
+        settle();
+        let seen = take_seen();
+        if listening.is_some() {
+            let target = injector.screen().desktop_point(49152, 49152);
+            let press = seen.iter().find(|s| s.0 == 1).map(|s| (s.6, s.2));
+            check(
+                press.is_some_and(|((x, y), clicks)| {
+                    (x - f64::from(target.0)).abs() <= 2.0
+                        && (y - f64::from(target.1)).abs() <= 2.0
+                        && clicks == 1
+                }),
+                &format!(
+                    "a click right after its move: {press:?} (place, click state), expected {target:?}"
+                ),
                 report,
             );
         }
