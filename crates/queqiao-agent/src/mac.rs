@@ -165,6 +165,9 @@ pub(crate) fn restart_for_permission(lines: &mut Vec<String>) -> bool {
 }
 
 pub(crate) fn main() {
+    // A copy started to hold one of Super Screen's virtual screens (queqiao_vdisplay's helper): it never gets past
+    // this line, and does nothing else of the agent's.
+    queqiao_vdisplay::run_helper_if_asked();
     // A fresh copy asked what this program may do (permissions.rs): it answers and ends, before anything else.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == [permissions::PROBE_OPTION] {
