@@ -87,6 +87,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -o pipefail
+          # The programs themselves (clippy builds none, and the tests only their test builds).
+          cargo build -q --target aarch64-apple-darwin --workspace --bins --features "$FEATURES" 2>&1 \
+            | tee /tmp/macos_results/check/build_programs.txt
           for main in crates/*/src/main.rs; do
             name=$(basename "$(dirname "$(dirname "$main")")")
             line=$("target/aarch64-apple-darwin/debug/$name" --version 2>&1 | head -1)
