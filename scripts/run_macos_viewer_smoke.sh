@@ -43,17 +43,22 @@ sys.exit(0 if len(seen) > 8 else 1)
 EOF
 }
 
-# One run: the stand-in PC on the account for 40 s, the viewer connects to it and shows it for 15 s.
+# One run: the stand-in PC on the account for 40 s, the viewer connects to it and shows it for 15 s. Each program has a
+# home folder of its own, as two PCs would: on macOS the files (the device's identity, the saved login) are in
+# ~/Library/Application Support/Queqiao whatever the test agent's folder argument says, and the two programs seal
+# them with different keys (the viewer's test build its key file, the test agent the login keychain's key), so in one
+# folder one could not open what the other sealed ("sealed with another key").
 run() {
     local name=$1; shift
     local dir=$out/$name
-    mkdir -p "$dir"
-    "$bin/examples/test_agent" "$dir/agent" "127.0.0.1:$port" "$pin" tester "$password" "mac-test-$name" 40 \
-        "$dir/agent_report.txt" > "$dir/agent.txt" 2>&1 &
+    mkdir -p "$dir" "$dir/agent_home" "$dir/viewer_home"
+    HOME="$dir/agent_home" "$bin/examples/test_agent" "$dir/agent" "127.0.0.1:$port" "$pin" tester "$password" \
+        "mac-test-$name" 40 "$dir/agent_report.txt" > "$dir/agent.txt" 2>&1 &
     local agent=$!
     pids+=($agent)
     sleep 3
-    env "$@" "$bin/queqiao-viewer" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
+    env HOME="$dir/viewer_home" "$@" "$bin/queqiao-viewer" --server "127.0.0.1:$port" --pin "$pin" --user tester \
+        --password "$password" \
         --device "mac-test-$name" --seconds 15 --report "$dir/viewer_report.txt" --ui-pictures "$dir" \
         > "$dir/viewer.txt" 2>&1 &
     local viewer=$!
@@ -65,6 +70,7 @@ run() {
     wait "$viewer"; local code=$?
     kill "$agent" 2> /dev/null
     cat "$dir/viewer_report.txt" 2> /dev/null
+    tail -n 20 "$dir/viewer.txt" 2> /dev/null
     grep -q '^RESULT PASS' "$dir/viewer_report.txt" 2> /dev/null \
         || finish "MACOS_VIEWER_SMOKE_FAIL $name: the viewer's result (exit $code)"
     [ -s "$dir/viewer_session.bmp" ] || finish "MACOS_VIEWER_SMOKE_FAIL $name: no picture of the session window"
