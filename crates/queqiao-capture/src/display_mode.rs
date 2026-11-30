@@ -241,11 +241,18 @@ pub fn screen_modes(id: u32) -> Vec<ScreenMode> {
         .collect()
 }
 
-/// macOS: display `id` (a Super Screen) at the scale nearest `scale` percent with the pixels it has (HiDPI for 200 %),
-/// for this process; the scale it has then.
+/// macOS: the mode display `id` has now.
 #[cfg(target_os = "macos")]
-pub fn set_scale(id: u32, scale: u16) -> Result<u16, String> {
-    platform::set_scale(id, scale)
+pub fn screen_mode(id: u32) -> Option<ScreenMode> {
+    platform::current(id).ok().map(|(mode, _)| mode)
+}
+
+/// macOS: display `id` (a Super Screen) at `pixels` (its size: macOS may have taken another of its modes when it was
+/// made or given new ones) and the scale nearest `scale` percent (HiDPI for 200 %), for this process; the scale it has
+/// then.
+#[cfg(target_os = "macos")]
+pub fn set_scale(id: u32, pixels: (u32, u32), scale: u16) -> Result<u16, String> {
+    platform::set_scale(id, pixels, scale)
 }
 
 #[cfg(windows)]
@@ -703,7 +710,7 @@ mod platform {
             .collect()
     }
 
-    fn current(
+    pub(super) fn current(
         display: CGDirectDisplayID,
     ) -> Result<(ScreenMode, CFRetained<CGDisplayMode>), String> {
         let mode = CGDisplayCopyDisplayMode(display).ok_or("the screen's mode cannot be read")?;
@@ -806,12 +813,16 @@ mod platform {
         apply(display, &modes[chosen].1)
     }
 
-    pub(super) fn set_scale(display: CGDirectDisplayID, scale: u16) -> Result<u16, String> {
+    pub(super) fn set_scale(
+        display: CGDirectDisplayID,
+        pixels: (u32, u32),
+        scale: u16,
+    ) -> Result<u16, String> {
         let (now, _) = current(display)?;
         let modes = all(display);
         let described: Vec<ScreenMode> = modes.iter().map(|(m, _)| *m).collect();
-        let chosen = scaled_mode(&described, now.pixels, scale, &now)
-            .ok_or("the screen has no mode of its size")?;
+        let chosen = scaled_mode(&described, pixels, scale, &now)
+            .ok_or_else(|| format!("the screen has no mode of {}x{} pixels", pixels.0, pixels.1))?;
         if modes[chosen].0 != now {
             apply(display, &modes[chosen].1)?;
         }
