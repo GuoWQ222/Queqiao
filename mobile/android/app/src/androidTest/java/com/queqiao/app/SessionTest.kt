@@ -44,7 +44,25 @@ import kotlin.concurrent.thread
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class SessionTest {
-    @get:Rule
+    /**
+     * Before the app is started: Xiaomi's HyperOS refuses an activity started by an app it counts as in the background
+     * unless that app may "display pop-up windows while running in the background" (HyperOS's own permission, app op
+     * 10021, off by default), test or not; Test Lab's own screen is in front when the test starts the app, so the start
+     * was refused ("Abort background activity starts") and the test waited out its time limit. Allowed through the
+     * shell first; elsewhere the op does not exist and nothing changes. People start the app themselves: not affected.
+     */
+    @get:Rule(order = 0)
+    val backgroundStart = object : org.junit.rules.ExternalResource() {
+        override fun before() {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val app = instrumentation.targetContext.packageName
+            instrumentation.uiAutomation.executeShellCommand("appops set $app 10021 allow").use { output ->
+                java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+            }
+        }
+    }
+
+    @get:Rule(order = 1)
     val rule = createAndroidComposeRule<MainActivity>()
 
     private val args = InstrumentationRegistry.getArguments()
