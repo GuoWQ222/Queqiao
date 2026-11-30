@@ -1,0 +1,79 @@
+#!/bin/bash
+# The macOS viewer on a Mac (a CI runner's logged-in desktop): a queqiao-server of its own on 127.0.0.1 with one user,
+# a stand-in PC on the account (queqiao-mobile's examples/test_agent: a moving test picture, no capture, so no screen
+# recording permission is needed), and the viewer connecting to it by name, twice: with Metal, then with the CPU
+# presenter (QUEQIAO_PRESENTER=cpu). Each run must show pictures, take a picture of its session window
+# (viewer_session.bmp: the test picture, not black), and end by itself after its seconds; the viewer's main thread
+# runs AppKit (run_main_loop), its session window and bar are AppKit windows. Pictures and logs go to OUT (default
+# /tmp/macos_results/viewer).
+# Needs (release builds): queqiao-server, the test agent (cargo build --release -p queqiao-mobile --example
+# test_agent), the viewer with its test switches (cargo build --release -p queqiao-viewer --features test-switches).
+# Prints MACOS_VIEWER_SMOKE_PASS or MACOS_VIEWER_SMOKE_FAIL <why>.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+out=${OUT:-/tmp/macos_results/viewer}
+bin=${CARGO_TARGET_DIR:-target}/release
+rm -rf "$out"; mkdir -p "$out"
+pids=()
+finish() { kill "${pids[@]}" 2> /dev/null; echo "$1"; exit 0; }
+for program in queqiao-server queqiao-viewer examples/test_agent; do
+    [ -x "$bin/$program" ] || finish "MACOS_VIEWER_SMOKE_FAIL no $program in $bin"
+done
+data=$out/server
+init=$("$bin/queqiao-server" init --data "$data" 2>&1)
+pin=$(printf '%s\n' "$init" | grep -o 'fingerprint: [0-9a-f]\{64\}' | head -1 | cut -d' ' -f2)
+[ -n "$pin" ] || { echo "$init"; finish "MACOS_VIEWER_SMOKE_FAIL server init"; }
+password=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+printf '%s\n' "$password" | "$bin/queqiao-server" add-user tester --data "$data" > "$out/add_user.txt" 2>&1
+port=$(( 47900 + RANDOM % 300 ))
+"$bin/queqiao-server" serve --listen "127.0.0.1:$port" --data "$data" --public-ip 127.0.0.1 --turn-port 0 \
+    > "$out/server.txt" 2>&1 &
+pids+=($!)
+for _ in $(seq 50); do nc -z 127.0.0.1 "$port" 2> /dev/null && break; sleep 0.2; done
+
+# Whether a bitmap file (32-bit, as save_screen_picture writes) shows more than one colour: the picture, not black.
+not_flat() {
+    python3 - "$1" << 'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+offset = struct.unpack_from("<I", data, 10)[0]
+pixels = data[offset:]
+seen = {pixels[i:i + 3] for i in range(0, len(pixels) - 3, 4 * 97)}
+sys.exit(0 if len(seen) > 8 else 1)
+EOF
+}
+
+# One run: the stand-in PC on the account for 40 s, the viewer connects to it and shows it for 15 s.
+run() {
+    local name=$1; shift
+    local dir=$out/$name
+    mkdir -p "$dir"
+    "$bin/examples/test_agent" "$dir/agent" "127.0.0.1:$port" "$pin" tester "$password" "mac-test-$name" 40 \
+        "$dir/agent_report.txt" > "$dir/agent.txt" 2>&1 &
+    local agent=$!
+    pids+=($agent)
+    sleep 3
+    env "$@" "$bin/queqiao-viewer" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
+        --device "mac-test-$name" --seconds 15 --report "$dir/viewer_report.txt" --ui-pictures "$dir" \
+        > "$dir/viewer.txt" 2>&1 &
+    local viewer=$!
+    # The viewer ends by itself; one that hangs (its main thread, its windows) fails the run.
+    for _ in $(seq 90); do kill -0 "$viewer" 2> /dev/null || break; sleep 1; done
+    if kill -0 "$viewer" 2> /dev/null; then
+        kill "$viewer"; finish "MACOS_VIEWER_SMOKE_FAIL $name: the viewer did not end by itself"
+    fi
+    wait "$viewer"; local code=$?
+    kill "$agent" 2> /dev/null
+    cat "$dir/viewer_report.txt" 2> /dev/null
+    grep -q '^RESULT PASS' "$dir/viewer_report.txt" 2> /dev/null \
+        || finish "MACOS_VIEWER_SMOKE_FAIL $name: the viewer's result (exit $code)"
+    [ -s "$dir/viewer_session.bmp" ] || finish "MACOS_VIEWER_SMOKE_FAIL $name: no picture of the session window"
+    not_flat "$dir/viewer_session.bmp" || finish "MACOS_VIEWER_SMOKE_FAIL $name: the session window shows no picture"
+}
+
+run metal QUEQIAO_PRESENTER=metal
+grep -q '^present: Metal' "$out/metal/viewer_report.txt" \
+    || echo "note: Metal was not used on this runner ($(grep '^present:' "$out/metal/viewer_report.txt"))"
+run cpu QUEQIAO_PRESENTER=cpu
+grep -q '^present: CPU' "$out/cpu/viewer_report.txt" || finish "MACOS_VIEWER_SMOKE_FAIL cpu: not the CPU presenter"
+finish MACOS_VIEWER_SMOKE_PASS
