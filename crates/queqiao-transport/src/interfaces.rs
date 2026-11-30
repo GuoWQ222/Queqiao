@@ -70,7 +70,12 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
     (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && s[1] == 0) && s[0] != 0x2002
 }
 
-/// A unique local address (fc00::/7): reachable within one site or VPN only.
+/// A unique local address (fc00::/7): reachable within one site or VPN only. Used by the uplink lists (Windows,
+/// Linux, Android); iOS and macOS have none of their own.
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "android")),
+    allow(dead_code)
+)]
 fn private_ipv6(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xfe00) == 0xfc00
 }

@@ -232,7 +232,7 @@ impl CpuPresenter {
         let (width, height) = (size.0 as usize, size.1 as usize);
         self.pixels.resize(width * height * 4, 0);
         picture_to_bgra(
-            &picture.data,
+            picture.data,
             picture.pitch,
             picture.rows,
             layout,
