@@ -1,7 +1,9 @@
-//! The controlled PC's side on Linux (docs/LINUX.md): command lines in pseudo terminals, with the API of Windows'
-//! ConPTY one (pty.rs). The person's own shell ($SHELL, else bash, else sh) starts in their home folder as the leader
-//! of a session of its own, with the pseudo terminal as its controlling terminal; TERM=xterm-256color, which the
-//! viewer's console renders.
+//! The controlled PC's side on Linux (docs/LINUX.md) and macOS (docs/MACOS.md): command lines in pseudo terminals,
+//! with the API of Windows' ConPTY one (pty.rs). The person's own shell ($SHELL, else bash, else sh; on macOS their
+//! account's login shell, zsh by default) starts in their home folder as the leader of a session of its own, with the
+//! pseudo terminal as its controlling terminal; TERM=xterm-256color, which the viewer's console renders. On macOS it
+//! starts as a login shell, as Terminal.app starts it: the agent runs under launchd, whose PATH lacks what the
+//! person's profile adds (path_helper's /etc/paths, Homebrew).
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -35,11 +37,13 @@ fn window_size(cols: u16, rows: u16) -> libc::winsize {
     }
 }
 
-/// The person's shell: $SHELL when it is an absolute path that exists, else bash, else sh.
+/// The person's shell: $SHELL when it is an absolute path that exists, else (macOS) their account's login shell, else
+/// bash, else sh.
 fn shell_path() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|path| path.starts_with('/') && std::path::Path::new(path).exists())
+        .or_else(account_shell)
         .or_else(|| {
             ["/bin/bash", "/usr/bin/bash"]
                 .into_iter()
@@ -47,6 +51,35 @@ fn shell_path() -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+/// The login shell of this process's account, from the user database (launchd gives its jobs no SHELL).
+#[cfg(target_os = "macos")]
+fn account_shell() -> Option<String> {
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as libc::c_char; 16384];
+    let mut found = std::ptr::null_mut();
+    unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if found.is_null() || entry.pw_shell.is_null() {
+        return None;
+    }
+    let shell = unsafe { std::ffi::CStr::from_ptr(entry.pw_shell) }
+        .to_string_lossy()
+        .into_owned();
+    (shell.starts_with('/') && std::path::Path::new(&shell).exists()).then_some(shell)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn account_shell() -> Option<String> {
+    None
 }
 
 fn shell_name(path: &str) -> &'static str {
@@ -65,15 +98,16 @@ fn shell_name(path: &str) -> &'static str {
 impl Pty {
     /// The person's shell in their home folder.
     pub fn spawn(cols: u16, rows: u16) -> Result<Pty, String> {
-        let size = window_size(cols, rows);
+        // Mutable pointers: macOS' openpty takes the terminal settings and size so (Linux: constant ones).
+        let mut size = window_size(cols, rows);
         let (mut master, mut slave) = (-1, -1);
         let opened = unsafe {
             libc::openpty(
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &size,
+                std::ptr::null_mut(),
+                &raw mut size,
             )
         };
         if opened != 0 {
@@ -98,10 +132,14 @@ impl Pty {
             .stdin(io(&slave)?)
             .stdout(io(&slave)?)
             .stderr(io(&slave)?);
+        // macOS: a login shell ("-zsh"), as Terminal.app starts it.
+        if cfg!(target_os = "macos") {
+            command.arg0(format!("-{}", path.rsplit('/').next().unwrap_or("sh")));
+        }
         // A session of its own, with the pseudo terminal as its controlling terminal (job control, Ctrl+C).
         unsafe {
             command.pre_exec(|| {
-                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())

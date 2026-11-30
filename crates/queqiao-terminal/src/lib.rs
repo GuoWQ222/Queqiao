@@ -5,24 +5,25 @@
 //! - The controlling PC shows each in a console window of its own ([`window::TerminalWindow`]): a helper
 //!   process (the viewer started again with `--terminal-pipe`) whose console renders the VT output and turns
 //!   keys into VT input, connected to the viewer by two one-way named pipes. On Linux the window is the desktop's
-//!   terminal emulator running that helper, connected by one Unix socket (window_unix.rs, helper_unix.rs).
+//!   terminal emulator running that helper, connected by one Unix socket (window_unix.rs, helper_unix.rs); on macOS
+//!   it is Terminal.app, the same way.
 //!
 //! [`TerminalMessage`] is what goes between them; several command lines can be open at once.
 
 #[cfg(windows)]
 mod helper;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "helper_unix.rs"]
 mod helper;
 #[cfg(windows)]
 mod pty;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "pty_unix.rs"]
 mod pty;
 mod terminals;
 #[cfg(windows)]
 mod window;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "window_unix.rs"]
 mod window;
 
