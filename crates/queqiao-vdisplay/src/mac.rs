@@ -19,7 +19,7 @@
 //! pixels, half as many points: macOS' "Retina" look); which of the two is used is the display configuration's
 //! choice (queqiao_capture::display_mode::set_scale).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{msg_send, sel};
-use objc2_core_foundation::{CGPoint, CGSize};
+use objc2_core_foundation::{CFRunLoop, CGPoint, CGSize, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSArray, NSString};
 
 /// At most this many virtual screens at once (as Windows' driver allows).
@@ -417,6 +417,7 @@ impl VirtualDisplay {
         // Called when macOS ends the screen itself (not when we release it).
         let handler = RcBlock::new(move |_display: *mut AnyObject, _reason: *mut AnyObject| {
             ended.store(true, Ordering::SeqCst);
+            TERMINATIONS.fetch_add(1, Ordering::SeqCst);
         });
         unsafe {
             let _: () = msg_send![&*descriptor, setName: &*name];
@@ -585,6 +586,16 @@ impl Drop for VirtualDisplay {
     }
 }
 
+/// How often macOS ran a screen's termination handler in this process.
+static TERMINATIONS: AtomicU32 = AtomicU32::new(0);
+
+/// How often macOS ended one of this process' virtual screens (its termination handler ran): a probe's diagnosis of
+/// how a released screen goes.
+#[doc(hidden)]
+pub fn terminations() -> u32 {
+    TERMINATIONS.load(Ordering::SeqCst)
+}
+
 /// How long macOS takes at most to take a released screen away.
 const GONE_WITHIN: Duration = Duration::from_secs(5);
 
@@ -593,7 +604,9 @@ fn release(monitors: Vec<Monitor>) {
     autoreleasepool(|_| drop(monitors));
 }
 
-/// Polls `done` every 50 ms until it holds or `limit` passes.
+/// Polls `done` every 50 ms until it holds or `limit` passes. On the main thread the main run loop runs meanwhile
+/// instead of the thread sleeping: CoreGraphics finishes some display changes there (the main dispatch queue and its
+/// display notifications), which a main thread waiting otherwise would hold up for as long as it waits.
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> std::result::Result<(), ()> {
     let started = Instant::now();
     loop {
@@ -603,7 +616,17 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> std::result::R
         if started.elapsed() > limit {
             return Err(());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        pause(Duration::from_millis(50));
+    }
+}
+
+/// A short wait: the main run loop run for that long on the main thread, else a sleep.
+fn pause(time: Duration) {
+    if objc2::MainThreadMarker::new().is_some() {
+        let mode = unsafe { kCFRunLoopDefaultMode };
+        autoreleasepool(|_| CFRunLoop::run_in_mode(mode, time.as_secs_f64(), false));
+    } else {
+        std::thread::sleep(time);
     }
 }
 
