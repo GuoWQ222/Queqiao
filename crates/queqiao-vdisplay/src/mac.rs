@@ -3,9 +3,13 @@
 //! public headers, so the classes are looked up at run time and every selector is checked before it is sent: where
 //! they are missing (or changed), Super Screen is refused with a message instead of crashing.
 //!
+//! Each screen is held by a helper process of its own (this program started again, mac/helper.rs): the screen goes
+//! when that process ends, which is the one way macOS was seen to take a virtual screen away (CI, macOS 15).
+//!
 //! Typical agent flow (in the person's GUI session, as the person; no administrator rights, no driver):
-//! 1. `let vd = VirtualDisplay::open()?;` keep `vd` for as long as the screens should exist: each lives as long as its
-//!    object, so when `vd` is dropped (or the process ends, also by a crash) macOS removes them.
+//! 0. `queqiao_vdisplay::run_helper_if_asked()` first thing in `main()`: the helpers are this program.
+//! 1. `let vd = VirtualDisplay::open()?;` keep `vd` for as long as the screens should exist: when it is dropped (or
+//!    this process ends, also by a crash) the helpers end and macOS removes the screens.
 //! 2. `let m = vd.add_monitor(&MonitorConfig::new(1, Mode::new(2560, 1440, 60)).hidpi(true))?;` waits until macOS
 //!    has the screen online; `m.display_id` is its CGDirectDisplayID (for capture and the display functions).
 //! 3. `topology::only(&m)` = Super Screen: the PC's own screens mirror the virtual one, which becomes the main screen,
@@ -19,17 +23,21 @@
 //! pixels, half as many points: macOS' "Retina" look); which of the two is used is the display configuration's
 //! choice (queqiao_capture::display_mode::set_scale).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchRetained};
-use objc2::rc::{Allocated, Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, AnyObject, Sel};
-use objc2::{msg_send, sel};
-use objc2_core_foundation::{CFRunLoop, CGPoint, CGSize, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSArray, NSString};
+use objc2::runtime::{AnyClass, Sel};
+use objc2::sel;
+
+use crate::spec::{Said, Spec};
+
+/// The helper process that holds one screen.
+mod helper;
 
 /// At most this many virtual screens at once (as Windows' driver allows).
 pub const MAX_MONITORS: usize = 4;
@@ -220,6 +228,27 @@ impl MonitorConfig {
             modes.iter().map(|m| m.height).max().unwrap_or(0),
         )
     }
+
+    /// As the helper gets it (its physical size resolved).
+    fn to_spec(&self) -> Spec {
+        let mode = |m: &Mode| (m.width, m.height, m.refresh_hz);
+        Spec {
+            id: self.monitor_id,
+            preferred: mode(&self.preferred),
+            size_mm: self.size_mm(),
+            hidpi: self.hidpi,
+            extra: self.extra_modes.iter().map(mode).collect(),
+        }
+    }
+
+    fn from_spec(spec: &Spec) -> MonitorConfig {
+        let mode = |(width, height, refresh): (u32, u32, u32)| Mode::new(width, height, refresh);
+        let extra: Vec<Mode> = spec.extra.iter().copied().map(mode).collect();
+        MonitorConfig::new(spec.id, mode(spec.preferred))
+            .physical_size_mm(spec.size_mm.0, spec.size_mm.1)
+            .hidpi(spec.hidpi)
+            .extra_modes(&extra)
+    }
 }
 
 /// A virtual screen that exists.
@@ -300,43 +329,68 @@ impl Classes {
     }
 }
 
-/// One screen made: the object that keeps it, and whether macOS ended it.
+/// One screen made: its helper process, what the helper says, and whether the screen ended.
 struct Monitor {
     info: MonitorInfo,
     config: MonitorConfig,
-    display: Retained<AnyObject>,
+    helper: Child,
+    /// The helper's input: closed, the helper ends and the screen with it.
+    input: Option<ChildStdin>,
+    said: Receiver<Said>,
+    /// macOS ended the screen, or its helper ended.
     ended: Arc<AtomicBool>,
 }
 
-/// The virtual screens this process made. Each lives as long as its object here: dropped (or the process gone), macOS
-/// removes it and goes back to the screens it had.
+/// The virtual screens this process asked for, each held by a helper process of its own (this program started again
+/// with `--virtual-screen`, see [`run_helper_if_asked`]). A screen goes when its helper ends: when it is removed, when
+/// this is dropped, and when this process ends however it ends (the helper's input closes).
 ///
-/// CoreGraphics hands the object out autoreleased too (seen on macOS 15: after our release the screen stayed online
-/// for as long as the thread lived, as the probe's main thread and the agent's session threads drain no pool of their
-/// own). So every message to these objects, and their release, happens inside an autorelease pool of its own.
+/// Not in this process: a CGVirtualDisplay released here, with no other reference to it, stayed online for as long as
+/// this process lived (CI, macOS 15), so Super Screen would have left an empty screen behind. A process' screens go
+/// with its connection to the window server.
 pub struct VirtualDisplay {
-    classes: Classes,
-    /// Where macOS calls the termination handlers.
-    queue: DispatchRetained<DispatchQueue>,
+    /// The program started as the helper (this one).
+    program: PathBuf,
     monitors: Mutex<Vec<Monitor>>,
 }
-
-// The objects are only kept, released and given settings under the lock; CoreGraphics does not tie them to a thread
-// (their callbacks come on `queue`).
-unsafe impl Send for VirtualDisplay {}
-unsafe impl Sync for VirtualDisplay {}
 
 /// Whether this macOS has virtual screens (the classes and the selectors used).
 pub fn available() -> Result<()> {
     Classes::find().map(|_| ())
 }
 
+/// Runs this process as a virtual screen's helper when it was started as one (`--virtual-screen <spec>` as its
+/// first arguments), and then never returns. Every program that uses [`VirtualDisplay`] calls it first thing in
+/// `main()`, before anything else it does (locks, windows, logs).
+pub fn run_helper_if_asked() {
+    let mut args = std::env::args_os().skip(1);
+    if args
+        .next()
+        .is_some_and(|first| first == helper::HELPER_OPTION)
+    {
+        let word = args.next().map(|word| word.to_string_lossy().into_owned());
+        helper::serve(&word.unwrap_or_default());
+    }
+}
+
+/// How long a helper may take to make its screen, to answer, and to end.
+const HELPER_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+const HELPER_ENDS_WITHIN: Duration = Duration::from_secs(3);
+/// How long macOS takes at most to show this process a screen's arrival or departure.
+const SEEN_WITHIN: Duration = Duration::from_secs(5);
+
 impl VirtualDisplay {
-    /// Fails when this macOS has no virtual screens (before macOS 11, or the classes changed).
+    /// Fails when this macOS has no virtual screens (before macOS 11, or the classes changed), or the program's own
+    /// path (the helper's) cannot be found.
     pub fn open() -> Result<Self> {
+        Classes::find()?;
+        let program = std::env::current_exe().map_err(|e| {
+            Error(format!(
+                "this program's path for the virtual screen's helper: {e}"
+            ))
+        })?;
         Ok(VirtualDisplay {
-            classes: Classes::find()?,
-            queue: DispatchQueue::new("queqiao.vdisplay", None),
+            program,
             monitors: Mutex::new(Vec::new()),
         })
     }
@@ -360,131 +414,82 @@ impl VirtualDisplay {
         if monitors.len() >= MAX_MONITORS {
             return Err(format!("at most {MAX_MONITORS} virtual screens").into());
         }
-        let monitor = autoreleasepool(|_| self.make(config))?;
+        let monitor = self.start(config)?;
         let info = monitor.info;
         monitors.push(monitor);
         drop(monitors);
-        wait_until(Duration::from_secs(5), || {
-            topology::is_online(info.display_id)
-        })
-        .map_err(|_| {
+        // The helper sees it online; this process too, a moment later.
+        if wait_until(SEEN_WITHIN, || topology::is_online(info.display_id)).is_err() {
             let _ = self.remove_monitor(info.monitor_id);
-            Error::from("macOS made the virtual screen but did not bring it online")
-        })?;
+            return Err("macOS made the virtual screen but did not bring it online here".into());
+        }
         Ok(info)
     }
 
-    fn make(&self, config: &MonitorConfig) -> Result<Monitor> {
+    /// The helper started for `config`; returns once it says its screen is online.
+    fn start(&self, config: &MonitorConfig) -> Result<Monitor> {
+        let mut helper = Command::new(&self.program)
+            .arg(helper::HELPER_OPTION)
+            .arg(config.to_spec().to_word())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| Error(format!("the virtual screen's helper did not start: {e}")))?;
+        let output = helper.stdout.take().ok_or("the helper's output")?;
+        let (sender, said) = mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));
-        let descriptor = self.descriptor(config, ended.clone())?;
-        let allocated: Allocated<AnyObject> = unsafe { msg_send![self.classes.display, alloc] };
-        let display: Option<Retained<AnyObject>> =
-            unsafe { msg_send![allocated, initWithDescriptor: &*descriptor] };
-        let display = display.ok_or("macOS did not make the virtual screen")?;
-        let mode_count = self.apply(&display, config)?;
-        let display_id: u32 = unsafe { msg_send![&*display, displayID] };
-        if display_id == 0 {
-            return Err("macOS made the virtual screen without a display id".into());
-        }
-        Ok(Monitor {
-            info: MonitorInfo {
-                monitor_id: config.monitor_id,
-                display_id,
-                preferred: config.preferred,
-                hidpi: config.hidpi,
-                mode_count,
-                flags: 0,
-            },
+        let ended_here = ended.clone();
+        let reader = std::thread::Builder::new()
+            .name("queqiao-vdisplay".into())
+            .spawn(move || {
+                for line in BufReader::new(output).lines() {
+                    let Ok(line) = line else {
+                        break;
+                    };
+                    match Said::parse(&line) {
+                        Some(Said::Ended) => ended_here.store(true, Ordering::SeqCst),
+                        Some(said) => {
+                            let _ = sender.send(said);
+                        }
+                        None => {}
+                    }
+                }
+                // The helper ended: so did its screen.
+                ended_here.store(true, Ordering::SeqCst);
+            });
+        let mut monitor = Monitor {
+            info: MonitorInfo::default(),
             config: config.clone(),
-            display,
+            input: helper.stdin.take(),
+            helper,
+            said,
             ended,
-        })
-    }
-
-    /// The descriptor: name, numbers, largest size, physical size, colours, queue and termination handler.
-    fn descriptor(
-        &self,
-        config: &MonitorConfig,
-        ended: Arc<AtomicBool>,
-    ) -> Result<Retained<AnyObject>> {
-        let descriptor: Option<Retained<AnyObject>> =
-            unsafe { msg_send![self.classes.descriptor, new] };
-        let descriptor = descriptor.ok_or("macOS did not make a virtual screen descriptor")?;
-        let name = NSString::from_str(&format!("Queqiao {}", config.monitor_id));
-        let (max_wide, max_high) = config.max_pixels();
-        let (width_mm, height_mm) = config.size_mm();
-        let size = CGSize::new(f64::from(width_mm), f64::from(height_mm));
-        // Called when macOS ends the screen itself (not when we release it).
-        let handler = RcBlock::new(move |_display: *mut AnyObject, _reason: *mut AnyObject| {
-            ended.store(true, Ordering::SeqCst);
-            TERMINATIONS.fetch_add(1, Ordering::SeqCst);
-        });
-        unsafe {
-            let _: () = msg_send![&*descriptor, setName: &*name];
-            let _: () = msg_send![&*descriptor, setVendorID: VENDOR];
-            let _: () = msg_send![&*descriptor, setProductID: PRODUCT + config.monitor_id];
-            let _: () = msg_send![&*descriptor, setSerialNum: config.monitor_id];
-            let _: () = msg_send![&*descriptor, setMaxPixelsWide: max_wide];
-            let _: () = msg_send![&*descriptor, setMaxPixelsHigh: max_high];
-            let _: () = msg_send![&*descriptor, setSizeInMillimeters: size];
-            let _: () = msg_send![&*descriptor, setQueue: &*self.queue];
-            let _: () = msg_send![&*descriptor, setTerminationHandler: &*handler];
-        }
-        // The colours of sRGB (its primaries and D65 white), where this macOS takes them: without them the screen's
-        // colour profile would be undefined.
-        let takes = |selector: Sel| self.classes.descriptor.responds_to(selector);
-        unsafe {
-            if takes(sel!(setRedPrimary:)) {
-                let _: () = msg_send![&*descriptor, setRedPrimary: CGPoint::new(0.64, 0.33)];
-            }
-            if takes(sel!(setGreenPrimary:)) {
-                let _: () = msg_send![&*descriptor, setGreenPrimary: CGPoint::new(0.30, 0.60)];
-            }
-            if takes(sel!(setBluePrimary:)) {
-                let _: () = msg_send![&*descriptor, setBluePrimary: CGPoint::new(0.15, 0.06)];
-            }
-            if takes(sel!(setWhitePoint:)) {
-                let _: () = msg_send![&*descriptor, setWhitePoint: CGPoint::new(0.3127, 0.3290)];
-            }
-        }
-        Ok(descriptor)
-    }
-
-    /// The modes and HiDPI given to the screen; how many modes.
-    fn apply(&self, display: &AnyObject, config: &MonitorConfig) -> Result<u32> {
-        let settings: Option<Retained<AnyObject>> =
-            unsafe { msg_send![self.classes.settings, new] };
-        let settings = settings.ok_or("macOS did not make virtual screen settings")?;
-        let modes: Vec<Retained<AnyObject>> = config
-            .modes()
-            .iter()
-            .filter_map(|mode| {
-                let allocated: Allocated<AnyObject> =
-                    unsafe { msg_send![self.classes.mode, alloc] };
-                let made: Option<Retained<AnyObject>> = unsafe {
-                    msg_send![
-                        allocated,
-                        initWithWidth: mode.width,
-                        height: mode.height,
-                        refreshRate: f64::from(mode.refresh_hz)
-                    ]
-                };
-                made
-            })
-            .collect();
-        if modes.is_empty() {
-            return Err("macOS took none of the virtual screen's modes".into());
-        }
-        let list = NSArray::from_retained_slice(&modes);
-        let applied: bool = unsafe {
-            let _: () = msg_send![&*settings, setHiDPI: u32::from(config.hidpi)];
-            let _: () = msg_send![&*settings, setModes: &*list];
-            msg_send![display, applySettings: &*settings]
         };
-        if !applied {
-            return Err("macOS did not take the virtual screen's modes".into());
+        if let Err(error) = reader {
+            end(&mut monitor);
+            return Err(Error(format!("the helper's reader did not start: {error}")));
         }
-        Ok(modes.len() as u32)
+        match monitor.said.recv_timeout(HELPER_ANSWERS_WITHIN) {
+            Ok(Said::Ready { display, modes }) => {
+                monitor.info = MonitorInfo {
+                    monitor_id: config.monitor_id,
+                    display_id: display,
+                    preferred: config.preferred,
+                    hidpi: config.hidpi,
+                    mode_count: modes,
+                    flags: 0,
+                };
+                Ok(monitor)
+            }
+            other => {
+                end(&mut monitor);
+                Err(match other {
+                    Ok(Said::Failed(why)) => Error(why),
+                    _ => Error::from("the virtual screen's helper did not answer"),
+                })
+            }
+        }
     }
 
     /// New modes, preferred mode or HiDPI for a screen. Within the size it was made for, the screen keeps its
@@ -500,7 +505,7 @@ impl VirtualDisplay {
         let (made_wide, made_high) = monitors[index].config.max_pixels();
         if wide <= made_wide && high <= made_high {
             let monitor = &mut monitors[index];
-            monitor.info.mode_count = autoreleasepool(|_| self.apply(&monitor.display, config))?;
+            monitor.info.mode_count = ask_modes(monitor, config)?;
             monitor.info.preferred = config.preferred;
             monitor.info.hidpi = config.hidpi;
             // The size it was made for stays.
@@ -510,24 +515,22 @@ impl VirtualDisplay {
             monitor.config = kept;
             return Ok(monitor.info);
         }
-        let old = monitors.remove(index);
+        let mut old = monitors.remove(index);
         let old_id = old.info.display_id;
-        release(vec![old]);
-        let _ = wait_until(GONE_WITHIN, || !topology::is_online(old_id));
-        let mut monitor = autoreleasepool(|_| self.make(config))?;
+        end(&mut old);
+        let _ = wait_until(SEEN_WITHIN, || !topology::is_online(old_id));
+        let mut monitor = self.start(config)?;
         monitor.info.flags |= INFO_REPLUGGED;
         let info = monitor.info;
         monitors.push(monitor);
         drop(monitors);
-        wait_until(Duration::from_secs(5), || {
-            topology::is_online(info.display_id)
-        })
-        .map_err(|_| Error::from("macOS did not bring the new virtual screen online"))?;
+        wait_until(SEEN_WITHIN, || topology::is_online(info.display_id))
+            .map_err(|_| Error::from("macOS did not bring the new virtual screen online here"))?;
         Ok(info)
     }
 
-    /// Removes one screen, or all with id 0; returns once macOS has taken them away (at most a few seconds). An error
-    /// when one is still online then.
+    /// Removes one screen, or all with id 0: its helper ends, and this returns once macOS has taken the screen away
+    /// (at most a few seconds). An error when one is still online then.
     pub fn remove_monitor(&self, monitor_id: u32) -> Result<()> {
         let mut monitors = self.lock()?;
         if monitor_id != 0 && !monitors.iter().any(|m| m.info.monitor_id == monitor_id) {
@@ -539,28 +542,19 @@ impl VirtualDisplay {
         *monitors = kept;
         drop(monitors);
         let ids: Vec<u32> = gone.iter().map(|m| m.info.display_id).collect();
-        release(gone);
-        if wait_until(GONE_WITHIN, || {
+        for mut monitor in gone {
+            end(&mut monitor);
+        }
+        if wait_until(SEEN_WITHIN, || {
             ids.iter().all(|id| !topology::is_online(*id))
         })
         .is_err()
         {
             return Err(Error(format!(
-                "macOS still shows the virtual screen (display {ids:?}) after it was released"
+                "macOS still shows the virtual screen (display {ids:?}) after its helper ended"
             )));
         }
         Ok(())
-    }
-
-    /// How many references the screen's object has now (its retain count): a probe's diagnosis when a screen does not
-    /// go. None for no such screen.
-    #[doc(hidden)]
-    pub fn references(&self, monitor_id: u32) -> Option<usize> {
-        let monitors = self.lock().ok()?;
-        let monitor = monitors.iter().find(|m| m.info.monitor_id == monitor_id)?;
-        Some(autoreleasepool(|_| unsafe {
-            msg_send![&*monitor.display, retainCount]
-        }))
     }
 
     pub fn list(&self) -> Result<Vec<MonitorInfo>> {
@@ -576,37 +570,57 @@ impl VirtualDisplay {
             })
             .collect())
     }
+
+    /// The process id of the helper that holds screen `monitor_id` (a probe ends it as a crash would).
+    #[doc(hidden)]
+    pub fn helper_pid(&self, monitor_id: u32) -> Option<u32> {
+        let monitors = self.lock().ok()?;
+        let monitor = monitors.iter().find(|m| m.info.monitor_id == monitor_id)?;
+        Some(monitor.helper.id())
+    }
 }
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
         if let Ok(monitors) = self.monitors.get_mut() {
-            release(std::mem::take(monitors));
+            for mut monitor in std::mem::take(monitors) {
+                end(&mut monitor);
+            }
         }
     }
 }
 
-/// How often macOS ran a screen's termination handler in this process.
-static TERMINATIONS: AtomicU32 = AtomicU32::new(0);
-
-/// How often macOS ended one of this process' virtual screens (its termination handler ran): a probe's diagnosis of
-/// how a released screen goes.
-#[doc(hidden)]
-pub fn terminations() -> u32 {
-    TERMINATIONS.load(Ordering::SeqCst)
+/// New modes asked of a screen's helper; how many it took.
+fn ask_modes(monitor: &mut Monitor, config: &MonitorConfig) -> Result<u32> {
+    let input = monitor
+        .input
+        .as_mut()
+        .ok_or("the virtual screen's helper has ended")?;
+    writeln!(input, "modes {}", config.to_spec().to_word())
+        .and_then(|()| input.flush())
+        .map_err(|e| Error(format!("the virtual screen's helper: {e}")))?;
+    match monitor.said.recv_timeout(HELPER_ANSWERS_WITHIN) {
+        Ok(Said::Taken { modes }) => Ok(modes),
+        Ok(Said::Failed(why)) => Err(Error(why)),
+        _ => Err("the virtual screen's helper did not answer".into()),
+    }
 }
 
-/// How long macOS takes at most to take a released screen away.
-const GONE_WITHIN: Duration = Duration::from_secs(5);
-
-/// The screens' objects released inside a pool of their own, so that nothing of them waits in a pool of the thread.
-fn release(monitors: Vec<Monitor>) {
-    autoreleasepool(|_| drop(monitors));
+/// A screen's helper ended: its input closed (it ends by itself), killed if it has not after a moment.
+fn end(monitor: &mut Monitor) {
+    monitor.input.take();
+    let started = Instant::now();
+    while started.elapsed() < HELPER_ENDS_WITHIN {
+        if !matches!(monitor.helper.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = monitor.helper.kill();
+    let _ = monitor.helper.wait();
 }
 
-/// Polls `done` every 50 ms until it holds or `limit` passes. On the main thread the main run loop runs meanwhile
-/// instead of the thread sleeping: CoreGraphics finishes some display changes there (the main dispatch queue and its
-/// display notifications), which a main thread waiting otherwise would hold up for as long as it waits.
+/// Polls `done` every 50 ms until it holds or `limit` passes.
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> std::result::Result<(), ()> {
     let started = Instant::now();
     loop {
@@ -616,17 +630,7 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> std::result::R
         if started.elapsed() > limit {
             return Err(());
         }
-        pause(Duration::from_millis(50));
-    }
-}
-
-/// A short wait: the main run loop run for that long on the main thread, else a sleep.
-fn pause(time: Duration) {
-    if objc2::MainThreadMarker::new().is_some() {
-        let mode = unsafe { kCFRunLoopDefaultMode };
-        autoreleasepool(|_| CFRunLoop::run_in_mode(mode, time.as_secs_f64(), false));
-    } else {
-        std::thread::sleep(time);
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

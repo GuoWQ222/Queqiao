@@ -23,13 +23,7 @@ objc2 = "0.6"
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = [
-    "std",
-    "objc2",
-    "CFCGTypes",
-    "CFDate",
-    "CFRunLoop",
-] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
     "libc",
@@ -39,8 +33,15 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-# The probe (examples/mac_vdisplay_probe.rs): the virtual screen's modes and scale, one picture of it.
+# The probe (examples/mac_vdisplay_probe.rs): the virtual screen's modes and scale, one picture of it, AppKit's event
+# loop on its main thread as in the agent.
 queqiao-capture.workspace = true
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
     "libc",
