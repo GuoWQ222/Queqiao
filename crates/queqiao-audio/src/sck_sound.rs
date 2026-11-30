@@ -35,7 +35,7 @@ use objc2_screen_capture_kit::{
 };
 
 use crate::coreaudio::own_sound_wanted;
-use crate::ring::{Resampler, Ring};
+use crate::ring::{Resampler, Ring, to_stereo};
 use crate::{CHANNELS, SAMPLE_RATE};
 
 /// How long the system may take to list the screens and to start the stream.
@@ -63,6 +63,8 @@ struct Counts {
     /// The first sound format seen, and the last reason a sound buffer was not taken.
     format: Mutex<Option<String>>,
     skipped: Mutex<Option<String>>,
+    /// How the samples were read (the buffer list, or the data itself and why).
+    path: Mutex<Option<String>>,
 }
 
 define_class!(
@@ -122,6 +124,8 @@ pub struct SoundCounts {
     pub loud: u64,
     pub format: Option<String>,
     pub skipped: Option<String>,
+    /// How the samples were read.
+    pub path: Option<String>,
     pub stopped: Option<String>,
     pub includes_own: bool,
 }
@@ -237,6 +241,7 @@ impl SystemSound {
             loud: counts.loud.load(Ordering::Relaxed),
             format: text(&counts.format),
             skipped: text(&counts.skipped),
+            path: text(&counts.path),
             stopped: text(&self.shared.stopped),
             includes_own: self.own,
         }
@@ -303,13 +308,6 @@ fn describe(error: &NSError) -> String {
     error.localizedDescription().to_string()
 }
 
-/// Room for the buffers of one sample buffer (ScreenCaptureKit gives one per channel).
-#[repr(C)]
-struct Buffers {
-    count: u32,
-    buffers: [AudioBuffer; 8],
-}
-
 /// Takes one sample buffer's sound into the ring, interleaved, at 48 kHz; why not when it cannot.
 fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) -> Result<(), String> {
     let format =
@@ -335,64 +333,25 @@ fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) -> Result<(), String> {
     if description.mFormatFlags & FLOAT == 0 || description.mBitsPerChannel != 32 {
         return Err("sound not in 32-bit float".into());
     }
-    let mut list = Buffers {
-        count: 0,
-        buffers: [AudioBuffer {
-            mNumberChannels: 0,
-            mDataByteSize: 0,
-            mData: std::ptr::null_mut(),
-        }; 8],
-    };
-    let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
-    let status = unsafe {
-        sample_buffer.audio_buffer_list_with_retained_block_buffer(
-            std::ptr::null_mut(),
-            (&mut list as *mut Buffers).cast::<AudioBufferList>(),
-            size_of::<Buffers>(),
-            None,
-            None,
-            kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            &mut block,
-        )
-    };
-    // The block holds the samples until it is released (here, at the end).
-    let _block = std::ptr::NonNull::new(block).map(|block| unsafe { CFRetained::from_raw(block) });
-    if status != 0 {
-        return Err(format!("its samples unreadable (status {status})"));
-    }
-    if list.count == 0 {
-        return Err("a sound buffer with no samples".into());
-    }
-    let buffers = &list.buffers[..(list.count as usize).min(8)];
-    let floats = |buffer: &AudioBuffer| -> &[f32] {
-        if buffer.mData.is_null() {
-            return &[];
-        }
-        unsafe {
-            std::slice::from_raw_parts(
-                buffer.mData.cast::<f32>(),
-                buffer.mDataByteSize as usize / 4,
-            )
-        }
-    };
+    let channels = description.mChannelsPerFrame.max(1) as usize;
+    let planar = description.mFormatFlags & NON_INTERLEAVED != 0;
     let mut interleaved = Vec::new();
-    if description.mFormatFlags & NON_INTERLEAVED != 0 {
-        // One buffer per channel: left and right (a single channel on both sides).
-        let left = floats(&buffers[0]);
-        let right = buffers.get(1).map_or(left, floats);
-        interleaved.reserve(left.len() * 2);
-        for (l, r) in left.iter().zip(right) {
-            interleaved.extend([*l, *r]);
+    let path = match from_buffer_list(sample_buffer, channels, planar, &mut interleaved) {
+        Ok(()) => "its buffer list".to_string(),
+        Err(status) => {
+            // The samples themselves, as the block buffer holds them (each channel's after the other's, when
+            // planar).
+            interleaved.clear();
+            from_data(sample_buffer, channels, planar, &mut interleaved).map_err(|error| {
+                format!("its samples unreadable (buffer list: status {status}; data: {error})")
+            })?;
+            format!("its data (the buffer list gave status {status})")
         }
-    } else {
-        let samples = floats(&buffers[0]);
-        match description.mChannelsPerFrame {
-            1 => samples.iter().for_each(|s| interleaved.extend([*s, *s])),
-            2 => interleaved.extend_from_slice(samples),
-            n => samples
-                .chunks_exact(n as usize)
-                .for_each(|frame| interleaved.extend([frame[0], frame[1]])),
-        }
+    };
+    if let Ok(mut taken) = shared.counts.path.lock()
+        && taken.is_none()
+    {
+        *taken = Some(path);
     }
     let rate = description.mSampleRate;
     let mut resampled = Vec::new();
@@ -426,5 +385,107 @@ fn take(shared: &Shared, sample_buffer: &CMSampleBuffer) -> Result<(), String> {
     if let Ok(mut ring) = shared.ring.lock() {
         ring.push_dropping_oldest(samples);
     }
+    Ok(())
+}
+
+/// The samples through the sample buffer's AudioBufferList, made as large as it says it needs (one buffer per
+/// channel when planar: ScreenCaptureKit's stereo is), as interleaved stereo; the status when it gives none.
+fn from_buffer_list(
+    sample_buffer: &CMSampleBuffer,
+    channels: usize,
+    planar: bool,
+    out: &mut Vec<f32>,
+) -> Result<(), i32> {
+    let mut needed = 0usize;
+    let status = unsafe {
+        sample_buffer.audio_buffer_list_with_retained_block_buffer(
+            &mut needed,
+            std::ptr::null_mut(),
+            0,
+            None,
+            None,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(status);
+    }
+    // In u64s: the list holds pointers, so it is kept 8-byte aligned.
+    let mut storage = vec![0u64; needed.div_ceil(8).max(size_of::<AudioBufferList>() / 8)];
+    let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
+    let status = unsafe {
+        sample_buffer.audio_buffer_list_with_retained_block_buffer(
+            std::ptr::null_mut(),
+            storage.as_mut_ptr().cast::<AudioBufferList>(),
+            storage.len() * 8,
+            None,
+            None,
+            kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            &mut block,
+        )
+    };
+    // The block holds the samples until it is released (here, at the end).
+    let _block = std::ptr::NonNull::new(block).map(|block| unsafe { CFRetained::from_raw(block) });
+    if status != 0 {
+        return Err(status);
+    }
+    let list = storage.as_ptr().cast::<AudioBufferList>();
+    let room = (storage.len() * 8 - std::mem::offset_of!(AudioBufferList, mBuffers))
+        / size_of::<AudioBuffer>();
+    let count = (unsafe { (*list).mNumberBuffers } as usize).min(room);
+    let buffers = unsafe {
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!((*list).mBuffers).cast::<AudioBuffer>(),
+            count,
+        )
+    };
+    let floats = |buffer: &AudioBuffer| -> &[f32] {
+        if buffer.mData.is_null() {
+            return &[];
+        }
+        unsafe {
+            std::slice::from_raw_parts(
+                buffer.mData.cast::<f32>(),
+                buffer.mDataByteSize as usize / 4,
+            )
+        }
+    };
+    match buffers {
+        [] => {}
+        // One buffer per channel: left and right (a single channel on both sides).
+        [left, rest @ ..] if planar => {
+            let left = floats(left);
+            let right = rest.first().map_or(left, floats);
+            out.reserve(left.len() * 2);
+            for (l, r) in left.iter().zip(right) {
+                out.extend([*l, *r]);
+            }
+        }
+        [all, ..] => to_stereo(floats(all), channels, false, out),
+    }
+    Ok(())
+}
+
+/// The samples copied out of the sample buffer's data, as interleaved stereo.
+fn from_data(
+    sample_buffer: &CMSampleBuffer,
+    channels: usize,
+    planar: bool,
+    out: &mut Vec<f32>,
+) -> Result<(), String> {
+    let block = unsafe { sample_buffer.data_buffer() }.ok_or("none")?;
+    let length = unsafe { block.data_length() } / 4;
+    if length == 0 {
+        return Err("empty".into());
+    }
+    let mut raw = vec![0f32; length];
+    let status = unsafe {
+        block.copy_data_bytes(0, length * 4, std::ptr::NonNull::from(&mut raw[..]).cast())
+    };
+    if status != 0 {
+        return Err(format!("status {status}"));
+    }
+    to_stereo(&raw, channels, planar, out);
     Ok(())
 }

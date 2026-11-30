@@ -91,12 +91,13 @@ fn check_capture(failures: &mut Vec<String>) -> String {
             Ok(counts) => {
                 not_allowed = false;
                 println!(
-                    "  capture: {} pictures, {} sound buffers, {} frames taken ({} not silent), format {:?}, last not taken: {:?}, stopped: {:?}, own sound in it: {}",
+                    "  capture: {} pictures, {} sound buffers, {} frames taken ({} not silent), format {:?}, read through {:?}, last not taken: {:?}, stopped: {:?}, own sound in it: {}",
                     counts.pictures,
                     counts.sounds,
                     counts.frames,
                     counts.loud,
                     counts.format,
+                    counts.path,
                     counts.skipped,
                     counts.stopped,
                     counts.includes_own

@@ -1,7 +1,8 @@
 //! What the macOS sound layer (coreaudio.rs) keeps between the system's real-time audio threads and the session's:
 //! a ring of interleaved samples that never allocates once made (the audio thread only takes the lock if it is free,
-//! so it never waits), and a resampler for microphones that do not run at 48 kHz (macOS converts the rate for
-//! playback, not for recording). Pure, so they are tested on every system.
+//! so it never waits), a resampler for microphones that do not run at 48 kHz (macOS converts the rate for
+//! playback, not for recording), and the turning of other channel layouts into interleaved stereo. Pure, so they are
+//! tested on every system.
 
 /// A fixed-size ring of interleaved samples.
 pub(crate) struct Ring {
@@ -132,6 +133,26 @@ impl Resampler {
     }
 }
 
+/// `samples` with `channels` channels as interleaved stereo, appended to `out`: frame by frame (interleaved), or each
+/// channel's samples after the other's (planar). A single channel goes to both sides; channels past two are left out.
+pub(crate) fn to_stereo(samples: &[f32], channels: usize, planar: bool, out: &mut Vec<f32>) {
+    let channels = channels.max(1);
+    let frames = samples.len() / channels;
+    let at = |frame: usize, channel: usize| {
+        if planar {
+            samples[channel * frames + frame]
+        } else {
+            samples[frame * channels + channel]
+        }
+    };
+    out.reserve(frames * 2);
+    for frame in 0..frames {
+        let left = at(frame, 0);
+        let right = if channels > 1 { at(frame, 1) } else { left };
+        out.extend([left, right]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +217,26 @@ mod tests {
         let mut copied = Vec::new();
         same.process(&[0.5, 0.25], &mut copied);
         assert_eq!(copied, [0.5, 0.25]);
+    }
+
+    #[test]
+    fn channel_layouts_become_interleaved_stereo() {
+        let mut out = Vec::new();
+        // Planar stereo: the left plane, then the right one.
+        to_stereo(&[1.0, 2.0, 3.0, -1.0, -2.0, -3.0], 2, true, &mut out);
+        assert_eq!(out, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
+        out.clear();
+        to_stereo(&[1.0, -1.0, 2.0, -2.0], 2, false, &mut out);
+        assert_eq!(out, [1.0, -1.0, 2.0, -2.0]);
+        out.clear();
+        // Mono on both sides; a third channel left out (planar and interleaved).
+        to_stereo(&[0.5, 0.25], 1, true, &mut out);
+        assert_eq!(out, [0.5, 0.5, 0.25, 0.25]);
+        out.clear();
+        to_stereo(&[1.0, 2.0, 9.0, 3.0, 4.0, 9.0], 3, false, &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0]);
+        out.clear();
+        to_stereo(&[1.0, 3.0, 2.0, 4.0, 9.0, 9.0], 3, true, &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0]);
     }
 }
