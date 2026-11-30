@@ -98,7 +98,9 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    information in each executable, the visible session indicator on the controlled PC (tray icon and banner),
    and false-positive submissions to the vendors common on Chinese PCs (Kaspersky, Huorong, Tencent PC Manager,
    360). Test machines exclude their test folders instead; never rename or pack a
-   binary to get past a scanner.
+   binary to get past a scanner. Seen again on 2026-11-30: the same Kaspersky (its host intrusion prevention) let
+   only trusted programs record audio, so the PC's sound never came; the agent now says so to the viewer (PARITY.md,
+   Sound) and the person adds Queqiao to the trusted applications until it is trusted by itself.
 
 ## Components
 

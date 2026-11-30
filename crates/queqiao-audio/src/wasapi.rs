@@ -69,8 +69,17 @@ impl Stream {
     fn open(device: Option<&str>, flow: EDataFlow, loopback: bool) -> Result<Stream, String> {
         let (device, name) = find_device(flow, device)?;
         let id = device_id(&device);
-        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
-            .map_err(|e| format!("{name}: {}", e.message()))?;
+        // A recording (loopback or a microphone) refused to this program though the device is there: said as such
+        // (crate::RECORDING_REFUSED), for the session to tell the viewer why the PC's sound does not come.
+        let recording = loopback || flow == eCapture;
+        let failed = |e: windows::core::Error| {
+            if recording && crate::refused_code(e.code().0 as u32) {
+                format!("{}: {name}: {}", crate::RECORDING_REFUSED, e.message())
+            } else {
+                format!("{name}: {}", e.message())
+            }
+        };
+        let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(failed)?;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
             nChannels: CHANNELS as u16,
@@ -86,7 +95,7 @@ impl Stream {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
         unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, BUFFER, 0, &format, None) }
-            .map_err(|e| format!("{name}: {}", e.message()))?;
+            .map_err(failed)?;
         let buffer_frames =
             unsafe { client.GetBufferSize() }.map_err(|e| format!("{name}: {}", e.message()))?;
         let service = if loopback || flow == eCapture {

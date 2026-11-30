@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -714,6 +716,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 }
             }
         }
+        val pcNotice by engine.pcNotice.collectAsState()
+        PcNoticeCard(pcNotice, small, Modifier.align(Alignment.TopCenter))
         if (choices.showFigures && state.stage == "picture" && !small) {
             FiguresOnPicture(engine, Modifier.align(Alignment.TopStart))
         }
@@ -845,6 +849,37 @@ fun enterSmallWindow(activity: Activity): Boolean = try {
 }
 
 /** The share of the screen's height the session tools may cover at most. */
+/**
+ * A notice from the PC over the top of the picture, whole (a toast would cut it to two lines): why its sound does not
+ * come and what to do, its speakers muted and the like. It stays 10 s, or until tapped; a new one shows again.
+ */
+@Composable
+fun PcNoticeCard(notice: Note?, small: Boolean, modifier: Modifier = Modifier) {
+    var shown by remember { mutableStateOf<Note?>(null) }
+    androidx.compose.runtime.LaunchedEffect(notice) {
+        if (notice != null) {
+            shown = notice
+            kotlinx.coroutines.delay(10_000)
+            if (shown == notice) shown = null
+        }
+    }
+    val current = shown ?: return
+    if (small) return
+    Box(
+        modifier
+            .safeDrawingPadding()
+            .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+            .widthIn(max = 520.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+            .background(Q.Night.copy(alpha = 0.92f))
+            .clickable { shown = null }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("pc_notice"),
+    ) {
+        Text(current.text, color = Q.NightText, fontSize = 14.sp)
+    }
+}
+
 /**
  * The phone's status and navigation bars during a session. Shown, the status bar takes every touch on its strip: in
  * landscape the picture reaches the screen's top edge, so a finger dragging a PC window's title bar there pulled down

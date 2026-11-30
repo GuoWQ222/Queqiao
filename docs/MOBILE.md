@@ -196,6 +196,10 @@ Status (this file records what is done as it lands):
     drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
     double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
     over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
+- 2026-11-30: the PC's notices shown in the Android app: what the PC says during a session (why its sound does not
+  come and what to do about it, its speakers muted and the like) appears whole over the top of the picture for 10 s or
+  until tapped; the app showed none before (the core passed them on as {"notice"}). First for the PC's security
+  software refusing Queqiao the recording of its sound (PARITY.md, Sound).
 - 2026-11-29: Super Screen from the Android app: the
   Display page's switch asks first (the PC's own monitors go dark), then the PC shows a virtual screen of the phone's
   own resolution as it is now, held on its side (long x short side; 2340 x 1080 on a

@@ -3,9 +3,16 @@
 # jniLibs), then the APK with Gradle (mobile/android). Needs ANDROID_HOME (the SDK), a JDK 17, the NDK (NDK_HOME)
 # and Gradle 8.10 (GRADLE, default gradle on the PATH).
 # Usage: scripts/build_android.sh [debug|release] (default debug). Prints APK_BUILT <apk> or APK_FAIL <step>.
+# A release APK is for people: it needs the server built in (QUEQIAO_DEFAULT_SERVER and QUEQIAO_DEFAULT_PIN; the login
+# page then shows no server fields), or QUEQIAO_NO_SERVER=1 when it is meant without one (a self-hosted server).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 kind=${1:-debug}
+if [ "$kind" = release ] && [ "${QUEQIAO_NO_SERVER:-0}" != 1 ] \
+    && { [ -z "${QUEQIAO_DEFAULT_SERVER:-}" ] || [ -z "${QUEQIAO_DEFAULT_PIN:-}" ]; }; then
+    echo "APK_FAIL a release APK needs QUEQIAO_DEFAULT_SERVER and QUEQIAO_DEFAULT_PIN (or QUEQIAO_NO_SERVER=1)"
+    exit 1
+fi
 libs=mobile/android/app/src/main/jniLibs
 core=$(bash scripts/build_mobile_core.sh "$libs")
 if ! echo "$core" | tail -1 | grep -q CORE_BUILT; then

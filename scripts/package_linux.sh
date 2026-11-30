@@ -2,14 +2,16 @@
 # Queqiao's Linux packages (docs/LINUX.md): a .deb (Ubuntu, Debian) and an .rpm (Fedora, openSUSE, RHEL), from one
 # release build and packaging/linux (files.txt says what goes where). On a Linux build machine with Rust and dpkg-deb;
 # the .rpm needs rpmbuild (on Ubuntu: the rpm package).
-# Usage: scripts/package_linux.sh [--test] [--version x.y.z] [--out <folder>] [--server <host:port> --pin <sha256>]
+# Usage: scripts/package_linux.sh [--test] [--version x.y.z] [--out <folder>] (--server <host:port> --pin <sha256> | --no-server)
 #   --test     the tests' build (the test-switches features: the options the service's test settings pass to its
 #              agents); never published
 #   --version  the packages' and the programs' version (QUEQIAO_VERSION; default the workspace's)
 #   --out      where the packages go (default $CARGO_TARGET_DIR/packages)
-#   --server, --pin  the account server the login form offers (built in; the person can still type another) and its
-#              certificate's fingerprint. Not secret (every program that connects shows it), but given here rather
-#              than kept in the public repository.
+#   --server, --pin  the account server built in and its certificate's fingerprint (the login form then shows no
+#              server fields). Not secret (every program that connects shows it), but given here rather than kept in
+#              the public repository.
+#   --no-server  packages without a server built in, meant so (a self-hosted server: every new person types it and its
+#              SHA-256). One of the two is needed, except with --test.
 # Environment: CARGO_ARGS (more for cargo build, e.g. --offline).
 # Prints PACKAGE_DEB <file>, PACKAGE_RPM <file>, then PACKAGE_DONE, or PACKAGE_FAIL <step>.
 set -u
@@ -20,6 +22,7 @@ test=0
 out=$target/packages
 server=''
 pin=''
+no_server=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --test) test=1 ;;
@@ -27,12 +30,18 @@ while [ $# -gt 0 ]; do
         --out) out=$2; shift ;;
         --server) server=$2; shift ;;
         --pin) pin=$2; shift ;;
+        --no-server) no_server=1 ;;
         *) echo "PACKAGE_FAIL unknown option $1"; exit 2 ;;
     esac
     shift
 done
 fail() { echo "PACKAGE_FAIL $1"; exit 1; }
 echo "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version $version is not x.y.z"
+# Packages for people have the server built in, or say they are meant without one (the Windows installer of the v0.1.0
+# release had none, 2026-11-30: every new person was asked for a server and its SHA-256).
+[ "$test" = 1 ] || [ -n "$server" ] || [ "$no_server" = 1 ] \
+    || fail "--server and --pin needed (built in: new people see no server fields), or --no-server for a self-hosted server"
+[ "$no_server" = 1 ] && [ -n "$server" ] && fail "--no-server and --server: one or the other"
 if [ -n "$server$pin" ]; then
     [ -n "$server" ] && [ -n "$pin" ] || fail "--server and --pin go together"
     echo "$server" | grep -qE '^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):[0-9]{1,5}$' || fail "--server $server is not host:port"

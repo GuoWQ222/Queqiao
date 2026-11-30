@@ -279,6 +279,19 @@ const CHINESE: &[(&str, &str)] = &[
         "The server cannot be reached ({error}). Trying again...",
         "无法连接到服务器（{error}）。正在重试……",
     ),
+    // The controlled PC's sound refused by its security software (told to the viewer).
+    (
+        "Security software on that PC does not let Queqiao record its sound (Windows refused it). Add Queqiao (queqiao-agent.exe) to its trusted applications there, and the sound comes by itself.",
+        "那台电脑上的安全软件不让鹊桥录制它的声音（Windows 拒绝了录音）。在那个软件里把鹊桥（queqiao-agent.exe）设为信任的程序，声音就会自动传过来。",
+    ),
+    (
+        "That PC's security software ({products}) does not let Queqiao record its sound. Add Queqiao (queqiao-agent.exe) to its trusted applications there, and the sound comes by itself.",
+        "那台电脑上的安全软件（{products}）不让鹊桥录制它的声音。在那个软件里把鹊桥（queqiao-agent.exe）设为信任的程序，声音就会自动传过来。",
+    ),
+    (
+        "That PC's sound comes through now.",
+        "现在能听到那台电脑的声音了。",
+    ),
     // The controlled PC: tray, banner, consent, privacy screen.
     (
         "{viewer} is controlling this PC",

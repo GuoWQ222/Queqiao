@@ -5,18 +5,21 @@
 # thumbprint packaging\windows\signing-certificate.txt holds, the only one the installer trusts (checked here).
 # -Ship: a shipping build first (target\ship, a plain cargo build: without the options for the tests, which the test
 # build target\release has), checked to refuse those options; anything meant for people must be made so.
-# -Server host:port -Pin <SHA-256 hex>: the account server the login form offers (built in; the person can still type
-# another), with its certificate's fingerprint; with -Ship only. Not secret (every program that connects shows it),
-# but given here rather than kept in the public repository.
+# -Server host:port -Pin <SHA-256 hex>: the account server built in, with its certificate's fingerprint; with -Ship
+# only. The login form then shows no server fields. Not secret (every program that connects shows it), but given here
+# rather than kept in the public repository. A -Ship installer without them asks every new person for a server and
+# its SHA-256 (the v0.1.0 release did, 2026-11-30): refused unless -NoServer says it is meant so (a self-hosted server).
 # -NoDriver: an installer without the display driver (a build PC without the Windows Driver Kit): Super Screen is then
 # not available where it is installed.
-# Usage: scripts\package.ps1 [-Ship [-Server <host:port> -Pin <sha256>] | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver]
+# Usage: scripts\package.ps1 [-Ship (-Server <host:port> -Pin <sha256> | -NoServer) | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver]
 # Prints PACKAGE_PASS <file> <sha256> or PACKAGE_FAIL <reason>. ASCII only.
-param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoTimestamp, [switch]$NoDriver)
+param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoServer, [switch]$NoTimestamp, [switch]$NoDriver)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Ship -and $Bin) { 'PACKAGE_FAIL -Ship builds its own programs: no -Bin with it'; return }
 if (($Server -or $Pin) -and -not $Ship) { 'PACKAGE_FAIL -Server and -Pin go with -Ship'; return }
+if ($Ship -and -not $Server -and -not $NoServer) { 'PACKAGE_FAIL -Ship needs -Server and -Pin (built in: new people see no server fields), or -NoServer for a self-hosted server'; return }
+if ($NoServer -and $Server) { 'PACKAGE_FAIL -NoServer and -Server: one or the other'; return }
 if (($Server -and -not $Pin) -or ($Pin -and -not $Server)) { 'PACKAGE_FAIL -Server and -Pin go together'; return }
 if ($Server -and $Server -notmatch '^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):\d{1,5}$') { "PACKAGE_FAIL -Server $Server is not host:port"; return }
 if ($Pin -and $Pin -notmatch '^[0-9a-f]{64}$') { 'PACKAGE_FAIL -Pin is not a SHA-256 fingerprint (64 lowercase hex digits)'; return }

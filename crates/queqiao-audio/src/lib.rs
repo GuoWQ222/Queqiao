@@ -41,12 +41,26 @@ const BITRATE: i32 = 128_000;
 /// The frequency of the test tone: exactly bin 10 of a 480-sample frame, so the check is exact.
 pub const TEST_TONE_HZ: f32 = 1000.0;
 
+/// The start of the error when the system refuses this program the recording though the device and the format are
+/// fine, other programs recording there meanwhile. Seen on a laptop whose Kaspersky Endpoint Security (host intrusion
+/// prevention, its protection of audio devices) let only the programs it trusts record anything, loopback included:
+/// every other one was refused at IAudioClient::Initialize with E_INVALIDARG, whatever the format, flags or account
+/// (SYSTEM too). [`Capture::refused`] tells it; the session names the security software to the viewer.
+pub const RECORDING_REFUSED: &str = "recording refused";
+
+/// Whether the HRESULT of opening a recording stream (loopback or microphone) means that the system refused it to this
+/// program (E_INVALIDARG, E_ACCESSDENIED) rather than a device or format it does not have.
+pub fn refused_code(hresult: u32) -> bool {
+    matches!(hresult, 0x8007_0057 | 0x8007_0005)
+}
+
 /// Captures the controlled PC's sound and hands each Opus packet to `send(packet, time in 48 kHz samples)`.
 pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     stats: Arc<Mutex<CaptureStats>>,
     notes: Receiver<String>,
+    refused: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,12 +94,13 @@ impl Capture {
     pub fn from_source(source: Source, send: Box<dyn FnMut(Vec<u8>, u64) + Send>) -> Capture {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(CaptureStats::default()));
+        let refused = Arc::new(AtomicBool::new(false));
         let (note_sender, notes) = mpsc::channel();
         let thread = {
-            let (stop, stats) = (stop.clone(), stats.clone());
+            let (stop, stats, refused) = (stop.clone(), stats.clone(), refused.clone());
             std::thread::Builder::new()
                 .name("queqiao-sound-capture".into())
-                .spawn(move || capture_thread(source, send, &stop, &stats, &note_sender))
+                .spawn(move || capture_thread(source, send, &stop, &stats, &note_sender, &refused))
                 .ok()
         };
         Capture {
@@ -93,7 +108,14 @@ impl Capture {
             thread,
             stats,
             notes,
+            refused,
         }
+    }
+
+    /// The system refuses this program the recording now (its last try failed with [`RECORDING_REFUSED`]): in
+    /// practice security software that lets only the programs it trusts record. Clears once a stream opens.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
     }
 
     pub fn stats(&self) -> CaptureStats {
@@ -124,6 +146,7 @@ fn capture_thread(
     stop: &AtomicBool,
     stats: &Mutex<CaptureStats>,
     notes: &Sender<String>,
+    refused: &AtomicBool,
 ) {
     let device = match &source {
         Source::Loopback(device) | Source::Microphone(device) => device.clone(),
@@ -146,6 +169,10 @@ fn capture_thread(
         tone_source(&mut encoder, &mut send, stop, stats, notes);
         return;
     }
+    // The last reason a stream did not open and how many tries it has failed: said when it changes, not every 2 s (a
+    // session on a PC whose security software refused it had 140 lines of the same).
+    let mut last_error: Option<String> = None;
+    let mut tries = 0u32;
     while !stop.load(Ordering::Relaxed) {
         let opened = match &source {
             Source::Microphone(_) => device::Stream::microphone(device.as_deref()),
@@ -154,11 +181,24 @@ fn capture_thread(
         let stream = match opened {
             Ok(stream) => stream,
             Err(error) => {
-                let _ = notes.send(format!("sound: not captured ({error}); trying again"));
+                refused.store(error.starts_with(RECORDING_REFUSED), Ordering::Relaxed);
+                if last_error.as_deref() != Some(error.as_str()) {
+                    let _ = notes.send(format!(
+                        "sound: not captured ({error}); trying again every 2 s"
+                    ));
+                    last_error = Some(error);
+                }
+                tries += 1;
                 sleep_unless(stop, Duration::from_secs(2));
                 continue;
             }
         };
+        refused.store(false, Ordering::Relaxed);
+        if tries > 0 {
+            let _ = notes.send(format!("sound: captured after {tries} tries"));
+            tries = 0;
+            last_error = None;
+        }
         let _ = notes.send(format!("sound from: {}", stream.name));
         if let Ok(mut stats) = stats.lock() {
             stats.device = stream.name.clone();
@@ -713,6 +753,18 @@ mod microphone_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recording refused to this program (E_INVALIDARG, E_ACCESSDENIED: Kaspersky's audio device protection gave the
+    /// first) is told apart from a device or a format it does not have.
+    #[test]
+    fn a_refused_recording_is_told_apart() {
+        assert!(refused_code(0x8007_0057));
+        assert!(refused_code(0x8007_0005));
+        // AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_UNSUPPORTED_FORMAT, E_NOTFOUND (no such device).
+        assert!(!refused_code(0x8889_0004));
+        assert!(!refused_code(0x8889_0008));
+        assert!(!refused_code(0x8007_0490));
+    }
 
     #[test]
     fn opus_round_trip_keeps_the_tone() {

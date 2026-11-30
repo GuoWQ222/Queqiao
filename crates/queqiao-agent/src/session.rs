@@ -16,7 +16,7 @@ use queqiao_capture::{
 use queqiao_codec::{EncodeFormat, ScreenEncoder};
 use queqiao_core::protocol::MAX_CLIPBOARD_TEXT;
 use queqiao_core::protocol::{Command, InputEvent, Message};
-use queqiao_core::text::trf;
+use queqiao_core::text::{tr, trf};
 use queqiao_display::PresenceEvent;
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -35,7 +35,7 @@ use crate::platform::{
     Latest, PRIVACY_TEST_COLOR, describe, keep_frame, privacy_check, privacy_test_area, upload,
 };
 use crate::service_link::{self, Links};
-use crate::{lock_gate, power, ui};
+use crate::{lock_gate, power, security_software, ui};
 
 /// The test key: F24 exists on no normal keyboard and no program reacts to it.
 pub(crate) const TEST_SCANCODE: u16 = 0x76;
@@ -477,6 +477,20 @@ pub(crate) fn start_sound(
             lines.push(format!("sound: not sent ({error})"));
             None
         }
+    }
+}
+
+/// What the viewer is told when this PC's sound cannot be recorded because the system refuses Queqiao the recording:
+/// security software that lets only the programs it trusts record (named when it is one of the known ones), and what
+/// to do there.
+fn sound_refused_notice(products: &[&str]) -> String {
+    if products.is_empty() {
+        tr("Security software on that PC does not let Queqiao record its sound (Windows refused it). Add Queqiao (queqiao-agent.exe) to its trusted applications there, and the sound comes by itself.").to_string()
+    } else {
+        trf(
+            "That PC's security software ({products}) does not let Queqiao record its sound. Add Queqiao (queqiao-agent.exe) to its trusted applications there, and the sound comes by itself.",
+            &[("products", &products.join(", "))],
+        )
     }
 }
 
@@ -1215,6 +1229,9 @@ fn session_with(
         options.logon || options.test_locked || lock_gate::locked_now(),
     ));
     let mut sound = start_sound(&peer, options, &sound_held, lines);
+    // The system refuses Queqiao the recording of this PC's sound (security software that lets only the programs it
+    // trusts record): the viewer is told once, and again when the sound comes after all.
+    let mut sound_refused = false;
     let _tone = if options.sound_test {
         Tone::start(options.sound_device.clone(), TEST_TONE_HZ)
             .map_err(|error| lines.push(format!("sound test: no tone ({error})")))
@@ -2810,6 +2827,26 @@ fn session_with(
         if let Some(capture) = &sound {
             for note in capture.notes() {
                 lines.push(format!("{} ms: {note}", started.elapsed().as_millis()));
+            }
+            let refused = capture.refused();
+            if refused != sound_refused && channel_open_at.is_some() {
+                sound_refused = refused;
+                let notice = if refused {
+                    let products = security_software::running();
+                    lines.push(format!(
+                        "{} ms: sound: the system refuses Queqiao the recording; security software running: {}; the viewer is told",
+                        started.elapsed().as_millis(),
+                        if products.is_empty() { "none known".to_string() } else { products.join(", ") }
+                    ));
+                    sound_refused_notice(&products)
+                } else {
+                    lines.push(format!(
+                        "{} ms: sound: recorded now; the viewer is told",
+                        started.elapsed().as_millis()
+                    ));
+                    tr("That PC's sound comes through now.").to_string()
+                };
+                peer.send_data(Message::Notice(notice).encode());
             }
         }
         if gate.closed() {

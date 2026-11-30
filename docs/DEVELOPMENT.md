@@ -64,10 +64,13 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
 
 ## Packages
 
-- **Windows:** `scripts\package.ps1 -Ship [-Server <host:port> -Pin <sha256>]` makes a shipping build (without the
-  tests' options), signs the programs (a test certificate for now), packs them into
-  `target\package\queqiao-setup-<version>.exe` and signs that. `-Server`/`-Pin` build in the account server the login
-  window offers; they are given at build time, not kept in this repository. The installer installs for the person
+- **Windows:** `scripts\package.ps1 -Ship (-Server <host:port> -Pin <sha256> | -NoServer)` makes a shipping build
+  (without the tests' options), signs the programs (a test certificate for now), packs them into
+  `target\package\queqiao-setup-<version>.exe` and signs that. `-Server`/`-Pin` build in the account server: the login
+  and sign-up pages then show no server fields. They are given at build time, not kept in this repository. Without
+  them every new person is asked for a server and its SHA-256 (the v0.1.0 release's Windows installer was, until
+  2026-11-30), so `-Ship` refuses to build without them unless `-NoServer` says that is meant (a self-hosted server);
+  `scripts/package_linux.sh` (`--no-server`) and a release APK (`QUEQIAO_NO_SERVER=1`) do the same. The installer installs for the person
   running it into `%LOCALAPPDATA%\Programs\Queqiao` (Start menu, Settings > Apps, start with Windows), and the service
   if chosen (one UAC prompt): `--quiet [--autostart] [--service]`, `--uninstall [--quiet]`. The installer also carries
   the virtual display driver (built by `package.ps1` from `drivers/queqiao-idd`, `-NoDriver` to leave it out) and the
@@ -75,7 +78,8 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   Publishers: Windows refuses a driver package signed with our own certificate otherwise) and installs the driver;
   uninstalling removes both. `--install-display-driver` and `--remove-display-driver` do that step alone (as an
   administrator).
-- **Linux:** `scripts/package_linux.sh [--server <host:port> --pin <sha256>]` makes a .deb and an .rpm.
+- **Linux:** `scripts/package_linux.sh (--server <host:port> --pin <sha256> | --no-server)` makes a .deb and an .rpm
+  (`--test` for the tests' build needs neither).
 - **Updates (Windows):** `queqiao-setup release-key --output <file>` makes the release key once, sealed with a
   passphrase asked twice in Windows' password dialog (PBKDF2-SHA256, AES-256-GCM; keep the file away from the build
   PC, never in this repository); its public half, printed and saved as `<file>.pub`, goes into

@@ -151,6 +151,12 @@ class Engine private constructor(context: Context) {
     /** Where files from the PC go (PhoneStorage.receiveFolder: the shared Download/Queqiao where the app may write). */
     @Volatile var receiveFolder: File = PhoneStorage.ownFolder(context)
         private set
+    private val _pcNotice = MutableStateFlow<Note?>(null)
+    /**
+     * What the PC (or the account server) says during a session, shown whole over the picture: why its sound does not
+     * come (security software there refusing Queqiao the recording), its speakers muted and the like.
+     */
+    val pcNotice: StateFlow<Note?> = _pcNotice
     private val _relayChoice = MutableStateFlow(
         RelayChoice(prefs.getBoolean(RELAY_ALWAYS, false), prefs.getString(RELAY_SERVER, "") ?: ""),
     )
@@ -242,6 +248,7 @@ class Engine private constructor(context: Context) {
     fun connect(device: Device, takeOver: Boolean = false, directOnce: Boolean = false) {
         _transfers.value = emptyList()
         _listing.value = null
+        _pcNotice.value = null
         _session.value = SessionState()
         _figures.value = Figures()
         _superScreen.value = SuperScreen()
@@ -620,6 +627,13 @@ class Engine private constructor(context: Context) {
             event.has("listing") -> _listing.value = RemoteListing.of(event.getJSONObject("listing"))
             event.has("files_problem") -> {
                 _note.value = Note(app.getString(R.string.files_problem, event.optString("files_problem")))
+            }
+            // A notice from the PC or the server: over the picture during a session, a short message elsewhere.
+            event.has("notice") -> {
+                val text = event.optString("notice")
+                if (text.isNotEmpty()) {
+                    if (_screen.value is Screen.Session) _pcNotice.value = Note(text) else _note.value = Note(text)
+                }
             }
             event.has("relays") -> {
                 val list = event.getJSONArray("relays")
