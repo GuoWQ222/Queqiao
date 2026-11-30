@@ -1,5 +1,6 @@
 // The Queqiao core's C interface (crates/queqiao-mobile/src/ffi.rs), for the iOS app (Swift imports it through its
-// bridging header). Strings are UTF-8 and NUL-terminated; buffers are the caller's.
+// bridging header) and the HarmonyOS app's NAPI module (mobile/harmony). Strings are UTF-8 and NUL-terminated; buffers
+// are the caller's.
 #ifndef QUEQIAO_MOBILE_H
 #define QUEQIAO_MOBILE_H
 
@@ -31,6 +32,9 @@ intptr_t qq_next_frame(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t c
 intptr_t qq_next_audio(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity, uint64_t *time_48khz);
 // The next sound packet decoded: 48 kHz stereo float samples, interleaved; returns samples per channel, 0 if none.
 intptr_t qq_next_audio_pcm(QqCore *core, uint32_t timeout_ms, float *out, size_t capacity, uint64_t *time_48khz);
+// The PC's sound through the core's jitter buffer: frames stereo 16-bit frames (48 kHz, interleaved) into out, always
+// all of them. 1 while sound plays, 0 when idle a while (the player may pause), -1 for a null core or buffer.
+int32_t qq_pull_audio(QqCore *core, int16_t *out, size_t frames);
 
 #ifdef __cplusplus
 }

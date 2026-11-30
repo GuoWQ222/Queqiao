@@ -45,16 +45,21 @@ pub struct Device {
 }
 
 /// The platforms a program names at login (`ClientMessage::Login`'s `platform`): a server stores no other word.
-pub const PLATFORMS: [&str; 5] = ["windows", "linux", "macos", "android", "ios"];
+/// "harmonyos": Huawei's HarmonyOS NEXT (the phone app in mobile/harmony; Rust calls it `target_os = "linux"` with
+/// `target_env = "ohos"`). A server from before it stores nothing for that word, so such a phone is listed as a PC there
+/// until the server is updated.
+pub const PLATFORMS: [&str; 6] = ["windows", "linux", "macos", "android", "ios", "harmonyos"];
 
 /// The platforms of phones and tablets: they control PCs, but are never controlled (the user, 2026-11-29: "Android and
-/// iOS prohibits being controlled. Their device names shouldnt appear on pc's device list").
-pub const PHONE_PLATFORMS: [&str; 2] = ["android", "ios"];
+/// iOS prohibits being controlled. Their device names shouldnt appear on pc's device list"). HarmonyOS alike, every
+/// HarmonyOS device, phone, tablet or PC (the user, 2026-11-30: "Harmony OS only controls and prohibits being
+/// controlled").
+pub const PHONE_PLATFORMS: [&str; 3] = ["android", "ios", "harmonyos"];
 
 impl Device {
-    /// A phone or tablet (Android, iOS), which nobody can control: every device list leaves it out (the desktop
-    /// viewer's, the agent's main window, the phone apps'). An unknown platform counts as a PC, so a device list from
-    /// an earlier server, or a device that has not logged in since, shows as before.
+    /// A phone or tablet (Android, iOS), or any HarmonyOS device, which nobody can control: every device list leaves
+    /// it out (the desktop viewer's, the agent's main window, the phone apps'). An unknown platform counts as a PC, so
+    /// a device list from an earlier server, or a device that has not logged in since, shows as before.
     pub fn is_phone(&self) -> bool {
         PHONE_PLATFORMS.contains(&self.platform.as_str())
     }
@@ -684,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn only_android_and_ios_are_phones() {
+    fn only_phone_platforms_are_phones() {
         let with = |platform: &str| Device {
             id: "a".into(),
             name: "n".into(),
@@ -696,6 +701,7 @@ mod tests {
         };
         assert!(with("android").is_phone());
         assert!(with("ios").is_phone());
+        assert!(with("harmonyos").is_phone());
         // PCs, and a device whose platform is not known (an earlier server or program): shown as before.
         for pc in ["windows", "linux", "macos", ""] {
             assert!(!with(pc).is_phone(), "{pc}");
@@ -703,6 +709,8 @@ mod tests {
         // Only the exact words a server stores.
         assert!(!with("Android").is_phone());
         assert!(!with("iosx").is_phone());
+        assert!(!with("HarmonyOS").is_phone());
+        assert!(!with("ohos").is_phone());
         for phone in PHONE_PLATFORMS {
             assert!(PLATFORMS.contains(&phone));
         }

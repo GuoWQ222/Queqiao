@@ -279,7 +279,7 @@ fn protect_key() -> Result<ring::aead::LessSafeKey, Error> {
     Ok(ring::aead::LessSafeKey::new(key))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     let folder = folder()?;
     let path = folder.join("protect.key");
@@ -323,8 +323,8 @@ fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Elsewhere (macOS, the BSDs): the key file.
-#[cfg(all(unix, not(target_os = "linux")))]
+/// Elsewhere (macOS, the BSDs, the phones: Android, iOS, HarmonyOS): the key file, in the app's own folder there.
+#[cfg(all(unix, any(not(target_os = "linux"), target_env = "ohos")))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     file_key(&folder()?.join("protect.key"))
 }
@@ -565,7 +565,7 @@ mod tests {
     /// Against a real keyring, in a home of its own (scripts/keyring_test_linux.sh): an earlier key file goes into the
     /// keyring (read back, then the file is removed), what it sealed still opens, and keeping a key again replaces the
     /// one item.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[test]
     #[ignore]
     fn the_key_file_moves_into_the_keyring() {

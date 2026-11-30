@@ -1,11 +1,11 @@
 //! The core of Queqiao's phone and tablet apps (docs/MOBILE.md): the account (log in, sign up, the saved login, the
 //! device list), one session at a time as a viewer through the server (signalling, the WebRTC transport, the data
 //! channel), and input. The pictures and the sound go to the app as they come (H.264/H.265 in Annex B, Opus packets):
-//! the phone decodes them with its own hardware (MediaCodec, VideoToolbox).
+//! the phone decodes them with its own hardware (MediaCodec, VideoToolbox, HarmonyOS's AVCodec kit).
 //!
 //! An engine thread does the work; the app talks to it through `Core`: commands as JSON (`command`), events as JSON
 //! (`next_event`), frames and sound packets from their own queues (`next_frame`, `next_audio`). `ffi` gives the same
-//! to C (iOS), `android` to Java/Kotlin through JNI.
+//! to C (iOS, and HarmonyOS's NAPI module), `android` to Java/Kotlin through JNI.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -756,6 +756,26 @@ fn pick(file: &Value) -> Option<files::Pick> {
     ))
 }
 
+/// The account's devices as the app lists them ({"devices": [...]}). Phones and tablets left out (Android, iOS,
+/// HarmonyOS: `Device::is_phone`): nobody controls one, not even another phone (the user, 2026-11-29; HarmonyOS
+/// devices of any kind only control, 2026-11-30).
+fn device_rows(devices: &[queqiao_core::account::Device]) -> Vec<Value> {
+    devices
+        .iter()
+        .filter(|device| !device.is_phone())
+        .map(|device| {
+            json!({
+                "id": device.id,
+                "name": device.name,
+                "online": device.online,
+                "controllable": device.controllable,
+                // Another device of the account controlling it (the being-controlled banner).
+                "controlled_by": device.controlled_by,
+            })
+        })
+        .collect()
+}
+
 /// The session in progress.
 struct Session {
     peer: Peer,
@@ -1298,21 +1318,7 @@ impl Engine {
     fn on_account(&mut self, event: AccountEvent) {
         match event {
             AccountEvent::Devices(devices) => {
-                // Phones left out: nobody controls one, not even another phone (the user, 2026-11-29).
-                let list: Vec<Value> = devices
-                    .iter()
-                    .filter(|device| !device.is_phone())
-                    .map(|device| {
-                        json!({
-                            "id": device.id,
-                            "name": device.name,
-                            "online": device.online,
-                            "controllable": device.controllable,
-                            // Another device of the account controlling it (the being-controlled banner).
-                            "controlled_by": device.controlled_by,
-                        })
-                    })
-                    .collect();
+                let list = device_rows(&devices);
                 self.emit(json!({"devices": list}));
             }
             AccountEvent::Notice(text) => self.emit(json!({"notice": text})),
@@ -1699,6 +1705,33 @@ fn is_keyframe(codec: queqiao_core::protocol::VideoCodec, data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The app's device list: PCs only, never a phone or tablet (Android, iOS, HarmonyOS), whatever its state.
+    #[test]
+    fn the_device_list_leaves_phones_out() {
+        let device = |id: &str, platform: &str| queqiao_core::account::Device {
+            id: id.into(),
+            name: id.into(),
+            controllable: true,
+            online: true,
+            public_key: "00".into(),
+            controlled_by: String::new(),
+            platform: platform.into(),
+        };
+        let devices = [
+            device("pc-1", "windows"),
+            device("phone-1", "android"),
+            device("phone-2", "ios"),
+            device("phone-3", "harmonyos"),
+            device("pc-2", "linux"),
+            device("pc-3", ""),
+        ];
+        let ids: Vec<String> = super::device_rows(&devices)
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["pc-1", "pc-2", "pc-3"]);
+    }
+
     /// Keyframes as the PCs send them: H.264 IDR (5), H.265 IDR/CRA (16-21) after parameter sets, an AV1 sequence
     /// header; other frames not.
     #[test]

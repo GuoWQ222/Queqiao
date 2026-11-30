@@ -1,5 +1,6 @@
-//! The core for C (iOS's Swift calls it through include/queqiao_mobile.h). Strings are UTF-8, NUL-terminated;
-//! buffers are the caller's. Every function takes the handle `qq_start` gave and checks it for null.
+//! The core for C (iOS's Swift calls it through include/queqiao_mobile.h; HarmonyOS's NAPI module, mobile/harmony's
+//! cpp/, through the same header). Strings are UTF-8, NUL-terminated; buffers are the caller's. Every function takes
+//! the handle `qq_start` gave and checks it for null.
 
 use std::ffi::{CStr, c_char};
 use std::time::Duration;
@@ -185,4 +186,24 @@ pub unsafe extern "C" fn qq_next_audio_pcm(
         *slot = time;
     }
     samples as isize
+}
+
+/// The PC's sound for the speaker through the core's jitter buffer (jitter.rs), as Android's `Core.pullAudio`:
+/// `frames` stereo frames of 16-bit samples (48 kHz, interleaved, native byte order) into `out`, always all of them
+/// (made up or silent where nothing came). 1 while sound plays, 0 when it has been idle a while (nothing came, or the
+/// session paused: the player may pause its output and ask again a little later), -1 for a null handle or buffer.
+/// HarmonyOS's OHAudio renderer calls it from its write callback.
+///
+/// # Safety
+/// `core` from `qq_start`; `out` holds `frames * 2` samples (or is null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qq_pull_audio(core: *mut Core, out: *mut i16, frames: usize) -> i32 {
+    let Some(core) = (unsafe { core.as_ref() }) else {
+        return -1;
+    };
+    if out.is_null() {
+        return -1;
+    }
+    let pcm = unsafe { std::slice::from_raw_parts_mut(out, frames.saturating_mul(2)) };
+    i32::from(core.playout().pull_i16(pcm))
 }

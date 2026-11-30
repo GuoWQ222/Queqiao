@@ -7,13 +7,14 @@ pub mod account;
 pub mod hotkeys;
 pub mod invitation;
 pub mod moves;
-/// A Linux account's password, checked by PAM (the lock screen's gate, the sign-in screen).
-#[cfg(target_os = "linux")]
+/// A Linux account's password, checked by PAM (the lock screen's gate, the sign-in screen). Desktop Linux only: a
+/// HarmonyOS phone (Rust's `target_os = "linux"`, `target_env = "ohos"`) is never controlled.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[path = "pam_linux.rs"]
 pub mod pam;
 #[cfg(windows)]
 pub mod platform;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[path = "platform_linux.rs"]
 pub mod platform;
 pub mod protocol;
@@ -108,7 +109,8 @@ pub fn local_time_minutes() -> String {
     }
     #[cfg(unix)]
     {
-        let now: libc::time_t = unsafe { libc::time(std::ptr::null_mut()) };
+        // The type as libc gives it (time_t is deprecated as a name on musl, HarmonyOS's C library).
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
         let mut t: libc::tm = unsafe { std::mem::zeroed() };
         if unsafe { libc::localtime_r(&now, &mut t) }.is_null() {
             return String::new();

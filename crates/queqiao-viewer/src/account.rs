@@ -1056,6 +1056,8 @@ mod tests {
             device("pc-1", "Office PC", true, "windows"),
             device("phone-1", "Pixel", false, "android"),
             device("phone-2", "iPhone", false, "ios"),
+            // HarmonyOS, of any kind (phone, tablet, PC): it only controls (the user, 2026-11-30).
+            device("phone-3", "Mate", true, "harmonyos"),
             device("pc-2", "Laptop", false, "linux"),
             // From an earlier server, or not logged in since: shown, as a PC.
             device("pc-3", "Old PC", false, ""),

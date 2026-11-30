@@ -23,8 +23,8 @@ sha2.workspace = true
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # Linux: the desktop's keyring (the Secret Service over D-Bus) for this person's sealing key (zbus, as the service and
-# the portals use it).
-[target.'cfg(target_os = "linux")'.dependencies]
+# the portals use it). Not on HarmonyOS (target_os "linux", target_env "ohos"): no D-Bus there, the app's own folder.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
