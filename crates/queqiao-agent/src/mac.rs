@@ -176,9 +176,11 @@ fn agent_main(mut options: Options, banner: String) -> i32 {
 
 fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     lines.extend(queqiao_core::platform::prepare_process());
-    // A screen's resolution an earlier session changed and could not put back (it ended unexpectedly): back now.
+    // A screen's resolution an earlier session changed, or the screens' places Super Screen moved, and could not put
+    // back (it ended unexpectedly): back now.
     if !options.logon {
         lines.extend(queqiao_capture::display_mode::pending_restore());
+        lines.extend(crate::super_screen::pending_restore());
     }
     if options.wol_check {
         let check = wol_check::check();

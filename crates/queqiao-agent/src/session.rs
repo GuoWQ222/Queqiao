@@ -3105,6 +3105,10 @@ fn session_with(
                 if let Some(line) = super_screen_kept_only() {
                     lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(line) = crate::super_screen::kept_only() {
+                    lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+                }
                 match open_screen(
                     screen_index,
                     fps,

@@ -57,8 +57,10 @@ queqiao-portal.workspace = true
 # The account's name and number, and closing this process to others when the service started it.
 libc = "0.2"
 
-# macOS (docs/MACOS.md): the session's state (locked, the display, power), the permissions, typing at the lock screen.
+# macOS (docs/MACOS.md): the session's state (locked, the display, power), the permissions, typing at the lock screen;
+# Super Screen's virtual screen (CoreGraphics' own, through queqiao-vdisplay).
 [target.'cfg(target_os = "macos")'.dependencies]
+queqiao-vdisplay.workspace = true
 libc = "0.2"
 objc2-core-foundation = { version = "0.3", default-features = false, features = [
     "std",

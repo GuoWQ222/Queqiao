@@ -241,7 +241,6 @@ pub(crate) fn leave(lines: &mut Vec<String>) {
 /// During Super Screen, the display having changed (a screen woke or was plugged in): when one of this Mac's screens
 /// shows anything but the virtual one, the virtual one made the only one again, so that the viewer does not get an
 /// empty screen while the windows are on the Mac's. A line for the report, or None.
-#[allow(dead_code)] // for the agent's display-changed path, privacy choice and start-up
 pub(crate) fn kept_only() -> Option<String> {
     let guard = SUPER.lock().ok()?;
     let info = guard.as_ref()?.info;
@@ -267,7 +266,7 @@ pub(crate) fn kept_only() -> Option<String> {
 /// The privacy alternative where the privacy screen cannot be hidden from the capture: "turn off the display", a
 /// Super Screen of the main screen's own size (and scale), so this Mac's own screens go dark while the viewer sees
 /// the desktop as it was. The screen index to capture.
-#[allow(dead_code)] // for the agent's display-changed path, privacy choice and start-up
+#[allow(dead_code)] // the privacy screen's fallback where capture cannot leave its window out (before macOS 12.3)
 pub(crate) fn display_off(lines: &mut Vec<String>) -> Result<usize, String> {
     use queqiao_capture::display_mode::{scale_of, screen_ids, screen_mode};
     let main = screen_ids()
@@ -290,7 +289,6 @@ pub(crate) fn display_off(lines: &mut Vec<String>) -> Result<usize, String> {
 }
 
 /// At start-up: the layout a crashed session left (Super Screen was on) put back. Lines for the log.
-#[allow(dead_code)] // for the agent's display-changed path, privacy choice and start-up
 pub(crate) fn pending_restore() -> Vec<String> {
     topology::pending_restore()
 }
