@@ -1,17 +1,20 @@
-//! A probe of macOS virtual screens for a Mac or a macOS CI runner: makes a virtual screen, finds it among the screens
-//! with its modes, sets its scale both ways, takes one picture of it where Screen Recording is granted, and removes it;
-//! with `--super`, also makes it the only screen (this Mac's own mirror it) and puts the layout back. Each step prints
-//! a PASS, FAIL or SKIP line; the exit code is 1 when any step failed.
+//! A probe of macOS virtual screens for a Mac or a macOS CI runner. Each step prints a PASS, FAIL or SKIP line; the
+//! exit code is 1 when any step failed.
 //!
-//! The removal is watched both ways a program may wait: the screen released on a worker thread (as the agent's session
-//! does) while this main thread first leaves its run loop idle, then runs it; then a second screen released on the main
-//! thread, whose wait runs the run loop. The display changes macOS reports and its termination handlers are listed.
+//!   cargo run -p queqiao-vdisplay --example mac_vdisplay_probe [-- --super] [--bare]
 //!
-//!   cargo run -p queqiao-vdisplay --example mac_vdisplay_probe [-- --super]
+//! The steps: a 1920x1080 virtual screen made (held by a helper process: this program started again with
+//! `--virtual-screen`), found among the screens with its 1x and HiDPI modes, its scale set both ways, one picture of
+//! it where Screen Recording is granted (SKIP without it); with `--super` it is made the only screen (this Mac's own
+//! mirror it), darkened and put back; a second screen beside it; one removed; one whose helper is killed, as a crash
+//! would end it; the first removed. Each removal is checked here and in a fresh process (`--list-screens`), which
+//! knows nothing of this one.
+//!
+//! The steps run on a worker thread while the main thread runs AppKit's event loop, as in the agent (its session
+//! threads and the GUI's loop); `--bare` runs them on the main thread with no event loop instead.
 //!
 //! Needs a logged-in GUI session (a WindowServer: hosted macOS runners have one, a plain SSH login to a Mac without a
-//! signed-in person does not) and macOS 11 or later. The picture needs the Screen Recording permission for the program
-//! that runs it (SKIP without it). `--super` changes the screen layout for a few seconds.
+//! signed-in person does not) and macOS 11 or later. `--super` changes the screen layout for a few seconds.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -20,106 +23,38 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn main() {
-    std::process::exit(mac::run(std::env::args().any(|arg| arg == "--super")));
+    // The helpers are this program: they never get past this line.
+    queqiao_vdisplay::run_helper_if_asked();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list-screens") {
+        mac::list_screens();
+        return;
+    }
+    let with_super = args.iter().any(|arg| arg == "--super");
+    if args.iter().any(|arg| arg == "--bare") {
+        println!("INFO the steps run on the main thread, with no event loop");
+        std::process::exit(mac::run(with_super));
+    }
+    println!(
+        "INFO the steps run on a worker thread while the main thread runs AppKit's event loop"
+    );
+    std::thread::spawn(move || std::process::exit(mac::run(with_super)));
+    mac::run_event_loop();
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::ffi::c_void;
-    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_core_graphics::{
-        CGDisplayBounds, CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfigurationCallback,
-        CGImage, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+        CGDisplayBounds, CGImage, CGMainDisplayID, CGPreflightScreenCaptureAccess,
     };
-    use queqiao_capture::display_mode::{
-        screen_ids, screen_index_of, screen_mode, screen_modes, set_scale,
-    };
+    use queqiao_capture::display_mode::{screen_index_of, screen_mode, screen_modes, set_scale};
     use queqiao_vdisplay::{
-        Mode, MonitorConfig, VirtualDisplay, available, terminations, topology,
+        INFO_TERMINATED, Mode, MonitorConfig, MonitorInfo, VirtualDisplay, available, topology,
     };
-
-    /// The display changes macOS reported (display, flags), in order.
-    static CHANGES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
-
-    unsafe extern "C-unwind" fn changed(
-        display: u32,
-        flags: CGDisplayChangeSummaryFlags,
-        _: *mut c_void,
-    ) {
-        if let Ok(mut changes) = CHANGES.lock() {
-            changes.push((display, flags.0));
-        }
-    }
-
-    /// The reported changes of `display` so far: "add", "remove" and the other flags in hex.
-    fn changes_of(display: u32) -> Vec<String> {
-        let changes = CHANGES.lock().map(|c| c.clone()).unwrap_or_default();
-        changes
-            .into_iter()
-            .filter(|(of, _)| *of == display)
-            .map(|(_, flags)| match flags {
-                f if f & 0x20 != 0 => format!("remove({f:#x})"),
-                f if f & 0x10 != 0 => format!("add({f:#x})"),
-                f => format!("{f:#x}"),
-            })
-            .collect()
-    }
-
-    /// What was seen of a released screen within a time: when it left the online list and the capture's list.
-    struct Seen {
-        offline: Option<u128>,
-        unlisted: Option<u128>,
-        callbacks: Vec<String>,
-    }
-
-    impl Seen {
-        fn line(&self, limit: Duration) -> String {
-            let at = |time: Option<u128>| {
-                time.map_or(format!("not within {} ms", limit.as_millis()), |ms| {
-                    format!("after {ms} ms")
-                })
-            };
-            format!(
-                "offline {}, out of the capture's list {}; display changes reported {:?}",
-                at(self.offline),
-                at(self.unlisted),
-                self.callbacks
-            )
-        }
-    }
-
-    /// Watches display `id` for up to `limit`, the main run loop running meanwhile (`pump`) or idle.
-    fn watch(id: u32, limit: Duration, pump: bool) -> Seen {
-        let started = Instant::now();
-        let mut seen = Seen {
-            offline: None,
-            unlisted: None,
-            callbacks: Vec::new(),
-        };
-        loop {
-            let ms = started.elapsed().as_millis();
-            if seen.offline.is_none() && !topology::is_online(id) {
-                seen.offline = Some(ms);
-            }
-            if seen.unlisted.is_none() && !screen_ids().contains(&id) {
-                seen.unlisted = Some(ms);
-            }
-            if (seen.offline.is_some() && seen.unlisted.is_some()) || started.elapsed() > limit {
-                break;
-            }
-            if pump {
-                let mode = unsafe { kCFRunLoopDefaultMode };
-                CFRunLoop::run_in_mode(mode, 0.1, false);
-            } else {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-        seen.callbacks = changes_of(id);
-        seen
-    }
 
     #[derive(Default)]
     struct Report {
@@ -149,6 +84,39 @@ mod mac {
         }
     }
 
+    /// AppKit's event loop on this (the main) thread, as the agent's GUI runs it; the steps end the process.
+    pub fn run_event_loop() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.run();
+    }
+
+    /// `--list-screens`: this fresh process' view of the online screens.
+    pub fn list_screens() {
+        let ids: Vec<String> = topology::online().iter().map(u32::to_string).collect();
+        println!("online {}", ids.join(","));
+    }
+
+    /// The online screens as a fresh process sees them.
+    fn fresh_online() -> Option<Vec<u32>> {
+        let program = std::env::current_exe().ok()?;
+        let out = std::process::Command::new(program)
+            .arg("--list-screens")
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().find_map(|line| line.strip_prefix("online"))?;
+        Some(
+            line.trim()
+                .split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect(),
+        )
+    }
+
     fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while started.elapsed() < limit {
@@ -169,6 +137,21 @@ mod mac {
             .unwrap_or_else(|| "unknown".into())
     }
 
+    /// Display `id` gone, here (within `limit`) and in a fresh process: whether it is, and the line saying so.
+    fn gone(id: u32, started: Instant, limit: Duration) -> (bool, String) {
+        let here = wait(limit, || !topology::is_online(id));
+        let fresh = fresh_online();
+        let fresh_gone = fresh.as_ref().is_some_and(|ids| !ids.contains(&id));
+        (
+            here && fresh_gone,
+            format!(
+                "display {id} here {} after {} ms; a fresh process sees online {fresh:?}",
+                if here { "offline" } else { "still online" },
+                started.elapsed().as_millis()
+            ),
+        )
+    }
+
     pub fn run(with_super: bool) -> i32 {
         let mut report = Report::default();
         println!(
@@ -185,13 +168,10 @@ mod mac {
             report.fail("classes", error.message());
             return 1;
         }
-        // Delivered through the main run loop (it runs while the removal is watched).
-        unsafe { CGDisplayRegisterReconfigurationCallback(Some(changed), std::ptr::null_mut()) };
         report.pass(
             "classes",
             "CGVirtualDisplay and its descriptor, mode and settings classes answer",
         );
-
         let driver = match VirtualDisplay::open() {
             Ok(driver) => driver,
             Err(error) => {
@@ -213,75 +193,46 @@ mod mac {
         report.pass(
             "make",
             format!(
-                "display {} online after {} ms, {} modes given",
+                "display {} online after {} ms, {} modes given, held by helper process {:?}",
                 info.display_id,
                 made.elapsed().as_millis(),
-                info.mode_count
+                info.mode_count,
+                driver.helper_pid(info.monitor_id)
             ),
         );
         let bounds = CGDisplayBounds(info.display_id);
+        let fresh = fresh_online();
         report.check(
             "listed",
-            topology::online().contains(&info.display_id),
+            topology::online().contains(&info.display_id)
+                && fresh
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&info.display_id)),
             format!(
-                "among the online screens at {},{} size {}x{} points",
+                "online here at {},{} size {}x{} points; a fresh process sees online {fresh:?}",
                 bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height
             ),
         );
-
-        let modes = screen_modes(info.display_id);
-        let flat = modes.iter().any(|m| m.pixels == (1920, 1080) && !m.hidpi());
-        let hidpi = modes.iter().any(|m| m.pixels == (1920, 1080) && m.hidpi());
-        report.check(
-            "modes",
-            flat && hidpi,
-            format!(
-                "{} modes; 1920x1080 at 1x: {flat}, as HiDPI: {hidpi}",
-                modes.len()
-            ),
-        );
-        for (scale, wanted) in [(200u16, 200u16), (100, 100)] {
-            match set_scale(info.display_id, (1920, 1080), scale) {
-                Ok(taken) => {
-                    let now = screen_mode(info.display_id);
-                    report.check(
-                        &format!("scale {scale} %"),
-                        taken == wanted && now.is_some_and(|m| m.pixels == (1920, 1080)),
-                        format!("took {taken} %, mode now {now:?}"),
-                    );
-                }
-                Err(error) => report.fail(&format!("scale {scale} %"), error),
-            }
-        }
-
-        if CGPreflightScreenCaptureAccess() {
-            // In a pool of its own, as the library's calls: nothing of the screen may wait in the thread's pool.
-            #[allow(deprecated)]
-            let picture = objc2::rc::autoreleasepool(|_| {
-                objc2_core_graphics::CGDisplayCreateImage(info.display_id)
-            });
-            match picture {
-                Some(image) => {
-                    let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
-                    report.check(
-                        "picture",
-                        size.0 > 0 && size.1 > 0,
-                        format!("{}x{} pixels", size.0, size.1),
-                    );
-                }
-                None => report.fail("picture", "Screen Recording is granted but no picture came"),
-            }
-        } else {
-            report.skip("picture", "Screen Recording is not granted to this program");
-        }
-
+        modes_and_scale(&mut report, &info);
+        picture(&mut report, &info);
         if with_super {
             super_screen(&mut report, &info);
         }
+        second_screen(&mut report, &driver);
+        killed_helper(&mut report, &driver);
 
         let id = info.display_id;
-        remove_on_worker(&mut report, &driver, info.monitor_id, id);
-        remove_on_main(&mut report, &driver);
+        let started = Instant::now();
+        let removed = driver.remove_monitor(info.monitor_id);
+        let (is_gone, line) = gone(id, started, Duration::from_secs(2));
+        report.check(
+            "remove",
+            removed.is_ok() && is_gone,
+            format!(
+                "{line}; remove_monitor: {:?}",
+                removed.map_err(|e| e.message())
+            ),
+        );
         if with_super {
             let back = topology::restore();
             topology::forget();
@@ -298,74 +249,134 @@ mod mac {
         i32::from(report.failed)
     }
 
-    /// The screen released on a worker thread, as the agent's session does: watched for 2 s with this main thread's run
-    /// loop idle, then for up to 6 s with it running.
-    fn remove_on_worker(report: &mut Report, driver: &VirtualDisplay, monitor: u32, id: u32) {
-        // Its object's references just before (1: only ours, so the release reaches it).
-        let references = driver.references(monitor);
-        let ended = terminations();
-        let (removed, idle, running) = std::thread::scope(|scope| {
-            let worker = scope.spawn(|| driver.remove_monitor(monitor));
-            let idle = watch(id, Duration::from_secs(2), false);
-            let running = watch(id, Duration::from_secs(6), true);
-            let removed = worker
-                .join()
-                .unwrap_or_else(|_| Err("the worker panicked".into()));
-            (removed, idle, running)
-        });
-        println!(
-            "INFO remove on a worker: references before {references:?}; termination handlers run {}",
-            terminations() - ended
-        );
-        println!(
-            "INFO   main run loop idle: {}",
-            idle.line(Duration::from_secs(2))
-        );
-        println!(
-            "INFO   main run loop running: {}",
-            running.line(Duration::from_secs(6))
-        );
-        let gone = !topology::is_online(id);
+    /// The screen's modes (1x and HiDPI of 1920x1080) and its scale set both ways with the same pixels.
+    fn modes_and_scale(report: &mut Report, info: &MonitorInfo) {
+        let modes = screen_modes(info.display_id);
+        let flat = modes.iter().any(|m| m.pixels == (1920, 1080) && !m.hidpi());
+        let hidpi = modes.iter().any(|m| m.pixels == (1920, 1080) && m.hidpi());
         report.check(
-            "remove",
-            gone,
+            "modes",
+            flat && hidpi,
             format!(
-                "display {id} {}; remove_monitor on the worker: {:?}",
-                if gone { "offline" } else { "still online" },
+                "{} modes; 1920x1080 at 1x: {flat}, as HiDPI: {hidpi}; now {:?}",
+                modes.len(),
+                screen_mode(info.display_id)
+            ),
+        );
+        for (scale, wanted) in [(200u16, 200u16), (100, 100)] {
+            match set_scale(info.display_id, (1920, 1080), scale) {
+                Ok(taken) => {
+                    let now = screen_mode(info.display_id);
+                    report.check(
+                        &format!("scale {scale} %"),
+                        taken == wanted && now.is_some_and(|m| m.pixels == (1920, 1080)),
+                        format!("took {taken} %, mode now {now:?}"),
+                    );
+                }
+                Err(error) => report.fail(&format!("scale {scale} %"), error),
+            }
+        }
+    }
+
+    /// One picture of the screen, where Screen Recording is granted.
+    fn picture(report: &mut Report, info: &MonitorInfo) {
+        if !CGPreflightScreenCaptureAccess() {
+            report.skip("picture", "Screen Recording is not granted to this program");
+            return;
+        }
+        #[allow(deprecated)]
+        let picture = objc2::rc::autoreleasepool(|_| {
+            objc2_core_graphics::CGDisplayCreateImage(info.display_id)
+        });
+        match picture {
+            Some(image) => {
+                let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+                report.check(
+                    "picture",
+                    size.0 > 0 && size.1 > 0,
+                    format!("{}x{} pixels", size.0, size.1),
+                );
+            }
+            None => report.fail("picture", "Screen Recording is granted but no picture came"),
+        }
+    }
+
+    /// A second screen beside the first (its own helper), then removed.
+    fn second_screen(report: &mut Report, driver: &VirtualDisplay) {
+        let config = MonitorConfig::new(8, Mode::new(1280, 720, 60));
+        let info = match driver.add_monitor(&config) {
+            Ok(info) => info,
+            Err(error) => {
+                report.fail("second screen", error.message());
+                return;
+            }
+        };
+        report.check(
+            "second screen",
+            driver.list().is_ok_and(|list| list.len() == 2),
+            format!(
+                "display {} online beside the first; online {:?}",
+                info.display_id,
+                topology::online()
+            ),
+        );
+        let started = Instant::now();
+        let removed = driver.remove_monitor(info.monitor_id);
+        let (is_gone, line) = gone(info.display_id, started, Duration::from_secs(2));
+        report.check(
+            "second removed",
+            removed.is_ok() && is_gone,
+            format!(
+                "{line}; remove_monitor: {:?}",
                 removed.map_err(|e| e.message())
             ),
         );
     }
 
-    /// A second screen released on the main thread: remove_monitor's wait runs the run loop there.
-    fn remove_on_main(report: &mut Report, driver: &VirtualDisplay) {
-        let config = MonitorConfig::new(8, Mode::new(1280, 720, 60));
+    /// A screen whose helper is killed, as a crash would end it: the screen goes, and the list says it ended.
+    fn killed_helper(report: &mut Report, driver: &VirtualDisplay) {
+        let config = MonitorConfig::new(9, Mode::new(1280, 800, 60));
         let info = match driver.add_monitor(&config) {
             Ok(info) => info,
             Err(error) => {
-                report.fail("remove on main", format!("not made: {}", error.message()));
+                report.fail("helper killed", error.message());
                 return;
             }
         };
+        let Some(pid) = driver.helper_pid(info.monitor_id) else {
+            report.fail("helper killed", "no helper process");
+            return;
+        };
         let started = Instant::now();
-        let removed = driver.remove_monitor(info.monitor_id);
-        let gone = !topology::is_online(info.display_id);
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success());
+        let (is_gone, line) = gone(info.display_id, started, Duration::from_secs(5));
+        let noticed = wait(Duration::from_secs(2), || {
+            driver.list().is_ok_and(|list| {
+                list.iter()
+                    .any(|m| m.monitor_id == 9 && m.flags & INFO_TERMINATED != 0)
+            })
+        });
         report.check(
-            "remove on main",
-            removed.is_ok() && gone,
+            "helper killed",
+            killed && is_gone && noticed,
+            format!("helper {pid} killed: {killed}; {line}; noticed as ended: {noticed}"),
+        );
+        let removed = driver.remove_monitor(info.monitor_id);
+        report.check(
+            "killed removed",
+            removed.is_ok(),
             format!(
-                "display {} {} after {} ms ({:?}); display changes reported {:?}",
-                info.display_id,
-                if gone { "offline" } else { "still online" },
-                started.elapsed().as_millis(),
-                removed.map_err(|e| e.message()),
-                changes_of(info.display_id)
+                "remove_monitor afterwards: {:?}",
+                removed.map_err(|e| e.message())
             ),
         );
     }
 
     /// Super Screen's arrangement: the virtual screen made the only one and the layout put back with it still there.
-    fn super_screen(report: &mut Report, info: &queqiao_vdisplay::MonitorInfo) {
+    fn super_screen(report: &mut Report, info: &MonitorInfo) {
         let before_main = CGMainDisplayID();
         let only = wait(Duration::from_secs(8), || topology::only(info).is_ok());
         if !only {
