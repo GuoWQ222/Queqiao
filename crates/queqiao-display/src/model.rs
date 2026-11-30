@@ -32,6 +32,10 @@ pub enum PresenceEvent {
     SetLockAfter(bool),
     /// Linux, GNOME on Wayland: the account's devices control this PC without GNOME's question (true) or not.
     SetGnomeDirect(bool),
+    /// macOS, keep this Mac awake: "never" (its own sleep settings), "always" or "power" (on the power adapter), the
+    /// word the agent's settings keep.
+    #[cfg(target_os = "macos")]
+    SetKeepAwake(String),
     /// A setting was chosen while settings are locked (someone of another account is controlling, or the
     /// settings password was not given): refused.
     SettingsLocked,

@@ -18,8 +18,9 @@ use crate::tray::{
 };
 #[cfg(any(target_os = "macos", test))]
 use crate::tray::{
-    MENU_MAC_COMMAND_CTRL, MENU_MAC_COMMAND_WINDOWS, MENU_MAC_SHORTCUTS, MENU_MAC_SYSTEM_SHORTCUTS,
-    MENU_PERMISSION,
+    MENU_KEEP_AWAKE_ALWAYS, MENU_KEEP_AWAKE_NEVER, MENU_KEEP_AWAKE_POWER, MENU_MAC_COMMAND_CTRL,
+    MENU_MAC_COMMAND_WINDOWS, MENU_MAC_SHORTCUTS, MENU_MAC_SYSTEM_SHORTCUTS, MENU_PERMISSION,
+    keep_awake_word,
 };
 #[cfg(any(target_os = "macos", test))]
 use queqiao_core::viewer_settings::MacKeyboard;
@@ -49,6 +50,9 @@ pub(crate) struct Shown {
     /// macOS: each of [`PERMISSIONS`] allowed or not (None: not known).
     #[cfg(target_os = "macos")]
     pub permissions: Vec<Option<bool>>,
+    /// macOS: keep this Mac awake, the agent's word ("never", "always", "power"; empty: never).
+    #[cfg(target_os = "macos")]
+    pub keep_awake: String,
 }
 
 /// The Settings page's tabs.
@@ -176,7 +180,10 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 tr("Whether your other devices can wake this PC when it sleeps or is off."),
                 Control::Buttons(vec![(MENU_WOL_CHECK, tr("Check...").to_string())]),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(mac_general_rows(shown))
+        .collect(),
         Tab::Security => {
             let mode = |mode: HelpMode| match mode {
                 HelpMode::CodeAndAsk => tr("The code, then I allow it"),
@@ -357,6 +364,49 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
         #[cfg(target_os = "macos")]
         Tab::Permissions => permission_rows(&shown.permissions),
     }
+}
+
+/// macOS's own General cards (after Wake-on-LAN).
+#[cfg(target_os = "macos")]
+fn mac_general_rows(shown: &Shown) -> Vec<Row> {
+    vec![keep_awake_row(&shown.keep_awake)]
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_general_rows(_shown: &Shown) -> Vec<Row> {
+    Vec::new()
+}
+
+/// Keep this Mac awake: never (the Mac's own sleep settings), always, or on the power adapter.
+#[cfg(any(target_os = "macos", test))]
+fn keep_awake_row(word: &str) -> Row {
+    let label = |item: u16| match item {
+        MENU_KEEP_AWAKE_ALWAYS => tr("Always"),
+        MENU_KEEP_AWAKE_POWER => tr("On the power adapter"),
+        _ => tr("Never (the Mac's own sleep settings)"),
+    };
+    let chosen = [MENU_KEEP_AWAKE_ALWAYS, MENU_KEEP_AWAKE_POWER]
+        .into_iter()
+        .find(|item| keep_awake_word(*item) == word)
+        .unwrap_or(MENU_KEEP_AWAKE_NEVER);
+    row(
+        "\u{E7E8}",
+        tr("Keep this Mac awake"),
+        tr(
+            "So your devices can reach it while nobody uses it. The Queqiao service sets the Mac's own sleep setting.",
+        ),
+        Control::Choice {
+            value: label(chosen).to_string(),
+            options: [
+                MENU_KEEP_AWAKE_NEVER,
+                MENU_KEEP_AWAKE_ALWAYS,
+                MENU_KEEP_AWAKE_POWER,
+            ]
+            .into_iter()
+            .map(|item| (item, label(item).to_string(), item == chosen))
+            .collect(),
+        },
+    )
 }
 
 /// macOS's keyboard cards (after the session keys).
@@ -597,6 +647,21 @@ mod tests {
                 assert!(options[0].2 && !options[1].2);
             }
             other => panic!("{other:?}"),
+        }
+        // Keep this Mac awake: the word chosen, never where there is none.
+        for (word, chosen) in [
+            ("", MENU_KEEP_AWAKE_NEVER),
+            ("always", MENU_KEEP_AWAKE_ALWAYS),
+            ("power", MENU_KEEP_AWAKE_POWER),
+        ] {
+            match keep_awake_row(word).control {
+                Control::Choice { options, .. } => {
+                    let picked: Vec<u16> = options.iter().filter(|o| o.2).map(|o| o.0).collect();
+                    assert_eq!(picked, [chosen]);
+                    assert!(options.iter().all(|o| !keep_awake_word(o.0).is_empty()));
+                }
+                other => panic!("{other:?}"),
+            }
         }
         let permissions = permission_rows(&[Some(true), Some(false), None]);
         assert_eq!(permissions.len(), PERMISSIONS.len());

@@ -51,6 +51,23 @@ pub(crate) const MENU_MAC_COMMAND_WINDOWS: u16 = 239;
 pub(crate) const MENU_MAC_COMMAND_CTRL: u16 = 240;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) const MENU_PERMISSION: u16 = 241;
+// macOS: keep this Mac awake (never, always, on the power adapter).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_KEEP_AWAKE_NEVER: u16 = 246;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_KEEP_AWAKE_ALWAYS: u16 = 247;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_KEEP_AWAKE_POWER: u16 = 248;
+
+/// The agent's word for a keep-awake choice (its settings' `keep_awake`), and back.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn keep_awake_word(item: u16) -> &'static str {
+    match item {
+        MENU_KEEP_AWAKE_ALWAYS => "always",
+        MENU_KEEP_AWAKE_POWER => "power",
+        _ => "never",
+    }
+}
 
 /// What a local setting's choice did (see [`choose_local`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +269,9 @@ pub(crate) struct Tray {
     pub(crate) help_mode: HelpMode,
     pub(crate) help_files: bool,
     pub(crate) gnome_direct: bool,
+    /// macOS: keep this Mac awake, as the agent's settings keep it ("never", "always", "power"; empty: never).
+    #[cfg(target_os = "macos")]
+    pub(crate) keep_awake: String,
 }
 
 impl Tray {
@@ -281,6 +301,8 @@ impl Tray {
             help_mode: HelpMode::default(),
             help_files: false,
             gnome_direct: false,
+            #[cfg(target_os = "macos")]
+            keep_awake: String::new(),
         }
     }
 
@@ -430,6 +452,13 @@ impl Tray {
                 | MENU_HELP_ASK_ONLY
                 | MENU_HELP_FILES
         );
+        // macOS: keep this Mac awake is a setting of this Mac too (the password, the lock while someone helps).
+        #[cfg(target_os = "macos")]
+        let setting = setting
+            || matches!(
+                item,
+                MENU_KEEP_AWAKE_NEVER | MENU_KEEP_AWAKE_ALWAYS | MENU_KEEP_AWAKE_POWER
+            );
         let protected =
             setting || item == MENU_PASSWORD || item == MENU_LOGIN || item == MENU_FIXED_CODE;
         if self.settings_locked && protected {
@@ -523,6 +552,15 @@ impl Tray {
             MENU_HELP_FILES => {
                 self.help_files = !self.help_files;
                 Some(PresenceEvent::SetHelpFiles(self.help_files))
+            }
+            #[cfg(target_os = "macos")]
+            MENU_KEEP_AWAKE_NEVER | MENU_KEEP_AWAKE_ALWAYS | MENU_KEEP_AWAKE_POWER => {
+                let word = keep_awake_word(item);
+                if self.keep_awake == word {
+                    return None;
+                }
+                self.keep_awake = word.to_string();
+                Some(PresenceEvent::SetKeepAwake(self.keep_awake.clone()))
             }
             _ => None,
         }

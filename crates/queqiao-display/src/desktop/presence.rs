@@ -280,6 +280,8 @@ impl Presence {
                 mac_keyboard: queqiao_core::viewer_settings::MacKeyboard::load(),
                 #[cfg(target_os = "macos")]
                 permissions: crate::mac::permissions::states(),
+                #[cfg(target_os = "macos")]
+                keep_awake: m.keep_awake.clone(),
             };
             shown.locked = m.settings_locked;
         }
@@ -523,6 +525,13 @@ impl Presence {
 
     pub fn set_auto_update(&mut self, on: bool) {
         self.menu.auto_update = on;
+        self.refresh();
+    }
+
+    /// macOS: keep this Mac awake as the person set it (the agent's settings word).
+    #[cfg(target_os = "macos")]
+    pub fn set_keep_awake(&mut self, word: &str) {
+        self.menu.keep_awake = word.to_string();
         self.refresh();
     }
 
