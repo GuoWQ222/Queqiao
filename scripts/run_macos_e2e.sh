@@ -94,7 +94,7 @@ mkdir -p "$out/pc_share" "$out/probe_received" "$out/probe"
 head -c 3000000 /dev/urandom > "$out/phone_upload.bin"
 head -c 2000000 /dev/urandom > "$out/pc_share/report.bin"
 HOME=$home "$agent" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
-    --sessions 1 --seconds 120 --report "$out/agent_report.txt" > "$out/agent.txt" 2>&1 &
+    --sessions 1 --seconds 45 --report "$out/agent_report.txt" > "$out/agent.txt" 2>&1 &
 agent_pid=$!
 pids+=($agent_pid)
 sleep 4
@@ -102,7 +102,8 @@ QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_P
     QQ_PROBE_VIDEO=$out/received.h264 HOME=$home \
     "$bin/examples/core_probe" "$out/probe" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-16}" \
     > "$out/probe.txt" 2>&1
-for _ in $(seq 60); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
+# The agent ends after its one session, or after its 45 s without one: its report says why either way.
+for _ in $(seq 100); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
 screencapture -x "$out/this_mac_screen.png" 2> /dev/null || true
 grep -v '^event: ' "$out/probe.txt" | tail -5
 head -40 "$out/agent_report.txt" 2> /dev/null

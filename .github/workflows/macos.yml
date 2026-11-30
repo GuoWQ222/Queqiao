@@ -167,7 +167,9 @@ jobs:
 
       - name: ffmpeg (a received picture as an image)
         continue-on-error: true
-        run: command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > /dev/null
+        run: |
+          command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+          ffmpeg -version | head -1
 
       - name: End to end on the runner
         run: |
