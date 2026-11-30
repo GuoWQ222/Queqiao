@@ -17,6 +17,8 @@ mod win;
 /// tested on every system).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod layout;
+/// The virtual screen kept the only one while the system settles (macOS' Super Screen; plain code).
+pub mod settle;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;

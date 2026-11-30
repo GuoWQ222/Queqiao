@@ -33,7 +33,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-# The probe's one picture of the virtual screen (examples/mac_vdisplay_probe.rs).
+# The probe (examples/mac_vdisplay_probe.rs): the virtual screen's modes and scale, one picture of it.
+queqiao-capture.workspace = true
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
     "libc",
