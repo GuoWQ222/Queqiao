@@ -92,3 +92,6 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
     "VTSession",
 ] }
 
+# The macOS media probe (examples/mac_media_probe.rs) runs the main thread's run loop while it works.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop"] }
