@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.graphics.PointF
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
@@ -183,6 +186,8 @@ class SessionTest {
         rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
         picture("session")
         turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
+        edgeSwipe()
+        gestures()
         turn(UiAutomation.ROTATION_FREEZE_0, "portrait")
 
         // Touch mode: a tap clicks where it lands, two fingers scroll; then typing through the keyboard path.
@@ -222,6 +227,7 @@ class SessionTest {
         press("page_network")
         rule.waitUntil(5_000) { rule.exists("net_path") }
         picture("controls_network")
+        relayChoice()
         press("tools_back")
         rule.waitUntil(5_000) { rule.exists("clipboard_row") }
         press("tools_back")
@@ -252,6 +258,325 @@ class SessionTest {
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("rail_controls") }
         picture("after")
+    }
+
+    /**
+     * The touch gestures, as fingers make them: each one injected through the system's input (UiAutomation, the
+     * touchscreen's source, every finger its own pointer), so the app gets the events a finger gives. What the PC got
+     * is checked on its side: the test PC records its display's clicks, wheel and moves (xev), and a middle click
+     * between the gestures (never made by one) tells them apart. [GESTURE_POINTS] says where each lands on the PC's
+     * screen (fractions of it); the record's check (scripts/check_gestures.py) expects, in order:
+     * 1 tap: a left click there; 2 two-finger tap: a right click; 3 long press: a right click; 4 drag: the left button
+     * down at its start, up at its end; 5 two fingers down: wheel up only; 6 two fingers up: wheel down only; 7 pinch
+     * out: no button (the phone zooms; checked here); 8 a tap in the zoomed picture: a left click where the finger is
+     * on it; 9 pinch in: no button (back to the whole picture); mouse mode: 10 a finger's move: the pointer right, no
+     * button; 11 a tap, then a double tap held and moved: a click, then the left button down, moved right, up.
+     */
+    private fun gestures() {
+        val engine = Engine.get(rule.activity)
+        val touch = Touch()
+        val density = rule.activity.resources.displayMetrics.density
+        fun <T> onMain(block: () -> T): T {
+            var result: Result<T>? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { result = runCatching(block) }
+            return result!!.getOrThrow()
+        }
+        val view = onMain { findSession() } ?: error("no session view")
+        fun area() = onMain { view.pictureArea }
+        fun viewSize() = onMain { view.width to view.height }
+        val origin = onMain { IntArray(2).also { view.getLocationOnScreen(it) } }
+        // A point of the picture (fractions of it, as it is drawn now) on the screen.
+        fun at(fx: Float, fy: Float): PointF {
+            val a = area()
+            return PointF(origin[0] + a.left + fx * a.width, origin[1] + a.top + fy * a.height)
+        }
+        fun offset(p: PointF, dxDp: Float, dyDp: Float = 0f) = PointF(p.x + dxDp * density, p.y + dyDp * density)
+        // Between two gestures: a middle click (the record's marker), the PC given time to have the last one.
+        fun mark() {
+            Thread.sleep(400)
+            engine.button("middle", true)
+            engine.button("middle", false)
+            Thread.sleep(400)
+        }
+        fun twoFingers(a: PointF, b: PointF, toA: PointF, toB: PointF, ms: Long) {
+            touch.down(0, a)
+            Thread.sleep(20)
+            touch.down(1, b)
+            touch.glide(ms, 0 to (a to toA), 1 to (b to toB))
+            touch.up(1)
+            touch.up(0)
+        }
+        val (tap, twoTap, hold) = Triple(GESTURE_POINTS[0], GESTURE_POINTS[1], GESTURE_POINTS[2])
+        val (dragFrom, dragTo, zoomedTap) = Triple(GESTURE_POINTS[3], GESTURE_POINTS[4], GESTURE_POINTS[5])
+        rule.waitUntil(5_000) { area().width > 0 }
+        val fitted = area()
+        mark()
+        // 1 Tap.
+        touch.tap(at(tap.x, tap.y))
+        mark()
+        // 2 Two-finger tap: the second finger 60 dp beside the first, both up within 150 ms.
+        val first = at(twoTap.x, twoTap.y)
+        touch.down(0, first)
+        Thread.sleep(30)
+        touch.down(1, offset(first, 60f))
+        Thread.sleep(80)
+        touch.up(1)
+        touch.up(0)
+        mark()
+        // 3 Long press: held 900 ms.
+        touch.down(0, at(hold.x, hold.y))
+        Thread.sleep(900)
+        touch.up(0)
+        mark()
+        // 4 Drag: one finger, 500 ms.
+        touch.down(0, at(dragFrom.x, dragFrom.y))
+        touch.glide(500, 0 to (at(dragFrom.x, dragFrom.y) to at(dragTo.x, dragTo.y)))
+        touch.up(0)
+        mark()
+        // 5, 6 Two fingers down (wheel up: the page follows the fingers, as a phone's list), then up (wheel down).
+        val top = listOf(at(0.62f, 0.25f), at(0.78f, 0.25f))
+        val bottom = listOf(at(0.62f, 0.70f), at(0.78f, 0.70f))
+        twoFingers(top[0], top[1], bottom[0], bottom[1], 600)
+        mark()
+        twoFingers(bottom[0], bottom[1], top[0], top[1], 600)
+        mark()
+        // 7 Pinch out about the picture's middle: 100 dp apart to 400 dp, the picture four times as large.
+        val middle = at(0.5f, 0.5f)
+        twoFingers(
+            offset(middle, -50f), offset(middle, 50f), offset(middle, -200f), offset(middle, 200f), 500,
+        )
+        Thread.sleep(300)
+        val zoomed = area()
+        val zoom = zoomed.width / fitted.width
+        picture("gesture_zoomed")
+        Log.i(TAG, "gestures: pinched out to ${"%.2f".format(zoom)} times")
+        assertTrue("pinch out zooms in (${"%.2f".format(zoom)} times)", zoom >= 2f)
+        mark()
+        // 8 A tap in the zoomed picture: where the finger is on it (inside the view).
+        val inZoomed = at(zoomedTap.x, zoomedTap.y)
+        val (wide, high) = viewSize()
+        assertTrue(
+            "the zoomed tap's point is in the view",
+            inZoomed.x - origin[0] in 0f..wide.toFloat() && inZoomed.y - origin[1] in 0f..high.toFloat(),
+        )
+        touch.tap(inZoomed)
+        mark()
+        // 9 Pinch in: back to the whole picture.
+        twoFingers(
+            offset(middle, -200f), offset(middle, 200f), offset(middle, -40f), offset(middle, 40f), 500,
+        )
+        Thread.sleep(300)
+        val back = area()
+        assertTrue("pinch in shows the whole picture again ($back, was $fitted)", kotlin.math.abs(back.width - fitted.width) < 2f)
+        mark()
+        // Mouse mode (the control center's choice): the finger moves the pointer as a touchpad.
+        press("rail_controls")
+        rule.waitUntil(5_000) { rule.exists("mode_mouse") }
+        press("mode_mouse")
+        press("rail_controls")
+        rule.waitUntil(5_000) { !rule.exists("mode_mouse") }
+        Thread.sleep(300)
+        // 10 One finger moved right.
+        touch.down(0, at(0.55f, 0.5f))
+        touch.glide(400, 0 to (at(0.55f, 0.5f) to at(0.75f, 0.5f)))
+        touch.up(0)
+        mark()
+        // 11 A tap; then down again at once (within 300 ms), held and moved right: a drag.
+        touch.tap(at(0.6f, 0.6f))
+        Thread.sleep(100)
+        touch.down(0, at(0.6f, 0.6f))
+        touch.glide(300, 0 to (at(0.6f, 0.6f) to offset(at(0.6f, 0.6f), 120f)))
+        touch.up(0)
+        mark()
+        press("rail_controls")
+        rule.waitUntil(5_000) { rule.exists("mode_touch") }
+        press("mode_touch")
+        press("rail_controls")
+        rule.waitUntil(5_000) { !rule.exists("mode_touch") }
+        Log.i(TAG, "gestures: done")
+    }
+
+    /** Fingers on the touchscreen through the system's input (screen pixels), as a hand's: each its own pointer. */
+    private class Touch {
+        private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        private var downTime = 0L
+        private val fingers = linkedMapOf<Int, PointF>()
+
+        private fun send(action: Int) {
+            val ids = fingers.keys.toList()
+            val properties = Array(ids.size) { i ->
+                MotionEvent.PointerProperties().apply {
+                    id = ids[i]
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val coords = Array(ids.size) { i ->
+                MotionEvent.PointerCoords().apply {
+                    x = fingers.getValue(ids[i]).x
+                    y = fingers.getValue(ids[i]).y
+                    pressure = 1f
+                    size = 0.1f
+                }
+            }
+            val event = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), action, ids.size, properties, coords, 0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0,
+            )
+            val sent = automation.injectInputEvent(event, true)
+            event.recycle()
+            check(sent) { "touch not injected" }
+        }
+
+        private fun indexed(action: Int, id: Int) = action or (fingers.keys.indexOf(id) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+
+        fun down(id: Int, at: PointF) {
+            if (fingers.isEmpty()) downTime = SystemClock.uptimeMillis()
+            fingers[id] = PointF(at.x, at.y)
+            send(if (fingers.size == 1) MotionEvent.ACTION_DOWN else indexed(MotionEvent.ACTION_POINTER_DOWN, id))
+        }
+
+        fun up(id: Int) {
+            send(if (fingers.size == 1) MotionEvent.ACTION_UP else indexed(MotionEvent.ACTION_POINTER_UP, id))
+            fingers.remove(id)
+        }
+
+        /** The fingers moved from their start to their end (each: id to (from to to)) in [ms], a step each 10 ms. */
+        fun glide(ms: Long, vararg paths: Pair<Int, Pair<PointF, PointF>>) {
+            val steps = (ms / 10).toInt().coerceAtLeast(1)
+            for (step in 1..steps) {
+                val f = step.toFloat() / steps
+                for ((id, path) in paths) {
+                    val (from, to) = path
+                    fingers[id] = PointF(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f)
+                }
+                send(MotionEvent.ACTION_MOVE)
+                Thread.sleep(10)
+            }
+        }
+
+        fun tap(at: PointF) {
+            down(0, at)
+            Thread.sleep(60)
+            up(0)
+        }
+    }
+
+    /**
+     * The Network page's relay choice, as the desktop viewer's: the account's relay servers listed; "always through a
+     * relay server" on, the session reconnecting through one with the picture going on; that relay server chosen by
+     * name; then both back as before (off, automatic: what the app keeps for the next session), the picture going on.
+     */
+    private fun relayChoice() {
+        val engine = Engine.get(rule.activity)
+        // The picture goes on (the test PC's screen changes once a second, its clock).
+        fun pictures(what: String) {
+            val shown = VideoDecoder.shownTotal
+            rule.waitUntil(30_000) { VideoDecoder.shownTotal - shown >= 5 }
+            Log.i(TAG, "$what: path ${engine.session.value.path}, relay ${engine.session.value.relay}")
+        }
+        // The relays come with the account server's answer. A server without relays (the CI's own, no TURN) offers
+        // Automatic only and says so; the switch then applies from the next session, this one going on as it is.
+        val until = SystemClock.uptimeMillis() + 8_000
+        while (engine.relays.value.isEmpty() && SystemClock.uptimeMillis() < until) Thread.sleep(100)
+        if (engine.relays.value.isEmpty()) {
+            assertTrue("no relay servers, said", rule.exists("relay_none"))
+            press("relay_always")
+            rule.waitUntil(5_000) { engine.relayChoice.value.always }
+            pictures("always through a relay server, no relay servers (from the next session)")
+            picture("relay_always")
+            press("relay_always")
+            rule.waitUntil(5_000) { engine.relayChoice.value == RelayChoice() }
+            return
+        }
+        val first = engine.relays.value.first()
+        rule.onNodeWithTag("relay:${first.name}").performScrollTo()
+        picture("relay_choices")
+        press("relay_always")
+        rule.waitUntil(45_000) { engine.session.value.relayed && engine.relayChoice.value.always }
+        pictures("always through a relay server")
+        picture("relay_always")
+        press("relay:${first.name}")
+        rule.waitUntil(5_000) { engine.relayChoice.value.server == first.name }
+        rule.waitUntil(45_000) { engine.session.value.relayed && engine.session.value.relay == first.place }
+        pictures("relay server ${first.name} chosen")
+        press("relay_always")
+        press("relay_auto")
+        rule.waitUntil(5_000) { engine.relayChoice.value == RelayChoice() }
+        Thread.sleep(5_000)
+        pictures("back to automatic")
+        rule.onNodeWithTag("net_path").performScrollTo()
+    }
+
+    /**
+     * In landscape the picture reaches the screen's top edge, where a PC window's title bar often is. The phone's bars
+     * are hidden during a session ([SessionBars]), so a finger dragged down from that edge must reach the picture
+     * whole (the system shows its bars over it for a moment) and the notification shade stay closed. Then the earlier
+     * way for comparison, the bars shown: the same swipe pulls the shade down on stock Android (logged, not checked:
+     * the phone's own system decides); the bars must be hidden again once the app has the focus back.
+     */
+    private fun edgeSwipe() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = rule.activity
+        val window = activity.window
+        fun <T> onMain(block: () -> T): T {
+            var result: Result<T>? = null
+            instrumentation.runOnMainSync { result = runCatching(block) }
+            return result!!.getOrThrow()
+        }
+        fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).use { output ->
+            java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+        }
+        fun hidden() = onMain { SessionBars.statusHidden(window) }
+        fun focused() = onMain { activity.hasWindowFocus() }
+        // One finger from the top edge's middle, two thirds of the way down in 250 ms (the system's edge swipe is one
+        // within 500 ms); what reached the session view, read without changing what it does.
+        fun swipe(): List<Int> {
+            val seen = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            val (wide, high) = onMain {
+                val view = findSession() ?: error("no session view")
+                view.setOnTouchListener { _, event ->
+                    seen.add(event.actionMasked)
+                    false
+                }
+                window.decorView.width to window.decorView.height
+            }
+            shell("input swipe ${wide / 2} 1 ${wide / 2} ${high * 2 / 3} 250")
+            Thread.sleep(1500)
+            onMain { findSession()?.setOnTouchListener(null) }
+            return seen.toList()
+        }
+        fun names(actions: List<Int>) = actions.map { MotionEvent.actionToString(it) }.distinct()
+
+        rule.waitUntil(5_000) { hidden() }
+        val kept = swipe()
+        val keptFocus = focused()
+        picture("edge_swipe")
+        Log.i(TAG, "edge swipe, bars hidden: ${kept.size} events ${names(kept)} reached the picture, focus $keptFocus")
+        assertTrue("the notification shade stayed closed", keptFocus)
+        assertTrue(
+            "the whole drag reached the picture: ${names(kept)}",
+            kept.firstOrNull() == MotionEvent.ACTION_DOWN && kept.lastOrNull() == MotionEvent.ACTION_UP &&
+                MotionEvent.ACTION_CANCEL !in kept && kept.count { it == MotionEvent.ACTION_MOVE } >= 3,
+        )
+
+        onMain { SessionBars.show(window) }
+        rule.waitUntil(5_000) { !hidden() }
+        Thread.sleep(500)
+        val old = swipe()
+        val shade = !focused()
+        picture("edge_swipe_bars_shown")
+        Log.i(TAG, "edge swipe, bars shown (the earlier way): ${old.size} events ${names(old)}, shade opened $shade")
+        if (shade) {
+            shell("cmd statusbar collapse")
+            val until = SystemClock.uptimeMillis() + 5_000
+            while (!focused() && SystemClock.uptimeMillis() < until) Thread.sleep(100)
+            if (!focused()) shell("input keyevent 4")
+            rule.waitUntil(10_000) { focused() }
+        } else {
+            // The focus never left, so nothing brings the session's way back by itself.
+            onMain { SessionBars.hide(window) }
+        }
+        rule.waitUntil(5_000) { hidden() }
     }
 
     /**
@@ -312,5 +637,14 @@ class SessionTest {
     companion object {
         private const val TAG = "SessionTest"
         private const val STUCK_MS = 90_000L
+
+        /**
+         * Where the gestures land on the PC's screen (fractions of it): tap, two-finger tap (the first finger), long
+         * press, drag from, drag to, the tap in the zoomed picture. Clear of the test PC's clock window (its upper left).
+         */
+        val GESTURE_POINTS = listOf(
+            PointF(0.60f, 0.30f), PointF(0.70f, 0.50f), PointF(0.75f, 0.40f), PointF(0.55f, 0.70f),
+            PointF(0.85f, 0.75f), PointF(0.55f, 0.45f),
+        )
     }
 }

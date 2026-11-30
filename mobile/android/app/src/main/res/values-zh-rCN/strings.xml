@@ -113,6 +113,15 @@
     <string name="net_connected">已连接</string>
     <string name="net_pc">电脑</string>
     <string name="net_overlay">在画面上显示</string>
+    <string name="relay_title">中转服务器</string>
+    <string name="relay_always">始终经中转服务器</string>
+    <string name="relay_always_caption">关闭时：能直连就直连，不能时经中转服务器</string>
+    <string name="relay_auto">自动</string>
+    <string name="relay_none">此账号的服务器没有可选的中转服务器。</string>
+    <string name="relay_now">会话将按此重新连接。</string>
+    <string name="relay_next">从下一次会话起生效（本次会话没有中转服务器）。</string>
+    <string name="no_relay_failed">现在没有中转服务器能承载此会话，而“始终经中转服务器”已打开。</string>
+    <string name="connect_direct_once">这次直接连接</string>
     <string name="guide_touch_title">触控模式</string>
     <string name="guide_more_title">双指与鼠标模式</string>
     <string name="guide_tap">轻点 - 在该处点击</string>

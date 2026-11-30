@@ -1033,6 +1033,68 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
     SwitchRow(stringResource(R.string.net_overlay), "", choices.showFigures, "net_overlay") {
         choices.figuresOnPicture(it)
     }
+    RelaySection(engine, chinese)
+}
+
+/**
+ * How sessions reach the PC, as the desktop viewer's Network group: always through a relay server (off: direct when
+ * possible), and which relay server first (Automatic: the account server's choice, the nearest to both with room).
+ * Kept for the next sessions; this one reconnects with it at once (the core's note says so).
+ */
+@Composable
+private fun RelaySection(engine: Engine, chinese: Boolean) {
+    val choice by engine.relayChoice.collectAsState()
+    val relays by engine.relays.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(Unit) { engine.askRelays() }
+    SectionTitle(stringResource(R.string.relay_title))
+    SwitchRow(
+        stringResource(R.string.relay_always), stringResource(R.string.relay_always_caption), choice.always,
+        "relay_always",
+    ) { engine.chooseRelay(choice.copy(always = it)) }
+    // Automatic, the account's relay servers by place, and a chosen one the account no longer offers (to leave it).
+    val named = relays.map { it.name to (if (chinese) it.placeZh else it.place).ifEmpty { it.name } }
+    val gone = if (choice.server.isNotEmpty() && relays.none { it.name == choice.server }) {
+        listOf(choice.server to choice.server)
+    } else {
+        emptyList()
+    }
+    val options = listOf("" to stringResource(R.string.relay_auto)) + named + gone
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        options.forEachIndexed { index, (name, label) ->
+            ChoiceRow(
+                label, chosen = choice.server == name, tag = if (name.isEmpty()) "relay_auto" else "relay:$name",
+                last = index == options.lastIndex,
+            ) { engine.chooseRelay(choice.copy(server = name)) }
+        }
+    }
+    if (relays.isEmpty()) {
+        Text(
+            stringResource(R.string.relay_none), color = Q.NightMuted, fontSize = 12.sp,
+            modifier = Modifier.testTag("relay_none"),
+        )
+    }
+}
+
+/** One of a list's choices: its label, a gold check when chosen. */
+@Composable
+private fun ChoiceRow(label: String, chosen: Boolean, tag: String, last: Boolean, onClick: () -> Unit) {
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .testTag(tag)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label, color = if (chosen) Q.Gold else Q.NightText, fontSize = 15.sp, modifier = Modifier.weight(1f),
+                fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
+            )
+            if (chosen) Icon(QIcons.Check, null, tint = Q.Gold, modifier = Modifier.size(18.dp))
+        }
+        if (!last) Box(Modifier.fillMaxWidth().padding(start = 14.dp).height(1.dp).background(Q.Night.copy(alpha = 0.6f)))
+    }
 }
 
 // On the picture.

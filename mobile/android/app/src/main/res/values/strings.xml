@@ -113,6 +113,15 @@
     <string name="net_connected">Connected for</string>
     <string name="net_pc">PC</string>
     <string name="net_overlay">Show these on the picture</string>
+    <string name="relay_title">Relay server</string>
+    <string name="relay_always">Always through a relay server</string>
+    <string name="relay_always_caption">Off: direct when possible, a relay server when not</string>
+    <string name="relay_auto">Automatic</string>
+    <string name="relay_none">This account\'s server offers no relay servers by name.</string>
+    <string name="relay_now">The session reconnects with it.</string>
+    <string name="relay_next">It applies from the next session (this one has no relay server).</string>
+    <string name="no_relay_failed">No relay server can carry this session now, and “Always through a relay server” is on.</string>
+    <string name="connect_direct_once">Connect directly this once</string>
     <string name="guide_touch_title">Touch mode</string>
     <string name="guide_more_title">Two fingers and mouse mode</string>
     <string name="guide_tap">Tap - click where you touch</string>

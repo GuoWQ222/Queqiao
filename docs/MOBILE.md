@@ -175,6 +175,26 @@ Status (this file records what is done as it lands):
     {"files_problem"} events (crates/queqiao-mobile/src/files.rs).
   - Not yet: rename, delete or new folders on the PC from the phone (the desktop's window has them), whole folders
     from the phone, iOS.
+- 2026-11-30: two changes in the Android app after a test on a real phone.
+  - The phone's status and navigation bars are hidden during a session (immersive, as games: a swipe from an edge
+    shows them over the picture for a moment). In landscape the picture reaches the screen's top edge; with the status
+    bar shown, a finger dragging a PC window's title bar there pulled down the notification shade (or the control
+    center) and the window stayed put. Now the whole drag goes to the PC; a second swipe while the bars are shown opens
+    the shade as before. The bars are hidden again whenever the app has the focus back, and shown on leaving the
+    session. The emulator test swipes down from the top edge in landscape: the drag must reach the picture whole and
+    the shade stay closed (the same swipe with the bars shown, the earlier way, is logged for comparison).
+  - The desktop viewer's relay choice on the Network page (the user: "Add the option for relay server"): "Always
+    through a relay server" and the relay server asked for first (Automatic, or one of the account's by place), kept
+    for the next sessions; a session given a relay reconnects with it at once (an ICE restart). A session no relay can
+    carry with the switch on fails saying so and offers "Connect directly this once" (never by itself). The core:
+    {"relay": {"always", "server"}}, {"relays"} answered by {"relays": [...]}, {"connect": {"direct_once"}}; the
+    {"relay_choice": {"now"}} event and "no_relay" in a failed session. The emulator test turns the switch on (the
+    session must become relayed, the picture going on), chooses the account's first relay server, then both back.
+  - The touch gestures checked end to end (the user tests with a cloud phone, which cannot make two-finger gestures):
+    the emulator test injects each one through the system's input as fingers make it (tap, two-finger tap, long press,
+    drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
+    double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
+    over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
 - 2026-11-29: Super Screen from the Android app: the
   Display page's switch asks first (the PC's own monitors go dark), then the PC shows a virtual screen of the phone's
   own resolution as it is now, held on its side (long x short side; 2340 x 1080 on a

@@ -107,6 +107,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /** Where the picture is: fitted, zoomed (1 = fitted) and moved (its offset in view pixels). */
     private val layout = PictureLayout()
+
+    /** Where the picture is drawn now, in view pixels (zoomed and moved; parts may lie outside the view): the tests. */
+    val pictureArea: Area
+        get() = layout.shown()
     private var zoom: Float
         get() = layout.zoom
         set(value) {

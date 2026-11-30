@@ -51,7 +51,18 @@ data class SessionState(
     val controller: String = "",
     /** The person may take control from `controller` (a device of the account, not asked to already). */
     val mayTakeOver: Boolean = false,
+    /** "failed": no relay server could carry it while "always through a relay server" is on (the direct way offered). */
+    val noRelay: Boolean = false,
 )
+
+/**
+ * How sessions reach the PC (the Network page; kept): always through a relay server, and the relay server asked for
+ * first by name (empty: automatic, the account server's choice).
+ */
+data class RelayChoice(val always: Boolean = false, val server: String = "")
+
+/** A relay server the account offers: its name ("beijing") and place in English and Chinese. */
+data class RelayServer(val name: String, val place: String, val placeZh: String)
 
 /**
  * The session's figures, once a second (as the desktop's card): frames a second, Mbit/s, round trip; the incoming
@@ -73,8 +84,8 @@ data class Figures(
     fun frameDelayMs(decodeMs: Double): Double? = rttMs?.let { (agentMs ?: 0.0) + it / 2 + decodeMs }
 }
 
-/** Something the app tells about files once (a toast): [at] tells two alike apart. */
-data class FilesNote(val text: String, val at: Long = System.nanoTime())
+/** Something the app says once (a toast): about files, or when a relay choice applies; [at] tells two alike apart. */
+data class Note(val text: String, val at: Long = System.nanoTime())
 
 /** That PC's pointer as it last showed it: its picture and the point in it that points (null bitmap: none yet). */
 data class RemotePointer(val bitmap: Bitmap? = null, val hotX: Int = 0, val hotY: Int = 0)
@@ -134,12 +145,20 @@ class Engine private constructor(context: Context) {
     private val _listing = MutableStateFlow<RemoteListing?>(null)
     /** The PC's folder last listed; null while the one asked for is coming. */
     val listing: StateFlow<RemoteListing?> = _listing
-    private val _filesNote = MutableStateFlow<FilesNote?>(null)
-    /** Why files could not go, or that a transfer was cut off: said once. */
-    val filesNote: StateFlow<FilesNote?> = _filesNote
+    private val _note = MutableStateFlow<Note?>(null)
+    /** Why files could not go, that a transfer was cut off, when a relay choice applies: said once. */
+    val note: StateFlow<Note?> = _note
     /** Where files from the PC go (PhoneStorage.receiveFolder: the shared Download/Queqiao where the app may write). */
     @Volatile var receiveFolder: File = PhoneStorage.ownFolder(context)
         private set
+    private val _relayChoice = MutableStateFlow(
+        RelayChoice(prefs.getBoolean(RELAY_ALWAYS, false), prefs.getString(RELAY_SERVER, "") ?: ""),
+    )
+    /** How sessions reach the PC (the Network page's relay switch and relay server). */
+    val relayChoice: StateFlow<RelayChoice> = _relayChoice
+    private val _relays = MutableStateFlow<List<RelayServer>>(emptyList())
+    /** The relay servers the account offers ([askRelays]). */
+    val relays: StateFlow<List<RelayServer>> = _relays
     private val _helping = MutableStateFlow(false)
     /** A help request is waiting for its answer. */
     val helping: StateFlow<Boolean> = _helping
@@ -166,6 +185,7 @@ class Engine private constructor(context: Context) {
         // Where files from the PC go: checked on disk, so not on the caller's thread.
         thread(name = "queqiao-files-folder", isDaemon = true) { refreshFilesFolder() }
         watchNetwork()
+        sendRelayChoice()
         // The saved login, if there is one.
         command(JSONObject().put("resume", JSONObject()))
     }
@@ -215,8 +235,11 @@ class Engine private constructor(context: Context) {
         command(JSONObject().put("log_out", JSONObject()))
     }
 
-    /** A session with [device]; [takeOver]: from the device of the account controlling it (the person confirmed). */
-    fun connect(device: Device, takeOver: Boolean = false) {
+    /**
+     * A session with [device]; [takeOver]: from the device of the account controlling it (the person confirmed);
+     * [directOnce]: this once without "always through a relay server" (the person's click after no relay could carry it).
+     */
+    fun connect(device: Device, takeOver: Boolean = false, directOnce: Boolean = false) {
         _transfers.value = emptyList()
         _listing.value = null
         _session.value = SessionState()
@@ -226,7 +249,12 @@ class Engine private constructor(context: Context) {
         _pointerVisible.value = true
         _decoderLimit.value = 0
         _screen.value = Screen.Session(device)
-        command(JSONObject().put("connect", JSONObject().put("device", device.id).put("take_over", takeOver)))
+        command(
+            JSONObject().put(
+                "connect",
+                JSONObject().put("device", device.id).put("take_over", takeOver).put("direct_once", directOnce),
+            ),
+        )
     }
 
     /** Ends another device's session with [device] (the being-controlled banner's Disconnect). */
@@ -277,6 +305,21 @@ class Engine private constructor(context: Context) {
      */
     fun pause(paused: Boolean, sound: Boolean) =
         command(JSONObject().put("pause", JSONObject().put("paused", paused).put("sound", sound)))
+
+    /** The relay switch and relay server: kept, and the session reconnects with them (the core says when: a note). */
+    fun chooseRelay(choice: RelayChoice) {
+        _relayChoice.value = choice
+        prefs.edit().putBoolean(RELAY_ALWAYS, choice.always).putString(RELAY_SERVER, choice.server).apply()
+        sendRelayChoice()
+    }
+
+    private fun sendRelayChoice() {
+        val choice = _relayChoice.value
+        command(JSONObject().put("relay", JSONObject().put("always", choice.always).put("server", choice.server)))
+    }
+
+    /** The account's relay servers, to choose from: they come in [relays]. */
+    fun askRelays() = command(JSONObject().put("relays", JSONObject()))
 
     fun setSyncClipboard(on: Boolean) {
         _syncClipboard.value = on
@@ -391,7 +434,7 @@ class Engine private constructor(context: Context) {
             }
             files.put(JSONObject().put("fd", opened.first).put("name", opened.second))
         }
-        if (unopened > 0) _filesNote.value = FilesNote(app.resources.getQuantityString(R.plurals.files_unopened, unopened, unopened))
+        if (unopened > 0) _note.value = Note(app.resources.getQuantityString(R.plurals.files_unopened, unopened, unopened))
         return files
     }
 
@@ -501,7 +544,11 @@ class Engine private constructor(context: Context) {
                         relay = s.optString("relay"),
                         relayZh = s.optString("relay_zh"),
                     )
-                    "failed" -> state.copy(stage = "failed", message = s.optString("message"))
+                    "failed" -> state.copy(
+                        stage = "failed",
+                        message = s.optString("message"),
+                        noRelay = s.optBoolean("no_relay"),
+                    )
                     // Another device has the PC: the session screen asks whether to take control.
                     "busy" -> state.copy(
                         stage = "busy",
@@ -511,7 +558,7 @@ class Engine private constructor(context: Context) {
                     "ended" -> {
                         FileTransferService.stop(app)
                         if (s.optBoolean("files_cut_off")) {
-                            _filesNote.value = FilesNote(app.getString(R.string.files_cut_off))
+                            _note.value = Note(app.getString(R.string.files_cut_off))
                         }
                         if (_screen.value is Screen.Session) _screen.value = Screen.Devices
                         state.copy(stage = "ended", message = s.optString("why"))
@@ -572,7 +619,18 @@ class Engine private constructor(context: Context) {
             }
             event.has("listing") -> _listing.value = RemoteListing.of(event.getJSONObject("listing"))
             event.has("files_problem") -> {
-                _filesNote.value = FilesNote(app.getString(R.string.files_problem, event.optString("files_problem")))
+                _note.value = Note(app.getString(R.string.files_problem, event.optString("files_problem")))
+            }
+            event.has("relays") -> {
+                val list = event.getJSONArray("relays")
+                _relays.value = (0 until list.length()).map {
+                    val r = list.getJSONObject(it)
+                    RelayServer(r.optString("name"), r.optString("place"), r.optString("place_zh"))
+                }.filter { it.name.isNotEmpty() }
+            }
+            event.has("relay_choice") -> {
+                val now = event.getJSONObject("relay_choice").optBoolean("now")
+                _note.value = Note(app.getString(if (now) R.string.relay_now else R.string.relay_next))
             }
             event.has("help_granted") -> {
                 val g = event.getJSONObject("help_granted")
@@ -587,6 +645,8 @@ class Engine private constructor(context: Context) {
     companion object {
         @Volatile private var instance: Engine? = null
         private const val SYNC_CLIPBOARD = "sync_clipboard"
+        private const val RELAY_ALWAYS = "relay_always"
+        private const val RELAY_SERVER = "relay_server"
         /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13+), by its value so older SDK levels compile the same. */
         private const val SENSITIVE_CLIP = "android.content.extra.IS_SENSITIVE"
 

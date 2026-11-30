@@ -23,6 +23,7 @@ use queqiao_core::protocol::{
     CodecPreference, Command as RemoteCommand, InputEvent, Message, MouseButton,
     POINTER_SHAPES_KEPT, PointerShape, Quality, VideoCodec, hevc,
 };
+use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_transport::{
     Addresses, Peer, PeerEvent, Restarter, Role, Signaling, Stream, busy_controller,
 };
@@ -381,11 +382,20 @@ enum Request {
     /// The picture's short side at most this (the app's choice; 0: the PC's own size). The core asks the PC for this
     /// or less: what the phone's decoder takes (`decoder_short_side`).
     Resolution(u16),
-    /// A device to control; `take_over`: from the device of the account controlling it now (the person confirmed).
+    /// A device to control; `take_over`: from the device of the account controlling it now (the person confirmed);
+    /// `direct_once`: this once without "always through a relay server" (the person's click after a session that no
+    /// relay could carry, as the desktop viewer offers it; never by itself).
     Connect {
         device: String,
         take_over: bool,
+        direct_once: bool,
     },
+    /// How sessions reach the PC (the app's Network page, kept by the app and sent at its start): always through a
+    /// relay server, and the relay server asked for first by name (empty: automatic). A session given a relay gathers
+    /// again with it at once (an ICE restart); one without (a server without relays) from the next session.
+    Relay(RelayChoice),
+    /// The relay servers the account offers, to choose from: answered with a "relays" event.
+    Relays,
     /// Ends another device's session with this device of the account (the being-controlled banner's Disconnect).
     EndControl(String),
     Disconnect,
@@ -469,6 +479,7 @@ impl Core {
             } else {
                 PathBuf::from(folder).join("received")
             },
+            relay: RelayChoice::default(),
         };
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -614,7 +625,13 @@ fn parse(json: &str) -> Option<Request> {
         "connect" => Request::Connect {
             device: text("device"),
             take_over: flag("take_over"),
+            direct_once: flag("direct_once"),
         },
+        "relay" => Request::Relay(RelayChoice {
+            always: flag("always"),
+            server: text("server"),
+        }),
+        "relays" => Request::Relays,
         "end_control" => Request::EndControl(body.as_str().unwrap_or("").to_string()),
         "disconnect" => Request::Disconnect,
         "move" => Request::Input(InputEvent::MouseMove {
@@ -800,6 +817,8 @@ struct Engine {
     limits: DecodeLimits,
     /// Where files from the PC go (the app's "files_folder"; until it says, a folder of the app's own).
     files_folder: PathBuf,
+    /// How sessions reach the PC (the app's "relay"; automatic until it says).
+    relay: RelayChoice,
 }
 
 impl Engine {
@@ -983,7 +1002,29 @@ impl Engine {
                 }
                 self.apply_short_side();
             }
-            Request::Connect { device, take_over } => self.connect(&device, take_over),
+            Request::Connect {
+                device,
+                take_over,
+                direct_once,
+            } => self.connect(&device, take_over, direct_once),
+            Request::Relay(choice) => self.choose_relay(choice),
+            Request::Relays => {
+                let relays: Vec<Value> = self
+                    .account
+                    .as_ref()
+                    .map(|account| account.relays())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|relay| {
+                        json!({
+                            "name": relay.name,
+                            "place": queqiao_core::text::relay_place_for(&relay.name, false),
+                            "place_zh": queqiao_core::text::relay_place_for(&relay.name, true),
+                        })
+                    })
+                    .collect();
+                self.emit(json!({ "relays": relays }));
+            }
             Request::EndControl(device) => {
                 if let Some(account) = &self.account
                     && let Err(error) = account.end_control(&device)
@@ -1300,7 +1341,7 @@ impl Engine {
         match account.request_help(&help_id, code.trim()) {
             Ok(device) => {
                 self.emit(json!({"help_granted": {"id": device.id, "name": device.name}}));
-                self.connect(&device.id, false);
+                self.connect(&device.id, false, false);
             }
             Err(error) => {
                 self.emit(json!({"error": {"what": "help", "message": error.to_string()}}));
@@ -1311,7 +1352,9 @@ impl Engine {
     /// A session with `device`. One device controls a PC at a time (2026-11-26): when another device of
     /// the account has it, the session's "busy" event names that device ("controller"; empty for someone of another
     /// account helping, who cannot be taken over); the app asks the person and connects again with `take_over`.
-    fn connect(&mut self, device: &str, take_over: bool) {
+    /// It reaches the PC as the relay choice says (`direct_once`: without "always through a relay server" this once);
+    /// a session no relay can carry with that switch on fails with "no_relay", and the app offers the direct way once.
+    fn connect(&mut self, device: &str, take_over: bool, direct_once: bool) {
         self.end_session("another session");
         if self.account.is_none() {
             self.emit(json!({"error": {"what": "connect", "message": "not logged in"}}));
@@ -1323,10 +1366,15 @@ impl Engine {
         };
         let id = new_session_id();
         let started = Instant::now();
+        let mut relay = self.relay.clone();
+        if direct_once {
+            relay.always = false;
+        }
+        let always = relay.always;
         let peer = {
             let mut signal = account.session(device, AccountRole::Agent, &id);
             match signal.hello_with("viewer", take_over) {
-                Ok(_) => Peer::start_with(Role::Viewer, &mut signal, Addresses::All)
+                Ok(_) => Peer::start_with_relay(Role::Viewer, &mut signal, Addresses::All, relay)
                     .map_err(|e| e.to_string()),
                 Err(error) => Err(error.0),
             }
@@ -1378,11 +1426,31 @@ impl Engine {
                 });
             }
             Err(error) => {
-                self.emit(
-                    json!({"session": {"state": "failed", "device": device, "message": error}}),
-                );
+                let no_relay = always && error.starts_with(queqiao_transport::NO_RELAY);
+                self.emit(json!({"session": {
+                    "state": "failed",
+                    "device": device,
+                    "message": error,
+                    "no_relay": no_relay,
+                }}));
             }
         }
+    }
+
+    /// The app's relay choice: kept for the next sessions; a session given a relay gathers again with it now (an ICE
+    /// restart, `Restarter::gather_again`), one without takes it from the next session. Said back to the app in a
+    /// "relay_choice" event ("now": it reaches this session).
+    fn choose_relay(&mut self, choice: RelayChoice) {
+        self.relay = choice.clone();
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        session.peer.set_relay_choice(choice);
+        let now = session.peer.relay_given();
+        if now {
+            session.restarter.gather_again(&mut Vec::new());
+        }
+        self.emit(json!({"relay_choice": {"now": now}}));
     }
 
     /// The session's ICE restarts after a network change on the phone or the PC (`Restarter::step`), signaled through
@@ -1659,12 +1727,12 @@ mod tests {
     fn take_over_and_end_control_are_read_and_earlier_apps_still_connect() {
         assert!(matches!(
             parse(r#"{"connect": {"device": "pc-1", "take_over": true}}"#),
-            Some(Request::Connect { device, take_over: true }) if device == "pc-1"
+            Some(Request::Connect { device, take_over: true, .. }) if device == "pc-1"
         ));
         // An app of before 2026-11-26 sends no take_over: a plain connect.
         assert!(matches!(
             parse(r#"{"connect": {"device": "pc-1"}}"#),
-            Some(Request::Connect { device, take_over: false }) if device == "pc-1"
+            Some(Request::Connect { device, take_over: false, .. }) if device == "pc-1"
         ));
         // What the phone decodes in hardware; nothing said, H.264 only.
         assert!(matches!(
@@ -1778,6 +1846,32 @@ mod tests {
                 dx: -12,
                 dy: 32767
             }))
+        ));
+    }
+
+    /// The relay choice (each field may be left out: automatic, the switch off), the relay list asked for, and a
+    /// connection the direct way once.
+    #[test]
+    fn the_relay_requests_are_read() {
+        assert!(matches!(
+            parse(r#"{"relay": {"always": true, "server": "shanghai-1"}}"#),
+            Some(Request::Relay(choice)) if choice.always && choice.server == "shanghai-1"
+        ));
+        assert!(matches!(
+            parse(r#"{"relay": {}}"#),
+            Some(Request::Relay(choice)) if choice == RelayChoice::default()
+        ));
+        assert!(matches!(parse(r#"{"relays": {}}"#), Some(Request::Relays)));
+        assert!(matches!(
+            parse(r#"{"connect": {"device": "d1", "direct_once": true}}"#),
+            Some(Request::Connect { device, take_over: false, direct_once: true }) if device == "d1"
+        ));
+        assert!(matches!(
+            parse(r#"{"connect": {"device": "d1"}}"#),
+            Some(Request::Connect {
+                direct_once: false,
+                ..
+            })
         ));
     }
 

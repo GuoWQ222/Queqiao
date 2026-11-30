@@ -91,9 +91,9 @@ class MainActivity : ComponentActivity() {
             QueqiaoTheme {
                 val screen by engine.screen.collectAsState()
                 // What the file transfers have to say (a file that cannot go, one cut off by the session's end).
-                val filesNote by engine.filesNote.collectAsState()
-                androidx.compose.runtime.LaunchedEffect(filesNote) {
-                    filesNote?.let {
+                val note by engine.note.collectAsState()
+                androidx.compose.runtime.LaunchedEffect(note) {
+                    note?.let {
                         android.widget.Toast.makeText(this@MainActivity, it.text, android.widget.Toast.LENGTH_LONG).show()
                     }
                 }
@@ -575,6 +575,14 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             android.widget.Toast.makeText(context, R.string.clipboard_sent, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
+    // The phone's bars hidden for the whole session ([SessionBars]), again each time the app has the focus back (after a
+    // dialog, the notification shade, another app); shown again on leaving it.
+    androidx.compose.runtime.LaunchedEffect(focused) {
+        if (focused) (context as? Activity)?.window?.let { SessionBars.hide(it) }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { (context as? Activity)?.window?.let { SessionBars.show(it) } }
+    }
     // Mobile data: said once when the picture comes, and asked once when the picture uses a lot of it.
     val metered by engine.metered.collectAsState()
     val figures by engine.figures.collectAsState()
@@ -669,7 +677,11 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Text(
                     when (state.stage) {
-                        "failed" -> stringResource(R.string.session_failed, state.message)
+                        "failed" -> if (state.noRelay) {
+                            stringResource(R.string.no_relay_failed)
+                        } else {
+                            stringResource(R.string.session_failed, state.message)
+                        }
                         "busy" -> if (state.controller.isEmpty()) {
                             stringResource(R.string.busy_helper, device.name)
                         } else {
@@ -685,6 +697,14 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                     TakeOverDialog(state.controller, { engine.disconnect() }) { engine.connect(device, true) }
                 }
                 if (stopped) {
+                    // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
+                    // person's click (the switch stays on for the next sessions).
+                    if (state.stage == "failed" && state.noRelay) {
+                        Spacer(Modifier.height(12.dp))
+                        GoldButton(stringResource(R.string.connect_direct_once), Modifier.testTag("direct_once")) {
+                            engine.connect(device, directOnce = true)
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     GoldButton(stringResource(R.string.back)) { engine.disconnect() }
                 }
@@ -821,6 +841,34 @@ fun enterSmallWindow(activity: Activity): Boolean = try {
 }
 
 /** The share of the screen's height the session tools may cover at most. */
+/**
+ * The phone's status and navigation bars during a session. Shown, the status bar takes every touch on its strip: in
+ * landscape the picture reaches the screen's top edge, so a finger dragging a PC window's title bar there pulled down
+ * the notification shade instead and the window stayed put. Hidden as games hide them (immersive, the bars coming back
+ * only for a moment), a swipe from an edge stays with the app: the PC gets the whole drag while the system shows the
+ * bars over the picture for a few seconds; a second swipe while they are shown opens the shade (or goes home) as usual.
+ */
+object SessionBars {
+    fun hide(window: android.view.Window) {
+        val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+    fun show(window: android.view.Window) {
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+    /** Whether the status bar is hidden now (the session's way), for the tests. */
+    @Suppress("DEPRECATION")
+    fun statusHidden(window: android.view.Window): Boolean = if (Build.VERSION.SDK_INT >= 30) {
+        window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.statusBars()) == false
+    } else {
+        window.decorView.systemUiVisibility and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN != 0
+    }
+}
+
 const val TOOLS_MAX_SHARE = 0.6f
 
 /** On mobile data, a picture this many Mbit/s for [HIGH_DATA_MS] asks whether to lower the quality (once a session). */
