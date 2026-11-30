@@ -3,7 +3,8 @@
 //!
 //! - Each window is borderless, at the shielding level (CGShieldingWindowLevel: above every other window, the menu bar
 //!   and the Dock), on every Space, and lets the mouse through (`ignoresMouseEvents`), so the viewer's clicks reach the
-//!   programs underneath. The session banner stays above it only at a higher level ([`banner_level`]).
+//!   programs underneath. The session banner stays above it only at a higher level
+//!   ([`PrivacyScreen::banner_level`]).
 //! - Hidden from the capture: its window numbers go to the capture's content filter (ScreenCaptureKit leaves those
 //!   windows out of the picture: `queqiao_capture::exclude_windows`), and the windows do not share their contents
 //!   (NSWindowSharingNone, which older capture paths honour). Where the capture cannot leave them out (before macOS
@@ -56,11 +57,6 @@ pub struct PrivacyScreen {
     id: u64,
     /// The windows' numbers (CGWindowIDs), as the capture's filter takes them.
     windows: Vec<u32>,
-}
-
-/// The window level the session banner needs to stay above the privacy screen.
-pub fn banner_level() -> isize {
-    CGShieldingWindowLevel() as isize + 1
 }
 
 /// Whether the capture can leave windows out of its picture: ScreenCaptureKit's content filter is there (macOS 12.3
@@ -274,6 +270,11 @@ impl PrivacyScreen {
     /// Every window's number (CGWindowID), one per screen.
     pub fn window_numbers(&self) -> &[u32] {
         &self.windows
+    }
+
+    /// The window level the session banner needs to stay above the privacy screen.
+    pub fn banner_level() -> isize {
+        CGShieldingWindowLevel() as isize + 1
     }
 }
 
