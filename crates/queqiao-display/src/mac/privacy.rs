@@ -6,10 +6,10 @@
 //!   programs underneath. The session banner stays above it only at a higher level ([`banner_level`]).
 //! - Hidden from the capture: its window numbers go to the capture's content filter (ScreenCaptureKit leaves those
 //!   windows out of the picture: `queqiao_capture::exclude_windows`), and the windows do not share their contents
-//!   (NSWindowSharingNone, which older capture paths honour). Where the capture cannot leave them out, the privacy
-//!   screen is refused, as on Windows.
-//! - AppKit's windows live on the main thread: they are made and closed there (through the main dispatch queue,
-//!   which the app's event loop runs), while this handle is held by the thread that asked.
+//!   (NSWindowSharingNone, which older capture paths honour). Where the capture cannot leave them out (before macOS
+//!   12.3), the privacy screen is refused, as on Windows before version 2004.
+//! - AppKit's windows live on the main thread: they are made and closed there (the display crate's `on_main_sync` and
+//!   `on_main`), while this handle is held by the thread that asked.
 //! - The Mac's own keyboard and mouse still work under it (the person there cannot see what they do): blocking them is
 //!   the input crate's (an event tap that lets only Queqiao's own events through; macOS asks for Accessibility).
 //! - Where a window cannot be hidden from the capture (macOS before 12.3 has no ScreenCaptureKit), the alternative is
@@ -19,11 +19,9 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 
-use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
+use objc2::runtime::AnyClass;
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSFont, NSImage, NSImageScaling, NSImageView, NSScreen,
@@ -33,10 +31,10 @@ use objc2_app_kit::{
 use objc2_core_graphics::CGShieldingWindowLevel;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::{Error, Hwnd, Rect, Result};
+use super::{Error, Hwnd, Rect, Result, on_main, on_main_sync};
 
-/// How long the asking thread waits for the main thread (the agent's UI thread waits 5 s for the answer).
-const MAIN_WAIT: Duration = Duration::from_secs(3);
+/// Who keeps windows out of the capture's picture (the capture keeps a list per owner).
+const OWNER: &str = "privacy";
 
 /// What the windows show.
 enum Look {
@@ -65,23 +63,10 @@ pub fn banner_level() -> isize {
     CGShieldingWindowLevel() as isize + 1
 }
 
-/// Runs `work` on the main thread (at once where this is it) and gives back its result; an error when the main thread
-/// does not take it within MAIN_WAIT (its event loop not running). The main dispatch queue runs its work in order.
-fn on_main<R: Send + 'static>(
-    work: impl FnOnce(MainThreadMarker) -> R + Send + 'static,
-) -> Result<R> {
-    if let Some(mtm) = MainThreadMarker::new() {
-        return Ok(work(mtm));
-    }
-    let (sender, answer) = mpsc::channel();
-    DispatchQueue::main().exec_async(move || {
-        // SAFETY: the main dispatch queue's work runs on the main thread.
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let _ = sender.send(work(mtm));
-    });
-    answer.recv_timeout(MAIN_WAIT).map_err(|_| {
-        Error::from("the main thread did not answer (the app's event loop is not running)")
-    })
+/// Whether the capture can leave windows out of its picture: ScreenCaptureKit's content filter is there (macOS 12.3
+/// and later; before, the capture records whole screens).
+fn capture_can_exclude() -> bool {
+    AnyClass::get(c"SCContentFilter").is_some()
 }
 
 /// The windows of privacy screen `id` closed (on the main thread).
@@ -247,39 +232,30 @@ impl PrivacyScreen {
     }
 
     fn shown(area: Option<Rect>, look: Look) -> Result<PrivacyScreen> {
+        if !capture_can_exclude() {
+            return Err(Error::from(
+                "this Mac's screen capture cannot leave the privacy screen out of the picture (macOS 12.3 or later can)",
+            ));
+        }
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let windows = match on_main(move |mtm| make(mtm, id, area, &look)) {
-            Ok(made) => made?,
-            Err(error) => {
-                // Should the main thread make them after all, they are closed right after (its queue keeps order).
-                DispatchQueue::main().exec_async(move || close(id));
-                return Err(error);
-            }
-        };
+        let windows = on_main_sync(move |mtm| make(mtm, id, area, &look))??;
         let screen = PrivacyScreen { id, windows };
         // Left out of the picture before they show, so that no dark frame reaches the viewer.
         screen.set_excluded(true)?;
-        on_main(move |_| bring_up(id))?;
+        on_main_sync(move |_| bring_up(id))?;
         Ok(screen)
     }
 
     /// Hidden from screen capture (true, normal) or not (tests: to see that the check would notice).
-    /// Fails where the capture cannot leave windows out (before macOS 12.3): a dark screen that the controlling person
-    /// also saw would be no use (as on Windows before version 2004).
     pub fn set_excluded(&self, excluded: bool) -> Result<()> {
-        if !queqiao_capture::exclude_windows(&self.windows, excluded) && excluded {
-            return Err(
-                "this Mac's screen capture cannot leave the privacy screen out of the picture (macOS 12.3 or later can)"
-                    .into(),
-            );
-        }
+        queqiao_capture::exclude_windows(OWNER, if excluded { &self.windows } else { &[] });
         let id = self.id;
         let sharing = if excluded {
             NSWindowSharingType::None
         } else {
             NSWindowSharingType::ReadOnly
         };
-        on_main(move |_| {
+        on_main_sync(move |_| {
             SHOWN.with(|shown| {
                 for (_, windows) in shown.borrow().iter().filter(|(of, _)| *of == id) {
                     for window in windows {
@@ -303,13 +279,9 @@ impl PrivacyScreen {
 
 impl Drop for PrivacyScreen {
     fn drop(&mut self) {
-        let _ = queqiao_capture::exclude_windows(&self.windows, false);
+        queqiao_capture::exclude_windows(OWNER, &[]);
         let id = self.id;
-        if MainThreadMarker::new().is_some() {
-            close(id);
-        } else {
-            // Not waited for: the screen comes back as soon as the main thread gets to it.
-            DispatchQueue::main().exec_async(move || close(id));
-        }
+        // Not waited for (at once on the main thread): the screen comes back as soon as the main thread gets to it.
+        let _ = on_main(move |_| close(id));
     }
 }
