@@ -1418,6 +1418,8 @@ mod tests {
             device("phone-1", "Pixel", true, "android"),
             device("pc-1", "Office PC", true, "windows"),
             device("phone-2", "iPad", false, "ios"),
+            // HarmonyOS, of any kind (phone, tablet, PC): it only controls (the user, 2026-11-30).
+            device("phone-3", "MateBook", true, "harmonyos"),
             device("pc-2", "Laptop", false, ""),
         ];
         let listed: Vec<(String, bool)> = main_devices(&devices, "pc-2")

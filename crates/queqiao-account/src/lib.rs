@@ -16,7 +16,8 @@ pub fn unprotect_secret(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub mod connections;
-#[cfg(target_os = "linux")]
+/// The desktop's keyring (D-Bus): not on HarmonyOS, whose Rust target is also `target_os = "linux"`.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod keyring;
 /// macOS: the login keychain, with the keyring's API.
 #[cfg(target_os = "macos")]
@@ -76,6 +77,9 @@ fn built_for() -> &'static str {
         "ios"
     } else if cfg!(target_os = "macos") {
         "macos"
+    } else if cfg!(target_env = "ohos") {
+        // HarmonyOS NEXT: Rust's target_os is "linux" there, but it is a phone (never listed, never controlled).
+        "harmonyos"
     } else if cfg!(target_os = "linux") {
         "linux"
     } else {
@@ -1390,9 +1394,14 @@ mod belongs_elsewhere_tests {
     fn this_build_names_a_platform_the_server_keeps() {
         let built = super::built_for();
         assert!(queqiao_core::account::PLATFORMS.contains(&built), "{built}");
-        // A desktop build is no phone (the tests run on the PCs).
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        // A desktop build is no phone (the tests run on the PCs); a HarmonyOS build is one.
+        #[cfg(all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            not(target_env = "ohos")
+        ))]
         assert!(!queqiao_core::account::PHONE_PLATFORMS.contains(&built));
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+        assert!(queqiao_core::account::PHONE_PLATFORMS.contains(&built));
         // Without the test switch, the platform it was built for.
         if queqiao_core::forced("platform").is_none() {
             assert_eq!(super::platform(), built);

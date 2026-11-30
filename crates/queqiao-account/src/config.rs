@@ -307,13 +307,13 @@ fn protect_key() -> Result<ring::aead::LessSafeKey, Error> {
 }
 
 /// Where `crate::keyring` keeps the key, as the person reads it: the Secret Service's keyring, or macOS' login
-/// keychain (keychain_mac.rs, with the same API).
-#[cfg(target_os = "linux")]
+/// keychain (keychain_mac.rs, with the same API). Not on HarmonyOS (`target_os = "linux"`, `target_env = "ohos"`).
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 const KEYRING: &str = "the desktop's keyring";
 #[cfg(target_os = "macos")]
 const KEYRING: &str = "the login keychain";
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     let folder = folder()?;
     let path = folder.join("protect.key");
@@ -356,8 +356,12 @@ fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Elsewhere (the BSDs, the phones' cores): the key file.
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+/// Elsewhere (the BSDs, the phones: Android, iOS, HarmonyOS): the key file, in the app's own folder there.
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(not(target_os = "linux"), target_env = "ohos")
+))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     file_key(&folder()?.join("protect.key"))
 }
@@ -615,7 +619,7 @@ mod tests {
     /// Against a real keyring, in a home of its own (scripts/keyring_test_linux.sh): an earlier key file goes into the
     /// keyring (read back, then the file is removed), what it sealed still opens, and keeping a key again replaces the
     /// one item.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[test]
     #[ignore]
     fn the_key_file_moves_into_the_keyring() {

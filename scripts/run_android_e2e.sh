@@ -31,7 +31,10 @@ done
 
 Xvfb :91 -screen 0 1280x720x24 -noreset > "$out/xvfb.log" 2>&1 &
 pids+=($!)
-sleep 1
+# Xvfb listens only after a moment: over a second on a busy runner, where the agent then found no X server and
+# quit (API 33 on 2026-11-30). Wait for its socket (up to 10 s).
+for _ in $(seq 50); do [ -S /tmp/.X11-unix/X91 ] && break; sleep 0.2; done
+[ -S /tmp/.X11-unix/X91 ] || finish "ANDROID_E2E_FAIL Xvfb did not start"
 
 data=$out/server
 init=$("$bin/queqiao-server" init --data "$data" 2>&1)

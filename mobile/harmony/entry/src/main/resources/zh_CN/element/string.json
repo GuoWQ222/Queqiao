@@ -1,0 +1,876 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "鹊桥"
+    },
+    {
+      "name": "login_subtitle",
+      "value": "远程控制你自己的设备"
+    },
+    {
+      "name": "login_title",
+      "value": "登录"
+    },
+    {
+      "name": "login_hint",
+      "value": "登录你的账号"
+    },
+    {
+      "name": "user",
+      "value": "用户名"
+    },
+    {
+      "name": "password",
+      "value": "密码"
+    },
+    {
+      "name": "server",
+      "value": "服务器（主机:端口）"
+    },
+    {
+      "name": "pin",
+      "value": "服务器密钥（SHA-256）"
+    },
+    {
+      "name": "log_in",
+      "value": "登录"
+    },
+    {
+      "name": "log_out",
+      "value": "退出登录"
+    },
+    {
+      "name": "my_devices",
+      "value": "我的设备"
+    },
+    {
+      "name": "no_devices",
+      "value": "这个账号下还没有其他设备。在电脑上安装鹊桥，并用这个账号登录。"
+    },
+    {
+      "name": "online",
+      "value": "在线"
+    },
+    {
+      "name": "offline",
+      "value": "离线"
+    },
+    {
+      "name": "connect",
+      "value": "连接"
+    },
+    {
+      "name": "remove_from_account",
+      "value": "从此账号移除"
+    },
+    {
+      "name": "remove_title",
+      "value": "移除 %1$s？"
+    },
+    {
+      "name": "remove_text",
+      "value": "它将离开这个账号。要加回来，在它上面重新登录。"
+    },
+    {
+      "name": "remove",
+      "value": "移除"
+    },
+    {
+      "name": "cancel",
+      "value": "取消"
+    },
+    {
+      "name": "back",
+      "value": "返回"
+    },
+    {
+      "name": "session_connecting",
+      "value": "正在连接 %1$s…"
+    },
+    {
+      "name": "session_waiting",
+      "value": "已连接，正在等待画面…"
+    },
+    {
+      "name": "session_failed",
+      "value": "无法连接：%1$s"
+    },
+    {
+      "name": "mode_touch",
+      "value": "触控"
+    },
+    {
+      "name": "mode_mouse",
+      "value": "鼠标"
+    },
+    {
+      "name": "keyboard",
+      "value": "键盘"
+    },
+    {
+      "name": "privacy_screen",
+      "value": "隐私屏"
+    },
+    {
+      "name": "disconnect",
+      "value": "断开"
+    },
+    {
+      "name": "pc_password_title",
+      "value": "电脑已锁定"
+    },
+    {
+      "name": "pc_password_text",
+      "value": "输入电脑的 Windows 密码来解锁。"
+    },
+    {
+      "name": "unlock",
+      "value": "解锁"
+    },
+    {
+      "name": "wake_up",
+      "value": "唤醒"
+    },
+    {
+      "name": "wake_sent",
+      "value": "正在唤醒…"
+    },
+    {
+      "name": "help_someone",
+      "value": "帮助他人"
+    },
+    {
+      "name": "help_hint",
+      "value": "输入对方鹊桥上显示的帮助 ID 和帮助码。不填帮助码时，由对方决定。"
+    },
+    {
+      "name": "help_id",
+      "value": "帮助 ID"
+    },
+    {
+      "name": "help_code",
+      "value": "帮助码"
+    },
+    {
+      "name": "help_waiting",
+      "value": "正在等待对方回应…"
+    },
+    {
+      "name": "clipboard_sent",
+      "value": "手机剪贴板已发到电脑"
+    },
+    {
+      "name": "clipboard_empty",
+      "value": "手机剪贴板里没有文字"
+    },
+    {
+      "name": "turn_auto",
+      "value": "自动旋转"
+    },
+    {
+      "name": "turn_landscape",
+      "value": "横屏"
+    },
+    {
+      "name": "turn_portrait",
+      "value": "竖屏"
+    },
+    {
+      "name": "smooth",
+      "value": "流畅"
+    },
+    {
+      "name": "balanced",
+      "value": "均衡"
+    },
+    {
+      "name": "sharp",
+      "value": "清晰"
+    },
+    {
+      "name": "screen_n",
+      "value": "屏幕 %1$d"
+    },
+    {
+      "name": "being_controlled",
+      "value": "被控中"
+    },
+    {
+      "name": "controlled_text",
+      "value": "当前有本账号设备正在控制此电脑。"
+    },
+    {
+      "name": "controlled_by",
+      "value": "%1$s 正在控制"
+    },
+    {
+      "name": "take_control",
+      "value": "接管设备"
+    },
+    {
+      "name": "take_over_text",
+      "value": "接管设备后将断开 %1$s 的远程控制。是否继续？"
+    },
+    {
+      "name": "busy_helper",
+      "value": "%1$s 正在接受其他账号的远程协助。"
+    },
+    {
+      "name": "busy_controller",
+      "value": "%1$s 正在控制 %2$s。"
+    },
+    {
+      "name": "create_account",
+      "value": "注册"
+    },
+    {
+      "name": "sign_up_hint",
+      "value": "注册新账号"
+    },
+    {
+      "name": "repeat_password",
+      "value": "再次输入密码"
+    },
+    {
+      "name": "to_sign_up",
+      "value": "还没有账号？注册一个"
+    },
+    {
+      "name": "to_log_in",
+      "value": "已有账号？去登录"
+    },
+    {
+      "name": "name_rules",
+      "value": "用户名由 3 到 32 个字母、数字、点、短横线或下划线组成，并以字母或数字开头。"
+    },
+    {
+      "name": "password_rules",
+      "value": "密码为 8 到 128 个字符，且不能与用户名相同。"
+    },
+    {
+      "name": "passwords_differ",
+      "value": "两次输入的密码不一致。"
+    },
+    {
+      "name": "fill_in_server",
+      "value": "请填写服务器及其密钥。"
+    },
+    {
+      "name": "fill_in_login",
+      "value": "请输入用户名和密码。"
+    },
+    {
+      "name": "copyright",
+      "value": "© 2026 GuoWQ222 版权所有"
+    },
+    {
+      "name": "rail_controls",
+      "value": "控制"
+    },
+    {
+      "name": "rail_desktop",
+      "value": "桌面"
+    },
+    {
+      "name": "rail_windows",
+      "value": "窗口"
+    },
+    {
+      "name": "rail_hide",
+      "value": "收起"
+    },
+    {
+      "name": "rail_show",
+      "value": "显示控制栏"
+    },
+    {
+      "name": "tile_sound",
+      "value": "声音"
+    },
+    {
+      "name": "input_title",
+      "value": "操作方式"
+    },
+    {
+      "name": "caption_touch",
+      "value": "轻点即在该处点击 · 长按为右键 · 拖动即拖拽"
+    },
+    {
+      "name": "caption_mouse",
+      "value": "像触控板一样移动指针 · 轻点为点击 · 长按后拖动"
+    },
+    {
+      "name": "guide_open",
+      "value": "手势说明"
+    },
+    {
+      "name": "page_security",
+      "value": "安全"
+    },
+    {
+      "name": "page_network",
+      "value": "网络状态"
+    },
+    {
+      "name": "summary_picture",
+      "value": "%1$s · %2$d 帧"
+    },
+    {
+      "name": "summary_privacy_on",
+      "value": "隐私屏已开"
+    },
+    {
+      "name": "summary_off",
+      "value": "未开启"
+    },
+    {
+      "name": "fps_label",
+      "value": "帧率"
+    },
+    {
+      "name": "quality_label",
+      "value": "画质"
+    },
+    {
+      "name": "caption_smooth",
+      "value": "流量更少，弱网更稳"
+    },
+    {
+      "name": "caption_balanced",
+      "value": "文字清楚，动作流畅"
+    },
+    {
+      "name": "caption_sharp",
+      "value": "画面最清晰，流量更多"
+    },
+    {
+      "name": "resolution_label",
+      "value": "分辨率"
+    },
+    {
+      "name": "res_own",
+      "value": "电脑原始"
+    },
+    {
+      "name": "data_now",
+      "value": "当前流量：约每分钟 %1$d MB"
+    },
+    {
+      "name": "screens_label",
+      "value": "显示器"
+    },
+    {
+      "name": "caption_privacy",
+      "value": "电脑本地显示器变黑，你仍能看到画面"
+    },
+    {
+      "name": "mute_pc_speakers",
+      "value": "电脑扬声器静音"
+    },
+    {
+      "name": "caption_mute",
+      "value": "声音仍在手机上播放"
+    },
+    {
+      "name": "lock_now",
+      "value": "立即锁定电脑"
+    },
+    {
+      "name": "send_cad",
+      "value": "发送 Ctrl+Alt+Del"
+    },
+    {
+      "name": "net_path",
+      "value": "线路"
+    },
+    {
+      "name": "net_direct",
+      "value": "直连"
+    },
+    {
+      "name": "net_relayed",
+      "value": "经 %1$s 中转"
+    },
+    {
+      "name": "net_relayed_plain",
+      "value": "中转"
+    },
+    {
+      "name": "net_rtt",
+      "value": "往返延迟"
+    },
+    {
+      "name": "net_fps",
+      "value": "帧率"
+    },
+    {
+      "name": "net_rate",
+      "value": "数据速率"
+    },
+    {
+      "name": "net_picture",
+      "value": "画面"
+    },
+    {
+      "name": "net_decoder",
+      "value": "解码器"
+    },
+    {
+      "name": "decoder_hardware",
+      "value": "（硬件）"
+    },
+    {
+      "name": "decoder_software",
+      "value": "（软件）"
+    },
+    {
+      "name": "net_connected",
+      "value": "已连接"
+    },
+    {
+      "name": "net_pc",
+      "value": "电脑"
+    },
+    {
+      "name": "net_overlay",
+      "value": "在画面上显示"
+    },
+    {
+      "name": "relay_title",
+      "value": "中转服务器"
+    },
+    {
+      "name": "relay_always",
+      "value": "始终经中转服务器"
+    },
+    {
+      "name": "relay_always_caption",
+      "value": "关闭时：能直连就直连，不能时经中转服务器"
+    },
+    {
+      "name": "relay_auto",
+      "value": "自动"
+    },
+    {
+      "name": "relay_none",
+      "value": "此账号的服务器没有可选的中转服务器。"
+    },
+    {
+      "name": "relay_now",
+      "value": "会话将按此重新连接。"
+    },
+    {
+      "name": "relay_next",
+      "value": "从下一次会话起生效（本次会话没有中转服务器）。"
+    },
+    {
+      "name": "no_relay_failed",
+      "value": "现在没有中转服务器能承载此会话，而“始终经中转服务器”已打开。"
+    },
+    {
+      "name": "connect_direct_once",
+      "value": "这次直接连接"
+    },
+    {
+      "name": "guide_touch_title",
+      "value": "触控模式"
+    },
+    {
+      "name": "guide_more_title",
+      "value": "双指与鼠标模式"
+    },
+    {
+      "name": "guide_tap",
+      "value": "轻点 - 在该处点击"
+    },
+    {
+      "name": "guide_hold",
+      "value": "长按 - 右键"
+    },
+    {
+      "name": "guide_drag",
+      "value": "拖动 - 拖拽"
+    },
+    {
+      "name": "guide_two_tap",
+      "value": "双指轻点 - 右键"
+    },
+    {
+      "name": "guide_two_fingers",
+      "value": "双指 - 滚动，捏合缩放"
+    },
+    {
+      "name": "guide_mouse",
+      "value": "鼠标模式 - 像触控板移动指针，轻点点击，长按拖动"
+    },
+    {
+      "name": "guide_next",
+      "value": "下一步"
+    },
+    {
+      "name": "guide_done",
+      "value": "知道了"
+    },
+    {
+      "name": "page_display",
+      "value": "显示"
+    },
+    {
+      "name": "page_more",
+      "value": "更多"
+    },
+    {
+      "name": "page_shortcuts",
+      "value": "快捷操作"
+    },
+    {
+      "name": "tile_view_only",
+      "value": "仅查看"
+    },
+    {
+      "name": "section_frame",
+      "value": "帧率与画质"
+    },
+    {
+      "name": "clipboard_row",
+      "value": "发送手机剪贴板"
+    },
+    {
+      "name": "super_screen",
+      "value": "超级屏幕"
+    },
+    {
+      "name": "caption_super",
+      "value": "电脑显示一块与手机同形状的虚拟屏幕，本地显示器变黑，直到关闭或断开"
+    },
+    {
+      "name": "super_size",
+      "value": "电脑上：%1$d × %2$d"
+    },
+    {
+      "name": "super_scale",
+      "value": "缩放"
+    },
+    {
+      "name": "super_ask_title",
+      "value": "使用超级屏幕？"
+    },
+    {
+      "name": "super_ask_text",
+      "value": "电脑本地的显示器会变黑，窗口移到与手机同形状的屏幕上。关闭它或结束会话即可恢复。"
+    },
+    {
+      "name": "super_ask_yes",
+      "value": "开启"
+    },
+    {
+      "name": "game_mouse",
+      "value": "游戏鼠标"
+    },
+    {
+      "name": "caption_game_mouse",
+      "value": "电脑隐藏指针时（游戏、视频），滑动按移动量发送，而不是移到某一点"
+    },
+    {
+      "name": "sensitivity",
+      "value": "灵敏度"
+    },
+    {
+      "name": "sensitivity_low",
+      "value": "低"
+    },
+    {
+      "name": "sensitivity_normal",
+      "value": "中"
+    },
+    {
+      "name": "sensitivity_high",
+      "value": "高"
+    },
+    {
+      "name": "sensitivity_max",
+      "value": "最高"
+    },
+    {
+      "name": "sync_clipboard",
+      "value": "共享剪贴板"
+    },
+    {
+      "name": "caption_sync_clipboard",
+      "value": "一端复制的文字可在另一端粘贴"
+    },
+    {
+      "name": "decoder_limit_note",
+      "value": "本机在此帧率下最高解码 %1$d 行，画面已限制在此大小"
+    },
+    {
+      "name": "net_loss",
+      "value": "丢包率"
+    },
+    {
+      "name": "net_frame_delay",
+      "value": "帧延时"
+    },
+    {
+      "name": "net_data_used",
+      "value": "已用流量"
+    },
+    {
+      "name": "mobile_data_toast",
+      "value": "正在使用移动数据，请注意流量消耗"
+    },
+    {
+      "name": "high_data_title",
+      "value": "移动数据消耗较快"
+    },
+    {
+      "name": "high_data_text",
+      "value": "画面当前占用 %1$.1f Mbit/s，约每分钟 %2$d MB。"
+    },
+    {
+      "name": "high_data_adjust",
+      "value": "降低画质"
+    },
+    {
+      "name": "high_data_ok",
+      "value": "知道了"
+    },
+    {
+      "name": "high_data_never",
+      "value": "本次连接不再提醒"
+    },
+    {
+      "name": "bitrate_label",
+      "value": "码率上限"
+    },
+    {
+      "name": "bitrate_preset",
+      "value": "随画质"
+    },
+    {
+      "name": "small_window",
+      "value": "小窗"
+    },
+    {
+      "name": "small_window_auto",
+      "value": "离开应用时自动进入小窗"
+    },
+    {
+      "name": "caption_small_window_auto",
+      "value": "画面浮在其他应用上方，点按即可返回"
+    },
+    {
+      "name": "close",
+      "value": "关闭"
+    },
+    {
+      "name": "tile_files",
+      "value": "文件"
+    },
+    {
+      "name": "files_title",
+      "value": "文件传输"
+    },
+    {
+      "name": "files_tab_pc",
+      "value": "电脑"
+    },
+    {
+      "name": "files_tab_transfers",
+      "value": "传输列表"
+    },
+    {
+      "name": "files_tab_transfers_going",
+      "value": "传输列表（%1$d）"
+    },
+    {
+      "name": "files_places",
+      "value": "此电脑"
+    },
+    {
+      "name": "files_up",
+      "value": "上一级"
+    },
+    {
+      "name": "files_empty",
+      "value": "文件夹为空"
+    },
+    {
+      "name": "files_unreadable",
+      "value": "无法打开此文件夹：%1$s"
+    },
+    {
+      "name": "files_selected",
+      "value": "已选 %1$d 项"
+    },
+    {
+      "name": "files_clear_selection",
+      "value": "取消选择"
+    },
+    {
+      "name": "files_download",
+      "value": "下载到手机（%1$d）"
+    },
+    {
+      "name": "files_upload",
+      "value": "从手机上传"
+    },
+    {
+      "name": "files_upload_into",
+      "value": "上传到电脑的 %1$s"
+    },
+    {
+      "name": "files_upload_downloads",
+      "value": "上传到电脑的“下载\\Queqiao”文件夹"
+    },
+    {
+      "name": "files_saved_to",
+      "value": "来自电脑的文件保存在 %1$s"
+    },
+    {
+      "name": "files_none",
+      "value": "暂无传输。在电脑上选择文件下载，或从手机上传文件。"
+    },
+    {
+      "name": "files_clear_finished",
+      "value": "清除已完成"
+    },
+    {
+      "name": "files_size_of",
+      "value": "%1$s / %2$s"
+    },
+    {
+      "name": "files_waiting",
+      "value": "等待中"
+    },
+    {
+      "name": "files_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "files_done",
+      "value": "已完成"
+    },
+    {
+      "name": "files_failed",
+      "value": "失败：%1$s"
+    },
+    {
+      "name": "files_cancelled",
+      "value": "已取消"
+    },
+    {
+      "name": "files_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "files_resume",
+      "value": "继续"
+    },
+    {
+      "name": "files_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "files_open",
+      "value": "打开"
+    },
+    {
+      "name": "files_no_app",
+      "value": "手机上没有可打开此文件的应用"
+    },
+    {
+      "name": "files_problem",
+      "value": "文件无法发送：%1$s"
+    },
+    {
+      "name": "files_cut_off",
+      "value": "会话结束时有文件传输被中断"
+    },
+    {
+      "name": "files_share_label",
+      "value": "发送到电脑"
+    },
+    {
+      "name": "files_share_not_file",
+      "value": "只能以这种方式向电脑发送文件"
+    },
+    {
+      "name": "files_share_none",
+      "value": "请先连接一台电脑，再重新分享文件"
+    },
+    {
+      "name": "files_share_sending",
+      "value": "正在发送到 %1$s"
+    },
+    {
+      "name": "files_notification_title",
+      "value": "正在传输文件"
+    },
+    {
+      "name": "files_count_one",
+      "value": "%1$d / %2$d 个文件"
+    },
+    {
+      "name": "files_count_other",
+      "value": "%1$d / %2$d 个文件"
+    },
+    {
+      "name": "files_unopened_one",
+      "value": "有 %1$d 个文件无法在手机上打开"
+    },
+    {
+      "name": "files_unopened_other",
+      "value": "有 %1$d 个文件无法在手机上打开"
+    },
+    {
+      "name": "files_notification_text_one",
+      "value": "%1$d 个文件正在传输"
+    },
+    {
+      "name": "files_notification_text_other",
+      "value": "%1$d 个文件正在传输"
+    },
+    {
+      "name": "module_desc",
+      "value": "远程控制你自己的设备"
+    },
+    {
+      "name": "ability_desc",
+      "value": "鹊桥：控制你自己的电脑"
+    },
+    {
+      "name": "paste_to_pc",
+      "value": "手机剪贴板发到电脑"
+    },
+    {
+      "name": "caption_paste_to_pc",
+      "value": "HarmonyOS 只允许应用通过它的“粘贴”按钮读取剪贴板"
+    },
+    {
+      "name": "caption_sync_clipboard_ohos",
+      "value": "电脑上复制的文字可在手机上粘贴；手机上的文字请在“更多”页用“粘贴”发送"
+    },
+    {
+      "name": "files_save",
+      "value": "保存"
+    },
+    {
+      "name": "files_saved",
+      "value": "已保存"
+    },
+    {
+      "name": "files_saved_to_app",
+      "value": "来自电脑的文件保存在鹊桥内；点“保存”可存到“文件管理”能看到的位置"
+    },
+    {
+      "name": "data_transfer_notice",
+      "value": "正在与电脑传输文件"
+    },
+    {
+      "name": "keyboard_none",
+      "value": "无法显示键盘"
+    }
+  ]
+}

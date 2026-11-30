@@ -2459,7 +2459,8 @@ mod platform_tests {
             "IOS",
             " ios",
             "android\n",
-            "harmonyos",
+            "HarmonyOS",
+            "ohos",
             "windows; DROP TABLE devices",
             long.as_str(),
         ] {
@@ -2543,6 +2544,10 @@ mod platform_tests {
         // A login that says another known word: changed.
         login("pc-00000001", "Office PC", 2, Role::Agent, "linux");
         assert_eq!(named(pc.user_id, "Office PC").platform, "linux");
+        // A HarmonyOS phone (its core is a Linux build to Rust): kept as such, and a phone in the lists.
+        login("mate-0001", "Mate", 4, Role::Viewer, "harmonyos");
+        assert_eq!(named(pc.user_id, "Mate").platform, "harmonyos");
+        assert!(named(pc.user_id, "Mate").is_phone());
         // A new account from the login form (a Login with `create` becomes a Register): its first device keeps it.
         let made = hub
             .authenticate(ClientMessage::Register {
