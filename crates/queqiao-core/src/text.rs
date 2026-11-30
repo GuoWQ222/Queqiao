@@ -722,7 +722,10 @@ const CHINESE: &[(&str, &str)] = &[
         "So your devices can reach it while nobody uses it. The Queqiao service sets the Mac's own sleep setting.",
         "无人使用时，你的设备仍可连接它。由 Queqiao 服务设置 Mac 自身的睡眠选项。",
     ),
-    ("Never (the Mac's own sleep settings)", "从不（按 Mac 自身的睡眠设置）"),
+    (
+        "Never (the Mac's own sleep settings)",
+        "从不（按 Mac 自身的睡眠设置）",
+    ),
     ("Always", "始终"),
     ("On the power adapter", "仅在接通电源时"),
     ("Screens", "屏幕"),
