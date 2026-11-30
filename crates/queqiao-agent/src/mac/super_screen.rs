@@ -225,7 +225,12 @@ pub(crate) fn leave(lines: &mut Vec<String>) {
     // First the layout (the virtual screen moved aside), so that the person's own main screen is the main one again
     // and the windows go back to it; then the virtual screen goes.
     let _ = topology::restore();
-    drop(on);
+    if let Some(on) = on {
+        // Waits until macOS has taken the screen away; one left would stay an empty screen beside the Mac's own.
+        if let Err(error) = on.driver.remove_monitor(0) {
+            lines.push(format!("Super Screen off: {}", error.message()));
+        }
+    }
     lines.push(match topology::restore() {
         Ok(()) => {
             topology::forget();
