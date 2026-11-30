@@ -1,8 +1,10 @@
 // The test window of scripts/run_macos_e2e.sh (docs/MACOS.md): a window in the middle of the Mac's main screen with a
 // text field filling it, so the viewer's click at the screen's middle lands in it and what is typed arrives there. It
 // writes what it gets to the log named on its command line, one line each: "ready", "click <x> <y>", "wheel <dy>",
-// "key <virtual key code>", "text <everything typed so far>". A clock and three colour bars keep the picture changing
-// and easy to recognise in the received picture.
+// "key <virtual key code>", "text <everything typed so far>". Every mouse press, release and wheel turn the Mac sees
+// is logged too, also those that go to another window ("mouse ... for another app"), with where the pointer was in
+// both coordinate systems, and the first pointer moves: a click that misses the text view says where it went. A clock
+// and three colour bars keep the picture changing and easy to recognise in the received picture.
 // Build: swiftc -O -o test_window scripts/macos_test_window.swift
 import AppKit
 
@@ -41,9 +43,45 @@ final class TypedView: NSTextView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// A mouse event as a log line: its kind, where it happened in Quartz's coordinates (origin top left, as the injector
+/// posts), where the pointer is now in Cocoa's (origin bottom left, as "ready" and "click" say), the click count, and
+/// the window it went to.
+func describe(_ event: NSEvent, _ whose: String) -> String {
+    let cocoa = NSEvent.mouseLocation
+    let quartz = event.cgEvent?.location ?? .zero
+    let kind: String
+    switch event.type {
+    case .leftMouseDown: kind = "left down"
+    case .leftMouseUp: kind = "left up"
+    case .rightMouseDown: kind = "right down"
+    case .rightMouseUp: kind = "right up"
+    case .scrollWheel: kind = "wheel"
+    case .mouseMoved: kind = "move"
+    default: kind = "event \(event.type.rawValue)"
+    }
+    var line = "mouse \(kind) for \(whose) at \(Int(quartz.x)) \(Int(quartz.y)) from the top left (pointer now \(Int(cocoa.x)) \(Int(cocoa.y)) from the bottom left)"
+    if [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp].contains(event.type) {
+        line += " clicks \(event.clickCount)"
+    }
+    if let window = event.window {
+        line += " window \"\(window.title)\""
+    }
+    return line
+}
+
 final class Delegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     var clock: NSTextField!
+    /// Pointer moves logged so far (only the first few: the session sends one).
+    var movesLogged = 0
+
+    func logged(_ event: NSEvent, _ whose: String) {
+        if event.type == .mouseMoved {
+            movesLogged += 1
+            if movesLogged > 5 { return }
+        }
+        log(describe(event, whose))
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -78,6 +116,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm:ss.S"
             self?.clock.stringValue = "Queqiao macOS e2e  " + formatter.string(from: Date())
+        }
+        let watched: NSEvent.EventTypeMask = [
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .scrollWheel, .mouseMoved,
+        ]
+        window.acceptsMouseMovedEvents = true
+        NSEvent.addLocalMonitorForEvents(matching: watched) { [weak self] event in
+            self?.logged(event, "this app")
+            return event
+        }
+        NSEvent.addGlobalMonitorForEvents(matching: watched) { [weak self] event in
+            self?.logged(event, "another app")
         }
         log("ready \(Int(frame.midX)) \(Int(frame.midY))")
     }

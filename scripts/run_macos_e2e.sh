@@ -108,7 +108,7 @@ screencapture -x "$out/this_mac_screen.png" 2> /dev/null || true
 grep -v '^event: ' "$out/probe.txt" | tail -5
 head -40 "$out/agent_report.txt" 2> /dev/null
 echo "--- the test window's log"
-head -20 "$out/window.log"
+head -60 "$out/window.log"
 
 # A received picture as an image (the first one ffmpeg can decode: it waits for the keyframe).
 if command -v ffmpeg > /dev/null 2>&1 && [ -s "$out/received.h264" ]; then
