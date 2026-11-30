@@ -22,7 +22,8 @@
 #   --no-server  a package without a server built in, meant so (a self-hosted server: every new person types it and
 #              its SHA-256). One of the two is needed, except with --test.
 #   --arch     aarch64 or x86_64: one architecture only (quicker; tests), not universal
-#   --microphone <QueqiaoMicrophone.driver>  the virtual microphone's bundle to put in the app (else none)
+#   --microphone <QueqiaoMicrophone.driver>  the virtual microphone's bundle to put in the app (else none): what
+#              drivers/queqiao-mac-mic/scripts/build.sh makes; the service installs it from there
 # Environment: CARGO_ARGS (more for cargo build, e.g. --offline).
 # Prints PACKAGE_PKG <file>, then PACKAGE_DONE, or PACKAGE_FAIL <step>.
 set -u
@@ -84,12 +85,16 @@ features=()
 build_dir=$target
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+# ScreenCaptureKit linked weakly in every program (capture and the system's sound link it; the agent's build script
+# says so for the agent alone), so they start on macOS 11 and 12.0-12.2, which lack it.
+weak=-Clink-arg=-Wl,-weak_framework,ScreenCaptureKit
+export CARGO_ENCODED_RUSTFLAGS=$weak
 if [ $test = 0 ]; then
     # A shipping build: nothing of the build machine in the programs (as scripts/package_linux.sh): Rust's and the C
     # libraries' source paths rewritten. In a folder of its own, with other flags than the tests' builds.
     build_dir=$target/ship
     sep=$(printf '\037')
-    export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$rustup_home=rustup$sep--remap-path-prefix=$build_dir=target$sep--remap-path-prefix=$ws=queqiao"
+    export CARGO_ENCODED_RUSTFLAGS="$weak$sep--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$rustup_home=rustup$sep--remap-path-prefix=$build_dir=target$sep--remap-path-prefix=$ws=queqiao"
     prefix_maps="-ffile-prefix-map=$cargo_home=cargo -ffile-prefix-map=$build_dir=target -ffile-prefix-map=$ws=queqiao"
     export CFLAGS="${CFLAGS:-} $prefix_maps" CXXFLAGS="${CXXFLAGS:-} $prefix_maps"
 fi
@@ -129,6 +134,14 @@ for program in "${programs[@]}"; do
     chmod 755 "$app/Contents/MacOS/$program"
     lipo -info "$app/Contents/MacOS/$program"
 done
+# A program that links ScreenCaptureKit strongly would not start before macOS 12.3.
+for program in "${programs[@]}"; do
+    if otool -arch all -l "$app/Contents/MacOS/$program" \
+        | awk '/^ *cmd /{strong=($2=="LC_LOAD_DYLIB")} /^ *name .*ScreenCaptureKit/{if(strong)found=1} END{exit !found}'; then
+        fail "$program links ScreenCaptureKit strongly"
+    fi
+done
+echo "ScreenCaptureKit linked weakly (the programs start on macOS 11)"
 sed "s/@VERSION@/$version/g" "$ws/packaging/macos/Info.plist.in" > "$app/Contents/Info.plist" || fail Info.plist
 plutil -lint "$app/Contents/Info.plist" > /dev/null || fail "Info.plist is not a valid property list"
 printf 'APPL????' > "$app/Contents/PkgInfo"

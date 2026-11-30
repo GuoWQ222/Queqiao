@@ -37,6 +37,13 @@ codesign -dv "$app" 2>&1 | grep -E "Identifier|flags|Signature" | tee -a "$out/c
 codesign -dv "$app" 2>&1 | grep -q "runtime" || note "no hardened runtime"
 codesign -d --entitlements - "$app" 2> /dev/null | grep -q audio-input || note "no microphone entitlement"
 stat -f '%Su:%Sg %Sp %N' "$app/Contents/MacOS/queqiao-service" /Library/LaunchDaemons/com.queqiao.service.plist
+# The virtual microphone, where the package has it: intact (the service checks it the same way before installing it).
+if [ -d "$app/Contents/Resources/QueqiaoMicrophone.driver" ]; then
+    codesign --verify --strict "$app/Contents/Resources/QueqiaoMicrophone.driver" || note "the microphone's signature"
+    echo "virtual microphone: in the app"
+else
+    echo "virtual microphone: not in this package"
+fi
 
 echo "--- the service"
 running=0
