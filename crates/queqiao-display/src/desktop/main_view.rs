@@ -1124,6 +1124,11 @@ impl MainView {
                 .font(theme::regular(14.0))
                 .margin(Vec2::new(8.0, 6.0)),
         );
+        // A link opened (macOS) fills both.
+        if let Some((help_id, code)) = self.shown.lock().ok().and_then(|mut s| s.fill_help.take()) {
+            self.help_id = help_id;
+            self.code = code;
+        }
         // An invitation pasted into either field fills both.
         for typed in [self.help_id.clone(), self.code.clone()] {
             if let Some((help_id, code)) = queqiao_core::invitation::parse(&typed) {

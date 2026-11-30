@@ -76,6 +76,9 @@ pub fn show_running_main() -> bool {
 pub(super) enum Action {
     Choose(u16),
     OpenMain,
+    /// macOS: a queqiao: link was opened (the Help page, filled in from it).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Link(String),
     Connect(String),
     /// The "being controlled" banner's Disconnect.
     EndControl(String),
@@ -110,6 +113,8 @@ pub(super) struct Shown {
     pub(super) settings: crate::settings::Shown,
     pub(super) tab: crate::settings::Tab,
     pub(super) locked: bool,
+    /// A help ID and code for the Help page's fields (from a link), taken by the main window once shown.
+    pub(super) fill_help: Option<(String, String)>,
 }
 
 /// What a click on the tray icon or its menu asks for (the system's icon, crate::linux / crate::mac, reports it).
@@ -211,12 +216,29 @@ impl Presence {
                 settings: crate::settings::Shown::default(),
                 tab: crate::settings::Tab::default(),
                 locked: false,
+                fill_help: None,
             })),
             invitation: String::new(),
             clipboard: None,
         };
         presence.refresh();
         listen_for_show(presence.sender.clone());
+        // macOS: Queqiao.app opened again shows the main window; a link opens its Help page.
+        #[cfg(target_os = "macos")]
+        {
+            use crate::mac::app_events::{self, AppEvent};
+            let sender = Mutex::new(presence.sender.clone());
+            app_events::deliver_to(Box::new(move |event| {
+                let action = match event {
+                    AppEvent::Reopen => Action::OpenMain,
+                    AppEvent::Link(link) => Action::Link(link),
+                };
+                if let Ok(sender) = sender.lock() {
+                    let _ = sender.send(action);
+                }
+            }));
+            let _ = crate::mac::on_main(app_events::listen_for_reopen);
+        }
         if presence.tray.is_none() {
             // No tray on this desktop: the main window shows that Queqiao runs.
             presence.show_main(None)?;
@@ -568,6 +590,15 @@ impl Presence {
         match action {
             Action::Choose(item) => self.choose(item),
             Action::OpenMain => self.show_main(None).ok().map(|()| PresenceEvent::MainShown),
+            // The help form filled in from the link: the person presses Connect (a link alone starts nothing).
+            Action::Link(link) => {
+                if let Ok(mut shown) = self.shown.lock() {
+                    shown.fill_help = queqiao_core::invitation::parse(&link);
+                }
+                self.show_main(Some(Page::Help))
+                    .ok()
+                    .map(|()| PresenceEvent::MainShown)
+            }
             // One device controls a PC at a time: with another device in control, the person is asked.
             Action::Connect(id) => {
                 let controller = self

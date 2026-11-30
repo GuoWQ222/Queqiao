@@ -81,6 +81,11 @@ fn start() -> Result<Gui, String> {
     let (ready, started) = mpsc::channel::<Result<egui::Context, String>>();
     let ready_on_error = ready.clone();
     let run = move || {
+        // macOS: a queqiao: link that launched Queqiao comes as the event loop starts; its handler is there first.
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            crate::mac::app_events::listen_for_links(mtm);
+        }
         let options = eframe::NativeOptions {
             // The root window is not shown: every window is a viewport of its own.
             viewport: root_viewport(),

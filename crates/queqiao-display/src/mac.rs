@@ -10,6 +10,7 @@
 //!   Queqiao needs (permissions.rs), and the drawing over the screen in help sessions (annotation.rs).
 
 pub(crate) mod annotation;
+pub(crate) mod app_events;
 mod cursor;
 mod event_tap;
 mod forms;
