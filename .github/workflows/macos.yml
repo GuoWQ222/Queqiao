@@ -61,22 +61,28 @@ jobs:
       - name: Clippy, the shipping programs
         run: |
           set -o pipefail
-          cargo clippy --target aarch64-apple-darwin -p queqiao-agent -p queqiao-viewer -p queqiao-service --bins --tests \
+          cargo clippy --keep-going --target aarch64-apple-darwin -p queqiao-agent -p queqiao-viewer -p queqiao-service --bins --tests \
             -- -D warnings 2>&1 | tee /tmp/macos_results/check/clippy_shipping.txt
 
       - name: Clippy, the workspace with the test options
+        # Also after a failed step before it: each run shows every crate's errors (the port's way of working).
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          cargo clippy --target aarch64-apple-darwin --workspace --features "$FEATURES" --lib --bins --tests \
+          cargo clippy --keep-going --target aarch64-apple-darwin --workspace --features "$FEATURES" --lib --bins --tests \
             -- -D warnings 2>&1 | tee /tmp/macos_results/check/clippy.txt
 
       - name: Unit tests
+        # Also after a failed step before it: each run shows every crate's errors (the port's way of working).
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test --target aarch64-apple-darwin --workspace --features "$FEATURES" --lib --bins --tests 2>&1 \
             | tee /tmp/macos_results/check/test.txt
 
       - name: Every program's --version
+        # Also after a failed step before it: each run shows every crate's errors (the port's way of working).
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           for main in crates/*/src/main.rs; do

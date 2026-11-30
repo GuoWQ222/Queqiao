@@ -15,7 +15,7 @@ out=${OUT:-/tmp/macos_results/viewer}
 bin=${CARGO_TARGET_DIR:-target}/release
 rm -rf "$out"; mkdir -p "$out"
 pids=()
-finish() { kill "${pids[@]}" 2> /dev/null; echo "$1"; exit 0; }
+finish() { [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2> /dev/null; echo "$1"; exit 0; }
 for program in queqiao-server queqiao-viewer examples/test_agent; do
     [ -x "$bin/$program" ] || finish "MACOS_VIEWER_SMOKE_FAIL no $program in $bin"
 done

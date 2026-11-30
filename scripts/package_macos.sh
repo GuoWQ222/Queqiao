@@ -103,7 +103,7 @@ for arch in "${arches[@]}"; do
     # One cargo run for all three: the agent's vendored OpenSSL then serves the viewer too.
     # shellcheck disable=SC2086
     (cd "$ws" && CARGO_TARGET_DIR=$build_dir QUEQIAO_VERSION=$version cargo build --release -q ${CARGO_ARGS:-} \
-        --target "$triple" -p queqiao-agent -p queqiao-viewer -p queqiao-service "${features[@]}") || fail "build $triple"
+        --target "$triple" -p queqiao-agent -p queqiao-viewer -p queqiao-service ${features[@]+"${features[@]}"}) || fail "build $triple"
     built+=("$build_dir/$triple/release")
 done
 unset CARGO_ENCODED_RUSTFLAGS CFLAGS CXXFLAGS

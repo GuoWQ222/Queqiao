@@ -22,7 +22,7 @@ out=${OUT:-/tmp/queqiao_macos_e2e}
 rm -rf "$out"; mkdir -p "$out"
 pids=()
 finish() {
-    kill "${pids[@]}" 2> /dev/null
+    [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2> /dev/null
     echo "$1"
     exit 0
 }
