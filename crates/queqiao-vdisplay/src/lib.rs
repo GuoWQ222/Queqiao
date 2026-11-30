@@ -716,9 +716,11 @@ pub mod topology {
         path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         let apply = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
-        let saved = win32(unsafe {
-            SetDisplayConfig(Some(&[path]), None, apply | SDC_SAVE_TO_DATABASE)
-        } as u32);
+        let saved =
+            win32(
+                unsafe { SetDisplayConfig(Some(&[path]), None, apply | SDC_SAVE_TO_DATABASE) }
+                    as u32,
+            );
         if saved.is_ok() {
             return saved;
         }

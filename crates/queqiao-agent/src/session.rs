@@ -1075,10 +1075,7 @@ fn only_screen(
 /// again, until no other screen has come on for 1.5 s (at most 6 s); still beside the PC's own screens then, Super
 /// Screen fails rather than show the viewer an empty second screen.
 #[cfg(windows)]
-fn kept_only(
-    info: &queqiao_vdisplay::MonitorInfo,
-    lines: &mut Vec<String>,
-) -> Result<(), String> {
+fn kept_only(info: &queqiao_vdisplay::MonitorInfo, lines: &mut Vec<String>) -> Result<(), String> {
     use queqiao_vdisplay::topology;
     let started = Instant::now();
     let mut quiet_since = Instant::now();

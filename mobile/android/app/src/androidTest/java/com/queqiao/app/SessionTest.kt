@@ -628,13 +628,25 @@ class SessionTest {
                 MotionEvent.ACTION_CANCEL !in kept && kept.count { it == MotionEvent.ACTION_MOVE } >= 3,
         )
 
-        onMain { SessionBars.show(window) }
+        // The earlier way: the bars shown and left so, the session's keeper of hidden bars ([SessionBars.keepHidden])
+        // paused, since it hides them again at once and the wait below may never see them shown (Android 12, CI run
+        // 58). It is back before the shade closes: hiding the bars again after the shade is its work, checked below.
+        onMain {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                window.decorView.setOnApplyWindowInsetsListener(null)
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.setOnSystemUiVisibilityChangeListener(null)
+            }
+            SessionBars.show(window)
+        }
         rule.waitUntil(5_000) { !hidden() }
         Thread.sleep(500)
         val old = swipe()
         val shade = !focused()
         picture("edge_swipe_bars_shown")
         Log.i(TAG, "edge swipe, bars shown (the earlier way): ${old.size} events ${names(old)}, shade opened $shade")
+        onMain { SessionBars.keepHidden(window) }
         if (shade) {
             shell("cmd statusbar collapse")
             val until = SystemClock.uptimeMillis() + 5_000
