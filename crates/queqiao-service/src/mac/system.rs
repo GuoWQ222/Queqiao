@@ -173,6 +173,19 @@ pub fn install_microphone() -> Result<String, String> {
     if same_tree(&source, &target) {
         return Ok("the virtual microphone is installed already".into());
     }
+    // Its signature checked first (drivers/queqiao-mac-mic signs it), so nothing changed is put into Core Audio.
+    let verified = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(&source)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("codesign: {e}"))?;
+    if !verified.status.success() {
+        return Err(format!(
+            "the virtual microphone in this Queqiao is not intact ({}): not installed",
+            String::from_utf8_lossy(&verified.stderr).trim()
+        ));
+    }
     std::fs::create_dir_all(HAL_FOLDER).map_err(|e| format!("{HAL_FOLDER}: {e}"))?;
     let _ = std::fs::remove_dir_all(&target);
     // ditto keeps the bundle's signature and attributes as they are.
@@ -188,8 +201,13 @@ pub fn install_microphone() -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
+    // root:wheel, and nobody else may change it (folders and the program 755, the other files 644).
     let _ = Command::new("/usr/sbin/chown")
         .args(["-R", "root:wheel"])
+        .arg(&target)
+        .status();
+    let _ = Command::new("/bin/chmod")
+        .args(["-R", "go-w"])
         .arg(&target)
         .status();
     // Core Audio loads drivers when it starts.
