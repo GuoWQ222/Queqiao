@@ -313,7 +313,10 @@ const KEYRING: &str = "the desktop's keyring";
 #[cfg(target_os = "macos")]
 const KEYRING: &str = "the login keychain";
 
-#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos"
+))]
 fn protect_key_bytes() -> Result<Vec<u8>, Error> {
     let folder = folder()?;
     let path = folder.join("protect.key");
