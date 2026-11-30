@@ -255,6 +255,18 @@ jobs:
           } 2>&1 | tee /tmp/macos_results/probes/microphone.txt
           echo "microphone: $(tail -1 /tmp/macos_results/probes/microphone.txt)" >> /tmp/macos_results/probes/summary.txt
 
+      - name: Sound again, the virtual microphone's feed among the sources
+        # The virtual microphone's feed plays on its own clock where the runner's own output may not play at all: the
+        # sound probe's third round captures a tone played into it.
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          cargo run -q --release -p queqiao-audio --example mac_sound_probe 2>&1 \
+            | tee /tmp/macos_results/probes/sound_with_feed.txt
+          echo "sound (with the feed): $(tail -1 /tmp/macos_results/probes/sound_with_feed.txt)" >> /tmp/macos_results/probes/summary.txt
+          tail -1 /tmp/macos_results/probes/sound_with_feed.txt | grep -q MAC_SOUND_PASS
+
       - name: The viewer (a test session, Metal then the CPU)
         continue-on-error: true
         run: |
