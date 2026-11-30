@@ -969,7 +969,7 @@ fn enter_super_screen(
     scale: u16,
     lines: &mut Vec<String>,
 ) -> Result<usize, String> {
-    use queqiao_vdisplay::{Mode, MonitorConfig, MonitorInfo, VirtualDisplay, topology};
+    use queqiao_vdisplay::{Mode, MonitorConfig, MonitorInfo, VirtualDisplay};
     let size_mm = super_size_mm((mode.0, mode.1), scale);
     let info = match links.service.as_mut() {
         Some(service) => {
@@ -997,6 +997,25 @@ fn enter_super_screen(
                 .map_err(|e| e.message())?
         }
     };
+    // Not left on beside the PC's own screens when it cannot be the only one: the viewer would see an empty second
+    // screen while every window stays on the PC's.
+    let on = only_screen(&info, scale, lines);
+    if on.is_err() {
+        leave_super_screen(links);
+    }
+    on
+}
+
+/// The virtual monitor (just added) made the only screen and kept so, its scale set; its index among the screens the
+/// capture counts.
+#[cfg(windows)]
+fn only_screen(
+    info: &queqiao_vdisplay::MonitorInfo,
+    scale: u16,
+    lines: &mut Vec<String>,
+) -> Result<usize, String> {
+    use queqiao_vdisplay::topology;
+    let info = *info;
     // Windows sets a new monitor up in a moment.
     let wait_for = |what: &str, mut found: Box<dyn FnMut() -> Option<String>>| {
         let started = Instant::now();
@@ -1029,6 +1048,7 @@ fn enter_super_screen(
             }
         }
     }
+    kept_only(&info, lines)?;
     // The scale asked for (Windows' own choice goes by the physical size above, which matches it).
     lines.push(match set_super_scale(&info, scale) {
         Ok(line) => line,
@@ -1047,6 +1067,76 @@ fn enter_super_screen(
     )?;
     keep_display_on(true);
     index.parse().map_err(|_| "no screen index".to_string())
+}
+
+/// The virtual screen kept the only one while Windows settles: a moment after it was made so, Windows may turn the PC's
+/// own screens on again, applying the layout it has stored for these monitors once it has set the new one up (seen on
+/// a desktop with a graphics card, 2026-11-30: about 0.2 s later, every time). Each time it is made the only one
+/// again, until no other screen has come on for 1.5 s (at most 6 s); still beside the PC's own screens then, Super
+/// Screen fails rather than show the viewer an empty second screen.
+#[cfg(windows)]
+fn kept_only(
+    info: &queqiao_vdisplay::MonitorInfo,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    use queqiao_vdisplay::topology;
+    let started = Instant::now();
+    let mut quiet_since = Instant::now();
+    let mut again = 0u32;
+    while started.elapsed() < Duration::from_secs(6) {
+        match topology::others_active(info) {
+            Ok(true) if again < 5 => {
+                again += 1;
+                topology::only(info).map_err(|e| {
+                    format!(
+                        "the virtual screen could not be made the only one again: {}",
+                        e.message()
+                    )
+                })?;
+                quiet_since = Instant::now();
+            }
+            Ok(true) => break,
+            Ok(false) if quiet_since.elapsed() >= Duration::from_millis(1500) => break,
+            // Not on now, or the configuration changing in between: looked at again.
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if topology::others_active(info).unwrap_or(false) {
+        return Err(format!(
+            "Windows kept this PC's own screens on beside the virtual screen ({again} times made the only one again)"
+        ));
+    }
+    if again > 0 {
+        lines.push(format!(
+            "Super Screen: Windows turned this PC's own screens on again {again} time(s) as it set the virtual one up; it was made the only screen again"
+        ));
+    }
+    Ok(())
+}
+
+/// During Super Screen, the display having changed: when Windows turned the PC's own screens on again (one woke, or
+/// Windows applied a stored layout anew), the virtual screen made the only one again, so that the viewer does not get
+/// an empty second screen while the windows are on the PC's.
+#[cfg(windows)]
+fn super_screen_kept_only() -> Option<String> {
+    use queqiao_vdisplay::topology;
+    let info = (*SUPER_MONITOR.lock().ok()?)?;
+    if !topology::others_active(&info).ok()? {
+        return None;
+    }
+    Some(match topology::only(&info) {
+        Ok(()) => {
+            // Windows applies the change in a moment; the capture opens on it after.
+            std::thread::sleep(Duration::from_millis(300));
+            "Super Screen: Windows turned this PC's own screens on again; the virtual screen made the only one again"
+                .to_string()
+        }
+        Err(e) => format!(
+            "Super Screen: Windows turned this PC's own screens on again, and the virtual screen could not be made the only one: {}",
+            e.message()
+        ),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2975,6 +3065,10 @@ fn session_with(
             Some(Err(error)) if needs_restart(&error) => {
                 // The desktop switched (sign-in, lock, Ctrl+Alt+Del or UAC screen) or the display changed.
                 duplicator = None;
+                #[cfg(windows)]
+                if let Some(line) = super_screen_kept_only() {
+                    lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+                }
                 match open_screen(
                     screen_index,
                     fps,

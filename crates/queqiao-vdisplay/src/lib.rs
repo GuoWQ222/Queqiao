@@ -617,8 +617,8 @@ pub mod topology {
         DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
         GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
         QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
-        SDC_TOPOLOGY_EXTEND, SDC_USE_DATABASE_CURRENT, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
-        SetDisplayConfig,
+        SDC_SAVE_TO_DATABASE, SDC_TOPOLOGY_EXTEND, SDC_USE_DATABASE_CURRENT,
+        SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
     };
     use windows::Win32::Graphics::Gdi::{
         CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY,
@@ -695,9 +695,17 @@ pub mod topology {
         win32(unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) } as u32)
     }
 
-    /// Super Screen: the virtual monitor becomes the only active display (the physical ones go dark). Not saved
-    /// to Windows' display database, so when the monitor departs (removed, or the agent's handle closes) Windows
-    /// returns to the stored configuration of the physical monitors (tested).
+    /// Super Screen: the virtual monitor becomes the only active display (the physical ones go dark).
+    ///
+    /// Saved to Windows' display database, as Windows' own "Second screen only" (Win+P) is: Windows keeps one layout
+    /// per set of connected monitors and applies it again whenever it looks at that set anew, among other times right
+    /// after a monitor arrives. Unsaved, the layout stored for "these physical monitors and the virtual one" won a
+    /// moment later: on a desktop with a graphics card and one monitor (2026-11-30) that was Windows'
+    /// default for a new monitor, Extend, and the viewer saw the virtual screen as an empty second screen beside the
+    /// PC's own, which stayed on with every window. Laptops keep a new monitor off, so it never showed there. The saved
+    /// layout belongs to that set only: when the virtual monitor departs (removed, or the agent's handle closes)
+    /// Windows returns to the layout stored for the physical monitors alone, as before. Should Windows refuse to save,
+    /// the layout is applied unsaved.
     pub fn only(m: &MonitorInfo) -> Result<()> {
         let (paths, _) = query(QDC_ALL_PATHS)?;
         let mut path = *paths
@@ -707,13 +715,21 @@ pub mod topology {
         path.flags = DISPLAYCONFIG_PATH_ACTIVE;
         path.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        win32(unsafe {
-            SetDisplayConfig(
-                Some(&[path]),
-                None,
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
-            )
-        } as u32)
+        let apply = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+        let saved = win32(unsafe {
+            SetDisplayConfig(Some(&[path]), None, apply | SDC_SAVE_TO_DATABASE)
+        } as u32);
+        if saved.is_ok() {
+            return saved;
+        }
+        win32(unsafe { SetDisplayConfig(Some(&[path]), None, apply) } as u32)
+    }
+
+    /// Whether any display other than this monitor is active (Windows turned a PC's own screen on again while Super
+    /// Screen should be the only one).
+    pub fn others_active(m: &MonitorInfo) -> Result<bool> {
+        let (paths, _) = query(QDC_ONLY_ACTIVE_PATHS)?;
+        Ok(paths.iter().any(|p| !is_ours(p, m)))
     }
 
     /// Back to the configuration Windows has stored for the monitors now connected.

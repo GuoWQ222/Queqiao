@@ -171,6 +171,9 @@ class SessionTest {
     private fun landscape() =
         rule.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
+    /** The orientation the app asks Android for now (the rotate tile's choice during a session). */
+    private fun requested() = rule.runOnUiThread { rule.activity.requestedOrientation }
+
     /**
      * Auto-rotate as on a real phone (the user, 2026-11-30: "Are you sure when the phone is in landscape it will
      * auto-rotate?"): the rotate tile back on Auto-rotate, the phone's own auto-rotate switched on, and the phone turned
@@ -180,10 +183,7 @@ class SessionTest {
      */
     private fun sensorTurn() {
         if (args.getString("sensor_turn") != "1") return
-        assertTrue(
-            "the rotate tile on Auto-rotate",
-            rule.runOnUiThread { rule.activity.requestedOrientation } == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-        )
+        assertTrue("the rotate tile on Auto-rotate", requested() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
         automation.executeShellCommand("settings put system accelerometer_rotation 1").use { output ->
@@ -312,8 +312,11 @@ class SessionTest {
         assertTrue("the tools $toolsWide px wide of $screenWide", toolsWide <= screenWide * 0.5f)
         press("tile_rotate")
         rule.waitUntil(10_000) { !landscape() }
+        // The panel laid out again for portrait first: a press in between was lost once (CI run 57, the tile left on
+        // Portrait, which "upright" alone did not tell apart).
+        rule.waitForIdle()
         press("tile_rotate")
-        Thread.sleep(1000)
+        rule.waitUntil(5_000) { requested() == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
         assertTrue("upright again", !landscape())
         sensorTurn()
         files()
