@@ -1,6 +1,6 @@
-//! The file transfer window on Linux (Windows: file_window.rs, with the same API), drawn by the GUI thread (egui):
-//! this PC's files on the left and the other PC's on the right, each with back, up, refresh, the folder (typed, or
-//! one of the places) and its entries with check boxes; "Send →" and "← Send" between them; the transfer list below
+//! The file transfer window on Linux and macOS (Windows: file_window.rs, with the same API), drawn by the GUI thread
+//! (egui): this PC's files on the left and the other PC's on the right, each with back, up, refresh, the folder (typed,
+//! or one of the places) and its entries with check boxes; "Send →" and "← Send" between them; the transfer list below
 //! with pause all, start all, cancel all and clear finished, and each row's buttons.
 
 use std::collections::HashSet;
@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 use queqiao_core::text::{tr, trf};
 
+use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
-use super::window::Hwnd;
 use crate::model::{
     FileItem, FileKind, FilePane, FileWindowEvent, JobCommand, JobRow, JobRowState, size_text,
 };
@@ -895,12 +895,13 @@ impl FileWindow {
     }
 }
 
-/// Opens the file manager at the folder of `path` (a file or folder that arrived, or one sent).
-pub fn show_in_folder(path: &Path) {
-    let folder = if path.is_dir() {
+/// The folder to open for `path` (a file or folder that arrived, or one sent): itself if a folder, else the one it
+/// is in (Linux's `show_in_folder`; macOS shows the file itself in Finder).
+#[cfg(target_os = "linux")]
+pub(crate) fn folder_of(path: &Path) -> std::path::PathBuf {
+    if path.is_dir() {
         path.to_path_buf()
     } else {
         path.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
-    let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+    }
 }

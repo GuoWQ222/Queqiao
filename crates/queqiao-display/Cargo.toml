@@ -62,37 +62,147 @@ winit = { version = "0.30", default-features = false, features = ["x11", "waylan
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 png = "0.17"
 
-# macOS: the privacy screen (src/mac/privacy.rs; area "displays"): AppKit windows on the main thread (mac/main_loop.rs),
-# the capture's list of windows left out of the picture.
+# macOS: AppKit's event loop on the main thread (mac/main_loop.rs), the session window and its input,
+# Metal (CPU fallback) for the pictures, the menu bar's status item; the GUI as on Linux (egui, crate::desktop);
+# the privacy screen (mac/privacy.rs), whose windows the capture leaves out of the picture.
 [target.'cfg(target_os = "macos")'.dependencies]
 queqiao-capture.workspace = true
+queqiao-codec.workspace = true
+queqiao-input.workspace = true
+ab_glyph = "0.2"
+epaint_default_fonts = "0.32"
+libc = "0.2"
+png = "0.17"
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
+    "NSBundle",
+    "NSDictionary",
     "NSEnumerator",
+    "NSError",
     "NSGeometry",
+    "NSNotification",
+    "NSObject",
     "NSString",
+    "NSURL",
+    "NSValue",
 ] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
+    "block2",
     "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSButton",
     "NSCell",
     "NSColor",
     "NSControl",
+    "NSCursor",
+    "NSDragging",
+    "NSEvent",
     "NSFont",
     "NSGraphics",
     "NSImage",
+    "NSImageRep",
     "NSImageView",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSPasteboard",
     "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
     "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSText",
     "NSTextField",
+    "NSTrackingArea",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+    "CFData",
+    "CFDictionary",
+    "CFMachPort",
+    "CFNumber",
+    "CFRunLoop",
+    "CFString",
 ] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "std",
+    "libc",
+    "CGBitmapContext",
+    "CGColor",
+    "CGColorSpace",
+    "CGContext",
+    "CGDataProvider",
     "CGDirectDisplay",
+    "CGError",
+    "CGEvent",
+    "CGEventTypes",
+    "CGImage",
+    "CGRemoteOperation",
+    "CGWindow",
     "CGWindowLevel",
 ] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-metal",
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
+] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "MTLAllocation",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "objc2-metal",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVMetalTexture",
+    "CVMetalTextureCache",
+    "CVPixelBuffer",
+    "CVReturn",
+] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "AVCaptureDevice",
+    "AVMediaFormat",
+] }
+objc2-application-services = { version = "0.3", default-features = false, features = [
+    "std",
+    "HIServices",
+    "AXUIElement",
+] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "hidsystem"] }

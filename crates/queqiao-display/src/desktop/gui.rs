@@ -1,11 +1,15 @@
-//! Queqiao's own windows on Linux (docs/LINUX.md step 5): one GUI thread per process ("queqiao-gui") runs egui
-//! (eframe, OpenGL; Mesa's software renderer where there is no GPU) and draws every form, prompt, banner and main
-//! window of the process, each a window of its own (an egui viewport). The code that opens one (the agent's UI
-//! thread, a viewer's session) holds a handle and polls it, as Windows' forms are polled; the handles and the
-//! windows share their state. The thread starts with the first window and lives as long as the process.
+//! Queqiao's own windows on Linux (docs/LINUX.md step 5) and macOS: one GUI loop per process runs egui (eframe,
+//! OpenGL; Mesa's software renderer where there is no GPU) and draws every form, prompt, banner and main window of the
+//! process, each a window of its own (an egui viewport). The code that opens one (the agent's UI thread, a viewer's
+//! session) holds a handle and polls it, as Windows' forms are polled; the handles and the windows share their state.
+//! The loop starts with the first window and lives as long as the process.
 //!
-//! Chinese and Japanese texts (Queqiao's languages) need a font with those characters: the system's own, found
-//! through fontconfig, is added after egui's; none is bundled.
+//! Where it runs: on Linux a thread of its own ("queqiao-gui", winit's any-thread event loop). On macOS AppKit runs
+//! only on the program's first thread, so `main()` hands that thread over (crate::mac::main_loop::run_main_loop) and
+//! the GUI loop runs there, started the same way, by the first window; the program itself runs on a worker.
+//!
+//! Chinese and Japanese texts (Queqiao's languages) need a font with those characters: the system's own (Linux: found
+//! through fontconfig; macOS: its Hiragino and PingFang faces) is added after egui's; none is bundled.
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,7 +19,6 @@ use eframe::glow::{self, HasContext};
 use std::time::Duration;
 
 use eframe::egui;
-use winit::platform::x11::EventLoopBuilderExtX11;
 
 /// One window drawn by the GUI thread.
 pub(crate) trait View: Send {
@@ -50,6 +53,13 @@ fn gui() -> Result<&'static Gui, String> {
     GUI.get_or_init(start).as_ref().map_err(Clone::clone)
 }
 
+/// Starts the GUI loop if it is not running yet (macOS: the main thread's event loop, which session windows and the
+/// status item need too).
+#[cfg(target_os = "macos")]
+pub(crate) fn ensure_started() -> Result<(), String> {
+    gui().map(|_| ())
+}
+
 /// The root viewport, which nothing is drawn in. Wayland has no hidden windows (winit maps it anyway): there it is a
 /// few transparent pixels without a frame, of fixed size, which tiling compositors (sway and the other wlroots desktops)
 /// float instead of giving it a tile. Four pixels: winit asks for at least two across, and a fixed size smaller than
@@ -70,41 +80,61 @@ fn start() -> Result<Gui, String> {
     let (requests, incoming) = mpsc::channel();
     let (ready, started) = mpsc::channel::<Result<egui::Context, String>>();
     let ready_on_error = ready.clone();
+    let run = move || {
+        let options = eframe::NativeOptions {
+            // The root window is not shown: every window is a viewport of its own.
+            viewport: root_viewport(),
+            event_loop_builder: Some(Box::new(event_loop_options)),
+            run_and_return: false,
+            ..Default::default()
+        };
+        let result = eframe::run_native(
+            "queqiao",
+            options,
+            Box::new(move |creation| {
+                add_system_fonts(&creation.egui_ctx);
+                creation.egui_ctx.set_visuals(super::theme::visuals());
+                let _ = ready.send(Ok(creation.egui_ctx.clone()));
+                Ok(Box::new(App {
+                    incoming,
+                    views: Vec::new(),
+                    pictures: Vec::new(),
+                }))
+            }),
+        );
+        if let Err(error) = result {
+            let _ = ready_on_error.send(Err(format!("the GUI did not start: {error}")));
+        }
+    };
+    #[cfg(target_os = "linux")]
     std::thread::Builder::new()
         .name("queqiao-gui".into())
-        .spawn(move || {
-            let options = eframe::NativeOptions {
-                // The root window is not shown: every window is a viewport of its own.
-                viewport: root_viewport(),
-                event_loop_builder: Some(Box::new(|builder| {
-                    builder.with_any_thread(true);
-                })),
-                run_and_return: false,
-                ..Default::default()
-            };
-            let result = eframe::run_native(
-                "queqiao",
-                options,
-                Box::new(move |creation| {
-                    add_system_fonts(&creation.egui_ctx);
-                    creation.egui_ctx.set_visuals(super::theme::visuals());
-                    let _ = ready.send(Ok(creation.egui_ctx.clone()));
-                    Ok(Box::new(App {
-                        incoming,
-                        views: Vec::new(),
-                        pictures: Vec::new(),
-                    }))
-                }),
-            );
-            if let Err(error) = result {
-                let _ = ready_on_error.send(Err(format!("the GUI did not start: {error}")));
-            }
-        })
+        .spawn(run)
         .map_err(|e| e.to_string())?;
+    // macOS: on the main thread, which run_main_loop keeps waiting for this.
+    #[cfg(target_os = "macos")]
+    crate::mac::main_loop::start_on_main(Box::new(run)).map_err(|error| error.message())?;
     let context = started
         .recv_timeout(Duration::from_secs(20))
         .map_err(|_| "the GUI did not start in time".to_string())??;
     Ok(Gui { requests, context })
+}
+
+/// The event loop's options: on Linux it runs on a thread of its own.
+#[cfg(target_os = "linux")]
+fn event_loop_options(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    builder.with_any_thread(true);
+}
+
+/// The event loop's options on macOS: out of the Dock until a window opens (crate::mac::main_loop follows the windows
+/// open), and no menu bar of winit's (its Quit would go round the settings password).
+#[cfg(target_os = "macos")]
+fn event_loop_options(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    builder
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .with_default_menu(false);
 }
 
 /// A window on screen while this lives (closed when dropped).
@@ -126,8 +156,8 @@ pub(crate) const GUI_WINDOW: usize = 1 << 40;
 
 impl Opened {
     /// A handle for this window, for what takes an X window's (save_window_picture).
-    pub(crate) fn hwnd(&self) -> super::window::Hwnd {
-        super::window::Hwnd(GUI_WINDOW | self.id as usize)
+    pub(crate) fn hwnd(&self) -> super::Hwnd {
+        super::Hwnd(GUI_WINDOW | self.id as usize)
     }
 
     /// A picture of the window as egui draws it (its contents, whatever lies on top), saved as a bitmap file (Windows:
@@ -148,7 +178,7 @@ pub(crate) fn save_picture_of(id: u64, path: &Path) -> std::io::Result<()> {
     let (width, height, bgrx) = picture
         .recv_timeout(Duration::from_secs(5))
         .map_err(|_| std::io::Error::other("no picture of the window within 5 s"))?;
-    std::fs::write(path, super::forms::bitmap_file(width, height, &bgrx))
+    std::fs::write(path, bitmap_file(width, height, &bgrx))
 }
 
 /// Opens `view` as a window of its own.
@@ -214,6 +244,14 @@ impl eframe::App for App {
             );
             keep
         });
+        // macOS: in the Dock while one of these windows is (banners and popups count not).
+        #[cfg(target_os = "macos")]
+        crate::mac::main_loop::set_gui_windows(
+            self.views
+                .iter()
+                .filter(|(_, view)| view.builder().taskbar != Some(false))
+                .count(),
+        );
         // Pictures of windows that closed meanwhile: nobody waits for them any more.
         let open: Vec<u64> = self.views.iter().map(|(id, _)| *id).collect();
         self.pictures.retain(|(id, _)| open.contains(id));
@@ -261,12 +299,65 @@ fn take_picture(ctx: &egui::Context, sender: Sender<Picture>) {
 }
 
 /// The system's font files for Chinese and Japanese (found through fontconfig's fc-match).
+#[cfg(target_os = "linux")]
 pub(crate) fn system_font_files() -> Vec<(String, u32)> {
     font_files(&["sans-serif:lang=zh-cn", "sans-serif:lang=ja"])
 }
 
+/// The system's bold faces: the sans and the Chinese one.
+#[cfg(target_os = "linux")]
+fn bold_font_files() -> Vec<(String, u32)> {
+    font_files(&["sans-serif:bold", "sans-serif:lang=zh-cn:bold"])
+}
+
+/// macOS's font files for Chinese and Japanese: the first of each list that is there (Hiragino Sans GB has the kana
+/// too; PingFang lives elsewhere on recent systems), with the face's index in the collection.
+#[cfg(target_os = "macos")]
+pub(crate) fn system_font_files() -> Vec<(String, u32)> {
+    first_present(&[
+        &[
+            ("/System/Library/Fonts/PingFang.ttc", 0),
+            ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+            ("/System/Library/Fonts/STHeiti Light.ttc", 0),
+        ],
+        &[
+            ("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc", 0),
+            ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+        ],
+    ])
+}
+
+/// macOS's bold faces: Arial Bold (in every system's Supplemental fonts), Hiragino Sans GB W6.
+#[cfg(target_os = "macos")]
+fn bold_font_files() -> Vec<(String, u32)> {
+    first_present(&[
+        &[
+            ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+            ("/Library/Fonts/Arial Bold.ttf", 0),
+        ],
+        &[
+            ("/System/Library/Fonts/Hiragino Sans GB.ttc", 1),
+            ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+        ],
+    ])
+}
+
+/// From each list, the first file that exists.
+#[cfg(target_os = "macos")]
+fn first_present(lists: &[&[(&str, u32)]]) -> Vec<(String, u32)> {
+    lists
+        .iter()
+        .filter_map(|list| {
+            list.iter()
+                .find(|(path, _)| Path::new(path).is_file())
+                .map(|(path, index)| (path.to_string(), *index))
+        })
+        .collect()
+}
+
 /// The files fontconfig picks for `patterns`, each with the face's index in it (a .ttc holds several: Noto Sans CJK
 /// SC is not the first).
+#[cfg(target_os = "linux")]
 fn font_files(patterns: &[&str]) -> Vec<(String, u32)> {
     patterns
         .iter()
@@ -312,10 +403,7 @@ fn add_system_fonts(ctx: &egui::Context) {
         }
     }
     let mut bold = Vec::new();
-    for (index, (path, face)) in font_files(&["sans-serif:bold", "sans-serif:lang=zh-cn:bold"])
-        .into_iter()
-        .enumerate()
-    {
+    for (index, (path, face)) in bold_font_files().into_iter().enumerate() {
         let name = format!("bold-{index}");
         if add(&mut fonts, name.clone(), &path, face) {
             bold.push(name);
@@ -331,4 +419,33 @@ fn add_system_fonts(ctx: &egui::Context) {
         .families
         .insert(egui::FontFamily::Name(super::theme::BOLD.into()), bold);
     ctx.set_fonts(fonts);
+}
+
+/// A bitmap file (32-bit, bottom-up) of `width` x `height` pixels given top row first, 4 bytes each: blue, green,
+/// red and one unused.
+pub(crate) fn bitmap_file(width: usize, height: usize, bgrx: &[u8]) -> Vec<u8> {
+    let size = width * height * 4;
+    let mut file = Vec::with_capacity(54 + size);
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&((54 + size) as u32).to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&54u32.to_le_bytes());
+    for value in [40u32, width as u32, height as u32] {
+        file.extend_from_slice(&value.to_le_bytes());
+    }
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&32u16.to_le_bytes());
+    for value in [0u32, size as u32, 0, 0, 0, 0] {
+        file.extend_from_slice(&value.to_le_bytes());
+    }
+    for row in (0..height).rev() {
+        for pixel in bgrx[row * width * 4..(row + 1) * width * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+        {
+            file.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+        }
+    }
+    file
 }

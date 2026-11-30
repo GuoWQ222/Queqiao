@@ -1,14 +1,21 @@
 //! What the viewer shows: a plain Win32 [`Window`] (which also collects the mouse and keyboard input
 //! to send) and a [`Presenter`] that puts decoded NV12 pictures into it through a D3D11 swap chain (GPU
-//! video processor, or the CPU on devices without one).
+//! video processor, or the CPU on devices without one). Linux and macOS have the same API (crate::linux,
+//! crate::mac), their own windows drawn by one shared egui code (crate::desktop).
+//!
+//! macOS: AppKit runs only on the program's first thread, so the programs' `main()` calls [`run_main_loop`] with the
+//! program itself, which then runs on a worker while the first thread runs the event loop (crate::mac::main_loop).
 
 /// Drawing on the controlled PC's screen (the viewer's pen strokes over it).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod annotation;
 #[cfg(windows)]
 mod control_center;
 #[cfg(windows)]
 mod cursor;
+/// Queqiao's own windows drawn with egui, shared by Linux and macOS.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod desktop;
 #[cfg(windows)]
 mod file_window;
 #[cfg(windows)]
@@ -17,8 +24,18 @@ mod forms;
 mod icon;
 #[cfg(target_os = "linux")]
 mod linux;
+/// What each system's part of the shared windows comes from (the tray icon, notices, the screen's size).
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as platform;
 #[cfg(windows)]
 mod login_window;
+/// A Mac's keyboard options on the keys a session sends (pure: tested on every system).
+#[cfg(any(target_os = "macos", test))]
+mod mac_keys;
 #[cfg(windows)]
 mod main_window;
 mod model;
@@ -31,6 +48,12 @@ mod presence;
 mod present;
 #[cfg(windows)]
 mod privacy;
+/// That PC's pointer shape as premultiplied ARGB, for Linux's and macOS's cursors.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod remote_cursor;
+/// The session window's bar, card and tip on Linux and macOS: what they show and how they behave.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod session_bar;
 mod settings;
 #[cfg(windows)]
 mod setup_wizard;
@@ -41,7 +64,7 @@ mod tray;
 mod window;
 mod yuv;
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use annotation::{BannerPlace, DrawingArea, DrawingOverlay, POINTS_A_SECOND, STROKES_A_SECOND};
 #[cfg(windows)]
 pub use cursor::RemoteCursor;
@@ -65,6 +88,15 @@ pub use linux::{
 };
 #[cfg(windows)]
 pub use login_window::LoginForm;
+#[cfg(target_os = "macos")]
+pub use mac::{
+    ConsentPrompt, DeviceList, Error, FileWindow, HelpForm, Hwnd, LoginForm, PICK_CLOSED,
+    PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
+    SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
+    on_main, on_main_sync, owner_from_raw, pick_files, popup_menu, run_main_loop,
+    save_screen_picture, save_window_picture, show_error, show_in_folder, show_info,
+    show_running_main,
+};
 pub use model::{
     AccountState, BAR_END, BAR_MORE, BarButton, ConnectionRow, DeviceRow, Figures, FileItem,
     FileKind, FilePane, FileWindowEvent, HelpAction, HelpMode, JobCommand, JobRow, JobRowState,

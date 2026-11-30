@@ -1,0 +1,267 @@
+//! Puts decoded pictures into the session window on macOS (Windows: present.rs; Linux: linux/present.rs).
+//!
+//! - Metal first (metal.rs): the picture's planes in GPU textures, converted (BT.709 limited range in) and scaled
+//!   (aspect kept, black bars) by a shader into a CAMetalLayer that waits for the screen's refresh. Pictures the
+//!   decoder keeps in its own GPU buffers (a CVPixelBuffer) are drawn from them without a copy (`show_pixel_buffer`).
+//! - The CPU where Metal is missing or fails, or with QUEQIAO_PRESENTER=cpu: converted by yuv.rs at the picture's
+//!   size into an image that a Core Animation layer shows, scaled to the window by Core Animation (aspect kept).
+//!
+//! The session's thread draws; the window and its layer belong to the main thread, which only sets the layer once
+//! (Metal) or each picture's image (CPU).
+
+use std::sync::{Arc, Mutex};
+
+use dispatch2::MainThreadBound;
+use objc2::runtime::AnyObject;
+use objc2_core_foundation::{CFData, CFRetained};
+use objc2_core_graphics::{
+    CGBitmapInfo, CGColor, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo,
+};
+use objc2_quartz_core::{CALayer, CATransaction, kCAGravityResizeAspect};
+use queqiao_capture::{Context, Device};
+use queqiao_codec::{Picture, PictureFormat};
+
+use super::main_loop::{on_main, on_main_sync};
+use super::metal::MetalPresenter;
+use super::window::{Native, Shared, Window};
+use super::{Error, Result};
+use crate::yuv::{Layout, picture_to_bgra};
+
+pub struct Presenter {
+    shared: Arc<Shared>,
+    kind: Kind,
+}
+
+enum Kind {
+    Metal(MetalPresenter),
+    Cpu(CpuPresenter),
+}
+
+impl Presenter {
+    pub fn new(_device: &Device, _context: &Context, window: &Window) -> Result<Presenter> {
+        let shared = window.shared().clone();
+        let native = window.native();
+        let cpu_asked = std::env::var("QUEQIAO_PRESENTER").is_ok_and(|value| value == "cpu");
+        let metal = if cpu_asked {
+            Err(Error::from("the CPU was asked for (QUEQIAO_PRESENTER=cpu)"))
+        } else {
+            MetalPresenter::new(&native)
+        };
+        let kind = match metal {
+            Ok(metal) => Kind::Metal(metal),
+            Err(why) => {
+                if !cpu_asked {
+                    eprintln!("Queqiao: Metal: {}; drawing on the CPU", why.message());
+                }
+                Kind::Cpu(CpuPresenter::new(native)?)
+            }
+        };
+        Ok(Presenter { shared, kind })
+    }
+
+    pub fn description(&self) -> String {
+        match &self.kind {
+            Kind::Metal(metal) => metal.description(),
+            Kind::Cpu(_) => {
+                "CPU (BT.709, bilinear) into a Core Animation layer (aspect kept)".to_string()
+            }
+        }
+    }
+
+    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area.
+    pub fn show(&mut self, picture: &Picture, size: (u32, u32), _window: &Window) -> Result<()> {
+        let layout = layout_of(picture.format);
+        let need = layout.bytes(picture.pitch, picture.rows);
+        if picture.data.len() < need
+            || size.0 as usize > picture.pitch
+            || size.0 == 0
+            || size.1 == 0
+        {
+            return Err(format!(
+                "a picture of {} bytes for {}x{} (pitch {})",
+                picture.data.len(),
+                size.0,
+                size.1,
+                picture.pitch
+            )
+            .into());
+        }
+        let area = self.shared.size();
+        match &mut self.kind {
+            // Not drawn while the window is in the Dock or hidden: a drawable would not come (each wait a second).
+            Kind::Metal(_) if !self.shared.is_visible() => Ok(()),
+            Kind::Metal(metal) => match metal.show(picture, layout, size, area) {
+                Ok(()) => Ok(()),
+                // The GPU failed (a device lost): the CPU from now on, this picture included.
+                Err(error) => {
+                    eprintln!("Queqiao: Metal: {}; drawing on the CPU", error.message());
+                    let cpu = CpuPresenter::new(metal.native())?;
+                    self.kind = Kind::Cpu(cpu);
+                    self.show(picture, size, _window)
+                }
+            },
+            Kind::Cpu(cpu) => cpu.show(picture, layout, size),
+        }
+    }
+
+    /// Shows a picture the decoder keeps in a CVPixelBuffer (NV12 or P010, VideoToolbox's), without copying it: Metal
+    /// reads its planes where they are. False where that is not possible (the CPU presenter, another format): then
+    /// the caller shows its copy in memory.
+    pub fn show_pixel_buffer(
+        &mut self,
+        buffer: &objc2_core_video::CVPixelBuffer,
+        size: (u32, u32),
+    ) -> bool {
+        let area = self.shared.size();
+        match &mut self.kind {
+            Kind::Metal(metal) => metal.show_pixel_buffer(buffer, size, area).is_ok(),
+            Kind::Cpu(_) => false,
+        }
+    }
+}
+
+/// How the decoder's pictures lie in memory, in yuv.rs's terms.
+pub(super) fn layout_of(format: PictureFormat) -> Layout {
+    match format {
+        PictureFormat::Nv12 => Layout::Nv12,
+        PictureFormat::P016 => Layout::P010,
+        PictureFormat::Yuv444 => Layout::Yuv444,
+        PictureFormat::Yuv444P16 => Layout::Yuv444P16,
+    }
+}
+
+/// A picture for the main thread (CoreGraphics' images may be used on any thread).
+pub(super) struct SendImage(CFRetained<CGImage>);
+
+// SAFETY: CGImage is immutable and thread-safe (CoreGraphics' documentation).
+unsafe impl Send for SendImage {}
+
+impl SendImage {
+    pub(super) fn new(image: CFRetained<CGImage>) -> SendImage {
+        SendImage(image)
+    }
+
+    /// The picture as `layer`'s contents (in a transaction of the caller's).
+    pub(super) fn set_as_contents(&self, layer: &CALayer) {
+        // SAFETY: a CGImage is what a layer's contents take; every CoreFoundation object is an Objective-C object.
+        unsafe {
+            let contents = &*CFRetained::as_ptr(&self.0).as_ptr().cast::<AnyObject>();
+            layer.setContents(Some(contents));
+        }
+    }
+}
+
+/// The CPU's way: yuv.rs into an image, the layer's contents; Core Animation scales it.
+struct CpuPresenter {
+    native: Arc<MainThreadBound<Native>>,
+    /// The newest image not yet on the layer: the main thread takes the latest one, earlier ones are skipped.
+    waiting: Arc<Mutex<Option<SendImage>>>,
+    pixels: Vec<u8>,
+}
+
+impl CpuPresenter {
+    fn new(native: Arc<MainThreadBound<Native>>) -> Result<CpuPresenter> {
+        let view_native = native.clone();
+        on_main_sync(move |mtm| {
+            let view = view_native.get(mtm).view();
+            let layer = CALayer::new();
+            // SAFETY: kCAGravityResizeAspect is Core Animation's constant.
+            layer.setContentsGravity(unsafe { kCAGravityResizeAspect });
+            layer.setBackgroundColor(Some(&CGColor::new_generic_gray(0.0, 1.0)));
+            layer.setNeedsDisplayOnBoundsChange(false);
+            // A layer-hosting view: the layer is ours, AppKit leaves its contents alone.
+            view.setLayer(Some(&layer));
+            view.setWantsLayer(true);
+        })?;
+        Ok(CpuPresenter {
+            native,
+            waiting: Arc::new(Mutex::new(None)),
+            pixels: Vec::new(),
+        })
+    }
+
+    fn show(&mut self, picture: &Picture, layout: Layout, size: (u32, u32)) -> Result<()> {
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        self.pixels.resize(width * height * 4, 0);
+        picture_to_bgra(
+            &picture.data,
+            picture.pitch,
+            picture.rows,
+            layout,
+            (width, height),
+            &mut self.pixels,
+            (width, height),
+        );
+        let image = bgra_image(&self.pixels, width, height)
+            .ok_or_else(|| Error::from("CoreGraphics made no image of the picture"))?;
+        let first = {
+            let mut waiting = self.waiting.lock().map_err(|_| Error::from("poisoned"))?;
+            waiting.replace(SendImage(image)).is_none()
+        };
+        if first {
+            let (waiting, native) = (self.waiting.clone(), self.native.clone());
+            on_main(move |mtm| {
+                let Some(image) = waiting.lock().ok().and_then(|mut w| w.take()) else {
+                    return;
+                };
+                if let Some(layer) = native.get(mtm).view().layer() {
+                    CATransaction::begin();
+                    CATransaction::setDisableActions(true);
+                    image.set_as_contents(&layer);
+                    CATransaction::commit();
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// A CGImage of BGRA pixels (rows from the top, 4 bytes each, the last one unused), the bytes copied into it.
+pub(super) fn bgra_image(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<CFRetained<CGImage>> {
+    image(pixels, width, height, CGImageAlphaInfo::NoneSkipFirst)
+}
+
+/// A CGImage of premultiplied BGRA pixels with their alpha (the drawing over the screen).
+pub(super) fn premultiplied_image(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<CFRetained<CGImage>> {
+    image(pixels, width, height, CGImageAlphaInfo::PremultipliedFirst)
+}
+
+fn image(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    alpha: CGImageAlphaInfo,
+) -> Option<CFRetained<CGImage>> {
+    if width == 0 || height == 0 || pixels.len() < width * height * 4 {
+        return None;
+    }
+    let data = CFData::from_bytes(&pixels[..width * height * 4]);
+    let provider = CGDataProvider::with_cf_data(Some(&data))?;
+    let space = CGColorSpace::new_device_rgb()?;
+    // SAFETY: the provider holds width * height * 4 bytes, laid out as said (32-bit little-endian words: blue,
+    // green, red, then alpha or nothing).
+    unsafe {
+        CGImage::new(
+            width,
+            height,
+            8,
+            32,
+            width * 4,
+            Some(&space),
+            CGBitmapInfo(CGImageByteOrderInfo::Order32Little.0 | alpha.0),
+            Some(&provider),
+            std::ptr::null(),
+            true,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+}

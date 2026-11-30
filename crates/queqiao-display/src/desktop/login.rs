@@ -1,9 +1,9 @@
-//! The login form on Linux, drawn as Windows' (login_window.rs) (the user, 2026-11-26): a pale blue
-//! sky fading to white, the magpie and Queqiao's name, the user name and password on underlines, one button, the
-//! server's fields only when none is built in or saved, a status line that wraps (an error is read whole), the
+//! The login form on Linux and macOS, drawn as Windows' (login_window.rs) (the user, 2026-11-26): a
+//! pale blue sky fading to white, the magpie and Queqiao's name, the user name and password on underlines, one button,
+//! the server's fields only when none is built in or saved, a status line that wraps (an error is read whole), the
 //! copyright at the foot. Logging in and signing up are two pages, as on Windows (the user, 2026-11-27): "Log in" for
-//! an account that exists, "Create account" with the password typed twice, a link under the button between them.
-//! Polled with `next`, as on Windows.
+//! an account that exists, "Create account" with the password typed twice, a link under the button between them. Polled
+//! with `next`, as on Windows.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 use queqiao_core::text::tr;
 
+use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
 use super::theme;
-use super::window::Hwnd;
 use crate::model::{LoginAction, LoginFields, sign_up_problem};
 
 /// The window's size, the fields' column, the sky's height (as Windows').

@@ -10,7 +10,7 @@ use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
-use super::window::{Rect, Window};
+use super::window::Window;
 use super::{Result, x11_error};
 use crate::yuv::{Layout, picture_to_bgra};
 
@@ -207,21 +207,5 @@ impl Presenter {
                 .map_err(x11_error)?;
         }
         self.connection.flush().map_err(x11_error)
-    }
-}
-
-/// The aspect-preserving area of `output` that an `input`-sized picture fills, centred.
-pub fn fit(input: (u32, u32), output: (u32, u32)) -> Rect {
-    let scale =
-        (f64::from(output.0) / f64::from(input.0)).min(f64::from(output.1) / f64::from(input.1));
-    let width = ((f64::from(input.0) * scale).round() as i32).clamp(1, output.0 as i32);
-    let height = ((f64::from(input.1) * scale).round() as i32).clamp(1, output.1 as i32);
-    let left = (output.0 as i32 - width) / 2;
-    let top = (output.1 as i32 - height) / 2;
-    Rect {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
     }
 }

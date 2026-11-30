@@ -1,8 +1,9 @@
-//! Queqiao's main window on Linux, drawn as Windows draws it (main_window.rs), measure for measure: the night-blue
-//! sidebar (the magpie and the name, the account's devices, Help, Transfers and Settings, the account at the bottom)
-//! and a white page beside it. A device's page has its state, a card of a night sky joining this PC to it by a bridge
-//! of magpies (Connect, or Wake up when it is offline), its tools and the latest connections to it; Help, Transfers
-//! and Settings (tabs of cards, settings.rs) as on Windows. Before 2026-11-26 egui's own dark widgets drew it.
+//! Queqiao's main window on Linux and macOS, drawn as Windows draws it (main_window.rs), measure for measure: the
+//! night-blue sidebar (the magpie and the name, the account's devices, Help, Transfers and Settings, the account at the
+//! bottom) and a white page beside it. A device's page has its state, a card of a night sky joining this PC to it by a
+//! bridge of magpies (Connect, or Wake up when it is offline), its tools and the latest connections to it; Help,
+//! Transfers and Settings (tabs of cards, settings.rs) as on Windows. Before 2026-11-26 egui's own dark widgets drew
+//! it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -88,6 +89,9 @@ pub(super) struct MainView {
     pictures: Option<Pictures>,
     /// Shared with Presence: false once closed.
     open: Arc<AtomicBool>,
+    /// macOS: when the system permissions' states were last read (they change in System Settings, not here).
+    #[cfg(target_os = "macos")]
+    permissions_read: Option<std::time::Instant>,
 }
 
 impl MainView {
@@ -106,6 +110,27 @@ impl MainView {
             more_open: false,
             pictures: None,
             open,
+            #[cfg(target_os = "macos")]
+            permissions_read: None,
+        }
+    }
+
+    /// macOS: the permissions' states read again every 2 s while their tab shows.
+    #[cfg(target_os = "macos")]
+    fn read_permissions(&mut self, shown: &Shown) {
+        if shown.tab != Tab::Permissions
+            || self
+                .permissions_read
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        self.permissions_read = Some(std::time::Instant::now());
+        let states = crate::mac::permissions::states();
+        if states != shown.settings.permissions
+            && let Ok(mut state) = self.shown.lock()
+        {
+            state.settings.permissions = states;
         }
     }
 
@@ -1236,6 +1261,8 @@ impl MainView {
 
     /// Settings: the title, the tabs (a short gold line under the chosen one), then its cards, as on Windows.
     fn settings(&mut self, ui: &mut egui::Ui, page: Rect, shown: &Shown) {
+        #[cfg(target_os = "macos")]
+        self.read_permissions(shown);
         let at = |x: f32, y: f32, w: f32, h: f32| {
             Rect::from_min_size(page.min + Vec2::new(x, y), Vec2::new(w, h))
         };

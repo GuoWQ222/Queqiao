@@ -1,4 +1,4 @@
-//! The banner during a session and the consent prompt on Linux (Windows: presence.rs), drawn by the GUI thread.
+//! The banner during a session and the consent prompt on Linux and macOS (Windows: presence.rs), drawn by the GUI.
 //! Nothing happens unseen: the banner stays above other windows during every session, names who controls the PC, and
 //! its End button ends the session. The prompt denies unless Allow is pressed: Enter, Esc, closing it and the
 //! countdown all deny, as on Windows.
@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use queqiao_core::text::{tr, trf};
-use x11rb::connection::Connection;
 
+use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
-use super::window::Hwnd;
 
 /// The banner's look: a dark bar, 440 x 40 as on Windows, at the top in the middle.
 const BANNER_SIZE: [f32; 2] = [440.0, 40.0];
@@ -108,7 +107,7 @@ pub struct SessionBanner {
 impl SessionBanner {
     pub fn show(viewer: &str) -> Result<SessionBanner> {
         let state = Arc::new(Mutex::new(BannerState::default()));
-        let width = screen_width().unwrap_or(1280.0);
+        let width = crate::platform::screen_width().unwrap_or(1280.0);
         let view = BannerView {
             text: format!(
                 "\u{25CF}  {}",
@@ -150,12 +149,6 @@ impl Drop for SessionBanner {
     fn drop(&mut self) {
         crate::annotation::set_banner_rect(None);
     }
-}
-
-/// The width of the screen the windows open on (X11's root window), for placing the banner.
-fn screen_width() -> Option<f32> {
-    let (connection, screen) = x11rb::connect(None).ok()?;
-    Some(f32::from(connection.setup().roots[screen].width_in_pixels))
 }
 
 #[derive(Default)]

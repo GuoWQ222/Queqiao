@@ -49,7 +49,7 @@ pub fn pick_files(_owner: Option<Hwnd>, title: &str) -> Vec<PathBuf> {
             title,
         ])
     } else {
-        super::dialogs::ask_text(
+        crate::desktop::dialogs::ask_text(
             title,
             queqiao_core::text::tr("Files to send (paths, separated by ;):"),
             "",
@@ -70,7 +70,7 @@ pub fn pick_files(_owner: Option<Hwnd>, title: &str) -> Vec<PathBuf> {
 
 /// A menu (Windows: at the pointer, owned by `owner`): the chosen item's id.
 pub fn popup_menu(_owner: Hwnd, items: &[(u16, &str, bool)]) -> Option<u16> {
-    super::dialogs::menu(queqiao_core::text::tr("Queqiao"), items)
+    crate::desktop::dialogs::menu(queqiao_core::text::tr("Queqiao"), items)
 }
 
 /// The window's picture as it is on the screen, as a bitmap file (32-bit, bottom-up).
@@ -81,8 +81,11 @@ pub fn save_window_picture(window: Hwnd, path: &Path) -> std::io::Result<()> {
 
 pub fn save_screen_picture(window: Hwnd, path: &Path) -> std::io::Result<()> {
     // One of Queqiao's egui windows (the banner, the prompt, the forms): its picture as egui draws it.
-    if window.0 & super::gui::GUI_WINDOW != 0 {
-        return super::gui::save_picture_of((window.0 & !super::gui::GUI_WINDOW) as u64, path);
+    if window.0 & crate::desktop::gui::GUI_WINDOW != 0 {
+        return crate::desktop::gui::save_picture_of(
+            (window.0 & !crate::desktop::gui::GUI_WINDOW) as u64,
+            path,
+        );
     }
     let failed = |e: &dyn std::fmt::Display| std::io::Error::other(format!("X11: {e}"));
     let (connection, _) = x11rb::connect(None).map_err(|e| failed(&e))?;
@@ -113,35 +116,6 @@ pub fn save_screen_picture(window: Hwnd, path: &Path) -> std::io::Result<()> {
     drop(connection.flush());
     std::fs::write(
         path,
-        bitmap_file(width, height, &image.data[..width * height * 4]),
+        crate::desktop::gui::bitmap_file(width, height, &image.data[..width * height * 4]),
     )
-}
-
-/// A bitmap file (32-bit, bottom-up) of `width` x `height` pixels given top row first, 4 bytes each: blue, green,
-/// red and one unused.
-pub(crate) fn bitmap_file(width: usize, height: usize, bgrx: &[u8]) -> Vec<u8> {
-    let size = width * height * 4;
-    let mut file = Vec::with_capacity(54 + size);
-    file.extend_from_slice(b"BM");
-    file.extend_from_slice(&((54 + size) as u32).to_le_bytes());
-    file.extend_from_slice(&[0; 4]);
-    file.extend_from_slice(&54u32.to_le_bytes());
-    for value in [40u32, width as u32, height as u32] {
-        file.extend_from_slice(&value.to_le_bytes());
-    }
-    file.extend_from_slice(&1u16.to_le_bytes());
-    file.extend_from_slice(&32u16.to_le_bytes());
-    for value in [0u32, size as u32, 0, 0, 0, 0] {
-        file.extend_from_slice(&value.to_le_bytes());
-    }
-    for row in (0..height).rev() {
-        for pixel in bgrx[row * width * 4..(row + 1) * width * 4]
-            .as_chunks::<4>()
-            .0
-            .iter()
-        {
-            file.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-        }
-    }
-    file
 }

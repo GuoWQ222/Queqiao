@@ -1,8 +1,9 @@
-//! What the person at the controlled PC sees and can do, on Linux, with the API of Windows' presence.rs (so the agent's
-//! UI thread, ui.rs, is the same): the tray icon (a StatusNotifierItem: KDE, Ubuntu's GNOME with its AppIndicator
-//! extension, most other desktops) with the shared menu (tray.rs); the banner during a session and the consent prompt;
-//! the help window; the main window (Devices, Help, Transfers, Settings). Without a tray (no StatusNotifierWatcher)
-//! the main window opens instead, so Queqiao is never running unseen.
+//! What the person at the controlled PC sees and can do, on Linux and macOS, with the API of Windows' presence.rs (so
+//! the agent's UI thread, ui.rs, is the same): the tray icon with the shared menu (tray.rs; Linux: a
+//! StatusNotifierItem, which KDE, Ubuntu's GNOME with its AppIndicator extension and most other desktops show; macOS:
+//! the menu bar's status item); the banner during a session and the consent prompt; the help window; the main window
+//! (Devices, Help, Transfers, Settings). Without a tray (no StatusNotifierWatcher) the main window opens instead, so
+//! Queqiao is never running unseen.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +14,11 @@ use std::time::Duration;
 use eframe::egui;
 use queqiao_core::text::{tr, trf};
 
+use super::Hwnd;
 use super::banner::{ConsentPrompt, SessionBanner};
 use super::gui::{self, Opened, View};
 use super::main_view::MainView;
-use super::window::Hwnd;
-use super::{Error, Result, dialogs};
+use super::{Result, dialogs};
 use crate::model::{
     AccountState, ConnectionRow, HelpMode, MainDevice, Page, PasswordCheck, PresenceEvent,
     TransferRow,
@@ -111,10 +112,20 @@ pub(super) struct Shown {
     pub(super) locked: bool,
 }
 
-/// The dialogs the tray model asks through (tray.rs).
-struct LinuxDialogs;
+/// What a click on the tray icon or its menu asks for (the system's icon, crate::linux / crate::mac, reports it).
+pub(crate) enum TrayClick {
+    /// The icon itself: the main window (Linux; a click on a Mac's status item opens its menu, whose first item is
+    /// the main window).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Open,
+    /// A menu item (a tray.rs id).
+    Item(u16),
+}
 
-impl Dialogs for LinuxDialogs {
+/// The dialogs the tray model asks through (tray.rs).
+struct GuiDialogs;
+
+impl Dialogs for GuiDialogs {
     fn ask_secret(&self, title: &str, prompt: &str) -> Option<String> {
         dialogs::ask_secret(title, prompt)
     }
@@ -130,7 +141,7 @@ impl Dialogs for LinuxDialogs {
 
 pub struct Presence {
     menu: Tray,
-    tray: Option<ksni::blocking::Handle<SniTray>>,
+    tray: Option<crate::platform::StatusIcon>,
     actions: Receiver<Action>,
     sender: Sender<Action>,
     banner: Option<SessionBanner>,
@@ -163,14 +174,20 @@ impl Presence {
             allow, ask, clipboard, files, terminal, autostart, lock_after,
         );
         let tray = {
-            use ksni::blocking::TrayMethods;
-            SniTray {
-                entries: menu.entries(),
-                status: menu.status(),
-                sender: Mutex::new(sender.clone()),
-            }
-            .spawn()
-            .ok()
+            let sender = Mutex::new(sender.clone());
+            crate::platform::StatusIcon::show(
+                menu.entries(),
+                menu.status(),
+                Box::new(move |click| {
+                    let action = match click {
+                        TrayClick::Open => Action::OpenMain,
+                        TrayClick::Item(id) => Action::Choose(id),
+                    };
+                    if let Ok(sender) = sender.lock() {
+                        let _ = sender.send(action);
+                    }
+                }),
+            )
         };
         let mut presence = Presence {
             menu,
@@ -207,7 +224,7 @@ impl Presence {
         Ok(presence)
     }
 
-    /// True once the icon is in the tray (false without a StatusNotifierWatcher).
+    /// True once the icon is in the tray (false without a StatusNotifierWatcher on Linux).
     pub fn tray_shown(&self) -> bool {
         self.tray.is_some()
     }
@@ -215,11 +232,7 @@ impl Presence {
     /// The tray menu and the main window's settings, after a change.
     fn refresh(&mut self) {
         if let Some(tray) = &self.tray {
-            let (entries, status) = (self.menu.entries(), self.menu.status());
-            let _ = tray.update(move |tray| {
-                tray.entries = entries;
-                tray.status = status;
-            });
+            tray.update(self.menu.entries(), self.menu.status());
         }
         if let Ok(mut shown) = self.shown.lock() {
             let m = &self.menu;
@@ -241,6 +254,10 @@ impl Presence {
                 language: queqiao_core::text::saved_choice(),
                 keys: queqiao_core::hotkeys::Keys::load(),
                 version: queqiao_core::VERSION.to_string(),
+                #[cfg(target_os = "macos")]
+                mac_keyboard: queqiao_core::viewer_settings::MacKeyboard::load(),
+                #[cfg(target_os = "macos")]
+                permissions: crate::mac::permissions::states(),
             };
             shown.locked = m.settings_locked;
         }
@@ -430,14 +447,10 @@ impl Presence {
         Ok(())
     }
 
-    /// A notification (the desktop's, through notify-send where it is there).
+    /// A notification (the desktop's: Linux through notify-send where it is there, macOS the notification
+    /// center).
     pub fn notify(&mut self, text: &str) {
-        let shown = std::process::Command::new("notify-send")
-            .args(["--app-name=Queqiao", "Queqiao", text])
-            .stdin(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if !shown {
+        if !crate::platform::notify("Queqiao", text) {
             eprintln!("Queqiao: {text}");
         }
     }
@@ -514,7 +527,7 @@ impl Presence {
         }
         // The display language and the session keys: this PC's own, nothing for the agent. The main window draws in
         // the language in use each time, so a new one shows at once.
-        match crate::tray::choose_local(item, &LinuxDialogs) {
+        match crate::tray::choose_local(item, &GuiDialogs) {
             crate::tray::Local::Other => {}
             crate::tray::Local::Unchanged => return None,
             crate::tray::Local::Keys | crate::tray::Local::Language => {
@@ -522,7 +535,7 @@ impl Presence {
                 return None;
             }
         }
-        let event = self.menu.choose(item, &LinuxDialogs);
+        let event = self.menu.choose(item, &GuiDialogs);
         self.refresh();
         event
     }
@@ -628,119 +641,6 @@ impl Presence {
     }
 }
 
-/// The tray icon: its menu is the shared model's entries; choosing sends the id to `next`.
-struct SniTray {
-    entries: Vec<Entry>,
-    status: String,
-    sender: Mutex<Sender<Action>>,
-}
-
-impl SniTray {
-    fn send(&self, action: Action) {
-        if let Ok(sender) = self.sender.lock() {
-            let _ = sender.send(action);
-        }
-    }
-}
-
-impl ksni::Tray for SniTray {
-    fn id(&self) -> String {
-        "queqiao".into()
-    }
-
-    fn title(&self) -> String {
-        tr("Queqiao").into()
-    }
-
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        [22, 32, 48]
-            .into_iter()
-            .filter_map(super::icon::icon)
-            .map(|(width, height, rgba)| ksni::Icon {
-                width: width as i32,
-                height: height as i32,
-                // ARGB in network byte order.
-                data: rgba
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|p| [p[3], p[0], p[1], p[2]])
-                    .collect(),
-            })
-            .collect()
-    }
-
-    fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip {
-            title: self.status.clone(),
-            ..Default::default()
-        }
-    }
-
-    /// A click on the icon: the main window.
-    fn activate(&mut self, _x: i32, _y: i32) {
-        self.send(Action::OpenMain);
-    }
-
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        self.entries
-            .iter()
-            .map(|entry| match entry {
-                Entry::Separator => ksni::MenuItem::Separator,
-                Entry::Status(text) => ksni::menu::StandardItem {
-                    label: text.clone(),
-                    enabled: false,
-                    ..Default::default()
-                }
-                .into(),
-                Entry::Item {
-                    id,
-                    text,
-                    checked,
-                    enabled,
-                    ..
-                } => {
-                    let id = *id;
-                    let checkable = matches!(
-                        id,
-                        MENU_ALLOW
-                            | MENU_ASK
-                            | MENU_CLIPBOARD
-                            | MENU_FILES
-                            | MENU_TERMINAL
-                            | MENU_AUTOSTART
-                            | MENU_LOCK_AFTER
-                            | MENU_GNOME_DIRECT
-                            | MENU_AUTO_UPDATE
-                    );
-                    if checkable {
-                        ksni::menu::CheckmarkItem {
-                            label: text.clone(),
-                            enabled: *enabled,
-                            checked: *checked,
-                            activate: Box::new(move |tray: &mut SniTray| {
-                                tray.send(Action::Choose(id))
-                            }),
-                            ..Default::default()
-                        }
-                        .into()
-                    } else {
-                        ksni::menu::StandardItem {
-                            label: text.clone(),
-                            enabled: *enabled,
-                            activate: Box::new(move |tray: &mut SniTray| {
-                                tray.send(Action::Choose(id))
-                            }),
-                            ..Default::default()
-                        }
-                        .into()
-                    }
-                }
-            })
-            .collect()
-    }
-}
-
 /// The help window: this PC's help ID and code, New code, Copy invitation, Close.
 struct HelpView {
     help_id: String,
@@ -785,30 +685,5 @@ impl View for HelpView {
 
     fn closed(&mut self) {
         let _ = self.sender.send(Action::HelpClose);
-    }
-}
-
-/// The privacy screen on Linux: not yet (an X11 window over the screen would be captured too; docs/LINUX.md).
-pub struct PrivacyScreen {
-    never: std::convert::Infallible,
-}
-
-impl PrivacyScreen {
-    pub fn show(
-        _text: &str,
-        _area: Option<super::window::Rect>,
-        _color: u32,
-    ) -> Result<PrivacyScreen> {
-        Err(Error::from(
-            "the privacy screen: not on Linux yet (docs/LINUX.md step 5)",
-        ))
-    }
-
-    pub fn hwnd(&self) -> Hwnd {
-        match self.never {}
-    }
-
-    pub fn set_excluded(&self, _excluded: bool) -> Result<()> {
-        match self.never {}
     }
 }

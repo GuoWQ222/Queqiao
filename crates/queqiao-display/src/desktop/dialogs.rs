@@ -1,6 +1,6 @@
-//! Small dialogs on Linux (Windows: forms.rs's ask_text, ask_secret, confirm, show_info, show_error): drawn by the GUI
-//! thread, each waits for the person's answer as Windows' do; also the menu (Windows: popup_menu at the pointer), as a
-//! small window of its items. Escape and closing the window cancel.
+//! Small dialogs on Linux and macOS (Windows: forms.rs's ask_text, ask_secret, confirm, show_info, show_error): drawn
+//! by the GUI thread, each waits for the person's answer as Windows' do; also the menu (Windows: popup_menu at the
+//! pointer), as a small window of its items. Escape and closing the window cancel.
 
 use std::sync::mpsc::{self, Sender};
 

@@ -1,0 +1,1286 @@
+//! The session window on macOS, with the API of the Windows and X11 windows: an NSWindow per session, made and changed
+//! on the main thread (main_loop.rs), its input collected there as [`WindowEvent`]s that the session's own loop takes
+//! in `pump`, as it takes X11's or Windows' messages.
+//!
+//! - Keys: macOS's key codes through queqiao_input's table to the protocol's scancodes, then the person's keyboard
+//!   options (crate::mac_keys: Mac shortcuts, what Command is). Command's shortcuts reach the window too (taken before
+//!   the menu would). With "send the system's shortcuts" on, an event tap (event_tap.rs) takes the keys while the
+//!   window is in front, Cmd+Tab and Cmd+Space included.
+//! - Mouse: positions in the drawing area's pixels (points times the screen's scale), buttons, the wheel (precise
+//!   deltas of a trackpad added up into notches). The game mouse holds the pointer still and hidden
+//!   (CGAssociateMouseAndMouseCursorPosition) and sends the mouse's own movement.
+//! - The window: full screen (macOS's own, in a space of its own), resizable, 1:1 through `set_client_size`, always on
+//!   top, opacity, files dropped on it, the boss key (a system-wide key: Carbon's hot keys, which need no permission).
+//! - The control center opens from the session bar (overlay.rs) as on Linux, a window of the GUI (desktop).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use dispatch2::MainThreadBound;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{
+    AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
+    msg_send,
+};
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo,
+    NSEvent, NSEventPhase, NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardTypeFileURL,
+    NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_core_foundation::CGPoint;
+use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
+use queqiao_core::viewer_settings::MacKeyboard;
+use queqiao_input::scancode::scancode_from_mac_keycode;
+
+use super::cursor::{RemoteCursor, ns_cursor};
+use super::main_loop::{on_main, on_main_sync, session_window};
+use super::{Hwnd, Rect, Result};
+use crate::mac_keys::{KeyMapper, Wheel, modifier_change};
+use crate::model::WindowEvent;
+use crate::panel::PanelItem;
+
+/// What the main thread learns of the window and the session's loop takes (each behind the one lock).
+pub(super) struct Shared {
+    state: Mutex<State>,
+}
+
+struct State {
+    events: Vec<WindowEvent>,
+    /// The drawing area in pixels, and the screen's pixels per point.
+    size: (u32, u32),
+    scale: f64,
+    focused: bool,
+    visible: bool,
+    closed: bool,
+    full_screen: bool,
+    /// The drawing area changed size since the session last asked (it shows its last picture again).
+    repaint: bool,
+    keys: KeyMapper,
+    wheel: Wheel,
+    /// The game mouse's movement under a whole pixel, kept for the next event.
+    delta_rest: (f64, f64),
+    game_mouse: bool,
+    /// The session wants the system's shortcuts (its menu item) and the keyboard options allow them.
+    send_shortcuts: bool,
+    /// The pointer over the drawing area, in pixels (None: outside), for the session bar.
+    pointer: Option<(i32, i32)>,
+    /// The session bar's commands not yet taken (`pump`).
+    bar: Vec<u16>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn push(&self, event: WindowEvent) {
+        self.lock().events.push(event);
+    }
+
+    /// A key by macOS's key code went down or up (from the window, or the event tap).
+    pub(super) fn key(&self, keycode: u16, down: bool) {
+        let Some(key) = scancode_from_mac_keycode(keycode) else {
+            return;
+        };
+        let mut state = self.lock();
+        for ((scancode, extended), down) in state.keys.key(key, down) {
+            state.events.push(WindowEvent::Key {
+                scancode,
+                extended,
+                down,
+            });
+        }
+    }
+
+    /// A modifier key went down or up (`flags`: the event's modifier flags, device bits included).
+    pub(super) fn modifiers_changed(&self, keycode: u16, flags: u64) {
+        for (code, down) in modifier_change(keycode, flags) {
+            self.key(code, down);
+        }
+    }
+
+    /// Whether the event tap should take the keys for this window now.
+    pub(super) fn wants_shortcuts(&self) -> bool {
+        let state = self.lock();
+        state.send_shortcuts && state.focused && state.visible
+    }
+
+    /// The pointer over the drawing area (pixels), for the session bar.
+    pub(super) fn pointer(&self) -> Option<(i32, i32)> {
+        self.lock().pointer
+    }
+
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.lock().size
+    }
+
+    /// The window shows (not in the Dock, not hidden): pictures are drawn.
+    pub(super) fn is_visible(&self) -> bool {
+        self.lock().visible
+    }
+
+    pub(super) fn scale(&self) -> f64 {
+        self.lock().scale
+    }
+
+    /// A command of the session bar (overlay.rs), as the menu gives it (`pump` takes it).
+    pub(super) fn bar_command(&self, id: u16) {
+        self.lock().bar.push(id);
+    }
+}
+
+/// The window's own state on the main thread.
+pub(super) struct ViewState {
+    shared: Arc<Shared>,
+    /// That PC's pointer shape (None: the arrow), and whether the pointer is hidden.
+    cursor: RefCell<Option<Retained<NSCursor>>>,
+    hidden: Cell<bool>,
+    /// NSCursor's hide is counted: hidden by us once at most.
+    cursor_hidden: Cell<bool>,
+    /// The game mouse holds the pointer (it no longer follows the mouse).
+    held: Cell<bool>,
+    /// The empty cursor (the pointer hidden over the window).
+    empty: RefCell<Option<Retained<NSCursor>>>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements beyond its designated initializer (initWithFrame:, called in
+    // `new`), and SessionView does not implement Drop.
+    #[unsafe(super(NSView, NSResponder, objc2::runtime::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "QueqiaoSessionView"]
+    #[ivars = ViewState]
+    pub(super) struct SessionView;
+
+    impl SessionView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        /// The click that brings the window to the front reaches the other PC too, as on Windows.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.ivars().shared.key(event.keyCode(), true);
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &NSEvent) {
+            self.ivars().shared.key(event.keyCode(), false);
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            self.ivars()
+                .shared
+                .modifiers_changed(event.keyCode(), event.modifierFlags().0 as u64);
+        }
+
+        /// Command's shortcuts (Cmd+W, Cmd+Q...) come here before the menu: they go to the other PC as keys.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            let ours = self.window().is_some_and(|window| {
+                window.isKeyWindow()
+                    && window.firstResponder().is_some_and(|responder| {
+                        std::ptr::eq(
+                            Retained::as_ptr(&responder).cast::<u8>(),
+                            (self as *const SessionView).cast::<u8>(),
+                        )
+                    })
+            });
+            if ours {
+                self.ivars().shared.key(event.keyCode(), true);
+            }
+            ours
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.button(event, 0, true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            self.button(event, 0, false);
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.button(event, 1, true);
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) {
+            self.button(event, 1, false);
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            if let Some(button) = other_button(event.buttonNumber()) {
+                self.button(event, button, true);
+            }
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            if let Some(button) = other_button(event.buttonNumber()) {
+                self.button(event, button, false);
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.moved(event);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.moved(event);
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_mouse_dragged(&self, event: &NSEvent) {
+            self.moved(event);
+        }
+
+        #[unsafe(method(otherMouseDragged:))]
+        fn other_mouse_dragged(&self, event: &NSEvent) {
+            self.moved(event);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().shared.lock().pointer = None;
+        }
+
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, _event: &NSEvent) {
+            self.apply_cursor();
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let shared = &self.ivars().shared;
+            let mut state = shared.lock();
+            if event.phase().contains(NSEventPhase::Began) {
+                state.wheel.begin();
+            }
+            let (vertical, horizontal) = state.wheel.scroll(
+                event.scrollingDeltaX(),
+                event.scrollingDeltaY(),
+                event.hasPreciseScrollingDeltas(),
+            );
+            for (delta, horizontal) in [(vertical, false), (horizontal, true)] {
+                if delta != 0 {
+                    state.events.push(WindowEvent::Wheel { delta, horizontal });
+                }
+            }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for SessionView {}
+
+    unsafe impl NSWindowDelegate for SessionView {
+        /// The window's close button: the session ends (it drops the window).
+        #[unsafe(method(windowShouldClose:))]
+        fn window_should_close(&self, _sender: &NSWindow) -> bool {
+            self.ivars().shared.lock().closed = true;
+            false
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            self.ivars().shared.lock().focused = true;
+            if self.ivars().shared.lock().game_mouse {
+                self.hold_pointer(true);
+            }
+            super::event_tap::follow(&self.ivars().shared);
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &NSNotification) {
+            {
+                let mut state = self.ivars().shared.lock();
+                state.focused = false;
+                state.keys.reset();
+                state.events.push(WindowEvent::FocusLost);
+            }
+            self.hold_pointer(false);
+            super::event_tap::follow(&self.ivars().shared);
+        }
+
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _notification: &NSNotification) {
+            self.measure();
+        }
+
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn window_did_change_backing_properties(&self, _notification: &NSNotification) {
+            self.measure();
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn window_did_enter_full_screen(&self, _notification: &NSNotification) {
+            self.ivars().shared.lock().full_screen = true;
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn window_did_exit_full_screen(&self, _notification: &NSNotification) {
+            self.ivars().shared.lock().full_screen = false;
+        }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_did_miniaturize(&self, _notification: &NSNotification) {
+            self.ivars().shared.lock().visible = false;
+            super::event_tap::follow(&self.ivars().shared);
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn window_did_deminiaturize(&self, _notification: &NSNotification) {
+            {
+                // Shown again: the last picture with it (none was drawn while it was in the Dock).
+                let mut state = self.ivars().shared.lock();
+                state.visible = true;
+                state.repaint = true;
+            }
+            super::event_tap::follow(&self.ivars().shared);
+        }
+    }
+
+    unsafe impl NSDraggingDestination for SessionView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        /// Files dropped from Finder: to send to the other PC.
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let pasteboard = sender.draggingPasteboard();
+            let classes = NSArray::from_slice(&[NSURL::class()]);
+            // SAFETY: NSURL objects are asked for, so the array holds NSURLs.
+            let objects = unsafe { pasteboard.readObjectsForClasses_options(&classes, None) };
+            let paths: Vec<std::path::PathBuf> = objects
+                .map(|objects| {
+                    objects
+                        .iter()
+                        .filter_map(|object| object.downcast::<NSURL>().ok())
+                        .filter(|url| url.isFileURL())
+                        .filter_map(|url| url.path())
+                        .map(|path| std::path::PathBuf::from(path.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // No early return here: the method's value goes through define_class's conversion.
+            let dropped = !paths.is_empty();
+            if dropped {
+                self.ivars().shared.push(WindowEvent::FilesDropped(paths));
+            }
+            dropped
+        }
+    }
+);
+
+/// The other mouse buttons' numbers as the protocol's: 2 middle, 3 back, 4 forward.
+fn other_button(number: isize) -> Option<u8> {
+    match number {
+        2 => Some(2),
+        3 => Some(3),
+        4 => Some(4),
+        _ => None,
+    }
+}
+
+impl SessionView {
+    fn new(mtm: MainThreadMarker, frame: NSRect, shared: Arc<Shared>) -> Retained<SessionView> {
+        let this = SessionView::alloc(mtm).set_ivars(ViewState {
+            shared,
+            cursor: RefCell::new(None),
+            hidden: Cell::new(false),
+            cursor_hidden: Cell::new(false),
+            held: Cell::new(false),
+            empty: RefCell::new(None),
+        });
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    /// Where `event` is in the drawing area, in pixels.
+    fn place(&self, event: &NSEvent) -> (i32, i32) {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let scale = self.ivars().shared.lock().scale;
+        (
+            (point.x * scale).round() as i32,
+            (point.y * scale).round() as i32,
+        )
+    }
+
+    fn button(&self, event: &NSEvent, button: u8, down: bool) {
+        let place = self.place(event);
+        let mut state = self.ivars().shared.lock();
+        if !state.game_mouse {
+            state.events.push(WindowEvent::MouseMove {
+                x: place.0,
+                y: place.1,
+            });
+        }
+        state.events.push(WindowEvent::MouseButton { button, down });
+    }
+
+    fn moved(&self, event: &NSEvent) {
+        let place = self.place(event);
+        let mut state = self.ivars().shared.lock();
+        if state.game_mouse {
+            // The mouse's own movement (the pointer stays where it is held), in whole counts.
+            state.delta_rest.0 += event.deltaX();
+            state.delta_rest.1 += event.deltaY();
+            let (dx, dy) = (state.delta_rest.0.trunc(), state.delta_rest.1.trunc());
+            state.delta_rest = (state.delta_rest.0 - dx, state.delta_rest.1 - dy);
+            if (dx, dy) != (0.0, 0.0) {
+                state.events.push(WindowEvent::MouseDelta {
+                    dx: dx as i32,
+                    dy: dy as i32,
+                });
+            }
+        } else {
+            state.pointer = Some(place);
+            state.events.push(WindowEvent::MouseMove {
+                x: place.0,
+                y: place.1,
+            });
+        }
+        drop(state);
+        self.apply_cursor();
+    }
+
+    /// The drawing area's size and scale, after a change.
+    fn measure(&self) {
+        let bounds = self.bounds();
+        let scale = self
+            .window()
+            .map_or(1.0, |window| window.backingScaleFactor());
+        let size = (
+            (bounds.size.width * scale).round().max(1.0) as u32,
+            (bounds.size.height * scale).round().max(1.0) as u32,
+        );
+        let mut state = self.ivars().shared.lock();
+        if (size, scale) != (state.size, state.scale) {
+            state.repaint = true;
+        }
+        state.size = size;
+        state.scale = scale;
+    }
+
+    /// The cursor over the window: hidden, that PC's shape, or the arrow.
+    fn apply_cursor(&self) {
+        let ivars = self.ivars();
+        if ivars.hidden.get() || ivars.held.get() {
+            let mut empty = ivars.empty.borrow_mut();
+            if empty.is_none() {
+                *empty = ns_cursor(&RemoteCursor::invisible());
+            }
+            if let Some(cursor) = empty.as_ref() {
+                cursor.set();
+            }
+        } else if let Some(cursor) = ivars.cursor.borrow().as_ref() {
+            cursor.set();
+        } else {
+            NSCursor::arrowCursor().set();
+        }
+    }
+
+    /// The game mouse's hold: the pointer still and hidden in the middle of the window (true), or free again.
+    fn hold_pointer(&self, on: bool) {
+        let ivars = self.ivars();
+        if on == ivars.held.get() {
+            return;
+        }
+        ivars.held.set(on);
+        if on {
+            if let Some(window) = self.window() {
+                let frame =
+                    window.convertRectToScreen(self.convertRect_toView(self.bounds(), None));
+                // CoreGraphics counts from the top of the main screen, AppKit from its bottom.
+                let top =
+                    objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID())
+                        .size
+                        .height;
+                let middle = CGPoint::new(
+                    frame.origin.x + frame.size.width / 2.0,
+                    top - (frame.origin.y + frame.size.height / 2.0),
+                );
+                let _ = objc2_core_graphics::CGWarpMouseCursorPosition(middle);
+            }
+            let _ = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(false);
+            if !ivars.cursor_hidden.replace(true) {
+                NSCursor::hide();
+            }
+        } else {
+            let _ = objc2_core_graphics::CGAssociateMouseAndMouseCursorPosition(true);
+            if ivars.cursor_hidden.replace(false) {
+                NSCursor::unhide();
+            }
+        }
+        self.apply_cursor();
+    }
+}
+
+/// The window and its view, kept on the main thread.
+pub(super) struct Native {
+    window: Retained<NSWindow>,
+    view: Retained<SessionView>,
+}
+
+/// A session window as the others reach it: its state and its window and view.
+pub(super) type Parts = (Arc<Shared>, Arc<MainThreadBound<Native>>);
+type WeakParts = (Weak<Shared>, Weak<MainThreadBound<Native>>);
+
+/// The session windows by number (their Hwnd), for what is given only that (the session bar).
+static WINDOWS: Mutex<Option<HashMap<usize, WeakParts>>> = Mutex::new(None);
+
+/// The session window `hwnd` names, while it is open.
+pub(super) fn find(hwnd: Hwnd) -> Option<Parts> {
+    let windows = WINDOWS.lock().ok()?;
+    let (shared, native) = windows.as_ref()?.get(&hwnd.0)?;
+    Some((shared.upgrade()?, native.upgrade()?))
+}
+
+/// The boss key's registrations (Carbon hot keys): our id for each, the window and the session's id.
+type HotKeys = HashMap<u32, (Weak<Shared>, i32)>;
+static HOT_KEYS: Mutex<Option<HotKeys>> = Mutex::new(None);
+static NEXT_HOT_KEY: AtomicU32 = AtomicU32::new(1);
+
+pub struct Window {
+    shared: Arc<Shared>,
+    native: Arc<MainThreadBound<Native>>,
+    number: usize,
+    opacity: Cell<u8>,
+    game_mouse: bool,
+    /// The session's choice of sending the system's shortcuts, whether it chose before (its first call is its
+    /// default, which the keyboard option decides), and the option.
+    send_shortcuts: bool,
+    shortcuts_chosen: bool,
+    keyboard: MacKeyboard,
+    /// Hot keys registered: the session's id, ours, Carbon's reference.
+    hotkeys: RefCell<Vec<(i32, u32, usize)>>,
+    /// The session menu's items (id, text, checked), the control center's items and check marks, the center while
+    /// open (as on Linux).
+    menu: RefCell<Vec<(u16, String, bool)>>,
+    panel: RefCell<Vec<PanelItem>>,
+    checks: RefCell<HashMap<u16, bool>>,
+    center: RefCell<Option<crate::desktop::control_center::ControlCenter>>,
+}
+
+impl Window {
+    /// A window whose drawing area is `width` x `height` points (the size a person sees on any screen, as X11's
+    /// pixels at 100 %); its size in pixels is `client_size`.
+    pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
+        let keyboard = MacKeyboard::load();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                events: Vec::new(),
+                size: (width.max(64) as u32, height.max(64) as u32),
+                scale: 1.0,
+                focused: false,
+                visible: true,
+                closed: false,
+                full_screen: false,
+                repaint: false,
+                keys: KeyMapper::new(keyboard),
+                wheel: Wheel::default(),
+                delta_rest: (0.0, 0.0),
+                game_mouse: false,
+                send_shortcuts: false,
+                pointer: None,
+                bar: Vec::new(),
+            }),
+        });
+        let title = title.to_string();
+        let view_shared = shared.clone();
+        let (native, number) = on_main_sync(move |mtm| {
+            let (width, height) = (
+                f64::from(width.clamp(64, 16384)),
+                f64::from(height.clamp(64, 16384)),
+            );
+            let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, height));
+            let style = NSWindowStyleMask::Titled
+                | NSWindowStyleMask::Closable
+                | NSWindowStyleMask::Miniaturizable
+                | NSWindowStyleMask::Resizable;
+            // SAFETY: a new window; released by Rust (not when closed), see below.
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    frame,
+                    style,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            // SAFETY: the window is kept in `Native` until it is closed and dropped on the main thread.
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str(&title));
+            window.setBackgroundColor(Some(&NSColor::blackColor()));
+            window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+            window.setAcceptsMouseMovedEvents(true);
+            let view = SessionView::new(mtm, frame, view_shared);
+            view.setWantsLayer(true);
+            // Mouse moves, the pointer leaving and the cursor, over the whole view whatever its size.
+            // SAFETY: the view owns the area and outlives it.
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    NSTrackingAreaOptions::MouseMoved
+                        | NSTrackingAreaOptions::MouseEnteredAndExited
+                        | NSTrackingAreaOptions::CursorUpdate
+                        | NSTrackingAreaOptions::ActiveAlways
+                        | NSTrackingAreaOptions::InVisibleRect,
+                    Some(&**view as &AnyObject),
+                    None,
+                )
+            };
+            view.addTrackingArea(&area);
+            // SAFETY: NSPasteboardTypeFileURL is AppKit's constant.
+            view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe {
+                NSPasteboardTypeFileURL
+            }]));
+            window.setContentView(Some(&view));
+            window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+            window.makeFirstResponder(Some(&view));
+            window.center();
+            window.makeKeyAndOrderFront(None);
+            view.measure();
+            session_window(mtm, true);
+            let number = window.windowNumber().max(0) as usize;
+            (MainThreadBound::new(Native { window, view }, mtm), number)
+        })?;
+        let native = Arc::new(native);
+        if let Ok(mut windows) = WINDOWS.lock() {
+            windows
+                .get_or_insert_with(HashMap::new)
+                .insert(number, (Arc::downgrade(&shared), Arc::downgrade(&native)));
+        }
+        Ok(Window {
+            shared,
+            native,
+            number,
+            opacity: Cell::new(100),
+            game_mouse: false,
+            send_shortcuts: false,
+            shortcuts_chosen: false,
+            keyboard,
+            hotkeys: RefCell::new(Vec::new()),
+            menu: RefCell::new(Vec::new()),
+            panel: RefCell::new(Vec::new()),
+            checks: RefCell::new(HashMap::new()),
+            center: RefCell::new(None),
+        })
+    }
+
+    /// Runs `work` with the window on the main thread (later; the call returns at once).
+    fn with_window(&self, work: impl FnOnce(&NSWindow, &SessionView) + Send + 'static) {
+        let native = self.native.clone();
+        let _ = on_main(move |mtm| {
+            let native = native.get(mtm);
+            work(&native.window, &native.view)
+        });
+    }
+
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// The window and its view, for the presenter and the session bar (used on the main thread).
+    pub(super) fn native(&self) -> Arc<MainThreadBound<Native>> {
+        self.native.clone()
+    }
+
+    /// The session menu's items (shown by the bar's More).
+    pub fn add_menu_items(&self, items: &[(u16, &str)]) {
+        self.menu.borrow_mut().extend(
+            items
+                .iter()
+                .map(|(id, text)| (*id, text.to_string(), false)),
+        );
+    }
+
+    /// The control center's items (the bar's "Control center" opens it); its check marks follow `check_menu_item`.
+    pub fn set_panel(&self, items: Vec<PanelItem>) {
+        *self.panel.borrow_mut() = items;
+    }
+
+    /// Changes the control center's items.
+    pub fn update_panel(&self, change: impl FnOnce(&mut Vec<PanelItem>)) {
+        change(&mut self.panel.borrow_mut());
+    }
+
+    /// Opens the control center (tests: with `groups` open), or closes it when it is open. `_anchor`: where Windows
+    /// puts it; here it opens at the window's top right, under the bar (in the GUI's points).
+    pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
+        if self.panel_open() {
+            *self.center.borrow_mut() = None;
+            return;
+        }
+        let position = self
+            .top_right()
+            .map(|(right, top)| [(right - 610.0) as f32, (top + 52.0) as f32]);
+        let center = crate::desktop::control_center::ControlCenter::open(
+            self.panel.borrow().clone(),
+            self.checks.borrow().clone(),
+            position,
+            groups,
+        );
+        *self.center.borrow_mut() = center.ok();
+    }
+
+    /// The drawing area's top right on the screen, in points from the main screen's top left (where the GUI places
+    /// its windows).
+    fn top_right(&self) -> Option<(f64, f64)> {
+        let native = self.native.clone();
+        on_main_sync(move |mtm| {
+            let native = native.get(mtm);
+            let frame = native
+                .window
+                .convertRectToScreen(native.view.convertRect_toView(native.view.bounds(), None));
+            let top = objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID())
+                .size
+                .height;
+            (
+                frame.origin.x + frame.size.width,
+                top - (frame.origin.y + frame.size.height),
+            )
+        })
+        .ok()
+    }
+
+    /// The control center is open.
+    pub fn panel_open(&self) -> bool {
+        self.center
+            .borrow()
+            .as_ref()
+            .is_some_and(crate::desktop::control_center::ControlCenter::is_open)
+    }
+
+    /// Tests: a picture of the open control center (a window of its own here).
+    pub fn save_panel_picture(&self, path: &std::path::Path) -> std::io::Result<()> {
+        match self.center.borrow().as_ref() {
+            Some(center) => super::forms::save_screen_picture(center.hwnd(), path),
+            None => Err(std::io::Error::other("the control center is not open")),
+        }
+    }
+
+    /// The control center's choices as menu commands and values.
+    fn take_choices(&self) {
+        let choices = match self.center.borrow().as_ref() {
+            Some(center) => center.take(),
+            None => return,
+        };
+        for choice in choices {
+            let event = match choice {
+                crate::desktop::control_center::Choice::Menu(id) => WindowEvent::Menu(id),
+                crate::desktop::control_center::Choice::Value(id, value) => {
+                    crate::panel::set_value(&mut self.panel.borrow_mut(), id, value);
+                    WindowEvent::Value { id, value }
+                }
+            };
+            self.shared.push(event);
+        }
+        if !self.panel_open() && self.center.borrow().is_some() {
+            *self.center.borrow_mut() = None;
+        }
+    }
+
+    pub fn add_submenu(&self, _title: &str, items: &[(u16, &str)]) {
+        self.add_menu_items(items);
+    }
+
+    pub fn rename_menu_item(&self, id: u16, text: &str) {
+        if let Some(item) = self.menu.borrow_mut().iter_mut().find(|item| item.0 == id) {
+            item.1 = text.to_string();
+        }
+        crate::panel::rename(&mut self.panel.borrow_mut(), id, text);
+    }
+
+    pub fn check_menu_item(&self, id: u16, checked: bool) {
+        if let Some(item) = self.menu.borrow_mut().iter_mut().find(|item| item.0 == id) {
+            item.2 = checked;
+        }
+        self.checks.borrow_mut().insert(id, checked);
+    }
+
+    /// That PC's pointer shape as this window's cursor (None: the usual arrow).
+    pub fn set_remote_cursor(&mut self, cursor: Option<RemoteCursor>) {
+        self.with_window(move |_, view| {
+            *view.ivars().cursor.borrow_mut() = cursor.as_ref().and_then(ns_cursor);
+            view.apply_cursor();
+        });
+    }
+
+    /// Hides the pointer over the window (that PC's pointer is hidden) or shows it again.
+    pub fn set_pointer_hidden(&self, hidden: bool) {
+        self.with_window(move |_, view| {
+            view.ivars().hidden.set(hidden);
+            view.apply_cursor();
+        });
+    }
+
+    /// Registers a key with `modifiers` (Carbon's: cmdKey, shiftKey, optionKey, controlKey) and macOS key code `key`
+    /// anywhere on the system: it comes as [`WindowEvent::Hotkey`]. False if another program has it.
+    pub fn register_hotkey(&self, id: i32, modifiers: u32, key: u32) -> bool {
+        // A key a Mac has not (system_keys gives u32::MAX).
+        if key > 0xFFFF {
+            return false;
+        }
+        let ours = NEXT_HOT_KEY.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut keys) = HOT_KEYS.lock() {
+            keys.get_or_insert_with(HashMap::new)
+                .insert(ours, (Arc::downgrade(&self.shared), id));
+        }
+        let registered = on_main_sync(move |_mtm| carbon::register(ours, modifiers, key))
+            .ok()
+            .flatten();
+        match registered {
+            Some(reference) => {
+                self.hotkeys.borrow_mut().push((id, ours, reference));
+                true
+            }
+            None => {
+                forget_hot_key(ours);
+                false
+            }
+        }
+    }
+
+    pub fn unregister_hotkey(&self, id: i32) {
+        let (gone, kept): (Vec<_>, Vec<_>) = self
+            .hotkeys
+            .borrow_mut()
+            .drain(..)
+            .partition(|key| key.0 == id);
+        *self.hotkeys.borrow_mut() = kept;
+        for (_, ours, reference) in gone {
+            let _ = on_main_sync(move |_mtm| carbon::unregister(reference));
+            forget_hot_key(ours);
+        }
+    }
+
+    /// For tests: as the hotkey pressed.
+    pub fn press_hotkey(&self, id: i32) {
+        self.shared.push(WindowEvent::Hotkey(id));
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        {
+            let mut state = self.shared.lock();
+            state.repaint |= visible && !state.visible;
+            state.visible = visible;
+        }
+        self.with_window(move |window, _| {
+            if visible {
+                window.makeKeyAndOrderFront(None);
+            } else {
+                window.orderOut(None);
+            }
+        });
+        super::event_tap::follow_later(&self.shared);
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.shared.lock().visible
+    }
+
+    /// Whether this PC's input method composes in the session window: never (keys go to that PC by their place, for
+    /// its own input method).
+    pub fn has_input_method(&self) -> bool {
+        false
+    }
+
+    /// Fills the screen's free area, or back (macOS's zoom); tests.
+    pub fn set_maximized(&self, on: bool) {
+        self.with_window(move |window, _| {
+            if window.isZoomed() != on {
+                window.zoom(None);
+            }
+        });
+    }
+
+    /// Into the Dock, or back; tests.
+    pub fn set_minimized(&self, on: bool) {
+        self.with_window(move |window, _| {
+            if on {
+                window.miniaturize(None);
+            } else {
+                window.deminiaturize(None);
+            }
+        });
+    }
+
+    /// Whether the drawing area changed size since the last call: the viewer shows its last picture again at the new
+    /// size, as a still remote screen sends no new one.
+    pub fn needs_repaint(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().repaint)
+    }
+
+    /// Game mouse: the pointer is held still and hidden in the window, and the mouse's movement goes to that PC as
+    /// deltas ([`WindowEvent::MouseDelta`]).
+    pub fn set_game_mouse(&mut self, on: bool) {
+        self.game_mouse = on;
+        let focused = {
+            let mut state = self.shared.lock();
+            state.game_mouse = on;
+            state.delta_rest = (0.0, 0.0);
+            state.focused
+        };
+        self.with_window(move |_, view| view.hold_pointer(on && focused));
+    }
+
+    /// The system's shortcuts (Cmd+Tab, Cmd+Space) go to that PC while the window is in front, through the event
+    /// tap: only with the keyboard option on (Settings > Keyboard; it needs Accessibility), which the session's first
+    /// call follows; its menu item then turns it on and off for the session.
+    pub fn set_send_shortcuts(&mut self, on: bool) {
+        self.send_shortcuts = on && (self.shortcuts_chosen || self.keyboard.system_shortcuts);
+        self.shortcuts_chosen = true;
+        self.shared.lock().send_shortcuts = self.send_shortcuts;
+        super::event_tap::follow_later(&self.shared);
+    }
+
+    /// Whether the system's shortcuts go to that PC (the event tap can take them: Accessibility allowed).
+    pub fn is_sending_shortcuts(&self) -> bool {
+        self.send_shortcuts && super::event_tap::possible()
+    }
+
+    pub fn is_game_mouse(&self) -> bool {
+        self.game_mouse
+    }
+
+    /// Keeps the window above other programs' windows (or not).
+    pub fn set_always_on_top(&self, on: bool) {
+        self.with_window(move |window, _| {
+            window.setLevel(if on {
+                NSFloatingWindowLevel
+            } else {
+                NSNormalWindowLevel
+            });
+        });
+    }
+
+    pub fn is_full_screen(&self) -> bool {
+        self.shared.lock().full_screen
+    }
+
+    /// The window's opacity, 20 to 100 percent.
+    pub fn set_opacity(&self, percent: u8) {
+        let percent = percent.clamp(20, 100);
+        self.opacity.set(percent);
+        self.with_window(move |window, _| window.setAlphaValue(f64::from(percent) / 100.0));
+    }
+
+    pub fn opacity(&self) -> u8 {
+        self.opacity.get()
+    }
+
+    /// Makes the drawing area `width` x `height` pixels (1:1 with the picture; not while full screen).
+    pub fn set_client_size(&self, width: u32, height: u32) {
+        if self.is_full_screen() {
+            return;
+        }
+        self.with_window(move |window, view| {
+            let scale = window.backingScaleFactor().max(1.0);
+            window.setContentSize(NSSize::new(
+                f64::from(width.clamp(64, 16384)) / scale,
+                f64::from(height.clamp(64, 16384)) / scale,
+            ));
+            view.measure();
+        });
+    }
+
+    /// Full screen in a space of its own on the screen the window is on (macOS's own), or back.
+    pub fn set_full_screen(&mut self, on: bool) {
+        self.with_window(move |window, _| {
+            let now = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+            if now != on {
+                window.toggleFullScreen(None);
+            }
+        });
+    }
+
+    /// The screen the window is on, in pixels from the main screen's top left.
+    pub fn monitor_rect(&self) -> Option<Rect> {
+        let native = self.native.clone();
+        on_main_sync(move |mtm| {
+            let window = &native.get(mtm).window;
+            let screen = window.screen()?;
+            let frame = screen.frame();
+            let scale = screen.backingScaleFactor();
+            let top = objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID())
+                .size
+                .height;
+            let left = frame.origin.x * scale;
+            let upper = (top - (frame.origin.y + frame.size.height)) * scale;
+            Some(Rect {
+                left: left.round() as i32,
+                top: upper.round() as i32,
+                right: (left + frame.size.width * scale).round() as i32,
+                bottom: (upper + frame.size.height * scale).round() as i32,
+            })
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn set_title(&self, title: &str) {
+        let title = title.to_string();
+        self.with_window(move |window, _| window.setTitle(&NSString::from_str(&title)));
+    }
+
+    /// Asks the person to confirm (yes / no; no unless Yes is pressed).
+    pub fn confirm(&self, title: &str, text: &str) -> bool {
+        crate::desktop::dialogs::confirm(title, text)
+    }
+
+    /// The window's number (the window server's), as Windows' HWND is passed around.
+    pub fn hwnd(&self) -> Hwnd {
+        Hwnd(self.number)
+    }
+
+    /// Handles what came for the window. False once it was closed.
+    pub fn pump(&mut self) -> bool {
+        // The session bar's buttons: End closes the window, More opens the control center, the others are the
+        // menu's commands.
+        let commands = std::mem::take(&mut self.shared.lock().bar);
+        for id in commands {
+            match id {
+                crate::model::BAR_END => self.shared.lock().closed = true,
+                crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
+                id => self.shared.push(WindowEvent::Menu(id)),
+            }
+        }
+        self.take_choices();
+        !self.shared.lock().closed
+    }
+
+    /// Events are handled on the main thread as they come: none is slow here.
+    pub fn take_slow_messages(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn take_events(&mut self) -> Vec<WindowEvent> {
+        self.take_choices();
+        std::mem::take(&mut self.shared.lock().events)
+    }
+
+    /// The drawing area's size in pixels.
+    pub fn client_size(&self) -> (u32, u32) {
+        self.shared.lock().size
+    }
+
+    /// The screen's DPI as the window sees it (96: 100 %; a Retina screen 192).
+    pub fn dpi(&self) -> u32 {
+        (96.0 * self.shared.lock().scale).round() as u32
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Ok(mut windows) = WINDOWS.lock()
+            && let Some(windows) = windows.as_mut()
+        {
+            windows.remove(&self.number);
+        }
+        for (_, ours, reference) in std::mem::take(self.hotkeys.get_mut()) {
+            let _ = on_main_sync(move |_mtm| carbon::unregister(reference));
+            forget_hot_key(ours);
+        }
+        *self.center.borrow_mut() = None;
+        let shared = self.shared.clone();
+        let native = self.native.clone();
+        let _ = on_main_sync(move |mtm| {
+            shared.lock().send_shortcuts = false;
+            super::event_tap::follow(&shared);
+            let native = native.get(mtm);
+            native.view.hold_pointer(false);
+            native.window.setDelegate(None);
+            native.window.orderOut(None);
+            native.window.close();
+            session_window(mtm, false);
+        });
+    }
+}
+
+impl Native {
+    pub(super) fn view(&self) -> &SessionView {
+        &self.view
+    }
+
+    pub(super) fn window(&self) -> &NSWindow {
+        &self.window
+    }
+}
+
+fn forget_hot_key(ours: u32) {
+    if let Ok(mut keys) = HOT_KEYS.lock()
+        && let Some(keys) = keys.as_mut()
+    {
+        keys.remove(&ours);
+    }
+}
+
+/// A hot key of ours was pressed (Carbon's handler, on the main thread).
+fn hot_key_pressed(ours: u32) {
+    let found = HOT_KEYS
+        .lock()
+        .ok()
+        .and_then(|keys| keys.as_ref()?.get(&ours).cloned());
+    if let Some((shared, id)) = found
+        && let Some(shared) = shared.upgrade()
+    {
+        shared.push(WindowEvent::Hotkey(id));
+    }
+}
+
+/// Carbon's system-wide hot keys (RegisterEventHotKey): the one way to a key that works whatever program is in front
+/// without a permission. Their events come through the application's event target, which AppKit's event loop serves.
+mod carbon {
+    use std::ffi::c_void;
+    use std::sync::Once;
+
+    #[repr(C)]
+    struct EventHotKeyId {
+        signature: u32,
+        id: u32,
+    }
+
+    #[repr(C)]
+    struct EventTypeSpec {
+        class: u32,
+        kind: u32,
+    }
+
+    const fn code(text: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*text)
+    }
+
+    /// 'Qqhk': our hot keys' signature.
+    const SIGNATURE: u32 = code(b"Qqhk");
+    const KEYBOARD_CLASS: u32 = code(b"keyb");
+    const HOT_KEY_PRESSED: u32 = 5;
+    const DIRECT_OBJECT: u32 = code(b"----");
+    const HOT_KEY_ID_TYPE: u32 = code(b"hkid");
+
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        fn GetApplicationEventTarget() -> *mut c_void;
+        fn InstallEventHandler(
+            target: *mut c_void,
+            handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32,
+            count: u32,
+            types: *const EventTypeSpec,
+            user_data: *mut c_void,
+            out: *mut *mut c_void,
+        ) -> i32;
+        fn RegisterEventHotKey(
+            key_code: u32,
+            modifiers: u32,
+            id: EventHotKeyId,
+            target: *mut c_void,
+            options: u32,
+            out: *mut *mut c_void,
+        ) -> i32;
+        fn UnregisterEventHotKey(reference: *mut c_void) -> i32;
+        fn GetEventParameter(
+            event: *mut c_void,
+            name: u32,
+            desired_type: u32,
+            actual_type: *mut u32,
+            size: usize,
+            actual_size: *mut usize,
+            data: *mut c_void,
+        ) -> i32;
+    }
+
+    extern "C" fn pressed(_call: *mut c_void, event: *mut c_void, _data: *mut c_void) -> i32 {
+        let mut id = EventHotKeyId {
+            signature: 0,
+            id: 0,
+        };
+        // SAFETY: the event is a hot key's (the only kind the handler was installed for); its id is read into `id`,
+        // which has the size given.
+        let status = unsafe {
+            GetEventParameter(
+                event,
+                DIRECT_OBJECT,
+                HOT_KEY_ID_TYPE,
+                std::ptr::null_mut(),
+                std::mem::size_of::<EventHotKeyId>(),
+                std::ptr::null_mut(),
+                (&mut id as *mut EventHotKeyId).cast(),
+            )
+        };
+        if status == 0 && id.signature == SIGNATURE {
+            super::hot_key_pressed(id.id);
+        }
+        0
+    }
+
+    /// Registers the key (on the main thread); its reference, None when another program has it.
+    pub(super) fn register(ours: u32, modifiers: u32, key: u32) -> Option<usize> {
+        static HANDLER: Once = Once::new();
+        HANDLER.call_once(|| {
+            let types = [EventTypeSpec {
+                class: KEYBOARD_CLASS,
+                kind: HOT_KEY_PRESSED,
+            }];
+            // SAFETY: a handler for one event type on the application's target, for the process's life.
+            unsafe {
+                InstallEventHandler(
+                    GetApplicationEventTarget(),
+                    pressed,
+                    1,
+                    types.as_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+            }
+        });
+        let mut reference = std::ptr::null_mut();
+        // SAFETY: registers on the application's target; the reference is kept to unregister it.
+        let status = unsafe {
+            RegisterEventHotKey(
+                key,
+                modifiers,
+                EventHotKeyId {
+                    signature: SIGNATURE,
+                    id: ours,
+                },
+                GetApplicationEventTarget(),
+                0,
+                &mut reference,
+            )
+        };
+        (status == 0 && !reference.is_null()).then_some(reference as usize)
+    }
+
+    pub(super) fn unregister(reference: usize) {
+        // SAFETY: a reference RegisterEventHotKey gave, unregistered once.
+        unsafe {
+            UnregisterEventHotKey(reference as *mut c_void);
+        }
+    }
+}

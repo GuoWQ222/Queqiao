@@ -1,5 +1,6 @@
-//! Queqiao's look on Linux, as Windows draws it (main_window.rs): its colours, a bold face, its icons drawn as shapes
-//! (Windows takes them from Segoe MDL2 Assets, which Linux has not), and its buttons and switch, for egui windows.
+//! Queqiao's look on Linux and macOS, as Windows draws it (main_window.rs): its colours, a bold face, its icons drawn
+//! as shapes (Windows takes them from Segoe MDL2 Assets, which Linux has not), and its buttons and switch, for egui
+//! windows.
 
 use eframe::egui;
 use egui::{

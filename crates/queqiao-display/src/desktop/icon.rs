@@ -1,5 +1,5 @@
-//! Queqiao's icon on Linux: the magpie of assets/queqiao.ico (the same file Windows embeds), read from the program
-//! itself: the image made for the size asked for (or the nearest larger one), as RGBA, rows from the top.
+//! Queqiao's icon on Linux and macOS: the magpie of assets/queqiao.ico (the same file Windows embeds), read from the
+//! program itself: the image made for the size asked for (or the nearest larger one), as RGBA, rows from the top.
 
 /// assets/queqiao.ico, compiled in.
 const ICO: &[u8] = include_bytes!("../../../../assets/queqiao.ico");

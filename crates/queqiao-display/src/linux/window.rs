@@ -46,18 +46,8 @@ x11rb::atom_manager! {
 /// An event handled for longer than this is reported (`take_slow_messages`).
 const SLOW: Duration = Duration::from_millis(50);
 
-/// The X window, as Windows' HWND is passed around (`.0` its number).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Hwnd(pub usize);
-
-/// A rectangle in screen pixels (Windows: RECT).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
-}
+/// The X window is passed around as Windows' HWND (`.0` its number).
+pub use crate::desktop::{Hwnd, Rect};
 
 pub struct Window {
     pub(super) connection: RustConnection,
@@ -88,7 +78,7 @@ pub struct Window {
     /// The control center: its items, the menu's check marks, the window while open.
     panel: RefCell<Vec<PanelItem>>,
     checks: RefCell<HashMap<u16, bool>>,
-    center: RefCell<Option<super::control_center::ControlCenter>>,
+    center: RefCell<Option<crate::desktop::control_center::ControlCenter>>,
     events: RefCell<Vec<WindowEvent>>,
     slow: Vec<String>,
 }
@@ -208,7 +198,7 @@ impl Window {
             let right = x + self.size.0 as i32;
             [(right - 610).max(x) as f32, (y + 52) as f32]
         });
-        let center = super::control_center::ControlCenter::open(
+        let center = crate::desktop::control_center::ControlCenter::open(
             self.panel.borrow().clone(),
             self.checks.borrow().clone(),
             position,
@@ -222,7 +212,7 @@ impl Window {
         self.center
             .borrow()
             .as_ref()
-            .is_some_and(super::control_center::ControlCenter::is_open)
+            .is_some_and(crate::desktop::control_center::ControlCenter::is_open)
     }
 
     /// Tests: a picture of the open control center (a window of its own here).
@@ -253,8 +243,8 @@ impl Window {
         };
         for choice in choices {
             let event = match choice {
-                super::control_center::Choice::Menu(id) => WindowEvent::Menu(id),
-                super::control_center::Choice::Value(id, value) => {
+                crate::desktop::control_center::Choice::Menu(id) => WindowEvent::Menu(id),
+                crate::desktop::control_center::Choice::Value(id, value) => {
                     crate::panel::set_value(&mut self.panel.borrow_mut(), id, value);
                     WindowEvent::Value { id, value }
                 }
@@ -645,7 +635,7 @@ impl Window {
 
     /// Asks the person to confirm (yes / no; no unless Yes is pressed).
     pub fn confirm(&self, title: &str, text: &str) -> bool {
-        super::dialogs::confirm(title, text)
+        crate::desktop::dialogs::confirm(title, text)
     }
 
     pub fn hwnd(&self) -> Hwnd {

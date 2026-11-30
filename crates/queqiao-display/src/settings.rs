@@ -1,4 +1,5 @@
-//! The Settings page's contents, the same on Windows and Linux: tabs (General, Security,
+//! The Settings page's contents, the same on Windows, Linux and macOS (which adds its keyboard options and a tab of
+//! the system permissions Queqiao needs): tabs (General, Security,
 //! Keyboard; Queqiao's own "Sessions" for what this PC allows while it is controlled; no proxy), each a column of
 //! cards. A card has an icon, a title, a line on what it does, and on the right a switch (with "On" / "Off"), a choice,
 //! buttons, or the keys of a shortcut with a pencil. A click gives a tray menu id, handled by `Presence::choose` (the
@@ -15,6 +16,13 @@ use crate::tray::{
     MENU_LANGUAGE_EN, MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LOCK_AFTER, MENU_PASSWORD,
     MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
 };
+#[cfg(any(target_os = "macos", test))]
+use crate::tray::{
+    MENU_MAC_COMMAND_CTRL, MENU_MAC_COMMAND_WINDOWS, MENU_MAC_SHORTCUTS, MENU_MAC_SYSTEM_SHORTCUTS,
+    MENU_PERMISSION,
+};
+#[cfg(any(target_os = "macos", test))]
+use queqiao_core::viewer_settings::MacKeyboard;
 
 /// What the Settings page shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +43,12 @@ pub(crate) struct Shown {
     pub language: LanguageChoice,
     pub keys: Keys,
     pub version: String,
+    /// macOS: the session windows' keyboard options.
+    #[cfg(target_os = "macos")]
+    pub mac_keyboard: MacKeyboard,
+    /// macOS: each of [`PERMISSIONS`] allowed or not (None: not known).
+    #[cfg(target_os = "macos")]
+    pub permissions: Vec<Option<bool>>,
 }
 
 /// The Settings page's tabs.
@@ -45,10 +59,22 @@ pub(crate) enum Tab {
     Security,
     Sessions,
     Keyboard,
+    /// macOS: the system permissions Queqiao needs, each with its state and a way to it in System Settings.
+    #[cfg(target_os = "macos")]
+    Permissions,
 }
 
 impl Tab {
+    #[cfg(not(target_os = "macos"))]
     pub(crate) const ALL: [Tab; 4] = [Tab::General, Tab::Security, Tab::Sessions, Tab::Keyboard];
+    #[cfg(target_os = "macos")]
+    pub(crate) const ALL: [Tab; 5] = [
+        Tab::General,
+        Tab::Security,
+        Tab::Sessions,
+        Tab::Keyboard,
+        Tab::Permissions,
+    ];
 
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -56,6 +82,8 @@ impl Tab {
             Tab::Security => tr("Security"),
             Tab::Sessions => tr("When controlled"),
             Tab::Keyboard => tr("Keyboard"),
+            #[cfg(target_os = "macos")]
+            Tab::Permissions => tr("System permissions"),
         }
     }
 }
@@ -322,8 +350,172 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                     )
                 },
             ]
+            .into_iter()
+            .chain(mac_keyboard_rows(shown))
+            .collect()
         }
+        #[cfg(target_os = "macos")]
+        Tab::Permissions => permission_rows(&shown.permissions),
     }
+}
+
+/// macOS's keyboard cards (after the session keys).
+#[cfg(target_os = "macos")]
+fn mac_keyboard_rows(shown: &Shown) -> Vec<Row> {
+    keyboard_rows(&shown.mac_keyboard)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mac_keyboard_rows(_shown: &Shown) -> Vec<Row> {
+    Vec::new()
+}
+
+/// A Mac's keyboard options: the system's shortcuts to the other PC, Mac shortcuts, what Command is there.
+#[cfg(any(target_os = "macos", test))]
+fn keyboard_rows(keyboard: &MacKeyboard) -> Vec<Row> {
+    let command = |ctrl: bool| {
+        if ctrl {
+            tr("Ctrl")
+        } else {
+            tr("The Windows key")
+        }
+    };
+    vec![
+        row(
+            "\u{E765}",
+            tr("Send the system's shortcuts to the other PC"),
+            tr(
+                "Cmd+Tab, Cmd+Space and Mission Control's keys go to that PC while its window is in front. Needs Accessibility and Input Monitoring (System permissions).",
+            ),
+            switch(MENU_MAC_SYSTEM_SHORTCUTS, keyboard.system_shortcuts),
+        ),
+        row(
+            "\u{E765}",
+            tr("Use Mac shortcuts"),
+            tr("Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC."),
+            switch(MENU_MAC_SHORTCUTS, keyboard.mac_shortcuts),
+        ),
+        row(
+            "\u{E765}",
+            tr("The Command key on that PC"),
+            tr("Option is Alt there; Delete is Backspace, Fn+Delete is Delete."),
+            Control::Choice {
+                value: command(keyboard.command_as_ctrl).to_string(),
+                options: [
+                    (MENU_MAC_COMMAND_WINDOWS, false),
+                    (MENU_MAC_COMMAND_CTRL, true),
+                ]
+                .into_iter()
+                .map(|(id, ctrl)| {
+                    (
+                        id,
+                        command(ctrl).to_string(),
+                        ctrl == keyboard.command_as_ctrl,
+                    )
+                })
+                .collect(),
+            },
+        ),
+    ]
+}
+
+/// A system permission Queqiao asks for on macOS: its name, what it is for, its list in System Settings (the anchor
+/// of the Privacy & Security pane), and whether Queqiao must be started again before it takes effect.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Permission {
+    pub kind: PermissionKind,
+    pub title: &'static str,
+    pub purpose: &'static str,
+    pub pane: &'static str,
+    pub restart: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PermissionKind {
+    ScreenRecording,
+    Accessibility,
+    InputMonitoring,
+    Microphone,
+    FullDiskAccess,
+}
+
+/// The permissions, in the order the page shows them (and their "Open" ids: MENU_PERMISSION + index).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const PERMISSIONS: [Permission; 5] = [
+    Permission {
+        kind: PermissionKind::ScreenRecording,
+        title: "Screen & System Audio Recording",
+        purpose: "Needed for this Mac to be seen and controlled.",
+        pane: "Privacy_ScreenCapture",
+        restart: true,
+    },
+    Permission {
+        kind: PermissionKind::Accessibility,
+        title: "Accessibility",
+        purpose: "Needed for the keyboard and mouse of whoever controls this Mac, and for sending the system's shortcuts to another PC.",
+        pane: "Privacy_Accessibility",
+        restart: false,
+    },
+    Permission {
+        kind: PermissionKind::InputMonitoring,
+        title: "Input Monitoring",
+        purpose: "Needed for sending the system's shortcuts (Cmd+Tab, Cmd+Space) to the PC you control.",
+        pane: "Privacy_ListenEvent",
+        restart: true,
+    },
+    Permission {
+        kind: PermissionKind::Microphone,
+        title: "Microphone",
+        purpose: "Needed for talking to the PC you control through its microphone.",
+        pane: "Privacy_Microphone",
+        restart: false,
+    },
+    Permission {
+        kind: PermissionKind::FullDiskAccess,
+        title: "Full Disk Access",
+        purpose: "Optional: files can be sent from and to every folder without macOS asking each time.",
+        pane: "Privacy_AllFiles",
+        restart: false,
+    },
+];
+
+/// The cards of the permissions tab: each permission's state with what it is for, and "Open".
+#[cfg(any(target_os = "macos", test))]
+fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
+    PERMISSIONS
+        .iter()
+        .enumerate()
+        .map(|(index, permission)| {
+            let purpose = tr(permission.purpose);
+            let detail = match states.get(index).copied().flatten() {
+                Some(true) => trf("Allowed. {purpose}", &[("purpose", purpose)]),
+                _ if permission.restart => trf(
+                    "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                    &[("purpose", purpose)],
+                ),
+                _ => trf(
+                    "Not allowed. {purpose} Turn Queqiao on in the list.",
+                    &[("purpose", purpose)],
+                ),
+            };
+            row(
+                match permission.kind {
+                    PermissionKind::ScreenRecording => "\u{E7F4}",
+                    PermissionKind::Accessibility | PermissionKind::InputMonitoring => "\u{E765}",
+                    PermissionKind::Microphone => "\u{E8BD}",
+                    PermissionKind::FullDiskAccess => "\u{E8B7}",
+                },
+                tr(permission.title),
+                &detail,
+                Control::Buttons(vec![(
+                    MENU_PERMISSION + index as u16,
+                    tr("Open...").to_string(),
+                )]),
+            )
+        })
+        .collect()
 }
 
 /// A key's name as the person reads it (arrows as arrows).
@@ -378,5 +570,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(full_screen, ["Ctrl", "Alt", "Enter"]);
+    }
+
+    /// A Mac's keyboard cards and permissions tab (built on every system, shown on macOS).
+    #[test]
+    fn mac_cards_have_their_ids() {
+        let keyboard = keyboard_rows(&MacKeyboard::default());
+        assert_eq!(keyboard.len(), 3);
+        assert!(matches!(
+            keyboard[0].control,
+            Control::Switch {
+                id: MENU_MAC_SYSTEM_SHORTCUTS,
+                on: false
+            }
+        ));
+        assert!(matches!(
+            keyboard[1].control,
+            Control::Switch {
+                id: MENU_MAC_SHORTCUTS,
+                on: true
+            }
+        ));
+        match &keyboard[2].control {
+            Control::Choice { options, .. } => {
+                assert_eq!(options[0].0, MENU_MAC_COMMAND_WINDOWS);
+                assert!(options[0].2 && !options[1].2);
+            }
+            other => panic!("{other:?}"),
+        }
+        let permissions = permission_rows(&[Some(true), Some(false), None]);
+        assert_eq!(permissions.len(), PERMISSIONS.len());
+        for (index, row) in permissions.iter().enumerate() {
+            assert_eq!(
+                row.control,
+                Control::Buttons(vec![(MENU_PERMISSION + index as u16, "Open...".into())])
+            );
+        }
+        assert!(permissions[0].detail.starts_with("Allowed."));
+        assert!(permissions[1].detail.starts_with("Not allowed."));
+        // Screen Recording and Input Monitoring take effect after a restart; the page says so where not allowed.
+        assert!(
+            permission_rows(&[Some(false)])[0]
+                .detail
+                .contains("restart Queqiao")
+        );
+        assert!(PERMISSIONS.iter().all(|p| p.pane.starts_with("Privacy_")));
+        // Their ids stay below the language's and keys' (none taken twice).
+        assert!(MENU_PERMISSION + PERMISSIONS.len() as u16 <= 250);
     }
 }

@@ -6,8 +6,9 @@
 //! The strokes arrive as `protocol::Annotation`, positions 0..=65535 across the screen as the pointer's. What they are
 //! (`Strokes`) and how a line is drawn into a picture with smooth edges (`Canvas`) are the same everywhere; the window
 //! is each system's: Windows a layered window with per-pixel alpha (below), Linux an X11 window shaped to the strokes
-//! (linux/annotation.rs). Each window lives on a thread of its own, which the session's loop never waits for: its
-//! queue is bounded, and ending it never waits for what is still queued (the security check of 2026-11-28, M-4).
+//! (linux/annotation.rs), macOS a transparent window whose layer shows the strokes (mac/annotation.rs). Each window
+//! lives on a thread of its own, which the session's loop never waits for: its queue is bounded, and ending it never
+//! waits for what is still queued (the security check of 2026-11-28, M-4).
 //!
 //! What a viewer can make this PC do is bounded too: steps a second (`Pace`), points, strokes and ink kept
 //! (`Strokes`). The drawing never covers the session banner (Windows: it lies just below it; X11: the banner's
@@ -21,6 +22,8 @@ use queqiao_core::protocol::{Annotation, MAX_STROKE_WIDTH};
 
 #[cfg(target_os = "linux")]
 use crate::linux::annotation as painter;
+#[cfg(target_os = "macos")]
+use crate::mac::annotation as painter;
 #[cfg(windows)]
 use windows_painter as painter;
 
@@ -445,6 +448,8 @@ pub(crate) struct Dirty {
     pub(crate) bottom: i32,
 }
 
+// macOS draws the whole picture each time (Core Animation composes it): the rectangles are Windows' and X11's.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 impl Dirty {
     pub(crate) fn union(self, other: Option<Dirty>) -> Dirty {
         match other {

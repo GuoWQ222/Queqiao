@@ -1,6 +1,6 @@
-//! The viewer's lists and forms on Linux (Windows: forms.rs's DeviceList, HelpForm, PickList, PasswordForm), with their
-//! API: polled with `next`, as on Windows. The device list, the "help someone" form, the session's transfers (a list
-//! with buttons) and the form asking for that PC's password (its lock screen).
+//! The viewer's lists and forms on Linux and macOS (Windows: forms.rs's DeviceList, HelpForm, PickList, PasswordForm),
+//! with their API: polled with `next`, as on Windows. The device list, the "help someone" form, the session's transfers
+//! (a list with buttons) and the form asking for that PC's password (its lock screen).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use queqiao_core::text::tr;
 
+use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
-use super::window::Hwnd;
 use crate::model::{DeviceRow, HelpAction, ListAction, normalize_code};
 
 /// Waits up to `wait_ms` for an action in `actions`.

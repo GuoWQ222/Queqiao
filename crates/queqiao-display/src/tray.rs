@@ -39,6 +39,18 @@ pub(crate) const MENU_KEY_FULL_SCREEN: u16 = 233;
 pub(crate) const MENU_KEY_GAME_MOUSE: u16 = 234;
 pub(crate) const MENU_KEY_BOSS: u16 = 235;
 pub(crate) const MENU_KEYS_DEFAULT: u16 = 236;
+// macOS: the keyboard options of its session windows (queqiao_core::viewer_settings::MacKeyboard), and the system
+// permissions' "Open" (the first of them; one id each, in settings::PERMISSIONS' order).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_MAC_SYSTEM_SHORTCUTS: u16 = 237;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_MAC_SHORTCUTS: u16 = 238;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_MAC_COMMAND_WINDOWS: u16 = 239;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_MAC_COMMAND_CTRL: u16 = 240;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_PERMISSION: u16 = 241;
 
 /// What a local setting's choice did (see [`choose_local`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +86,10 @@ pub(crate) fn choose_local(item: u16, dialogs: &dyn Dialogs) -> Local {
                 Local::Unchanged
             }
         };
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(local) = choose_mac(item, dialogs) {
+        return local;
     }
     let mut keys = Keys::load();
     let (value, prompt, may_be_empty) = match item {
@@ -133,6 +149,38 @@ pub(crate) fn choose_local(item: u16, dialogs: &dyn Dialogs) -> Local {
     }
 }
 
+/// macOS's own settings: the keyboard options (kept with the session keys) and a system permission's "Open" (System
+/// Settings at its list). None: not one of them.
+#[cfg(target_os = "macos")]
+fn choose_mac(item: u16, dialogs: &dyn Dialogs) -> Option<Local> {
+    use queqiao_core::viewer_settings::MacKeyboard;
+    if let Some(index) = item.checked_sub(MENU_PERMISSION)
+        && let Some(permission) = crate::settings::PERMISSIONS.get(usize::from(index))
+    {
+        crate::mac::permissions::open(permission.kind);
+        return Some(Local::Unchanged);
+    }
+    let mut keyboard = MacKeyboard::load();
+    match item {
+        MENU_MAC_SYSTEM_SHORTCUTS => keyboard.system_shortcuts = !keyboard.system_shortcuts,
+        MENU_MAC_SHORTCUTS => keyboard.mac_shortcuts = !keyboard.mac_shortcuts,
+        MENU_MAC_COMMAND_WINDOWS => keyboard.command_as_ctrl = false,
+        MENU_MAC_COMMAND_CTRL => keyboard.command_as_ctrl = true,
+        _ => return None,
+    }
+    // Sending the system's shortcuts needs Accessibility: asked for (and its list opened) when turned on.
+    if item == MENU_MAC_SYSTEM_SHORTCUTS && keyboard.system_shortcuts {
+        crate::mac::permissions::ask_for_shortcuts();
+    }
+    Some(match keyboard.save() {
+        Ok(()) => Local::Keys,
+        Err(error) => {
+            dialogs.show_error(tr("Queqiao"), &error);
+            Local::Unchanged
+        }
+    })
+}
+
 /// For tests: menu items to choose as a click would.
 pub const TEST_MENU_TERMINAL: u16 = MENU_TERMINAL;
 pub const TEST_MENU_LOGIN: u16 = MENU_LOGIN;
@@ -156,6 +204,24 @@ pub(crate) enum Entry {
     /// A line that only says how things stand.
     Status(String),
     Separator,
+}
+
+/// Whether item `id` is an on/off setting, drawn with a check mark where it is on (Linux's and macOS's tray menus;
+/// Windows' menu checks the same items by their `checked`).
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn is_checkable(id: u16) -> bool {
+    matches!(
+        id,
+        MENU_ALLOW
+            | MENU_ASK
+            | MENU_CLIPBOARD
+            | MENU_FILES
+            | MENU_TERMINAL
+            | MENU_AUTOSTART
+            | MENU_LOCK_AFTER
+            | MENU_GNOME_DIRECT
+            | MENU_AUTO_UPDATE
+    )
 }
 
 /// The forms choosing an item may need (Windows' own or Linux's).
