@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
@@ -93,6 +93,8 @@ impl SoundOutput {
 pub(crate) struct SystemSound {
     stream: Retained<SCStream>,
     _output: Retained<SoundOutput>,
+    /// The queue the samples come on (kept for the stream's life).
+    _queue: DispatchRetained<DispatchQueue>,
     shared: Arc<Shared>,
     /// Whether this process's own sound is in it.
     own: bool,
@@ -173,6 +175,7 @@ impl SystemSound {
             Ok(None) => Ok(SystemSound {
                 stream,
                 _output: output,
+                _queue: queue,
                 shared,
                 own,
             }),
