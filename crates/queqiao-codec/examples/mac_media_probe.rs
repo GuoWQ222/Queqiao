@@ -12,8 +12,9 @@
 //! the VideoToolbox conversion), so the codecs are checked anyway.
 //!   mac_media_probe [seconds=5] [codec=h264|h265] [fps=60] [limit=WxH] [capture=auto|required|synthetic]
 //! Prints PROBE_PASS when frames were encoded and every one decoded, the first and the asked-for one are keyframes
-//! carrying parameter sets, the pictures come back at the encoded size and (unscaled) luma PSNR averages at least
-//! 30 dB; PROBE_SKIP when H.265 is asked of a Mac without a hardware H.265 encoder; else PROBE_FAIL <why>.
+//! carrying parameter sets and no other is (one more where the encoder holds frames back and completing one made it),
+//! the pictures come back at the encoded size and (unscaled) luma PSNR averages at least 30 dB; PROBE_SKIP when H.265
+//! is asked of a Mac without a hardware H.265 encoder; else PROBE_FAIL <why>.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -257,6 +258,7 @@ mod mac {
         let (mut encode_ms, mut decode_ms, mut psnrs) = (Vec::new(), Vec::new(), Vec::new());
         let mut keyframe_asked: Option<u32> = None;
         let mut keyframe_answered = false;
+        let mut keyframes: Vec<u32> = Vec::new();
         let mut step = 0u32;
         let mut next = started;
         let mut out: Vec<DecodedFrame> = Vec::new();
@@ -317,6 +319,9 @@ mod mac {
             encode_ms.push(at.elapsed().as_secs_f64() * 1e3);
             for frame in frames {
                 let keyframe = queqiao_codec::is_keyframe(codec, &frame.data);
+                if keyframe {
+                    keyframes.push(encoded);
+                }
                 if encoded == 0 {
                     report.check(
                         frame.keyframe && keyframe,
@@ -388,6 +393,19 @@ mod mac {
             mean(&decode_ms),
             mean(&psnrs),
             psnrs.len()
+        );
+        // Keyframes only where asked: the first and the one halfway (one more allowed where the encoder holds frames
+        // back and completing them made one: it then stops completing).
+        let held = encoder.encoder().held_frames();
+        let allowed = 2 + usize::from(held.is_some_and(|held| held.contains("next")));
+        println!(
+            "keyframes at frames {keyframes:?} of {encoded} ({} not asked for; frames held back: {})",
+            encoder.encoder().unasked_keyframes(),
+            held.unwrap_or("none")
+        );
+        report.check(
+            keyframes.len() <= allowed,
+            format!("{} keyframes in {encoded} frames", keyframes.len()),
         );
         if let Some(timing) = encoder.encoder().software_timing() {
             println!(

@@ -698,4 +698,127 @@ mod tests {
             Some((1152, 720))
         );
     }
+
+    /// A gradient with a box at `offset` (each frame different, as a changing screen).
+    fn changing_picture(width: usize, height: usize, offset: usize) -> Vec<u8> {
+        let mut pixels = vec![0u8; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let inside = (offset..offset + 96).contains(&x) && (100..196).contains(&y);
+                let value = if inside { 250 } else { (x * 255 / width) as u8 };
+                let at = (y * width + x) * 4;
+                pixels[at..at + 4].copy_from_slice(&[value, (y * 255 / height) as u8, 90, 255]);
+            }
+        }
+        pixels
+    }
+
+    /// The same as an NV12 surface, as capture gives them (luma only changes; chroma grey).
+    fn changing_nv12(width: u32, height: u32, offset: usize) -> Surface {
+        let surface = Surface::new(width, height, NV12).unwrap();
+        {
+            let mut lock = surface.lock(false).unwrap();
+            let pitch = lock.pitch(0);
+            for (y, row) in lock.plane_mut(0).chunks_mut(pitch).enumerate() {
+                for (x, sample) in row.iter_mut().take(width as usize).enumerate() {
+                    let inside = (offset..offset + 96).contains(&x) && (100..196).contains(&y);
+                    *sample = if inside {
+                        235
+                    } else {
+                        (16 + x * 200 / width as usize) as u8
+                    };
+                }
+            }
+            lock.plane_mut(1).fill(128);
+        }
+        surface
+    }
+
+    /// Keyframes only where asked (the first frame and frame 10) in 24 changing frames at 1024x768, 60 fps, for each
+    /// way the session drives the encoder: plainly, with bitrate changes, with a frame-rate change, from NV12 surfaces
+    /// as capture gives them, and with each frame completed (as for an encoder that holds frames back, where one
+    /// keyframe more is allowed if completing makes them: the encoder then stops completing). Every case's keyframes are
+    /// said (a CI session of macOS 15 had every frame a keyframe).
+    #[test]
+    fn keyframes_only_where_asked() {
+        let (width, height) = (1024u32, 768u32);
+        let mut report = Vec::new();
+        let mut failed = false;
+        for case in [
+            "plain",
+            "bitrate changes",
+            "frame rate change",
+            "NV12 surfaces",
+            "each frame completed",
+        ] {
+            let mut encoder = ScreenEncoder::with_codec(
+                &Device,
+                &Context,
+                (width, height),
+                60,
+                true,
+                None,
+                VideoCodec::H264,
+            )
+            .unwrap();
+            if case == "each frame completed" {
+                match &mut encoder.encoder.backend {
+                    Backend::VideoToolbox(vt) => vt.complete_each_frame(),
+                    Backend::Software(_) => {
+                        report.push(format!("{case}: skipped (no VideoToolbox encoder here)"));
+                        continue;
+                    }
+                }
+            }
+            let (mut idr, mut with_sets, mut flagged) = (Vec::new(), Vec::new(), Vec::new());
+            for index in 0..24usize {
+                if case == "bitrate changes" && index % 3 == 2 {
+                    encoder
+                        .set_bitrate(2_000_000 + index as u32 * 150_000)
+                        .unwrap();
+                }
+                if case == "frame rate change" && index == 6 {
+                    encoder.set_frame_rate(30).unwrap();
+                }
+                let asked = index == 10;
+                let frames = if case == "NV12 surfaces" {
+                    encoder.encode(&changing_nv12(width, height, index * 16), asked)
+                } else {
+                    let pixels = changing_picture(width as usize, height as usize, index * 16);
+                    encoder.encode_bgra(&pixels, width as usize * 4, asked)
+                }
+                .unwrap();
+                for frame in frames {
+                    if crate::is_keyframe(VideoCodec::H264, &frame.data) {
+                        idr.push(index);
+                    }
+                    if crate::nal_types(&frame.data).contains(&7) {
+                        with_sets.push(index);
+                    }
+                    if frame.keyframe {
+                        flagged.push(index);
+                    }
+                }
+            }
+            let unasked = encoder.encoder().unasked_keyframes();
+            let held = encoder.encoder().held_frames();
+            let allowed_extra = usize::from(
+                case == "each frame completed" && held.is_some_and(|h| h.contains("next")),
+            );
+            let ok = idr.len() <= 2 + allowed_extra
+                && idr.contains(&0)
+                && idr.contains(&10)
+                && with_sets == idr
+                && flagged == idr;
+            failed |= !ok;
+            report.push(format!(
+                "{case} ({}; held frames: {held:?}): IDR at {idr:?}, parameter sets at {with_sets:?}, flagged at \
+                 {flagged:?}, unasked {unasked}{}",
+                encoder.encoder().name(),
+                if ok { "" } else { " <- wrong" }
+            ));
+        }
+        eprintln!("{}", report.join("\n"));
+        assert!(!failed, "{}", report.join("; "));
+    }
 }
