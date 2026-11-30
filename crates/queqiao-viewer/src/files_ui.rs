@@ -120,7 +120,18 @@ fn this_pc_name() -> String {
     {
         std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into())
     }
-    #[cfg(not(windows))]
+    // macOS: the name the person gave the Mac (System Settings > General > About).
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "This PC".into())
+    }
+    #[cfg(target_os = "linux")]
     {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|name| name.trim().to_string())

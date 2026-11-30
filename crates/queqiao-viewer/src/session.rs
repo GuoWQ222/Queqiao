@@ -604,8 +604,9 @@ pub(crate) fn run_session(
         .map_err(|e| format!("window: {}", describe(e)))?;
     let mut presenter = Presenter::new(device, context, &window)
         .map_err(|e| format!("presenter: {}", describe(e)))?;
-    // Linux: the picture last shown, kept (moved, not copied) to show again where the window lost it.
-    #[cfg(target_os = "linux")]
+    // Linux and macOS: the picture last shown, kept (moved, not copied) to show again where the window lost it (X11
+    // keeps no picture of it; a Mac's window shows it again at its new size).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut last_shown: Option<DecodedFrame> = None;
     let mut decoder = H264Decoder::new(device, context, DecoderChoice::from_env())
         .map_err(|e| format!("decoder: {}", describe(e)))?;
@@ -724,10 +725,7 @@ pub(crate) fn run_session(
         (MENU_TRANSFERS, tr("Transfers...")),
         (MENU_CUSTOM_BITRATE, tr("Custom bitrate...")),
         (MENU_GAME_MOUSE, game_mouse_label.as_str()),
-        (
-            MENU_SHORTCUTS,
-            tr("Send Windows shortcuts to that PC (Win, Alt+Tab)"),
-        ),
+        (MENU_SHORTCUTS, shortcuts_label()),
     ]);
     let mut privacy_on = options.privacy;
     // Windows shortcuts go to that PC while the window is in front (on unless turned off).
@@ -1373,8 +1371,8 @@ pub(crate) fn run_session(
         let pump_start = Instant::now();
         let open = window.pump();
         stats.pump_ms.push(pump_start.elapsed().as_secs_f64() * 1e3);
-        // Linux: the last picture again where the window lost it (the remote screen may send no new one).
-        #[cfg(target_os = "linux")]
+        // Linux and macOS: the last picture again where the window lost it (the remote screen may send no new one).
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if window.needs_repaint()
             && let Some(picture) = &last_shown
         {
@@ -2498,7 +2496,7 @@ pub(crate) fn run_session(
                             if stats.viewer_ms.len() < MAX_SAMPLES {
                                 stats.viewer_ms.insert(picture.time as u64, viewer_ms);
                             }
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(target_os = "linux", target_os = "macos"))]
                             {
                                 last_shown = Some(picture);
                             }
@@ -3689,6 +3687,15 @@ fn port_mapping_menu(
         _ => {}
     }
     lines.extend(tunnels.notes());
+}
+
+/// The session menu's item for the system's shortcuts, as this system has them.
+fn shortcuts_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)")
+    } else {
+        tr("Send Windows shortcuts to that PC (Win, Alt+Tab)")
+    }
 }
 
 #[cfg(test)]

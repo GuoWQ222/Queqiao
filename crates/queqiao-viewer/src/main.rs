@@ -34,14 +34,23 @@ mod system_keys;
 
 #[cfg(windows)]
 mod win;
-/// What the session needs from the system it runs on (`describe`, `create_device`): win.rs or linux.rs.
+/// What the session needs from the system it runs on (`describe`, `create_device`): win.rs, linux.rs or mac.rs.
 #[cfg(windows)]
 use win as platform;
+
+/// The program on Linux and macOS (the options, the run, the report).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as platform;
 
 #[cfg(windows)]
 fn main() {
@@ -51,4 +60,10 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() {
     linux::main()
+}
+
+/// macOS: the program runs on a worker while this (the first) thread runs AppKit (queqiao_display::run_main_loop).
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::main()
 }
