@@ -11,11 +11,12 @@ test-switches = ["queqiao-update/test-key"]
 
 [dependencies]
 queqiao-core.workspace = true
-queqiao-display.workspace = true
-queqiao-update.workspace = true
 sha2.workspace = true
 
+# The installer's windows and the update's signature: Windows' only (elsewhere the program only says it is for Windows).
 [target.'cfg(windows)'.dependencies]
+queqiao-display.workspace = true
+queqiao-update.workspace = true
 queqiao-vdisplay.workspace = true
 windows = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
