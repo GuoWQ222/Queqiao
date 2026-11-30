@@ -31,9 +31,9 @@ use objc2_metal::{
     MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use queqiao_codec::Picture;
 
 use super::main_loop::on_main_sync;
+use super::present::Planes;
 use super::window::Native;
 use super::{Error, Result};
 use crate::yuv::Layout;
@@ -212,7 +212,7 @@ impl MetalPresenter {
     /// Draws a picture in memory of `size` into the window's drawing area `area` (pixels).
     pub(super) fn show(
         &mut self,
-        picture: &Picture,
+        picture: &Planes,
         layout: Layout,
         size: (u32, u32),
         area: (u32, u32),

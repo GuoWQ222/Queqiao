@@ -31,6 +31,16 @@ use crate::yuv::{Layout, picture_to_bgra};
 pub struct Presenter {
     shared: Arc<Shared>,
     kind: Kind,
+    /// The picture's copy in memory (kept between pictures): for the CPU, or when Metal cannot take the decoder's
+    /// pixel buffer itself.
+    copy: Vec<u8>,
+}
+
+/// A picture in memory as yuv.rs takes it (Linux's `Picture`): the luma rows, then the colour rows, `pitch` bytes apart.
+pub(super) struct Planes<'a> {
+    pub data: &'a [u8],
+    pub pitch: usize,
+    pub rows: usize,
 }
 
 enum Kind {
@@ -57,7 +67,11 @@ impl Presenter {
                 Kind::Cpu(CpuPresenter::new(native)?)
             }
         };
-        Ok(Presenter { shared, kind })
+        Ok(Presenter {
+            shared,
+            kind,
+            copy: Vec::new(),
+        })
     }
 
     pub fn description(&self) -> String {
@@ -69,9 +83,47 @@ impl Presenter {
         }
     }
 
-    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area.
+    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area. Metal draws the
+    /// decoder's pixel buffer where it is; the CPU (or Metal, when that fails) draws a copy in memory.
     pub fn show(&mut self, picture: &Picture, size: (u32, u32), _window: &Window) -> Result<()> {
         let layout = layout_of(picture.format);
+        let area = self.shared.size();
+        if let Kind::Metal(metal) = &mut self.kind {
+            // Not drawn while the window is in the Dock or hidden: a drawable would not come (each wait a second).
+            if !self.shared.is_visible() {
+                return Ok(());
+            }
+            if metal
+                .show_pixel_buffer(picture.surface().pixel_buffer(), size, area)
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        let mut copy = std::mem::take(&mut self.copy);
+        let shown = match picture.read(&mut copy) {
+            Ok((pitch, rows)) => {
+                let planes = Planes {
+                    data: &copy,
+                    pitch,
+                    rows,
+                };
+                self.show_planes(&planes, layout, size, area)
+            }
+            Err(error) => Err(Error::from(error.message())),
+        };
+        self.copy = copy;
+        shown
+    }
+
+    /// Shows a picture in memory (the CPU's way, and Metal's when it cannot take the pixel buffer).
+    fn show_planes(
+        &mut self,
+        picture: &Planes,
+        layout: Layout,
+        size: (u32, u32),
+        area: (u32, u32),
+    ) -> Result<()> {
         let need = layout.bytes(picture.pitch, picture.rows);
         if picture.data.len() < need
             || size.0 as usize > picture.pitch
@@ -87,10 +139,7 @@ impl Presenter {
             )
             .into());
         }
-        let area = self.shared.size();
         match &mut self.kind {
-            // Not drawn while the window is in the Dock or hidden: a drawable would not come (each wait a second).
-            Kind::Metal(_) if !self.shared.is_visible() => Ok(()),
             Kind::Metal(metal) => match metal.show(picture, layout, size, area) {
                 Ok(()) => Ok(()),
                 // The GPU failed (a device lost): the CPU from now on, this picture included.
@@ -98,7 +147,7 @@ impl Presenter {
                     eprintln!("Queqiao: Metal: {}; drawing on the CPU", error.message());
                     let cpu = CpuPresenter::new(metal.native())?;
                     self.kind = Kind::Cpu(cpu);
-                    self.show(picture, size, _window)
+                    self.show_planes(picture, layout, size, area)
                 }
             },
             Kind::Cpu(cpu) => cpu.show(picture, layout, size),
@@ -126,8 +175,6 @@ pub(super) fn layout_of(format: PictureFormat) -> Layout {
     match format {
         PictureFormat::Nv12 => Layout::Nv12,
         PictureFormat::P016 => Layout::P010,
-        PictureFormat::Yuv444 => Layout::Yuv444,
-        PictureFormat::Yuv444P16 => Layout::Yuv444P16,
     }
 }
 
@@ -181,7 +228,7 @@ impl CpuPresenter {
         })
     }
 
-    fn show(&mut self, picture: &Picture, layout: Layout, size: (u32, u32)) -> Result<()> {
+    fn show(&mut self, picture: &Planes, layout: Layout, size: (u32, u32)) -> Result<()> {
         let (width, height) = (size.0 as usize, size.1 as usize);
         self.pixels.resize(width * height * 4, 0);
         picture_to_bgra(
