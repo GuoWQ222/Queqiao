@@ -11,6 +11,8 @@
 #[cfg(windows)]
 mod block;
 mod clip;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod clip_convert;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(target_os = "linux")]
