@@ -714,10 +714,15 @@ pub mod topology {
                 unsafe { CGConfigureDisplayOrigin(config, virtual_id, 0, 0) },
             )?;
             for display in online().into_iter().filter(|id| *id != virtual_id) {
-                checked(
+                let mirrored = checked(
                     "this Mac's screen could not mirror the virtual one",
                     unsafe { CGConfigureDisplayMirrorOfDisplay(config, display, virtual_id) },
-                )?;
+                );
+                // A sleeping screen may refuse; it shows nothing now, and when it wakes the agent finds it on
+                // (others_active) and makes the virtual screen the only one again.
+                if CGDisplayIsActive(display) {
+                    mirrored?;
+                }
             }
             Ok(())
         })
