@@ -1,13 +1,13 @@
 //! The channel's pipes on Linux: made close-on-exec, so nothing this process starts inherits them by chance. The
 //! launcher hands a child its two ends by moving them, after fork and in the child alone, to the descriptor numbers
 //! named on its command line (`dup2` there leaves the copies open across exec): the counterpart of Windows' handle
-//! list.
+//! list. macOS has the same pipes (made without pipe2).
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-use super::{BUFFER, Reader, Writer};
+use super::{Reader, Writer};
 
 /// Where one process reads and writes its side of a channel.
 pub struct Ends {
@@ -76,19 +76,49 @@ pub fn channel() -> Result<(Ends, Ends), String> {
     ))
 }
 
+#[cfg(target_os = "linux")]
 fn pipe() -> Result<(OwnedFd, OwnedFd), String> {
     let mut descriptors = [0 as libc::c_int; 2];
     if unsafe { libc::pipe2(descriptors.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
         return Err(format!("pipe2: {}", std::io::Error::last_os_error()));
     }
     // 1 MiB as on Windows, where the system allows it (an unprivileged process may be held to pipe-max-size).
-    unsafe { libc::fcntl(descriptors[1], libc::F_SETPIPE_SZ, BUFFER as libc::c_int) };
+    unsafe {
+        libc::fcntl(
+            descriptors[1],
+            libc::F_SETPIPE_SZ,
+            super::BUFFER as libc::c_int,
+        )
+    };
     Ok(unsafe {
         (
             OwnedFd::from_raw_fd(descriptors[0]),
             OwnedFd::from_raw_fd(descriptors[1]),
         )
     })
+}
+
+/// macOS has no pipe2: close-on-exec is set right after. Its pipes grow by themselves (up to 64 KiB) and take no size;
+/// the messages go through in pieces as on Linux. On macOS launchd starts the service and the agents apart, so these
+/// pipes stay within one process's threads and the tests (the channel between them is the socket, socket_unix.rs).
+#[cfg(not(target_os = "linux"))]
+fn pipe() -> Result<(OwnedFd, OwnedFd), String> {
+    let mut descriptors = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(descriptors.as_mut_ptr()) } != 0 {
+        return Err(format!("pipe: {}", std::io::Error::last_os_error()));
+    }
+    let ends = unsafe {
+        (
+            OwnedFd::from_raw_fd(descriptors[0]),
+            OwnedFd::from_raw_fd(descriptors[1]),
+        )
+    };
+    for descriptor in descriptors {
+        if unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return Err(format!("pipe: {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(ends)
 }
 
 fn is_pipe(descriptor: RawFd) -> bool {
@@ -98,7 +128,7 @@ fn is_pipe(descriptor: RawFd) -> bool {
 }
 
 /// One end of a pipe, closed when dropped.
-pub(crate) struct Pipe(File);
+pub(crate) struct Pipe(pub(crate) File);
 
 impl Pipe {
     pub(crate) fn read_some(&mut self, buffer: &mut [u8]) -> Result<usize, String> {

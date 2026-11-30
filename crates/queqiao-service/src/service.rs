@@ -658,9 +658,14 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
                         ));
                     }
                 }
-                // Linux's (PAM, the sign-in screen's notice): Windows' agents check passwords themselves.
-                ToService::CheckPassword(_) | ToService::Notice(_) => {
-                    log::line("the agent sent a request for the Linux service: ignored");
+                // Linux's (PAM, the sign-in screen's notice) and macOS' (power, sleep, its microphone): Windows' agents
+                // check passwords themselves and send none of these.
+                ToService::CheckPassword(_)
+                | ToService::Notice(_)
+                | ToService::KeepAwake(_)
+                | ToService::Power { .. }
+                | ToService::InstallMicrophone => {
+                    log::line("the agent sent a request for the Linux or macOS service: ignored");
                 }
                 ToService::ForgetLogon => {
                     let kept_owner = logon::load().map(|kept| kept.owner_sid);

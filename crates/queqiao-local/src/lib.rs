@@ -5,7 +5,8 @@
 //! it starts as inherited handles, named on their command line. Nothing else can open them: an anonymous pipe
 //! has no name, and the service passes each end to exactly one process (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
 //! On Linux the pipes are made close-on-exec and the launcher moves the two ends to the child's own descriptors
-//! after fork, so again each end reaches exactly one process (`pipe_unix.rs`).
+//! after fork, so again each end reaches exactly one process (`pipe_unix.rs`). On macOS launchd starts the service and
+//! the agents apart: they talk over the service's socket, whose peers the system names (`socket_unix.rs`).
 //!
 //! On the pipe each message is a 4-byte little-endian length and then the message: a kind byte and its fields.
 
@@ -16,9 +17,13 @@ mod pipe;
 #[cfg(windows)]
 #[path = "pipe_windows.rs"]
 mod pipe;
+/// macOS: the service's socket, which the agents launchd starts connect to.
+#[cfg(unix)]
+#[path = "socket_unix.rs"]
+pub mod socket;
 
 pub use messages::{
-    FromHelper, FromService, LogonIdentity, MAX_MESSAGE, MAX_TEXT, MAX_UPDATE_INSTALLER,
+    AwakeMode, FromHelper, FromService, LogonIdentity, MAX_MESSAGE, MAX_TEXT, MAX_UPDATE_INSTALLER,
     MAX_UPDATE_MANIFEST, ToHelper, ToService,
 };
 pub use pipe::{Ends, channel};

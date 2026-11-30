@@ -104,6 +104,45 @@ pub enum ToService {
     },
     /// Windows: this agent's virtual monitors go (Windows shows the PC's own screens again).
     RemoveMonitors,
+    /// macOS: the person's "keep this Mac awake" setting, which the service makes the system's (pmset, as root).
+    /// Answered with [`FromService::Reply`].
+    KeepAwake(AwakeMode),
+    /// macOS: restart (or shut down) this Mac in `delay` seconds (only root may; the service does it for the agent of
+    /// the person at the Mac's screen). Answered with [`FromService::Reply`].
+    Power { restart: bool, delay: u32 },
+    /// macOS: put Queqiao's virtual microphone (the driver in the app's own resources) where Core Audio loads it and
+    /// restart Core Audio, unless it is there already. Answered with [`FromService::Reply`].
+    InstallMicrophone,
+}
+
+/// macOS, "keep this Mac awake": as the system's own setting (pmset) is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AwakeMode {
+    /// The system's own sleep settings (Queqiao changes nothing).
+    Never,
+    /// The Mac never sleeps by itself (its display still may).
+    Always,
+    /// Only while on the power adapter.
+    OnPower,
+}
+
+impl AwakeMode {
+    pub fn code(self) -> u8 {
+        match self {
+            AwakeMode::Never => 0,
+            AwakeMode::Always => 1,
+            AwakeMode::OnPower => 2,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<AwakeMode> {
+        match code {
+            0 => Some(AwakeMode::Never),
+            1 => Some(AwakeMode::Always),
+            2 => Some(AwakeMode::OnPower),
+            _ => None,
+        }
+    }
 }
 
 /// The most an update's manifest may be in a message.
@@ -488,6 +527,13 @@ impl ToService {
                 out
             }
             ToService::RemoveMonitors => vec![9],
+            ToService::KeepAwake(mode) => vec![10, mode.code()],
+            ToService::Power { restart, delay } => {
+                let mut out = vec![11, u8::from(*restart)];
+                out.extend_from_slice(&delay.to_le_bytes());
+                out
+            }
+            ToService::InstallMicrophone => vec![12],
         }
     }
 
@@ -531,6 +577,12 @@ impl ToService {
                 })
             }
             [9] => Some(ToService::RemoveMonitors),
+            [10, mode] => AwakeMode::from_code(*mode).map(ToService::KeepAwake),
+            [11, restart @ (0 | 1), delay @ ..] if delay.len() == 4 => Some(ToService::Power {
+                restart: *restart == 1,
+                delay: u32::from_le_bytes(delay.try_into().ok()?),
+            }),
+            [12] => Some(ToService::InstallMicrophone),
             _ => None,
         }
     }
@@ -758,6 +810,18 @@ mod tests {
             },
             ToService::RemoveMonitors,
             ToService::Notice("the sign-in screen was used".into()),
+            ToService::KeepAwake(AwakeMode::Never),
+            ToService::KeepAwake(AwakeMode::Always),
+            ToService::KeepAwake(AwakeMode::OnPower),
+            ToService::Power {
+                restart: true,
+                delay: 10,
+            },
+            ToService::Power {
+                restart: false,
+                delay: 0,
+            },
+            ToService::InstallMicrophone,
         ] {
             assert_eq!(ToService::decode(&message.encode()), Some(message));
         }
@@ -783,6 +847,12 @@ mod tests {
         }
         assert_eq!(FromService::decode(&[3, 2]), None);
         assert_eq!(FromService::decode(&[3, 1, 0]), None);
+        // An unknown mode, a restart flag that is not 0 or 1, a delay too short or long.
+        assert_eq!(ToService::decode(&[10, 3]), None);
+        assert_eq!(ToService::decode(&[11, 2, 0, 0, 0, 0]), None);
+        assert_eq!(ToService::decode(&[11, 1, 0, 0, 0]), None);
+        assert_eq!(ToService::decode(&[11, 1, 0, 0, 0, 0, 0]), None);
+        assert_eq!(ToService::decode(&[12, 0]), None);
     }
 
     #[test]

@@ -631,6 +631,13 @@ fn supervise(logind: &Logind) {
                     *stalled |= !current.to_agent.send(reply.encode());
                 }
                 ToService::RemoveMonitors => {}
+                // macOS' own (its power, sleep settings and microphone driver): Linux' agents send none.
+                ToService::KeepAwake(_)
+                | ToService::Power { .. }
+                | ToService::InstallMicrophone => {
+                    let reply = FromService::Reply("refused: that is for the macOS service".into());
+                    *stalled |= !current.to_agent.send(reply.encode());
+                }
             }
         };
         if let Ok((id, request)) = incoming.recv_timeout(Duration::from_millis(500)) {
