@@ -1,0 +1,87 @@
+# macOS (the port's working branch `macos`): first a baseline, each crate of the workspace (its library and programs)
+# checked for macOS on its own, so one crate's errors do not hide another's. The per-crate results are pushed to the
+# branch ci-results-macos (replaced each run). The full workflow (packaging, tests, an end-to-end session) replaces
+# this one as the port lands.
+name: macos
+
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+
+# Read only: the check job runs third-party actions (each pinned to a commit), which never get a token that can write
+# to the repository; only the small `results` job below, which runs no third-party code but GitHub's own download
+# action, may push the results branch.
+permissions:
+  contents: read
+
+concurrency:
+  group: macos
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust targets
+        run: rustup target add x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Each crate checked for macOS
+        run: |
+          mkdir -p /tmp/macos_results/crates
+          sw_vers > /tmp/macos_results/system.txt; uname -m >> /tmp/macos_results/system.txt; rustc -V >> /tmp/macos_results/system.txt
+          : > /tmp/macos_results/summary.txt
+          for dir in crates/*/; do
+            crate=$(basename "$dir")
+            if cargo check -p "$crate" --keep-going > "/tmp/macos_results/crates/$crate.txt" 2>&1; then
+              echo "PASS $crate" >> /tmp/macos_results/summary.txt
+            else
+              echo "FAIL $crate ($(grep -c '^error' "/tmp/macos_results/crates/$crate.txt") errors)" >> /tmp/macos_results/summary.txt
+            fi
+          done
+          cat /tmp/macos_results/summary.txt
+
+      - name: Results for ci-results-macos
+        if: always()
+        run: |
+          mkdir -p /tmp/macos_results
+          echo "run ${{ github.run_number }} of ${{ github.sha }}" > /tmp/macos_results/RUN.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: results
+          path: /tmp/macos_results
+          if-no-files-found: ignore
+
+  results:
+    # Pushes the results branch: write access only here, and no third-party code.
+    needs: check
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: results
+          path: results
+      - name: Results to ci-results-macos
+        run: |
+          cd results
+          # A fresh repository: nothing from the check job's files configures git here (no .git, hooks or config).
+          rm -rf .git
+          git init -q
+          git checkout -q -b results
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "macos run ${{ github.run_number }}"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" results:ci-results-macos
