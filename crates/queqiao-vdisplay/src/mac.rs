@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGSize};
@@ -310,6 +310,10 @@ struct Monitor {
 
 /// The virtual screens this process made. Each lives as long as its object here: dropped (or the process gone), macOS
 /// removes it and goes back to the screens it had.
+///
+/// CoreGraphics hands the object out autoreleased too (seen on macOS 15: after our release the screen stayed online
+/// for as long as the thread lived, as the probe's main thread and the agent's session threads drain no pool of their
+/// own). So every message to these objects, and their release, happens inside an autorelease pool of its own.
 pub struct VirtualDisplay {
     classes: Classes,
     /// Where macOS calls the termination handlers.
@@ -356,7 +360,7 @@ impl VirtualDisplay {
         if monitors.len() >= MAX_MONITORS {
             return Err(format!("at most {MAX_MONITORS} virtual screens").into());
         }
-        let monitor = self.make(config)?;
+        let monitor = autoreleasepool(|_| self.make(config))?;
         let info = monitor.info;
         monitors.push(monitor);
         drop(monitors);
@@ -495,7 +499,7 @@ impl VirtualDisplay {
         let (made_wide, made_high) = monitors[index].config.max_pixels();
         if wide <= made_wide && high <= made_high {
             let monitor = &mut monitors[index];
-            monitor.info.mode_count = self.apply(&monitor.display, config)?;
+            monitor.info.mode_count = autoreleasepool(|_| self.apply(&monitor.display, config))?;
             monitor.info.preferred = config.preferred;
             monitor.info.hidpi = config.hidpi;
             // The size it was made for stays.
@@ -507,9 +511,9 @@ impl VirtualDisplay {
         }
         let old = monitors.remove(index);
         let old_id = old.info.display_id;
-        drop(old);
-        let _ = wait_until(Duration::from_secs(3), || !topology::is_online(old_id));
-        let mut monitor = self.make(config)?;
+        release(vec![old]);
+        let _ = wait_until(GONE_WITHIN, || !topology::is_online(old_id));
+        let mut monitor = autoreleasepool(|_| self.make(config))?;
         monitor.info.flags |= INFO_REPLUGGED;
         let info = monitor.info;
         monitors.push(monitor);
@@ -521,26 +525,41 @@ impl VirtualDisplay {
         Ok(info)
     }
 
-    /// Removes one screen, or all with id 0; returns once macOS has taken them away (at most a few seconds).
+    /// Removes one screen, or all with id 0; returns once macOS has taken them away (at most a few seconds). An error
+    /// when one is still online then.
     pub fn remove_monitor(&self, monitor_id: u32) -> Result<()> {
         let mut monitors = self.lock()?;
-        let before = monitors.len();
-        let mut gone = Vec::new();
-        monitors.retain(|m| {
-            let keep = monitor_id != 0 && m.info.monitor_id != monitor_id;
-            if !keep {
-                gone.push(m.info.display_id);
-            }
-            keep
-        });
-        if monitor_id != 0 && monitors.len() == before {
+        if monitor_id != 0 && !monitors.iter().any(|m| m.info.monitor_id == monitor_id) {
             return Err(Error(format!("no virtual screen {monitor_id}")));
         }
+        let (gone, kept): (Vec<Monitor>, Vec<Monitor>) = std::mem::take(&mut *monitors)
+            .into_iter()
+            .partition(|m| monitor_id == 0 || m.info.monitor_id == monitor_id);
+        *monitors = kept;
         drop(monitors);
-        let _ = wait_until(Duration::from_secs(3), || {
-            gone.iter().all(|id| !topology::is_online(*id))
-        });
+        let ids: Vec<u32> = gone.iter().map(|m| m.info.display_id).collect();
+        release(gone);
+        if wait_until(GONE_WITHIN, || {
+            ids.iter().all(|id| !topology::is_online(*id))
+        })
+        .is_err()
+        {
+            return Err(Error(format!(
+                "macOS still shows the virtual screen (display {ids:?}) after it was released"
+            )));
+        }
         Ok(())
+    }
+
+    /// How many references the screen's object has now (its retain count): a probe's diagnosis when a screen does not
+    /// go. None for no such screen.
+    #[doc(hidden)]
+    pub fn references(&self, monitor_id: u32) -> Option<usize> {
+        let monitors = self.lock().ok()?;
+        let monitor = monitors.iter().find(|m| m.info.monitor_id == monitor_id)?;
+        Some(autoreleasepool(|_| unsafe {
+            msg_send![&*monitor.display, retainCount]
+        }))
     }
 
     pub fn list(&self) -> Result<Vec<MonitorInfo>> {
@@ -556,6 +575,22 @@ impl VirtualDisplay {
             })
             .collect())
     }
+}
+
+impl Drop for VirtualDisplay {
+    fn drop(&mut self) {
+        if let Ok(monitors) = self.monitors.get_mut() {
+            release(std::mem::take(monitors));
+        }
+    }
+}
+
+/// How long macOS takes at most to take a released screen away.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+
+/// The screens' objects released inside a pool of their own, so that nothing of them waits in a pool of the thread.
+fn release(monitors: Vec<Monitor>) {
+    autoreleasepool(|_| drop(monitors));
 }
 
 /// Polls `done` every 50 ms until it holds or `limit` passes.
@@ -574,9 +609,14 @@ fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> std::result::R
 
 /// The arrangement of the screens (CoreGraphics' display configuration, for the person's login session only:
 /// kCGConfigureForSession, never saved to their settings).
+///
+/// Each call runs in an autorelease pool of its own, as the virtual screens' messages do (CoreGraphics may hand a
+/// virtual screen's object out autoreleased while it configures it).
 pub mod topology {
     use std::path::PathBuf;
     use std::time::Duration;
+
+    use objc2::rc::autoreleasepool;
 
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
@@ -593,6 +633,10 @@ pub mod topology {
 
     /// The screens macOS has online (also mirrored and sleeping ones).
     pub fn online() -> Vec<u32> {
+        autoreleasepool(|_| online_now())
+    }
+
+    fn online_now() -> Vec<u32> {
         let mut ids = [0u32; 32];
         let mut count = 0u32;
         let error =
@@ -672,6 +716,10 @@ pub mod topology {
 
     /// A display configuration: `change` adds to it; completed for the session, or cancelled on its error.
     fn configure(change: impl FnOnce(CGDisplayConfigRef) -> Result<()>) -> Result<()> {
+        autoreleasepool(|_| configure_now(change))
+    }
+
+    fn configure_now(change: impl FnOnce(CGDisplayConfigRef) -> Result<()>) -> Result<()> {
         let mut config: CGDisplayConfigRef = std::ptr::null_mut();
         let error = unsafe { CGBeginDisplayConfiguration(&mut config) };
         if error != CGError::Success || config.is_null() {
@@ -731,6 +779,10 @@ pub mod topology {
     /// Whether a screen of this Mac shows anything but the virtual one: on (not asleep) and not mirroring it, or the
     /// virtual one not the main screen (macOS arranged the screens anew: one woke or was plugged in).
     pub fn others_active(m: &MonitorInfo) -> Result<bool> {
+        autoreleasepool(|_| others_active_now(m))
+    }
+
+    fn others_active_now(m: &MonitorInfo) -> Result<bool> {
         if !is_online(m.display_id) {
             return Err("the virtual screen is not online".into());
         }
@@ -770,6 +822,10 @@ pub mod topology {
     /// virtual screen and so the captured picture stay as they are. macOS puts every screen's colours back by itself
     /// when this process ends, however it ends.
     pub fn set_dark(m: &MonitorInfo, dark: bool) -> Result<()> {
+        autoreleasepool(|_| set_dark_now(m, dark))
+    }
+
+    fn set_dark_now(m: &MonitorInfo, dark: bool) -> Result<()> {
         if !dark {
             CGDisplayRestoreColorSyncSettings();
             return Ok(());
