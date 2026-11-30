@@ -1290,7 +1290,7 @@ fn session_with(
         width: info.width,
         height: info.height,
     });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     lines.push(format!("input through {}", injector.describe()));
     // The screen shown (counted as queqiao_capture::screens does) and the picture size the viewer chose.
     // A resolution this session changes: put back when it ends (see ChangedMode).
@@ -2532,6 +2532,7 @@ fn session_with(
                                     microphone = Some((player, cable));
                                     text
                                 }
+                                None if cfg!(target_os = "macos") => "Queqiao's virtual microphone is not installed on that Mac (the Queqiao service installs it: is it running?)".to_string(),
                                 None => "that PC has no virtual microphone (VB-CABLE, for example, gives it one)".to_string(),
                             }
                         };
