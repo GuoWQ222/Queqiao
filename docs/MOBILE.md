@@ -180,8 +180,9 @@ Status (this file records what is done as it lands):
     shows them over the picture for a moment). In landscape the picture reaches the screen's top edge; with the status
     bar shown, a finger dragging a PC window's title bar there pulled down the notification shade (or the control
     center) and the window stayed put. Now the whole drag goes to the PC; a second swipe while the bars are shown opens
-    the shade as before. The bars are hidden again whenever the app has the focus back, and shown on leaving the
-    session. The emulator test swipes down from the top edge in landscape: the drag must reach the picture whole and
+    the shade as before. The bars are hidden again whenever the app has the focus back or the system shows them for
+    good (after the shade), and shown on leaving the session. The first time, Android shows its own one-time hint
+    ("Viewing full screen: to exit, swipe down from the top"); a tap puts it away for good. The emulator test swipes down from the top edge in landscape: the drag must reach the picture whole and
     the shade stay closed (the same swipe with the bars shown, the earlier way, is logged for comparison).
   - The desktop viewer's relay choice on the Network page (the user: "Add the option for relay server"): "Always
     through a relay server" and the relay server asked for first (Automatic, or one of the account's by place), kept

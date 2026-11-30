@@ -8,7 +8,7 @@
 # to OUT (default /tmp/android_e2e).
 # Needs: the APKs built (scripts/build_android.sh debug, then gradle assembleDebugAndroidTest), queqiao-server and
 # queqiao-agent built (cargo build --release --features queqiao-agent/test-switches: the options), Xvfb, xclock,
-# xev (x11-utils), python3, adb.
+# xev and xwininfo (x11-utils), python3, adb.
 # Prints ANDROID_E2E_PASS or ANDROID_E2E_FAIL <why>.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -32,13 +32,6 @@ done
 Xvfb :91 -screen 0 1280x720x24 -noreset > "$out/xvfb.log" 2>&1 &
 pids+=($!)
 sleep 1
-# What the display gets from the phone (clicks, wheel, moves), in a window under the clock: the test's gestures are
-# checked there (check_gestures.py).
-DISPLAY=:91 stdbuf -oL xev -geometry 1280x720+0+0 -event mouse > "$out/xev.log" 2>&1 &
-pids+=($!)
-sleep 0.5
-DISPLAY=:91 xclock -update 1 -geometry 400x400+100+100 > /dev/null 2>&1 &
-pids+=($!)
 
 data=$out/server
 init=$("$bin/queqiao-server" init --data "$data" 2>&1)
@@ -58,6 +51,17 @@ DISPLAY=:91 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user 
 agent=$!
 pids+=($agent)
 sleep 3
+# Its main window (880 x 580: the display has no tray) up before the record's window goes over it.
+for _ in $(seq 40); do DISPLAY=:91 xwininfo -root -tree 2> /dev/null | grep -q '"queqiao-agent"' && break; sleep 0.5; done
+# What the display gets from the phone (clicks, wheel, moves): a window over the whole display, mapped after the
+# agent's own window (no window manager: the last mapped is on top) so that one takes none of them; the test's
+# gestures are checked there (check_gestures.py). The clock over it: a picture that changes.
+DISPLAY=:91 stdbuf -oL xev -geometry 1280x720+0+0 -event mouse > "$out/xev.log" 2>&1 &
+pids+=($!)
+sleep 0.5
+DISPLAY=:91 xclock -update 1 -geometry 400x400+100+100 > /dev/null 2>&1 &
+pids+=($!)
+sleep 1
 
 adb install -r -g "$apk" > "$out/install.txt" 2>&1 || { cat "$out/install.txt"; finish "ANDROID_E2E_FAIL install app"; }
 adb install -r -g "$test_apk" >> "$out/install.txt" 2>&1 || { cat "$out/install.txt"; finish "ANDROID_E2E_FAIL install test"; }

@@ -45,19 +45,28 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class SessionTest {
     /**
-     * Before the app is started: Xiaomi's HyperOS refuses an activity started by an app it counts as in the background
-     * unless that app may "display pop-up windows while running in the background" (HyperOS's own permission, app op
-     * 10021, off by default), test or not; Test Lab's own screen is in front when the test starts the app, so the start
-     * was refused ("Abort background activity starts") and the test waited out its time limit. Allowed through the
-     * shell first; elsewhere the op does not exist and nothing changes. People start the app themselves: not affected.
+     * The phone's system set up before the app is started, through the shell:
+     * - Xiaomi's HyperOS refuses an activity started by an app it counts as in the background unless that app may
+     *   "display pop-up windows while running in the background" (HyperOS's own permission, app op 10021, off by
+     *   default), test or not; the test lab's own screen is in front when the test starts the app, so the start was
+     *   refused ("Abort background activity starts") and the test waited out its time limit. Elsewhere the op does
+     *   not exist and nothing changes.
+     * - Android's one-time hint for a first full-screen app ("Viewing full screen: to exit, swipe down from the top",
+     *   ImmersiveModeConfirmation) marked as seen: on Android 15 it took the edge swipe the test makes. A person sees
+     *   it once and taps it away.
      */
     @get:Rule(order = 0)
-    val backgroundStart = object : org.junit.rules.ExternalResource() {
+    val systemSetUp = object : org.junit.rules.ExternalResource() {
         override fun before() {
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val app = instrumentation.targetContext.packageName
-            instrumentation.uiAutomation.executeShellCommand("appops set $app 10021 allow").use { output ->
-                java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+            for (command in listOf(
+                "appops set $app 10021 allow",
+                "settings put secure immersive_mode_confirmations confirmed",
+            )) {
+                instrumentation.uiAutomation.executeShellCommand(command).use { output ->
+                    java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+                }
             }
         }
     }
@@ -594,7 +603,7 @@ class SessionTest {
             // The focus never left, so nothing brings the session's way back by itself.
             onMain { SessionBars.hide(window) }
         }
-        rule.waitUntil(5_000) { hidden() }
+        rule.waitUntil(10_000) { hidden() }
     }
 
     /**

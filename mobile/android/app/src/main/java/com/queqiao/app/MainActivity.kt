@@ -581,7 +581,11 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         if (focused) (context as? Activity)?.window?.let { SessionBars.hide(it) }
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { (context as? Activity)?.window?.let { SessionBars.show(it) } }
+        val stopKeeping = (context as? Activity)?.window?.let { SessionBars.keepHidden(it) }
+        onDispose {
+            stopKeeping?.invoke()
+            (context as? Activity)?.window?.let { SessionBars.show(it) }
+        }
     }
     // Mobile data: said once when the picture comes, and asked once when the picture uses a lot of it.
     val metered by engine.metered.collectAsState()
@@ -853,6 +857,31 @@ object SessionBars {
         val bars = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
         bars.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+
+    /**
+     * Hidden again whenever the system shows the status bar for good while the window has the focus (after the
+     * notification shade or a system dialog, when the focus alone did not bring them back): a swipe's bars for a
+     * moment are not reported as shown, so they come and go as the system has them. Returns the undo.
+     */
+    @Suppress("DEPRECATION")
+    fun keepHidden(window: android.view.Window): () -> Unit {
+        val decor = window.decorView
+        if (Build.VERSION.SDK_INT >= 30) {
+            decor.setOnApplyWindowInsetsListener { view, insets ->
+                if (insets.isVisible(android.view.WindowInsets.Type.statusBars()) && view.hasWindowFocus()) {
+                    view.post { hide(window) }
+                }
+                view.onApplyWindowInsets(insets)
+            }
+            return { decor.setOnApplyWindowInsetsListener(null) }
+        }
+        decor.setOnSystemUiVisibilityChangeListener { flags ->
+            if (flags and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN == 0 && decor.hasWindowFocus()) {
+                decor.post { hide(window) }
+            }
+        }
+        return { decor.setOnSystemUiVisibilityChangeListener(null) }
     }
 
     fun show(window: android.view.Window) {
