@@ -51,8 +51,13 @@ DISPLAY=:91 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user 
 agent=$!
 pids+=($agent)
 sleep 3
-# Its main window (880 x 580: the display has no tray) up before the record's window goes over it.
-for _ in $(seq 40); do DISPLAY=:91 xwininfo -root -tree 2> /dev/null | grep -q '"queqiao-agent"' && break; sleep 0.5; done
+# Its main window (880 x 580: the display has no tray) up before the record's window goes over it; not its 4 x 4
+# helper window, which comes first.
+for _ in $(seq 60); do
+    DISPLAY=:91 xwininfo -root -tree 2> /dev/null | grep -qE '"queqiao-agent"\) +[0-9]{3,}x[0-9]{3,}' && break
+    sleep 0.5
+done
+sleep 1
 # What the display gets from the phone (clicks, wheel, moves): a window over the whole display, mapped after the
 # agent's own window (no window manager: the last mapped is on top) so that one takes none of them; the test's
 # gestures are checked there (check_gestures.py). The clock over it: a picture that changes.
