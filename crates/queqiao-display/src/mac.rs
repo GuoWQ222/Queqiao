@@ -44,6 +44,32 @@ pub use privacy::PrivacyScreen;
 pub(crate) use status_item::StatusIcon;
 pub use window::Window;
 
+/// Puts the session banner (the GUI's borderless window of `size` points, drawn on this, the main thread) above
+/// every other window, the privacy screen's included, on every space and over full-screen programs. egui cannot name
+/// a window level of its own, so the banner is found among the program's windows by its look.
+pub(crate) fn lift_banner(size: [f32; 2]) {
+    use objc2_app_kit::{NSApplication, NSWindowCollectionBehavior, NSWindowStyleMask};
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let level = PrivacyScreen::banner_level();
+    for window in NSApplication::sharedApplication(mtm).windows() {
+        let frame = window.frame().size;
+        let banner = !window.styleMask().contains(NSWindowStyleMask::Titled)
+            && (frame.width - f64::from(size[0])).abs() < 1.0
+            && (frame.height - f64::from(size[1])).abs() < 1.0;
+        if banner && window.level() != level {
+            window.setLevel(level);
+            window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::Stationary,
+            );
+            window.orderFrontRegardless();
+        }
+    }
+}
+
 /// The main screen's width in points (the GUI's units), for placing the banner. CoreGraphics answers on any thread.
 pub(crate) fn screen_width() -> Option<f32> {
     let bounds = objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID());

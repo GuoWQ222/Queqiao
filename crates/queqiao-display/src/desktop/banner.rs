@@ -56,15 +56,19 @@ impl View for BannerView {
                 (outer.height() * scale).ceil() as u32,
             )));
         }
-        // Kept above windows opened since, every 2 s (a command each frame would make it draw without end).
+        // Kept above windows opened since, every 2 s (a command each frame would make it draw without end). macOS:
+        // above the privacy screen's level too, which egui's "always on top" is not.
         if self
             .raised
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
         {
             self.raised = Some(Instant::now());
+            #[cfg(not(target_os = "macos"))]
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                 egui::WindowLevel::AlwaysOnTop,
             ));
+            #[cfg(target_os = "macos")]
+            crate::mac::lift_banner(BANNER_SIZE);
         }
         egui::CentralPanel::default()
             .frame(
