@@ -161,8 +161,11 @@ mod mac {
         }
 
         if CGPreflightScreenCaptureAccess() {
+            // In a pool of its own, as the library's calls: nothing of the screen may wait in the thread's pool.
             #[allow(deprecated)]
-            let picture = objc2_core_graphics::CGDisplayCreateImage(info.display_id);
+            let picture = objc2::rc::autoreleasepool(|_| {
+                objc2_core_graphics::CGDisplayCreateImage(info.display_id)
+            });
             match picture {
                 Some(image) => {
                     let size = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
@@ -182,21 +185,31 @@ mod mac {
             super_screen(&mut report, &info);
         }
 
+        // Its object's references just before (1: only ours, so the release takes the screen away).
         let id = info.display_id;
-        match driver.remove_monitor(info.monitor_id) {
-            Ok(()) => report.check(
-                "remove",
-                wait(Duration::from_secs(3), || !topology::is_online(id)),
-                "the virtual screen went offline",
+        let references = driver.references(info.monitor_id);
+        let removing = Instant::now();
+        let removed = driver.remove_monitor(info.monitor_id);
+        let gone = !topology::is_online(id);
+        report.check(
+            "remove",
+            removed.is_ok() && gone,
+            format!(
+                "display {id} {} {} ms after its release (references before: {references:?}){}",
+                if gone { "offline" } else { "still online" },
+                removing.elapsed().as_millis(),
+                removed
+                    .err()
+                    .map(|e| format!("; {}", e.message()))
+                    .unwrap_or_default()
             ),
-            Err(error) => report.fail("remove", error.message()),
-        }
+        );
         if with_super {
             let back = topology::restore();
             topology::forget();
             report.check(
                 "layout after",
-                back.is_ok(),
+                back.is_ok() && !topology::online().contains(&id),
                 format!(
                     "{back:?}; main {}, online {:?}",
                     CGMainDisplayID(),
