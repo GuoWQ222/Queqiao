@@ -8,6 +8,10 @@
 //! - Linux, X11: RandR (the output's modes, the CRTC set to one, the screen's size made to fit); back to the mode it
 //!   had. GNOME on Wayland: mutter's display settings (queqiao_portal::display_config), applied "temporarily" (never
 //!   saved). One screen at a time; a PC with several screens side by side keeps its layout (refused there for now).
+//! - macOS: CoreGraphics' display modes (CGDisplayCopyAllDisplayModes, with the low-resolution twins of HiDPI modes),
+//!   sizes in pixels as elsewhere; a change made for this process only (CGConfigureDisplayWithDisplayMode,
+//!   kCGConfigureForAppOnly: macOS puts the mode back by itself when the agent ends, a crash too), back to the exact
+//!   mode it had. Of two modes of a size (HiDPI or not) the screen keeps the density it has ([`closest_mode`]).
 //!
 //! A change made is remembered in a file ([`pending_restore`]): a Queqiao that ended without putting the size back
 //! (a crash) puts it back when it starts again.
@@ -31,11 +35,99 @@ pub fn tidy(mut sizes: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     sizes
 }
 
+/// One mode of a screen as macOS lists it: its size in pixels and in points (the pixels over the screen's density,
+/// twice as many for HiDPI), and its refresh rate (Hz; 0 where the screen gives none, as built-in panels may).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenMode {
+    pub pixels: (u32, u32),
+    pub points: (u32, u32),
+    pub refresh: f64,
+}
+
+impl ScreenMode {
+    /// More pixels than points: macOS' "Retina" look.
+    pub fn hidpi(&self) -> bool {
+        self.pixels.0 > self.points.0
+    }
+
+    fn same_refresh(&self, other: &ScreenMode) -> bool {
+        (self.refresh - other.refresh).abs() < 0.5
+    }
+
+    /// The refresh rate for ordering (millihertz).
+    fn refresh_key(&self) -> u32 {
+        (self.refresh.max(0.0) * 1000.0).round() as u32
+    }
+}
+
+/// Which of `modes` to switch to for a picture of `wanted` pixels, with the screen now at `now`: that size where the
+/// screen has it, else the largest inside it, else the smallest. Of the modes of that size, the one of the density
+/// the screen has now (HiDPI or not: the person's chosen look stays; going back to the screen's own size then finds
+/// its own mode), then of the refresh rate it has now, then the highest.
+pub fn closest_mode(modes: &[ScreenMode], wanted: (u32, u32), now: &ScreenMode) -> Option<usize> {
+    let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+    let size = if modes.iter().any(|m| m.pixels == wanted) {
+        wanted
+    } else {
+        modes
+            .iter()
+            .map(|m| m.pixels)
+            .filter(|(w, h)| *w <= wanted.0 && *h <= wanted.1)
+            .max_by_key(|&(w, h)| (area((w, h)), w))
+            .or_else(|| modes.iter().map(|m| m.pixels).min_by_key(|&p| area(p)))?
+    };
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.pixels == size)
+        .max_by_key(|(_, m)| {
+            (
+                m.hidpi() == now.hidpi(),
+                m.same_refresh(now),
+                m.refresh_key(),
+            )
+        })
+        .map(|(index, _)| index)
+}
+
+/// Which of `modes` gives the screen at `pixels` the scale nearest to `scale` percent (points = pixels * 100 / scale:
+/// 200 % is HiDPI, 100 % one point a pixel); the refresh rate as `now`'s where it can, else the highest.
+pub fn scaled_mode(
+    modes: &[ScreenMode],
+    pixels: (u32, u32),
+    scale: u16,
+    now: &ScreenMode,
+) -> Option<usize> {
+    let wanted = f64::from(pixels.0) * 100.0 / f64::from(scale.max(1));
+    modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.pixels == pixels)
+        .min_by(|(_, a), (_, b)| {
+            let off = |m: &ScreenMode| (f64::from(m.points.0) - wanted).abs();
+            off(a)
+                .total_cmp(&off(b))
+                .then_with(|| b.same_refresh(now).cmp(&a.same_refresh(now)))
+                .then_with(|| b.refresh_key().cmp(&a.refresh_key()))
+        })
+        .map(|(index, _)| index)
+}
+
+/// A mode's scale in percent (its pixels over its points).
+pub fn scale_of(mode: &ScreenMode) -> u16 {
+    (u64::from(mode.pixels.0) * 100 / u64::from(mode.points.0.max(1))).min(u64::from(u16::MAX))
+        as u16
+}
+
 /// Where a change waiting to be undone is noted (the screen's name per line).
 fn marker() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(any(windows, target_os = "macos")))]
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -123,6 +215,37 @@ pub fn restore_display_mode(index: usize, original: (u32, u32)) -> Result<(), St
     let result = platform::restore_named(&name, original);
     note_restored(&name);
     result
+}
+
+/// macOS: the screens as the capture counts them (CGDirectDisplayIDs): the active ones, the main one first, without
+/// those mirroring another (they show its picture). Super Screen finds its virtual screen's index here.
+#[cfg(target_os = "macos")]
+pub fn screen_ids() -> Vec<u32> {
+    platform::displays()
+}
+
+/// macOS: the index (as [`screen_ids`] counts them) of display `id`.
+#[cfg(target_os = "macos")]
+pub fn screen_index_of(id: u32) -> Option<usize> {
+    platform::displays()
+        .iter()
+        .position(|display| *display == id)
+}
+
+/// macOS: every mode of display `id` (with the low-resolution twins of HiDPI modes), as [`ScreenMode`]s.
+#[cfg(target_os = "macos")]
+pub fn screen_modes(id: u32) -> Vec<ScreenMode> {
+    platform::all(id)
+        .into_iter()
+        .map(|(mode, _)| mode)
+        .collect()
+}
+
+/// macOS: display `id` (a Super Screen) at the scale nearest `scale` percent with the pixels it has (HiDPI for 200 %),
+/// for this process; the scale it has then.
+#[cfg(target_os = "macos")]
+pub fn set_scale(id: u32, scale: u16) -> Result<u16, String> {
+    platform::set_scale(id, scale)
 }
 
 #[cfg(windows)]
@@ -489,9 +612,290 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::sync::Mutex;
+
+    use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString};
+    use objc2_core_graphics::{
+        CGBeginDisplayConfiguration, CGCancelDisplayConfiguration, CGCompleteDisplayConfiguration,
+        CGConfigureDisplayWithDisplayMode, CGConfigureOption, CGDirectDisplayID,
+        CGDisplayConfigRef, CGDisplayCopyAllDisplayModes, CGDisplayCopyDisplayMode,
+        CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayModelNumber, CGDisplaySerialNumber,
+        CGDisplayVendorNumber, CGError, CGGetActiveDisplayList, CGMainDisplayID,
+        CGRestorePermanentDisplayConfiguration, kCGDisplayShowDuplicateLowResolutionModes,
+        kCGNullDirectDisplay,
+    };
+
+    use super::{DisplayModes, ScreenMode, closest_mode, scale_of, scaled_mode, tidy};
+
+    /// Each changed screen's own mode (its name, the mode's number and description), to go back to exactly that
+    /// one: of two modes of a size, the person's (HiDPI or not, its refresh rate).
+    static OWN: Mutex<Vec<(String, i32, ScreenMode)>> = Mutex::new(Vec::new());
+
+    pub(super) fn displays() -> Vec<u32> {
+        let mut ids = [0u32; 32];
+        let mut count = 0u32;
+        let error =
+            unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+        if error != CGError::Success {
+            return Vec::new();
+        }
+        let main = CGMainDisplayID();
+        let mut list: Vec<u32> = ids[..(count as usize).min(ids.len())]
+            .iter()
+            .copied()
+            .filter(|id| CGDisplayMirrorsDisplay(*id) == kCGNullDirectDisplay)
+            .collect();
+        // The main screen first (macOS lists it first too; made sure of).
+        list.sort_by_key(|id| *id != main);
+        list
+    }
+
+    fn display(index: usize) -> Result<CGDirectDisplayID, String> {
+        let list = displays();
+        list.get(index)
+            .copied()
+            .ok_or_else(|| format!("screen {index} not found ({} attached)", list.len()))
+    }
+
+    /// The screen's name for the note of a change: "vendor-model-serial", the same for it whatever its number.
+    fn name(display: CGDirectDisplayID) -> String {
+        format!(
+            "{}-{}-{}",
+            CGDisplayVendorNumber(display),
+            CGDisplayModelNumber(display),
+            CGDisplaySerialNumber(display)
+        )
+    }
+
+    fn describe(mode: &CGDisplayMode) -> ScreenMode {
+        let mode = Some(mode);
+        ScreenMode {
+            pixels: (
+                CGDisplayMode::pixel_width(mode) as u32,
+                CGDisplayMode::pixel_height(mode) as u32,
+            ),
+            points: (
+                CGDisplayMode::width(mode) as u32,
+                CGDisplayMode::height(mode) as u32,
+            ),
+            refresh: CGDisplayMode::refresh_rate(mode),
+        }
+    }
+
+    /// The screen's modes that a desktop can use, with the low-resolution twins of HiDPI modes (macOS leaves those
+    /// out unless asked).
+    pub(super) fn all(display: CGDirectDisplayID) -> Vec<(ScreenMode, CFRetained<CGDisplayMode>)> {
+        let key: &CFString = unsafe { kCGDisplayShowDuplicateLowResolutionModes };
+        let options =
+            CFDictionary::<CFString, CFBoolean>::from_slices(&[key], &[CFBoolean::new(true)]);
+        let Some(list) =
+            (unsafe { CGDisplayCopyAllDisplayModes(display, Some(options.as_opaque())) })
+        else {
+            return Vec::new();
+        };
+        // The array holds display modes (CGDisplayCopyAllDisplayModes' documented contents).
+        let list = unsafe { CFRetained::cast_unchecked::<CFArray<CGDisplayMode>>(list) };
+        list.iter()
+            .filter(|mode| CGDisplayMode::is_usable_for_desktop_gui(Some(mode)))
+            .map(|mode| (describe(&mode), mode))
+            .collect()
+    }
+
+    fn current(
+        display: CGDirectDisplayID,
+    ) -> Result<(ScreenMode, CFRetained<CGDisplayMode>), String> {
+        let mode = CGDisplayCopyDisplayMode(display).ok_or("the screen's mode cannot be read")?;
+        Ok((describe(&mode), mode))
+    }
+
+    /// The screen to `mode`, for this process only: macOS puts the person's own mode back when the agent ends.
+    fn apply(display: CGDirectDisplayID, mode: &CGDisplayMode) -> Result<(), String> {
+        let mut config: CGDisplayConfigRef = std::ptr::null_mut();
+        let error = unsafe { CGBeginDisplayConfiguration(&mut config) };
+        if error != CGError::Success || config.is_null() {
+            return Err(format!(
+                "macOS did not start a display configuration ({})",
+                error.0
+            ));
+        }
+        let error = unsafe { CGConfigureDisplayWithDisplayMode(config, display, Some(mode), None) };
+        if error != CGError::Success {
+            unsafe { CGCancelDisplayConfiguration(config) };
+            return Err(format!("macOS refused the mode ({})", error.0));
+        }
+        let error =
+            unsafe { CGCompleteDisplayConfiguration(config, CGConfigureOption::ForAppOnly) };
+        if error != CGError::Success {
+            return Err(format!("macOS did not change the mode ({})", error.0));
+        }
+        Ok(())
+    }
+
+    pub(super) fn name_and_size(index: usize) -> Result<(String, (u32, u32)), String> {
+        let display = display(index)?;
+        Ok((name(display), current(display)?.0.pixels))
+    }
+
+    pub(super) fn modes(index: usize) -> Result<DisplayModes, String> {
+        let display = display(index)?;
+        let (now, _) = current(display)?;
+        Ok(DisplayModes {
+            current: now.pixels,
+            sizes: tidy(all(display).iter().map(|(mode, _)| mode.pixels).collect()),
+        })
+    }
+
+    pub(super) fn set(index: usize, width: u32, height: u32) -> Result<(), String> {
+        let display = display(index)?;
+        let (now, now_mode) = current(display)?;
+        let modes = all(display);
+        if !modes.iter().any(|(mode, _)| mode.pixels == (width, height)) {
+            return Err(format!("that screen has no {width}x{height} mode"));
+        }
+        let described: Vec<ScreenMode> = modes.iter().map(|(mode, _)| *mode).collect();
+        let chosen = closest_mode(&described, (width, height), &now)
+            .ok_or_else(|| format!("that screen has no {width}x{height} mode"))?;
+        let screen = name(display);
+        if let Ok(mut own) = OWN.lock()
+            && !own.iter().any(|(at, _, _)| *at == screen)
+        {
+            own.push((
+                screen,
+                CGDisplayMode::io_display_mode_id(Some(&now_mode)),
+                now,
+            ));
+        }
+        apply(display, &modes[chosen].1)
+    }
+
+    /// The screen named `name` back to its own mode: the very one it had (noted at the change), else the mode of
+    /// `original`'s size closest to the one it has. After a crash macOS has put the mode back by itself already; if
+    /// not, the person's own display settings are applied again.
+    pub(super) fn restore_named(name_wanted: &str, original: (u32, u32)) -> Result<(), String> {
+        let own = OWN.lock().ok().and_then(|mut own| {
+            let at = own.iter().position(|(at, _, _)| at == name_wanted)?;
+            Some(own.remove(at))
+        });
+        let Some(display) = displays().into_iter().find(|id| name(*id) == name_wanted) else {
+            return Err(format!("screen {name_wanted} not found"));
+        };
+        let (now, _) = current(display)?;
+        let modes = all(display);
+        let chosen = match own {
+            Some((_, number, mode)) => modes
+                .iter()
+                .position(|(m, cg)| {
+                    CGDisplayMode::io_display_mode_id(Some(cg)) == number && *m == mode
+                })
+                .or_else(|| {
+                    let described: Vec<ScreenMode> = modes.iter().map(|(m, _)| *m).collect();
+                    closest_mode(&described, mode.pixels, &mode)
+                }),
+            None if now.pixels == original => return Ok(()),
+            None => {
+                CGRestorePermanentDisplayConfiguration();
+                return Ok(());
+            }
+        };
+        let chosen = chosen.ok_or("the screen's own mode is not there any more")?;
+        if modes[chosen].0 == now {
+            return Ok(());
+        }
+        apply(display, &modes[chosen].1)
+    }
+
+    pub(super) fn set_scale(display: CGDirectDisplayID, scale: u16) -> Result<u16, String> {
+        let (now, _) = current(display)?;
+        let modes = all(display);
+        let described: Vec<ScreenMode> = modes.iter().map(|(m, _)| *m).collect();
+        let chosen = scaled_mode(&described, now.pixels, scale, &now)
+            .ok_or("the screen has no mode of its size")?;
+        if modes[chosen].0 != now {
+            apply(display, &modes[chosen].1)?;
+        }
+        Ok(scale_of(&modes[chosen].0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mode(pixels: (u32, u32), points: (u32, u32), refresh: f64) -> ScreenMode {
+        ScreenMode {
+            pixels,
+            points,
+            refresh,
+        }
+    }
+
+    /// A Retina laptop's list: HiDPI modes, their low-resolution twins, one native 1x mode, two refresh rates.
+    fn laptop() -> Vec<ScreenMode> {
+        vec![
+            mode((2880, 1800), (1440, 900), 60.0),
+            mode((2880, 1800), (1440, 900), 120.0),
+            mode((1440, 900), (1440, 900), 60.0),
+            mode((3360, 2100), (1680, 1050), 60.0),
+            mode((1680, 1050), (1680, 1050), 60.0),
+            mode((2048, 1280), (1024, 640), 60.0),
+            mode((1024, 640), (1024, 640), 60.0),
+            mode((2880, 1800), (2880, 1800), 60.0),
+        ]
+    }
+
+    #[test]
+    fn a_mode_of_the_size_asked_keeps_the_screens_density_and_refresh_rate() {
+        let modes = laptop();
+        // Now HiDPI 1440 x 900 points at 120 Hz.
+        let now = modes[1];
+        // Its own size: its own mode, not the 1x one of the same pixels, nor the 60 Hz one.
+        assert_eq!(closest_mode(&modes, (2880, 1800), &now), Some(1));
+        // A size only a 1x mode has: that one.
+        assert_eq!(closest_mode(&modes, (1680, 1050), &now), Some(4));
+        // A 1x screen asked for its own size keeps 1x.
+        let flat = modes[7];
+        assert_eq!(closest_mode(&modes, (2880, 1800), &flat), Some(7));
+        assert!(modes[1].hidpi() && !modes[7].hidpi());
+    }
+
+    #[test]
+    fn a_size_the_screen_lacks_gives_the_largest_inside_it_else_the_smallest() {
+        let modes = laptop();
+        let now = modes[0];
+        // 1920 x 1200: the largest inside is 1680 x 1050.
+        assert_eq!(
+            closest_mode(&modes, (1920, 1200), &now).map(|i| modes[i].pixels),
+            Some((1680, 1050))
+        );
+        // Smaller than any: the smallest.
+        assert_eq!(
+            closest_mode(&modes, (800, 600), &now).map(|i| modes[i].pixels),
+            Some((1024, 640))
+        );
+        assert_eq!(closest_mode(&[], (800, 600), &now), None);
+    }
+
+    #[test]
+    fn the_scale_picks_the_density_with_the_same_pixels() {
+        // A virtual screen of 2560 x 1440 offered at 1x and HiDPI.
+        let modes = vec![
+            mode((2560, 1440), (2560, 1440), 60.0),
+            mode((2560, 1440), (1280, 720), 60.0),
+            mode((1280, 720), (1280, 720), 60.0),
+        ];
+        let now = modes[0];
+        assert_eq!(scaled_mode(&modes, (2560, 1440), 200, &now), Some(1));
+        assert_eq!(scaled_mode(&modes, (2560, 1440), 100, &now), Some(0));
+        // macOS has only these two: 125 % is nearer 100, 175 % nearer 200, 300 % is HiDPI.
+        assert_eq!(scaled_mode(&modes, (2560, 1440), 125, &now), Some(0));
+        assert_eq!(scaled_mode(&modes, (2560, 1440), 175, &now), Some(1));
+        assert_eq!(scaled_mode(&modes, (2560, 1440), 300, &now), Some(1));
+        assert_eq!(scale_of(&modes[1]), 200);
+        assert_eq!(scale_of(&modes[0]), 100);
+        assert_eq!(scaled_mode(&modes, (1920, 1080), 100, &now), None);
+    }
 
     #[test]
     fn sizes_are_offered_once_and_largest_first() {
