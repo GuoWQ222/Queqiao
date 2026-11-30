@@ -709,6 +709,14 @@ const CHINESE: &[(&str, &str)] = &[
         "GNOME did not make the virtual screen: {why}",
         "GNOME 未能建立虚拟屏幕：{why}",
     ),
+    (
+        "This Mac cannot make a virtual screen, so Super Screen is not available: {why}",
+        "这台 Mac 无法建立虚拟屏幕，因此无法使用超级屏幕：{why}",
+    ),
+    (
+        "macOS did not make the virtual screen: {why}",
+        "macOS 未能建立虚拟屏幕：{why}",
+    ),
     ("Screens", "屏幕"),
     ("Screen {n}", "屏幕 {n}"),
     ("As that screen", "与那台电脑的屏幕一致"),
