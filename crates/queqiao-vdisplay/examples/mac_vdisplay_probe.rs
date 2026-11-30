@@ -3,6 +3,10 @@
 //! with `--super`, also makes it the only screen (this Mac's own mirror it) and puts the layout back. Each step prints
 //! a PASS, FAIL or SKIP line; the exit code is 1 when any step failed.
 //!
+//! The removal is watched both ways a program may wait: the screen released on a worker thread (as the agent's session
+//! does) while this main thread first leaves its run loop idle, then runs it; then a second screen released on the main
+//! thread, whose wait runs the run loop. The display changes macOS reports and its termination handlers are listed.
+//!
 //!   cargo run -p queqiao-vdisplay --example mac_vdisplay_probe [-- --super]
 //!
 //! Needs a logged-in GUI session (a WindowServer: hosted macOS runners have one, a plain SSH login to a Mac without a
@@ -21,13 +25,101 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
+    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use objc2_core_graphics::{
-        CGDisplayBounds, CGImage, CGMainDisplayID, CGPreflightScreenCaptureAccess,
+        CGDisplayBounds, CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfigurationCallback,
+        CGImage, CGMainDisplayID, CGPreflightScreenCaptureAccess,
     };
-    use queqiao_capture::display_mode::{screen_index_of, screen_mode, screen_modes, set_scale};
-    use queqiao_vdisplay::{Mode, MonitorConfig, VirtualDisplay, available, topology};
+    use queqiao_capture::display_mode::{
+        screen_ids, screen_index_of, screen_mode, screen_modes, set_scale,
+    };
+    use queqiao_vdisplay::{
+        Mode, MonitorConfig, VirtualDisplay, available, terminations, topology,
+    };
+
+    /// The display changes macOS reported (display, flags), in order.
+    static CHANGES: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+    unsafe extern "C-unwind" fn changed(
+        display: u32,
+        flags: CGDisplayChangeSummaryFlags,
+        _: *mut c_void,
+    ) {
+        if let Ok(mut changes) = CHANGES.lock() {
+            changes.push((display, flags.0));
+        }
+    }
+
+    /// The reported changes of `display` so far: "add", "remove" and the other flags in hex.
+    fn changes_of(display: u32) -> Vec<String> {
+        let changes = CHANGES.lock().map(|c| c.clone()).unwrap_or_default();
+        changes
+            .into_iter()
+            .filter(|(of, _)| *of == display)
+            .map(|(_, flags)| match flags {
+                f if f & 0x20 != 0 => format!("remove({f:#x})"),
+                f if f & 0x10 != 0 => format!("add({f:#x})"),
+                f => format!("{f:#x}"),
+            })
+            .collect()
+    }
+
+    /// What was seen of a released screen within a time: when it left the online list and the capture's list.
+    struct Seen {
+        offline: Option<u128>,
+        unlisted: Option<u128>,
+        callbacks: Vec<String>,
+    }
+
+    impl Seen {
+        fn line(&self, limit: Duration) -> String {
+            let at = |time: Option<u128>| {
+                time.map_or(format!("not within {} ms", limit.as_millis()), |ms| {
+                    format!("after {ms} ms")
+                })
+            };
+            format!(
+                "offline {}, out of the capture's list {}; display changes reported {:?}",
+                at(self.offline),
+                at(self.unlisted),
+                self.callbacks
+            )
+        }
+    }
+
+    /// Watches display `id` for up to `limit`, the main run loop running meanwhile (`pump`) or idle.
+    fn watch(id: u32, limit: Duration, pump: bool) -> Seen {
+        let started = Instant::now();
+        let mut seen = Seen {
+            offline: None,
+            unlisted: None,
+            callbacks: Vec::new(),
+        };
+        loop {
+            let ms = started.elapsed().as_millis();
+            if seen.offline.is_none() && !topology::is_online(id) {
+                seen.offline = Some(ms);
+            }
+            if seen.unlisted.is_none() && !screen_ids().contains(&id) {
+                seen.unlisted = Some(ms);
+            }
+            if (seen.offline.is_some() && seen.unlisted.is_some()) || started.elapsed() > limit {
+                break;
+            }
+            if pump {
+                let mode = unsafe { kCFRunLoopDefaultMode };
+                CFRunLoop::run_in_mode(mode, 0.1, false);
+            } else {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        seen.callbacks = changes_of(id);
+        seen
+    }
 
     #[derive(Default)]
     struct Report {
@@ -93,6 +185,8 @@ mod mac {
             report.fail("classes", error.message());
             return 1;
         }
+        // Delivered through the main run loop (it runs while the removal is watched).
+        unsafe { CGDisplayRegisterReconfigurationCallback(Some(changed), std::ptr::null_mut()) };
         report.pass(
             "classes",
             "CGVirtualDisplay and its descriptor, mode and settings classes answer",
@@ -185,25 +279,9 @@ mod mac {
             super_screen(&mut report, &info);
         }
 
-        // Its object's references just before (1: only ours, so the release takes the screen away).
         let id = info.display_id;
-        let references = driver.references(info.monitor_id);
-        let removing = Instant::now();
-        let removed = driver.remove_monitor(info.monitor_id);
-        let gone = !topology::is_online(id);
-        report.check(
-            "remove",
-            removed.is_ok() && gone,
-            format!(
-                "display {id} {} {} ms after its release (references before: {references:?}){}",
-                if gone { "offline" } else { "still online" },
-                removing.elapsed().as_millis(),
-                removed
-                    .err()
-                    .map(|e| format!("; {}", e.message()))
-                    .unwrap_or_default()
-            ),
-        );
+        remove_on_worker(&mut report, &driver, info.monitor_id, id);
+        remove_on_main(&mut report, &driver);
         if with_super {
             let back = topology::restore();
             topology::forget();
@@ -218,6 +296,72 @@ mod mac {
             );
         }
         i32::from(report.failed)
+    }
+
+    /// The screen released on a worker thread, as the agent's session does: watched for 2 s with this main thread's run
+    /// loop idle, then for up to 6 s with it running.
+    fn remove_on_worker(report: &mut Report, driver: &VirtualDisplay, monitor: u32, id: u32) {
+        // Its object's references just before (1: only ours, so the release reaches it).
+        let references = driver.references(monitor);
+        let ended = terminations();
+        let (removed, idle, running) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| driver.remove_monitor(monitor));
+            let idle = watch(id, Duration::from_secs(2), false);
+            let running = watch(id, Duration::from_secs(6), true);
+            let removed = worker
+                .join()
+                .unwrap_or_else(|_| Err("the worker panicked".into()));
+            (removed, idle, running)
+        });
+        println!(
+            "INFO remove on a worker: references before {references:?}; termination handlers run {}",
+            terminations() - ended
+        );
+        println!(
+            "INFO   main run loop idle: {}",
+            idle.line(Duration::from_secs(2))
+        );
+        println!(
+            "INFO   main run loop running: {}",
+            running.line(Duration::from_secs(6))
+        );
+        let gone = !topology::is_online(id);
+        report.check(
+            "remove",
+            gone,
+            format!(
+                "display {id} {}; remove_monitor on the worker: {:?}",
+                if gone { "offline" } else { "still online" },
+                removed.map_err(|e| e.message())
+            ),
+        );
+    }
+
+    /// A second screen released on the main thread: remove_monitor's wait runs the run loop there.
+    fn remove_on_main(report: &mut Report, driver: &VirtualDisplay) {
+        let config = MonitorConfig::new(8, Mode::new(1280, 720, 60));
+        let info = match driver.add_monitor(&config) {
+            Ok(info) => info,
+            Err(error) => {
+                report.fail("remove on main", format!("not made: {}", error.message()));
+                return;
+            }
+        };
+        let started = Instant::now();
+        let removed = driver.remove_monitor(info.monitor_id);
+        let gone = !topology::is_online(info.display_id);
+        report.check(
+            "remove on main",
+            removed.is_ok() && gone,
+            format!(
+                "display {} {} after {} ms ({:?}); display changes reported {:?}",
+                info.display_id,
+                if gone { "offline" } else { "still online" },
+                started.elapsed().as_millis(),
+                removed.map_err(|e| e.message()),
+                changes_of(info.display_id)
+            ),
+        );
     }
 
     /// Super Screen's arrangement: the virtual screen made the only one and the layout put back with it still there.
