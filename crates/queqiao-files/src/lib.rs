@@ -911,9 +911,34 @@ fn mark_from_elsewhere(path: &Path) {
     };
 }
 
-/// Apple's systems (the iOS app's core): no mark. Their own (com.apple.quarantine) is for apps downloading for the
-/// person in a Mac's Finder; in the iOS app's sandbox nothing reads it. (Their setxattr also takes six arguments.)
-#[cfg(target_vendor = "apple")]
+/// macOS (docs/MACOS.md): the system's own mark for downloaded files, `com.apple.quarantine`, as Windows' Internet
+/// zone: Gatekeeper then checks a received program or script before it first runs, and Finder says where it came from.
+/// Left out where the file system has no extended attributes.
+#[cfg(target_os = "macos")]
+fn mark_from_elsewhere(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    // flags (0001: downloaded); when, in hex; the program that received it.
+    let value = format!("0001;{now:08x};Queqiao;");
+    unsafe {
+        libc::setxattr(
+            name.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+}
+
+/// iOS (the app's core): no mark; in the app's sandbox nothing reads it.
+#[cfg(all(target_vendor = "apple", not(target_os = "macos")))]
 fn mark_from_elsewhere(_path: &Path) {}
 
 /// Bytes free for this user on the disk of `folder`.
@@ -2495,6 +2520,25 @@ mod tests {
         (read >= 0).then(|| String::from_utf8_lossy(&buffer[..read as usize]).into_owned())
     }
 
+    /// The download mark a received file got on macOS (`com.apple.quarantine`), if any.
+    #[cfg(target_os = "macos")]
+    fn quarantine_mark(path: &Path) -> Option<String> {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut buffer = [0u8; 128];
+        let read = unsafe {
+            libc::getxattr(
+                name.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0,
+                0,
+            )
+        };
+        (read >= 0).then(|| String::from_utf8_lossy(&buffer[..read as usize]).into_owned())
+    }
+
     /// Whether the file system of `path` keeps user attributes: one set and read back on it.
     #[cfg(all(unix, not(target_vendor = "apple")))]
     fn user_attributes_kept(path: &Path) -> bool {
@@ -2599,6 +2643,15 @@ mod tests {
             #[cfg(all(unix, not(target_vendor = "apple")))]
             if user_attributes_kept(&source) {
                 assert_eq!(origin_mark(path).as_deref(), Some("queqiao://transfer"));
+            }
+            // macOS: the system's download mark, naming Queqiao.
+            #[cfg(target_os = "macos")]
+            {
+                let mark = quarantine_mark(path).unwrap_or_default();
+                assert!(
+                    mark.starts_with("0001;") && mark.ends_with(";Queqiao;"),
+                    "{mark:?}"
+                );
             }
         }
         let names: Vec<String> = std::fs::read_dir(&inbox_dir)

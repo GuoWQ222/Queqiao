@@ -424,11 +424,32 @@ fn system_folders() -> Vec<PathBuf> {
 
 /// The system's own folders (those this PC has). Not /root: root's home is protected as its home, and no other
 /// account can delete it (the name also made the Linux package's check for the build machine's folders refuse it).
+/// macOS' own besides (/System, /Library, /Applications, /private and the links into it, the mounted drives' folder).
 #[cfg(unix)]
 fn system_folders() -> Vec<PathBuf> {
     [
-        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/run",
-        "/sbin", "/snap", "/srv", "/sys", "/usr", "/var",
+        "/bin",
+        "/boot",
+        "/dev",
+        "/etc",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/opt",
+        "/proc",
+        "/run",
+        "/sbin",
+        "/snap",
+        "/srv",
+        "/sys",
+        "/usr",
+        "/var",
+        "/System",
+        "/Library",
+        "/Applications",
+        "/private",
+        "/Volumes",
+        "/cores",
     ]
     .into_iter()
     .map(PathBuf::from)
@@ -447,7 +468,24 @@ fn mounted_inside(path: &Path) -> bool {
         .any(|point| point.starts_with(path))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS: whether `path` is a mounted drive's folder or holds one (the system's list of mounts, getmntinfo), as on
+/// Linux.
+#[cfg(target_os = "macos")]
+fn mounted_inside(path: &Path) -> bool {
+    let mut mounts: *mut libc::statfs = std::ptr::null_mut();
+    let count = unsafe { libc::getmntinfo(&mut mounts, libc::MNT_NOWAIT) };
+    if count <= 0 || mounts.is_null() {
+        return false;
+    }
+    let mounts = unsafe { std::slice::from_raw_parts(mounts, count as usize) };
+    mounts.iter().any(|mount| {
+        let point = unsafe { std::ffi::CStr::from_ptr(mount.f_mntonname.as_ptr()) };
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(point.to_bytes())).starts_with(path)
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn mounted_inside(_path: &Path) -> bool {
     false
 }
