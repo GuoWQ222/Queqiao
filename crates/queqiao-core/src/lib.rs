@@ -50,11 +50,18 @@ pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// `~/Library/Application Support/Queqiao`, where this person's Queqiao keeps its files on macOS (docs/MACOS.md):
-/// made for this person only (0700), as `%APPDATA%` is.
+/// made for this person only (0700), as `%APPDATA%` is. A program given a folder of its own through XDG_CONFIG_HOME
+/// (the phones' core, which keeps a device's files where the app says; the tests) keeps them in `<it>/queqiao`, as on
+/// Linux.
 #[cfg(target_os = "macos")]
 pub fn config_folder() -> std::io::Result<std::path::PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let folder = platform::support_folder()
+    let own = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|base| base.join("queqiao"));
+    let folder = own
+        .or_else(platform::support_folder)
         .ok_or_else(|| std::io::Error::other("no home folder for this account"))?;
     std::fs::DirBuilder::new()
         .recursive(true)

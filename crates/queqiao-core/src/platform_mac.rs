@@ -41,7 +41,8 @@ pub fn home_folder() -> Option<PathBuf> {
         .or_else(account_home)
 }
 
-fn account_home() -> Option<PathBuf> {
+/// The account's own home folder, from the user database (whatever $HOME says).
+pub fn account_home() -> Option<PathBuf> {
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buffer = vec![0 as libc::c_char; 16384];
     let mut found = std::ptr::null_mut();
@@ -62,7 +63,8 @@ fn account_home() -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes())))
 }
 
-/// `~/Library/Application Support/Queqiao`: where this person's Queqiao keeps its files (`crate::config_folder`).
+/// `~/Library/Application Support/Queqiao`: where this person's Queqiao keeps its files (`crate::config_folder`, unless
+/// the program was given a folder of its own).
 pub fn support_folder() -> Option<PathBuf> {
     Some(
         home_folder()?
