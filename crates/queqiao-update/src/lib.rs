@@ -14,16 +14,17 @@
 //! redirects followed but never from HTTPS to HTTP, limited in size and time (each step, and the whole download).
 //!
 //! Linux packages have manifests of their own beside Windows' ([`MANIFEST_DEB`], [`MANIFEST_RPM`]), the same form and
-//! the same key, naming a .deb or an .rpm.
+//! the same key, naming a .deb or an .rpm; so has the macOS installer package ([`MANIFEST_PKG`], a .pkg; downloads with
+//! curl as on Linux).
 
 #[cfg(windows)]
 mod fetch;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "fetch_curl.rs"]
 mod fetch;
 pub mod release;
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use fetch::fetch;
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
@@ -59,16 +60,27 @@ pub const SIGNATURE: &str = "queqiao-update.json.sig";
 /// Linux: the manifests for the .deb and the .rpm (each with its signature: the name and ".sig").
 pub const MANIFEST_DEB: &str = "queqiao-update-deb.json";
 pub const MANIFEST_RPM: &str = "queqiao-update-rpm.json";
+/// macOS: the manifest for the installer package (.pkg).
+pub const MANIFEST_PKG: &str = "queqiao-update-pkg.json";
 /// The most an installer may be.
 pub const MAX_INSTALLER: u64 = 256 << 20;
 /// The most a manifest or signature may be.
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 const MAX_SMALL: u64 = 64 * 1024;
 /// How long fetching a manifest or signature, and an installer, may take in all (the security review of 2026-11-22:
 /// a feed that sent a byte now and then held the update thread for ever).
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 const SMALL_TIME: std::time::Duration = std::time::Duration::from_secs(60);
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 const INSTALLER_TIME: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,12 +110,13 @@ pub fn release_url(version: &str, file: &str) -> String {
 }
 
 /// The file names a release's installers have: Windows' setup, the .deb and the .rpm (as scripts/package_linux.sh
-/// names them). A manifest names one of them, nothing else.
-pub fn installer_names(version: &str) -> [String; 3] {
+/// names them) and the macOS package (scripts/package_macos.sh). A manifest names one of them, nothing else.
+pub fn installer_names(version: &str) -> [String; 4] {
     [
         format!("queqiao-setup-{version}.exe"),
         format!("queqiao_{version}_amd64.deb"),
         format!("queqiao-{version}-1.x86_64.rpm"),
+        format!("Queqiao-{version}.pkg"),
     ]
 }
 
@@ -320,8 +333,9 @@ pub fn check(feed: &str, current: &str, newest_seen: u64) -> Result<Checked, Str
     check_manifest(feed, MANIFEST, current, newest_seen)
 }
 
-/// The same for the manifest `manifest` of the feed (Linux: the .deb's or the .rpm's), signed in `<manifest>.sig`.
-#[cfg(any(windows, target_os = "linux"))]
+/// The same for the manifest `manifest` of the feed (Linux: the .deb's or the .rpm's; macOS: the .pkg's), signed in
+/// `<manifest>.sig`.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn check_manifest(
     feed: &str,
     manifest: &str,
@@ -368,7 +382,7 @@ pub fn check_raw_with(
 
 /// Downloads the installer `manifest` names into `folder` and checks it; its path. `feed`: where the manifest came
 /// from (None: the account server's copy, so the manifest must name its installer's address).
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn download(
     feed: Option<&str>,
     manifest: &Manifest,

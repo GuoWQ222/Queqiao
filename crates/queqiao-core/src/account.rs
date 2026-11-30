@@ -79,12 +79,13 @@ pub mod features {
     pub const UPDATES: &str = "updates";
 }
 
-/// The update manifests an account server may hand out (`ClientMessage::GetUpdate`): Windows', the .deb's and the
-/// .rpm's, as queqiao-update names them.
-pub const UPDATE_MANIFESTS: [&str; 3] = [
+/// The update manifests an account server may hand out (`ClientMessage::GetUpdate`): Windows', the .deb's, the .rpm's
+/// and the macOS .pkg's, as queqiao-update names them.
+pub const UPDATE_MANIFESTS: [&str; 4] = [
     "queqiao-update.json",
     "queqiao-update-deb.json",
     "queqiao-update-rpm.json",
+    "queqiao-update-pkg.json",
 ];
 
 /// A standby account server that keeps a live copy of the accounts: where a program connects when the account server

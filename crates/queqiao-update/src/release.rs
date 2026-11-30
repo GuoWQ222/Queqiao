@@ -146,9 +146,9 @@ pub fn sign(
     sign_manifest(pkcs8, &manifest)
 }
 
-/// The manifest for a Linux package built elsewhere (a .deb or an .rpm: its file name in the feed, its size and
-/// SHA-256), so that only those reach the machine with the release key; its file name in the feed
-/// ([`crate::MANIFEST_DEB`] or [`crate::MANIFEST_RPM`]), the manifest and its signature.
+/// The manifest for a Linux or macOS package built elsewhere (a .deb, an .rpm or a .pkg: its file name in the feed, its
+/// size and SHA-256), so that only those reach the machine with the release key; its file name in the feed
+/// ([`crate::MANIFEST_DEB`], [`crate::MANIFEST_RPM`] or [`crate::MANIFEST_PKG`]), the manifest and its signature.
 pub fn sign_package(
     pkcs8: &[u8],
     version: &str,
@@ -165,15 +165,17 @@ pub fn sign_package(
         crate::MANIFEST_DEB
     } else if package.ends_with(".rpm") {
         crate::MANIFEST_RPM
+    } else if package.ends_with(".pkg") {
+        crate::MANIFEST_PKG
     } else {
-        return Err(format!("{package}: not a .deb or an .rpm"));
+        return Err(format!("{package}: not a .deb, an .rpm or a .pkg"));
     };
     if !crate::installer_names(version)[1..]
         .iter()
         .any(|name| name == package)
     {
         return Err(format!(
-            "{package}: not a name a Linux package of {version} has ({})",
+            "{package}: not a name a Linux or macOS package of {version} has ({})",
             crate::installer_names(version)[1..].join(", ")
         ));
     }
@@ -349,6 +351,11 @@ mod tests {
         assert!(sign_package(&key, "0.2.0", "../x.deb", 10, &sha, "", "").is_err());
         assert!(sign_package(&key, "0.2.0", "x.exe", 10, &sha, "", "").is_err());
         assert!(sign_package(&key, "0.2.0", "x.rpm", 10, "ABC", "", "").is_err());
+        // The macOS package: its own manifest, its own name.
+        let (name, _, _) =
+            sign_package(&key, "0.2.0", "Queqiao-0.2.0.pkg", 10, &sha, "", "").unwrap();
+        assert_eq!(name, crate::MANIFEST_PKG);
+        assert!(sign_package(&key, "0.2.0", "Queqiao-0.3.0.pkg", 10, &sha, "", "").is_err());
     }
 
     #[cfg(windows)]
