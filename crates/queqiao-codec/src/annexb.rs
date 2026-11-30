@@ -70,6 +70,30 @@ pub(crate) fn length_prefixed_to_annex_b(
     Ok(())
 }
 
+/// Whether length-prefixed `sample` holds a picture a decoder can start from: an IDR slice (H.264 type 5) or an IRAP
+/// picture (H.265 types 16 to 23: BLA, IDR, CRA). What the encoder's sample says of itself is not relied on.
+pub(crate) fn sample_has_keyframe(codec: Codec, sample: &[u8], length_size: usize) -> bool {
+    let mut at = 0usize;
+    while at + length_size < sample.len() {
+        let length = sample[at..at + length_size]
+            .iter()
+            .fold(0usize, |value, &byte| (value << 8) | usize::from(byte));
+        at += length_size;
+        let keyframe = match nal_type(codec, &sample[at..]) {
+            Some(kind) => match codec {
+                Codec::H264 => kind == 5,
+                Codec::H265 => (16..=23).contains(&kind),
+            },
+            None => false,
+        };
+        if keyframe {
+            return true;
+        }
+        at = at.saturating_add(length);
+    }
+    false
+}
+
 /// One encoded picture as Annex B: `parameter_sets` first (given with keyframes, so a decoder can start there), then
 /// the sample's length-prefixed NAL units.
 pub(crate) fn annex_b_picture(
@@ -157,6 +181,36 @@ mod tests {
         // A frame that is not a keyframe gets no parameter sets.
         let delta = annex_b_picture(&[], &[0, 0, 0, 2, 0x41, 0x9A], 4).unwrap();
         assert_eq!(delta, [0, 0, 0, 1, 0x41, 0x9A]);
+    }
+
+    #[test]
+    fn keyframes_are_read_from_the_slices() {
+        // SEI then IDR: a keyframe; a P slice alone: not.
+        assert!(sample_has_keyframe(Codec::H264, &avcc_sample(), 4));
+        assert!(!sample_has_keyframe(
+            Codec::H264,
+            &[0, 0, 0, 2, 0x41, 0x9A],
+            4
+        ));
+        // H.265: IDR_W_RADL (19) and CRA (21) are; TRAIL_R (1) is not.
+        assert!(sample_has_keyframe(
+            Codec::H265,
+            &[0, 0, 0, 3, 0x26, 0x01, 0xAF],
+            4
+        ));
+        assert!(sample_has_keyframe(
+            Codec::H265,
+            &[0, 0, 0, 3, 0x2A, 0x01, 0xAF],
+            4
+        ));
+        assert!(!sample_has_keyframe(
+            Codec::H265,
+            &[0, 0, 0, 3, 0x02, 0x01, 0xD0],
+            4
+        ));
+        // Cut short or empty: not, and no panic.
+        assert!(!sample_has_keyframe(Codec::H264, &[0, 0, 0, 9], 4));
+        assert!(!sample_has_keyframe(Codec::H264, &[], 4));
     }
 
     #[test]

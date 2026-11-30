@@ -13,7 +13,8 @@
 //! The output is Annex B: each NAL unit after a start code, the parameter sets (SPS, PPS; for H.265 also VPS) before
 //! each keyframe, as the rest of the pipeline expects. Pictures go in as IOSurface-backed pixel buffers, the capture's
 //! own without a copy. `encode` waits for its frame (VideoToolbox answers on a thread of its own), so it returns the
-//! frame it was given, as the Linux encoders do; an encoder that holds frames back is made to complete each one.
+//! frame it was given, as the Linux encoders do; an encoder that holds frames back is made to complete them
+//! ([`Holding`]).
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
@@ -24,8 +25,8 @@ use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFStri
 use objc2_core_media::{
     CMFormatDescription, CMSampleBuffer, CMTime, CMTimeFlags, CMVideoCodecType,
     CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
-    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMSampleAttachmentKey_NotSync,
-    kCMVideoCodecType_H264, kCMVideoCodecType_HEVC,
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMVideoCodecType_H264,
+    kCMVideoCodecType_HEVC,
 };
 use objc2_core_video::{
     kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2,
@@ -53,8 +54,9 @@ use crate::format::{Codec, EncodeFormat};
 use crate::mac_cf::{boolean, constant, dictionary, float, number, set_property};
 
 /// How long `encode` waits for its frame to come out (a 4K keyframe takes some 10 ms) before it has the encoder complete
-/// it.
+/// it; the first frame longer, as the encoder warms up.
 const OUTPUT_WAIT: Duration = Duration::from_millis(200);
+const FIRST_OUTPUT_WAIT: Duration = Duration::from_millis(1000);
 
 const POISONED: &str = "VideoToolbox: the output's lock is poisoned";
 
@@ -87,11 +89,32 @@ pub(crate) struct VtEncoder {
     name: String,
     refused: Vec<&'static str>,
     submitted: u64,
-    /// Each frame completed right after it is given (`VTCompressionSessionCompleteFrames`): for an encoder that refuses
-    /// a frame delay of 0 or was seen holding a frame back (the H.265 encoder of a macOS 15 virtual machine held each
-    /// one until the next came), as a still screen's last change would otherwise never go out.
-    complete_each: bool,
+    /// How frames the encoder holds back are got out (see [`Holding`]).
+    holding: Holding,
+    /// Frames in a row that did not come out in time.
+    overdue: u32,
+    /// The last call had the encoder complete its frame.
+    completed: bool,
+    /// Completing a frame was seen to make the next one a keyframe: never completed each.
+    completion_makes_keyframes: bool,
+    /// Keyframes nobody asked for (after the first frame): what the session pays for at a keyframe's size.
+    unasked_keyframes: u32,
     fps: u32,
+}
+
+/// How the frames an encoder holds back are got out. VideoToolbox's encoders set up for real time put out each frame
+/// at once; the H.265 encoder of a macOS 15 virtual machine (CI) held each one until the next came, which would keep a
+/// still screen's last change from ever going out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// It holds none: `encode` waits for its own frame (a frame overdue once is completed, that one alone).
+    None,
+    /// Frames were overdue twice in a row: each is completed (`VTCompressionSessionCompleteFrames`) right after it is
+    /// given.
+    CompleteEach,
+    /// It holds them, and completing one made the next a keyframe (every frame would be one): each frame comes out
+    /// with the next call.
+    OneLate,
 }
 
 // A compression session may be used from any thread, one call at a time; the callback reaches only `Output`.
@@ -129,11 +152,14 @@ impl VtEncoder {
             name: String::new(),
             refused,
             submitted: 0,
-            complete_each: false,
+            holding: Holding::None,
+            overdue: 0,
+            completed: false,
+            completion_makes_keyframes: false,
+            unasked_keyframes: 0,
             fps: config.fps.max(1),
         };
         encoder.configure(config, low_latency.is_some());
-        encoder.complete_each = encoder.refused.contains(&"no frame delay");
         let status = unsafe { encoder.session.prepare_to_encode_frames() };
         if status != 0 {
             return Err(format!(
@@ -233,24 +259,26 @@ impl VtEncoder {
             }
         }
         self.refused.extend(refused);
-        if let Err(name) = self.apply_rate(config.bitrate, config.fps) {
-            self.refused.push(name);
+        for applied in [
+            self.apply_bitrate(config.bitrate),
+            self.apply_frame_rate(config.fps),
+            self.apply_keyframe_interval(config.fps),
+        ] {
+            if let Err(name) = applied {
+                self.refused.push(name);
+            }
         }
     }
 
-    /// The bitrate, its one-second limit, the expected rate and the keyframe interval for it.
-    fn apply_rate(&self, bitrate: u32, fps: u32) -> Result<(), &'static str> {
-        let session: &CFType = self.session.as_ref();
-        let fps = fps.max(1);
+    /// The average bitrate and its one-second limit (all a bitrate change sets: the keyframe interval is set once, as
+    /// setting it again on a running session may start a new group with a keyframe).
+    fn apply_bitrate(&self, bitrate: u32) -> Result<(), &'static str> {
         let average = number(i64::from(bitrate));
         let peak_bytes = number((f64::from(bitrate) * PEAK_SHARE / 8.0) as i64);
         let one_second = float(1.0);
         let limits = CFArray::<CFType>::from_objects(&[peak_bytes.as_ref(), one_second.as_ref()]);
-        let rate = number(i64::from(fps));
-        let interval = number(i64::from(fps * KEYFRAME_SECONDS));
-        let interval_seconds = float(f64::from(KEYFRAME_SECONDS));
-        let settings: [(&'static str, &CFString, &CFType); 5] = unsafe {
-            [
+        unsafe {
+            self.apply(&[
                 (
                     "average bitrate",
                     kVTCompressionPropertyKey_AverageBitRate,
@@ -261,11 +289,28 @@ impl VtEncoder {
                     kVTCompressionPropertyKey_DataRateLimits,
                     limits.as_ref(),
                 ),
-                (
-                    "expected frame rate",
-                    kVTCompressionPropertyKey_ExpectedFrameRate,
-                    rate.as_ref(),
-                ),
+            ])
+        }
+    }
+
+    /// The frame rate the encoder plans for.
+    fn apply_frame_rate(&self, fps: u32) -> Result<(), &'static str> {
+        let rate = number(i64::from(fps.max(1)));
+        unsafe {
+            self.apply(&[(
+                "expected frame rate",
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                rate.as_ref(),
+            )])
+        }
+    }
+
+    /// The longest gap between keyframes, in frames at `fps` and in time (set when the session opens).
+    fn apply_keyframe_interval(&self, fps: u32) -> Result<(), &'static str> {
+        let interval = number(i64::from(fps.max(1) * KEYFRAME_SECONDS));
+        let interval_seconds = float(f64::from(KEYFRAME_SECONDS));
+        unsafe {
+            self.apply(&[
                 (
                     "keyframe interval",
                     kVTCompressionPropertyKey_MaxKeyFrameInterval,
@@ -276,10 +321,15 @@ impl VtEncoder {
                     kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
                     interval_seconds.as_ref(),
                 ),
-            ]
-        };
+            ])
+        }
+    }
+
+    /// Sets each property; the name of the first refused.
+    fn apply(&self, settings: &[(&'static str, &CFString, &CFType)]) -> Result<(), &'static str> {
+        let session: &CFType = self.session.as_ref();
         let mut result = Ok(());
-        for (name, key, value) in settings {
+        for &(name, key, value) in settings {
             if set_property(session, key, value) != 0 && result.is_ok() {
                 result = Err(name);
             }
@@ -307,15 +357,31 @@ impl VtEncoder {
 
     /// Changes the bitrate of the running session (no keyframe, no new session).
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), String> {
-        self.apply_rate(bitrate, self.fps)
+        self.apply_bitrate(bitrate)
             .map_err(|name| format!("VideoToolbox refused the {name}"))
     }
 
     /// Changes the expected frame rate of the running session.
-    pub(crate) fn set_frame_rate(&mut self, fps: u32, bitrate: u32) -> Result<(), String> {
+    pub(crate) fn set_frame_rate(&mut self, fps: u32) -> Result<(), String> {
         self.fps = fps.max(1);
-        self.apply_rate(bitrate, self.fps)
+        self.apply_frame_rate(self.fps)
             .map_err(|name| format!("VideoToolbox refused the {name}"))
+    }
+
+    /// How frames held back are got out.
+    pub(crate) fn holding(&self) -> Holding {
+        self.holding
+    }
+
+    /// Keyframes that came out without being asked for, after the first frame.
+    pub(crate) fn unasked_keyframes(&self) -> u32 {
+        self.unasked_keyframes
+    }
+
+    /// Tests: completes every frame from the start, as for an encoder that holds them back.
+    #[cfg(test)]
+    pub(crate) fn complete_each_frame(&mut self) {
+        self.holding = Holding::CompleteEach;
     }
 
     /// Encodes `surface` (a keyframe if `keyframe`) at `time` (100 ns units) and collects what came out into `out`,
@@ -350,19 +416,24 @@ impl VtEncoder {
             return Err(format!("VideoToolbox encode: {status}"));
         }
         self.submitted += 1;
-        if self.complete_each {
+        let completed_before = std::mem::take(&mut self.completed);
+        if self.holding == Holding::CompleteEach {
             self.complete(time)?;
         }
-        let deadline = Instant::now() + OUTPUT_WAIT;
+        // The first frame may take long (the encoder warms up); later ones come within milliseconds.
+        let wait = if self.submitted == 1 {
+            FIRST_OUTPUT_WAIT
+        } else {
+            OUTPUT_WAIT
+        };
+        let wanted = self.submitted - u64::from(self.holding == Holding::OneLate);
+        let deadline = Instant::now() + wait;
         let mut state = self.output.state.lock().map_err(|_| POISONED.to_string())?;
-        while state.done < self.submitted {
+        let mut on_time = true;
+        while state.done < wanted {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                // Held back: completed now, and every frame from now on.
-                drop(state);
-                self.complete_each = true;
-                self.complete(time)?;
-                state = self.output.state.lock().map_err(|_| POISONED.to_string())?;
+                on_time = false;
                 break;
             }
             state = self
@@ -372,8 +443,40 @@ impl VtEncoder {
                 .map_err(|_| POISONED.to_string())?
                 .0;
         }
+        if on_time {
+            self.overdue = 0;
+        } else if self.holding == Holding::None {
+            // Overdue: this frame completed now; twice in a row, every frame from now on (unless that was seen to
+            // make keyframes: then each comes with the next call).
+            drop(state);
+            self.overdue += 1;
+            self.complete(time)?;
+            if self.overdue >= 2 {
+                self.holding = if self.completion_makes_keyframes {
+                    Holding::OneLate
+                } else {
+                    Holding::CompleteEach
+                };
+            }
+            state = self.output.state.lock().map_err(|_| POISONED.to_string())?;
+        }
         if let Some(error) = state.error.take() {
             return Err(error);
+        }
+        // A keyframe nobody asked for right after a completion: completing makes keyframes on this encoder, and
+        // completing every frame would make every frame one.
+        let unasked = state
+            .frames
+            .iter()
+            .any(|frame| frame.time == time && frame.keyframe && !keyframe && self.submitted > 1);
+        if unasked {
+            self.unasked_keyframes += 1;
+            if completed_before || self.completed {
+                self.completion_makes_keyframes = true;
+                if self.holding == Holding::CompleteEach {
+                    self.holding = Holding::OneLate;
+                }
+            }
         }
         out.append(&mut state.frames);
         Ok(())
@@ -390,6 +493,7 @@ impl VtEncoder {
             epoch: 0,
         };
         let status = unsafe { self.session.complete_frames(until) };
+        self.completed = true;
         if status != 0 {
             return Err(format!(
                 "VideoToolbox could not complete a frame ({status})"
@@ -516,28 +620,6 @@ unsafe extern "C-unwind" fn on_encoded(
     output.finished.notify_all();
 }
 
-/// Whether a sample is a keyframe: no "not sync" in its attachments.
-fn is_keyframe(sample: &CMSampleBuffer) -> bool {
-    let Some(attachments) = (unsafe { sample.sample_attachments_array(false) }) else {
-        return true;
-    };
-    if attachments.count() == 0 {
-        return true;
-    }
-    let first = unsafe { attachments.value_at_index(0) } as *const CFDictionary;
-    let Some(first) = (unsafe { first.as_ref() }) else {
-        return true;
-    };
-    let key = unsafe { kCMSampleAttachmentKey_NotSync };
-    let value = unsafe { first.value((key as *const CFString).cast()) } as *const CFType;
-    match unsafe { value.as_ref() } {
-        None => true,
-        Some(value) => !value
-            .downcast_ref::<CFBoolean>()
-            .is_some_and(CFBoolean::as_bool),
-    }
-}
-
 /// The parameter sets of a sample's format description and the NAL length size of its samples.
 fn parameter_sets(
     description: &CMFormatDescription,
@@ -584,9 +666,9 @@ fn parameter_sets(
     Ok((sets, length.max(1) as usize))
 }
 
-/// A sample (length-prefixed NAL units) as Annex B, the parameter sets before a keyframe; and whether it is one.
+/// A sample (length-prefixed NAL units) as Annex B, the parameter sets before a keyframe; and whether it is one (read
+/// from its slices, as a decoder sees it).
 fn annex_b(sample: &CMSampleBuffer, codec: Codec) -> Result<(Vec<u8>, bool), String> {
-    let keyframe = is_keyframe(sample);
     let block = unsafe { sample.data_buffer() }.ok_or("VideoToolbox gave a frame without data")?;
     let length = unsafe { block.data_length() };
     let mut data = vec![0u8; length];
@@ -599,6 +681,7 @@ fn annex_b(sample: &CMSampleBuffer, codec: Codec) -> Result<(Vec<u8>, bool), Str
     let description = unsafe { sample.format_description() }
         .ok_or("VideoToolbox gave a frame without a format description")?;
     let (sets, length_size) = parameter_sets(&description, codec)?;
+    let keyframe = annexb::sample_has_keyframe(codec, &data, length_size);
     let sets: Vec<&[u8]> = if keyframe {
         sets.iter().map(Vec::as_slice).collect()
     } else {

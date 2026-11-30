@@ -23,7 +23,7 @@ use crate::attempts::{Attempt, attempts};
 use crate::config::{EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming};
 use crate::error::{Error, Result};
 use crate::software_core::SoftwareCore;
-use crate::vt_encode::VtEncoder;
+use crate::vt_encode::{Holding, VtEncoder};
 use crate::{EncodeFormat, VideoCodec};
 
 enum Backend {
@@ -117,6 +117,28 @@ impl H264Encoder {
         match &self.backend {
             Backend::VideoToolbox(encoder) => encoder.refused(),
             Backend::Software(_) => &[],
+        }
+    }
+
+    /// Keyframes that came out without being asked for (after the first frame).
+    pub fn unasked_keyframes(&self) -> u32 {
+        match &self.backend {
+            Backend::VideoToolbox(encoder) => encoder.unasked_keyframes(),
+            Backend::Software(_) => 0,
+        }
+    }
+
+    /// How frames the encoder holds back are got out, where it holds any (None: it holds none).
+    pub fn held_frames(&self) -> Option<&'static str> {
+        match &self.backend {
+            Backend::VideoToolbox(encoder) => match encoder.holding() {
+                Holding::None => None,
+                Holding::CompleteEach => Some("each frame completed at once"),
+                Holding::OneLate => {
+                    Some("each frame out with the next (completing makes keyframes)")
+                }
+            },
+            Backend::Software(_) => None,
         }
     }
 
@@ -469,9 +491,7 @@ impl ScreenEncoder {
     pub fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
         let fps = fps.max(1);
         if let Backend::VideoToolbox(encoder) = &mut self.encoder.backend {
-            encoder
-                .set_frame_rate(fps, self.bitrate)
-                .map_err(Error::new)?;
+            encoder.set_frame_rate(fps).map_err(Error::new)?;
         }
         self.config.fps = fps;
         Ok(())
