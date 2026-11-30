@@ -2,7 +2,9 @@
 //! shared between the viewer and the agent. macOS tells no one when something is copied, so a watcher thread
 //! ("queqiao-clipboard") looks at the general pasteboard's change count four times a second, reads what was copied
 //! and reports it; what comes from the other side it writes there itself, and its own writes are not reported.
-//! Content a password manager or a program marks as private (pasteboard.rs) is left alone.
+//! Content a password manager or a program marks as private (pasteboard.rs) is left alone. From macOS 15.4 on the
+//! person can refuse a program the pasteboard (Privacy & Security): then nothing is read (looking at the change count
+//! never asks).
 //!
 //! Formats: text as public.utf8-plain-text; images as PNG and TIFF (read from either; both written, as many Mac
 //! programs take only TIFF), going between the sides as device-independent bitmaps; files as file URLs, one per
@@ -14,8 +16,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardWriting};
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::sel;
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardAccessBehavior,
+    NSPasteboardWriting,
+};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL};
 
 use crate::clip::{ClipContent, MAX_IMAGE, dib_ok};
@@ -99,7 +105,11 @@ fn watch(pending: &Receiver<ClipContent>, changes: &Sender<ClipContent>) {
                         return None;
                     }
                     seen = count;
-                    Some(read(&pasteboard))
+                    Some(if reading_refused(&pasteboard) {
+                        None
+                    } else {
+                        read(&pasteboard)
+                    })
                 });
                 if let Some(Some(content)) = copied
                     && changes.send(content).is_err()
@@ -110,6 +120,13 @@ fn watch(pending: &Receiver<ClipContent>, changes: &Sender<ClipContent>) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Whether the person refused this program the pasteboard (macOS 15.4 and later ask about it; older ones have no
+/// such setting and no such method).
+fn reading_refused(pasteboard: &NSPasteboard) -> bool {
+    pasteboard.respondsToSelector(sel!(accessBehavior))
+        && pasteboard.accessBehavior() == NSPasteboardAccessBehavior::AlwaysDeny
 }
 
 fn pasteboard_type(name: &str) -> Retained<NSString> {
