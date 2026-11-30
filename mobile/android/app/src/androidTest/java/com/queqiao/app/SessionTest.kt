@@ -635,6 +635,9 @@ class SessionTest {
         val engine = Engine.get(rule.activity)
         engine.listFolder("/etc")
         rule.waitUntil(20_000) { engine.listing.value?.path == "/etc" }
+        // The list drawn again with it (the listing comes on the core's thread; on Android 10 the list was looked for a
+        // moment before it was back on the screen once).
+        rule.waitUntil(10_000) { rule.exists("files_list") }
         val entries = engine.listing.value!!.entries
         val small = listOf("hostname", "os-release", "hosts", "passwd")
             .firstNotNullOfOrNull { name -> entries.firstOrNull { it.isFile && it.label == name } }
