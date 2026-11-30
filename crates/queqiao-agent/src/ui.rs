@@ -322,6 +322,8 @@ fn run(
     presence.set_auto_update(settings.auto_update);
     #[cfg(target_os = "linux")]
     presence.set_gnome_direct(settings.gnome_direct);
+    #[cfg(target_os = "macos")]
+    presence.set_keep_awake(&settings.keep_awake);
     presence.set_fixed_code(!settings.fixed_help_code.is_empty());
     presence.set_help_settings(settings.help_mode(), settings.help_files);
     let _ = ready.send(Ok(presence.tray_shown()));

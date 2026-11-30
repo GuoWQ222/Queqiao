@@ -234,6 +234,17 @@ pub(crate) fn run_account(
                         "the person at this PC set: control GNOME without asking: {on}"
                     ));
                 }
+                // Made the system's by the Queqiao service (mac/keep_awake.rs), as at start-up.
+                #[cfg(target_os = "macos")]
+                PresenceEvent::SetKeepAwake(word) => {
+                    use crate::mac::keep_awake::{mode_from_word, set_mode};
+                    lines.push(match set_mode(mode_from_word(&word)) {
+                        Ok(done) => format!("the person at this PC set: keep this Mac awake: {word} ({done})"),
+                        Err(error) => format!("keep this Mac awake: {word}: {error}"),
+                    });
+                    settings.keep_awake = word;
+                    let _ = settings.save();
+                }
                 PresenceEvent::SetTerminal(on) => {
                     settings.allow_terminal = on;
                     let _ = settings.save();
