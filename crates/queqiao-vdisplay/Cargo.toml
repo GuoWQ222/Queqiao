@@ -1,6 +1,6 @@
 [package]
 name = "queqiao-vdisplay"
-description = "Windows: Queqiao's virtual display driver (drivers/queqiao-idd) installed, its virtual monitors added and arranged (Super Screen)"
+description = "Virtual screens (Super Screen): Queqiao's display driver on Windows (drivers/queqiao-idd), CoreGraphics' virtual displays on macOS; added, arranged and removed"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -15,4 +15,31 @@ windows = { workspace = true, features = [
     "Win32_Devices_Properties",
     "Win32_Devices_Display",
     "Win32_Graphics_Gdi",
+] }
+
+# macOS: CoreGraphics' virtual displays (private classes, looked up at run time) and its display configuration.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "CGDirectDisplay",
+    "CGDisplayConfiguration",
+    "CGError",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The probe's one picture of the virtual screen (examples/mac_vdisplay_probe.rs).
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "CGDirectDisplay",
+    "CGDisplayConfiguration",
+    "CGError",
+    "CGImage",
+    "CGWindow",
 ] }
