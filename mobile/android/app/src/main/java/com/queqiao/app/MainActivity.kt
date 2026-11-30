@@ -897,11 +897,26 @@ object SessionBars {
     /**
      * Hidden again whenever the system shows the status bar for good while the window has the focus (after the
      * notification shade or a system dialog, when the focus alone did not bring them back): a swipe's bars for a
-     * moment are not reported as shown, so they come and go as the system has them. Returns the undo.
+     * moment are not reported as shown, so they come and go as the system has them.
+     *
+     * Also looked at again 0.3, 1 and 2.5 s after the window gets the focus back: on Android 12 (CI run 59) the hide
+     * asked for as the notification shade closed was not applied (the shade still had the bars then), the status bar
+     * stayed over the picture's top edge with nothing changing that would report it, and asking to hide again did
+     * nothing, since the app had asked for hidden already; so it is asked anew, shown then hidden, which the system
+     * takes as a change. Returns the undo.
      */
     @Suppress("DEPRECATION")
     fun keepHidden(window: android.view.Window): () -> Unit {
         val decor = window.decorView
+        val again = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (focused) {
+                for (delay in longArrayOf(300, 1000, 2500)) {
+                    decor.postDelayed({ if (decor.hasWindowFocus() && !statusHidden(window)) hideAnew(window) }, delay)
+                }
+            }
+        }
+        decor.viewTreeObserver.addOnWindowFocusChangeListener(again)
+        val stopAgain = { decor.viewTreeObserver.removeOnWindowFocusChangeListener(again) }
         if (Build.VERSION.SDK_INT >= 30) {
             decor.setOnApplyWindowInsetsListener { view, insets ->
                 if (insets.isVisible(android.view.WindowInsets.Type.statusBars()) && view.hasWindowFocus()) {
@@ -909,14 +924,27 @@ object SessionBars {
                 }
                 view.onApplyWindowInsets(insets)
             }
-            return { decor.setOnApplyWindowInsetsListener(null) }
+            return {
+                decor.setOnApplyWindowInsetsListener(null)
+                stopAgain()
+            }
         }
         decor.setOnSystemUiVisibilityChangeListener { flags ->
             if (flags and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN == 0 && decor.hasWindowFocus()) {
                 decor.post { hide(window) }
             }
         }
-        return { decor.setOnSystemUiVisibilityChangeListener(null) }
+        return {
+            decor.setOnSystemUiVisibilityChangeListener(null)
+            stopAgain()
+        }
+    }
+
+    /** Hidden, asked anew: shown first (they are, on the screen) so that the hide is a change the system applies. */
+    private fun hideAnew(window: android.view.Window) {
+        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            .show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        window.decorView.post { hide(window) }
     }
 
     fun show(window: android.view.Window) {

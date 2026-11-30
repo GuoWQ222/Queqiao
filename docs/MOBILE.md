@@ -196,6 +196,11 @@ Status (this file records what is done as it lands):
     drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
     double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
     over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
+- 2026-11-30: the phone's bars hidden again after the notification shade on Android 12: the hide asked for as the
+  shade closed was not applied there and the status bar stayed over the picture's top edge (where a drag then opens
+  the shade again); the session looks again 0.3, 1 and 2.5 s after getting the focus back and asks anew (shown, then
+  hidden), which the system takes as a change (SessionBars.keepHidden; found by the e2e test once it really opened the
+  shade there, CI run 59).
 - 2026-11-30: auto-rotate tested as a hand turns a phone (the user asked whether a phone turned to landscape really
   turns the session): with the rotate tile on Auto-rotate and the phone's own auto-rotate on, the e2e script sets the
   emulator's accelerometer (gravity along x, then y) when the test asks in the log, and Android turns the screen from

@@ -630,7 +630,9 @@ class SessionTest {
 
         // The earlier way: the bars shown and left so, the session's keeper of hidden bars ([SessionBars.keepHidden])
         // paused, since it hides them again at once and the wait below may never see them shown (Android 12, CI run
-        // 58). It is back before the shade closes: hiding the bars again after the shade is its work, checked below.
+        // 58). It is back before the shade closes: hiding the bars again after the shade is its work, checked below
+        // (Android 12 left the status bar shown there until it was asked anew, CI run 59). Its look again on getting
+        // the focus back stays on throughout (no change of focus while the bars are shown here).
         onMain {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 window.decorView.setOnApplyWindowInsetsListener(null)
