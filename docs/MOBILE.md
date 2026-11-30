@@ -196,6 +196,11 @@ Status (this file records what is done as it lands):
     drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
     double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
     over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
+- 2026-11-30: auto-rotate tested as a hand turns a phone (the user asked whether a phone turned to landscape really
+  turns the session): with the rotate tile on Auto-rotate and the phone's own auto-rotate on, the e2e script sets the
+  emulator's accelerometer (gravity along x, then y) when the test asks in the log, and Android turns the screen from
+  it; the session goes to landscape with the picture going on, and back. Before, the test only told the screen to turn
+  (UiAutomation.setRotation), the step after the sensor. Skipped on Test Lab's phones (no `-e sensor_turn 1`).
 - 2026-11-30: Super Screen one level up in the Android app's control center (the user chose it among three
   layouts): its own page, a row on the main page directly above Display, its size on the PC said there while it is on
   ("2656×1220", else Off); the page holds the switch (asked first, as before), the size and the scale. It is no longer

@@ -1,6 +1,7 @@
 package com.queqiao.app
 
 import android.app.UiAutomation
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Looper
 import android.os.SystemClock
@@ -170,6 +171,38 @@ class SessionTest {
     private fun landscape() =
         rule.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
+    /**
+     * Auto-rotate as on a real phone (the user, 2026-11-30: "Are you sure when the phone is in landscape it will
+     * auto-rotate?"): the rotate tile back on Auto-rotate, the phone's own auto-rotate switched on, and the phone turned
+     * by its accelerometer, Android turning the screen from it, not the test telling the screen to turn. The emulator's
+     * accelerometer is set by the e2e script when this asks for it in the log ([SENSOR_TAG]); only where the script says
+     * it does (`-e sensor_turn 1`), since no one turns Test Lab's phones.
+     */
+    private fun sensorTurn() {
+        if (args.getString("sensor_turn") != "1") return
+        assertTrue(
+            "the rotate tile on Auto-rotate",
+            rule.runOnUiThread { rule.activity.requestedOrientation } == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        )
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+        automation.executeShellCommand("settings put system accelerometer_rotation 1").use { output ->
+            java.io.FileInputStream(output.fileDescriptor).use { it.readBytes() }
+        }
+        Thread.sleep(1500)
+        assertTrue("upright before the phone turns", !landscape())
+        Log.i(SENSOR_TAG, "TURN landscape")
+        rule.waitUntil(20_000) { landscape() }
+        Thread.sleep(1500)
+        val decoded = VideoDecoder.shownTotal
+        val drawn = Renderer.drawnTotal
+        rule.waitUntil(15_000) { VideoDecoder.shownTotal - decoded >= 10 && Renderer.drawnTotal - drawn >= 10 }
+        picture("sensor_landscape")
+        Log.i(SENSOR_TAG, "TURN portrait")
+        rule.waitUntil(20_000) { !landscape() }
+        Log.i(TAG, "sensor turn: landscape and back by the accelerometer, the picture going on")
+    }
+
     private fun session() {
         val device = arg("device")
         // A saved login from an earlier run: log out first.
@@ -282,6 +315,7 @@ class SessionTest {
         press("tile_rotate")
         Thread.sleep(1000)
         assertTrue("upright again", !landscape())
+        sensorTurn()
         files()
         press("rail_controls")
         rule.waitUntil(5_000) { rule.exists("tile_disconnect") }
@@ -671,6 +705,9 @@ class SessionTest {
 
     companion object {
         private const val TAG = "SessionTest"
+
+        /** The log tag the e2e script watches to set the emulator's accelerometer ("TURN landscape", "TURN portrait"). */
+        private const val SENSOR_TAG = "QQSensor"
         private const val STUCK_MS = 90_000L
 
         /**

@@ -73,10 +73,22 @@ adb install -r -g "$test_apk" >> "$out/install.txt" 2>&1 || { cat "$out/install.
 adb logcat -c
 adb logcat > "$out/logcat.txt" 2>&1 &
 pids+=($!)
+# The phone turned as by a hand: the emulator's accelerometer set when the test asks (SessionTest.sensorTurn), gravity
+# along the phone's x axis for landscape, along y for upright; Android's auto-rotate turns the screen from it.
+adb logcat -s QQSensor:I -v raw | while read -r line; do
+    case "$line" in
+        *"TURN landscape"*) result=$(adb emu sensor set acceleration 9.81:0:0 2>&1) ;;
+        *"TURN portrait"*) result=$(adb emu sensor set acceleration 0:9.81:0 2>&1) ;;
+        *) continue ;;
+    esac
+    echo "$(date +%T) $line: $result" >> "$out/sensor.txt"
+done &
+pids+=($!)
 adb shell am instrument -w -e server "10.0.2.2:$port" -e pin "$pin" -e user tester -e password "$password" \
-    -e device "$device" com.queqiao.app.test/androidx.test.runner.AndroidJUnitRunner > "$out/instrument.txt" 2>&1
+    -e device "$device" -e sensor_turn 1 com.queqiao.app.test/androidx.test.runner.AndroidJUnitRunner \
+    > "$out/instrument.txt" 2>&1
 for name in login sign_up devices session landscape edge_swipe edge_swipe_bars_shown gesture_zoomed portrait controls \
-    controls_display super_screen controls_network relay_choices relay_always held_landscape after failure; do
+    controls_display super_screen controls_network relay_choices relay_always held_landscape sensor_landscape after failure; do
     adb exec-out run-as com.queqiao.app cat "files/test_pictures/$name.png" > "$out/$name.png" 2> /dev/null
     head -c 4 "$out/$name.png" 2> /dev/null | grep -q PNG || rm -f "$out/$name.png"
 done
