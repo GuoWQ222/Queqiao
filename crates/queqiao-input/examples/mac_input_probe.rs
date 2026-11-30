@@ -127,6 +127,16 @@ mod probe {
         receiver.recv().ok().flatten()
     }
 
+    /// What a clipboard reported, short.
+    fn shown(content: &Option<ClipContent>) -> String {
+        match content {
+            None => "nothing".into(),
+            Some(ClipContent::Text(text)) => format!("text {text:?}"),
+            Some(ClipContent::Image(bytes)) => format!("an image of {} bytes", bytes.len()),
+            Some(ClipContent::Files(paths)) => format!("files {paths:?}"),
+        }
+    }
+
     fn settle() {
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -315,9 +325,13 @@ mod probe {
                     None
                 };
                 writer.set_text("Queqiao clipboard 中文".into());
+                let came = wait(&reader);
                 check(
-                    wait(&reader) == Some(ClipContent::Text("Queqiao clipboard 中文".into())),
-                    "text from one clipboard to another",
+                    came == Some(ClipContent::Text("Queqiao clipboard 中文".into())),
+                    &format!(
+                        "text from one clipboard to another (came: {})",
+                        shown(&came)
+                    ),
                     report,
                 );
                 check(
@@ -339,18 +353,26 @@ mod probe {
                     255, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255,
                 ]);
                 writer.set(ClipContent::Image(dib.clone()));
+                let came = wait(&reader);
                 check(
-                    wait(&reader) == Some(ClipContent::Image(dib)),
-                    "image from one clipboard to another",
+                    came == Some(ClipContent::Image(dib)),
+                    &format!(
+                        "image from one clipboard to another (came: {})",
+                        shown(&came)
+                    ),
                     report,
                 );
                 let file = std::env::temp_dir().join("queqiao probe.txt");
                 let _ = std::fs::write(&file, b"probe");
                 let file = file.canonicalize().unwrap_or(file);
                 writer.set(ClipContent::Files(vec![file.clone()]));
+                let came = wait(&reader);
                 check(
-                    wait(&reader) == Some(ClipContent::Files(vec![file.clone()])),
-                    "files from one clipboard to another",
+                    came == Some(ClipContent::Files(vec![file.clone()])),
+                    &format!(
+                        "files from one clipboard to another (came: {})",
+                        shown(&came)
+                    ),
                     report,
                 );
                 check(

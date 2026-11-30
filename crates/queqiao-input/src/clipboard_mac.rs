@@ -41,10 +41,15 @@ impl Clipboard {
     pub fn start() -> Result<Clipboard, String> {
         let (sets, pending) = mpsc::channel();
         let (change_sender, changes) = mpsc::channel();
+        let (ready_sender, ready) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("queqiao-clipboard".into())
-            .spawn(move || watch(&pending, &change_sender))
+            .spawn(move || watch(&pending, &change_sender, &ready_sender))
             .map_err(|e| e.to_string())?;
+        // Back once the watcher knows what was there before, so a copy right after this is reported (as on X11).
+        ready
+            .recv()
+            .map_err(|_| "the clipboard thread ended".to_string())?;
         Ok(Clipboard {
             sets,
             changes,
@@ -85,9 +90,10 @@ impl Drop for Clipboard {
     }
 }
 
-fn watch(pending: &Receiver<ClipContent>, changes: &Sender<ClipContent>) {
+fn watch(pending: &Receiver<ClipContent>, changes: &Sender<ClipContent>, ready: &Sender<()>) {
     // What is there already was copied before the session: not reported, as on the other systems.
     let mut seen = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
+    let _ = ready.send(());
     loop {
         match pending.recv_timeout(POLL) {
             Ok(content) => {
