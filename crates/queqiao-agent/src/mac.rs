@@ -75,9 +75,9 @@ const PRIVACY_TEST_POINTS: usize = 320 * 200;
 
 /// Pixels of `image` near the test colour (magenta): the capture's pictures come through NV12, which shifts it a little.
 fn privacy_test_pixels(image: &BgraImage) -> usize {
-    image
-        .pixels
-        .chunks_exact(4)
+    let (pixels, _) = image.pixels.as_chunks::<4>();
+    pixels
+        .iter()
         .filter(|pixel| pixel[0] >= 230 && pixel[1] <= 25 && pixel[2] >= 230)
         .count()
 }
