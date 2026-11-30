@@ -204,6 +204,11 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             links.service = Some(service);
             lines.push("connected to the Queqiao service".into());
         }
+        // Running but not answering this agent (its socket's folder or owner not the service's, an old service) is
+        // told apart from not installed.
+        Err(error) if daemon::runs() => lines.push(format!(
+            "without the Queqiao service, which runs but was not reached: {error}"
+        )),
         Err(error) => lines.push(format!("without the Queqiao service: {error}")),
     }
     session_state::watch();

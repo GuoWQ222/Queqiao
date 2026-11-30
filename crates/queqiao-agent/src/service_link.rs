@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use queqiao_core::protocol::InputEvent;
 use queqiao_input::ScreenRect;
-use queqiao_local::{Ends, FromHelper, FromService, LogonIdentity, ToHelper, ToService, Writer};
+use queqiao_local::{FromHelper, FromService, LogonIdentity, ToHelper, ToService, Writer};
 
 /// The person's own desktop, as the helper names it.
 pub const OWN_DESKTOP: &str = "Default";
@@ -22,6 +22,8 @@ pub struct Links {
 }
 
 impl Links {
+    /// The pipes the service handed over at start (Windows, Linux; on macOS the agent connects to its socket).
+    #[cfg(not(target_os = "macos"))]
     pub fn open(service: Option<&str>, desktop: Option<&str>) -> Result<Links, String> {
         Ok(Links {
             service: service.map(ServiceLink::open).transpose()?,
@@ -30,8 +32,9 @@ impl Links {
     }
 }
 
-fn ends(argument: &str, what: &str) -> Result<Ends, String> {
-    Ends::parse(argument)
+#[cfg(not(target_os = "macos"))]
+fn ends(argument: &str, what: &str) -> Result<queqiao_local::Ends, String> {
+    queqiao_local::Ends::parse(argument)
         .ok_or_else(|| format!("{what}: not a pair of pipes handed over by the service"))
 }
 
@@ -43,6 +46,7 @@ pub struct ServiceLink {
 }
 
 impl ServiceLink {
+    #[cfg(not(target_os = "macos"))]
     fn open(argument: &str) -> Result<ServiceLink, String> {
         let (reader, writer) = ends(argument, "--service-channel")?.split();
         Ok(ServiceLink::over(reader, writer))
@@ -225,6 +229,7 @@ pub struct DesktopLink {
 }
 
 impl DesktopLink {
+    #[cfg(not(target_os = "macos"))]
     fn open(argument: &str) -> Result<DesktopLink, String> {
         let (mut reader, writer) = ends(argument, "--desktop-channel")?.split();
         let (sender, events) = mpsc::channel();

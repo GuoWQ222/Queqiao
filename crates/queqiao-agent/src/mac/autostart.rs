@@ -120,11 +120,6 @@ pub fn turned_off_for_this_start() -> bool {
     launched_by_launchd() && package_installed() && off_mark().is_some_and(|mark| mark.exists())
 }
 
-/// Whether the Queqiao service runs.
-pub fn service_runs() -> bool {
-    crate::mac::daemon::runs()
-}
-
 /// Claims "the agent of this user" (a lock on agent.lock in the private runtime folder); an error when another agent
 /// has it. Kept for the process's life: the system lets go of it when the process ends, however it ends.
 pub fn claim_single_instance() -> Result<(), String> {
