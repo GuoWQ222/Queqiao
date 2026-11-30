@@ -7,6 +7,7 @@
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
+use queqiao_core::protocol::VideoCodec;
 use queqiao_mobile::Core;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -163,7 +164,7 @@ fn main() {
             if let Some(file) = video.as_mut() {
                 let _ = std::io::Write::write_all(file, &frame.data);
             }
-            if keyframe(&frame.data) {
+            if keyframe(frame.codec, &frame.data) {
                 keyframes += 1;
                 if let Some(at) = resumed_at
                     && keyframe_after_resume.is_none()
@@ -283,12 +284,19 @@ fn start_files(core: &Core, send: Option<&str>, fetch: Option<&str>) {
 }
 
 /// Whether an Annex B frame holds an IDR slice (H.264 type 5, H.265 types 16-21) or parameter sets.
-fn keyframe(data: &[u8]) -> bool {
+fn keyframe(codec: VideoCodec, data: &[u8]) -> bool {
+    // By the frame's own codec: an H.264 slice's header byte (0x41, VideoToolbox's ordinary frames) reads as an H.265
+    // parameter set (type 32), so one test for both counted every frame of a Mac's stream as a keyframe.
     data.windows(4).any(|w| {
         w[0] == 0 && w[1] == 0 && w[2] == 1 && {
             let h264 = w[3] & 0x1F;
             let h265 = (w[3] >> 1) & 0x3F;
-            h264 == 5 || h264 == 7 || (16..=21).contains(&h265) || h265 == 32
+            match codec {
+                VideoCodec::H264 => h264 == 5 || h264 == 7,
+                VideoCodec::H265 => (16..=21).contains(&h265) || h265 == 32,
+                // A sequence header OBU (type 1) opens an AV1 keyframe.
+                VideoCodec::Av1 => false,
+            }
         }
-    })
+    }) || (codec == VideoCodec::Av1 && data.first().is_some_and(|byte| (byte >> 3) & 0x0F == 1))
 }
