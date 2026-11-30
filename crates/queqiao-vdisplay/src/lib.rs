@@ -19,6 +19,9 @@ mod win;
 mod layout;
 /// The virtual screen kept the only one while the system settles (macOS' Super Screen; plain code).
 pub mod settle;
+/// A virtual screen's description and its helper's answers, as they go between processes (macOS; plain code).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod spec;
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
