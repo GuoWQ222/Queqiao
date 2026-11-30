@@ -13,7 +13,7 @@
 //! The output is Annex B: each NAL unit after a start code, the parameter sets (SPS, PPS; for H.265 also VPS) before
 //! each keyframe, as the rest of the pipeline expects. Pictures go in as IOSurface-backed pixel buffers, the capture's
 //! own without a copy. `encode` waits for its frame (VideoToolbox answers on a thread of its own), so it returns the
-//! frame it was given, as the Linux encoders do.
+//! frame it was given, as the Linux encoders do; an encoder that holds frames back is made to complete each one.
 
 use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
@@ -52,8 +52,11 @@ use crate::config::{EncodedFrame, EncoderConfig};
 use crate::format::{Codec, EncodeFormat};
 use crate::mac_cf::{boolean, constant, dictionary, float, number, set_property};
 
-/// How long `encode` waits for its frame to come out (a 4K keyframe takes some 10 ms).
-const OUTPUT_WAIT: Duration = Duration::from_millis(500);
+/// How long `encode` waits for its frame to come out (a 4K keyframe takes some 10 ms) before it has the encoder complete
+/// it.
+const OUTPUT_WAIT: Duration = Duration::from_millis(200);
+
+const POISONED: &str = "VideoToolbox: the output's lock is poisoned";
 
 /// The longest gap between keyframes VideoToolbox is told of: an hour (see the module's notes).
 const KEYFRAME_SECONDS: u32 = 3600;
@@ -84,9 +87,10 @@ pub(crate) struct VtEncoder {
     name: String,
     refused: Vec<&'static str>,
     submitted: u64,
-    /// Frames the encoder was seen to hold back (0 with real-time settings): `encode` waits for the frame that many
-    /// before the one it gave, not for an answer that only the next frame brings.
-    lag: u64,
+    /// Each frame completed right after it is given (`VTCompressionSessionCompleteFrames`): for an encoder that refuses
+    /// a frame delay of 0 or was seen holding a frame back (the H.265 encoder of a macOS 15 virtual machine held each
+    /// one until the next came), as a still screen's last change would otherwise never go out.
+    complete_each: bool,
     fps: u32,
 }
 
@@ -125,10 +129,11 @@ impl VtEncoder {
             name: String::new(),
             refused,
             submitted: 0,
-            lag: 0,
+            complete_each: false,
             fps: config.fps.max(1),
         };
         encoder.configure(config, low_latency.is_some());
+        encoder.complete_each = encoder.refused.contains(&"no frame delay");
         let status = unsafe { encoder.session.prepare_to_encode_frames() };
         if status != 0 {
             return Err(format!(
@@ -345,31 +350,51 @@ impl VtEncoder {
             return Err(format!("VideoToolbox encode: {status}"));
         }
         self.submitted += 1;
+        if self.complete_each {
+            self.complete(time)?;
+        }
         let deadline = Instant::now() + OUTPUT_WAIT;
-        let mut state = self
-            .output
-            .state
-            .lock()
-            .map_err(|_| "VideoToolbox: the output's lock is poisoned".to_string())?;
-        let wanted = self.submitted.saturating_sub(self.lag);
-        while state.done < wanted {
+        let mut state = self.output.state.lock().map_err(|_| POISONED.to_string())?;
+        while state.done < self.submitted {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                // Held back: from now on the frames come one call later (at most two), not after a wait each.
-                self.lag = (self.submitted - state.done).min(2);
+                // Held back: completed now, and every frame from now on.
+                drop(state);
+                self.complete_each = true;
+                self.complete(time)?;
+                state = self.output.state.lock().map_err(|_| POISONED.to_string())?;
                 break;
             }
             state = self
                 .output
                 .finished
                 .wait_timeout(state, left)
-                .map_err(|_| "VideoToolbox: the output's lock is poisoned".to_string())?
+                .map_err(|_| POISONED.to_string())?
                 .0;
         }
         if let Some(error) = state.error.take() {
             return Err(error);
         }
         out.append(&mut state.frames);
+        Ok(())
+    }
+}
+
+impl VtEncoder {
+    /// Has the encoder put out every frame up to `time` (returns once their callbacks ran).
+    fn complete(&mut self, time: i64) -> Result<(), String> {
+        let until = CMTime {
+            value: time,
+            timescale: 10_000_000,
+            flags: CMTimeFlags::Valid,
+            epoch: 0,
+        };
+        let status = unsafe { self.session.complete_frames(until) };
+        if status != 0 {
+            return Err(format!(
+                "VideoToolbox could not complete a frame ({status})"
+            ));
+        }
         Ok(())
     }
 }
