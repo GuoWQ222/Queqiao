@@ -15,6 +15,7 @@ mod clip;
 mod clipboard;
 #[cfg(target_os = "linux")]
 mod clipboard_x11;
+pub mod mac_keymap;
 pub mod scancode;
 /// The kernel's virtual devices, for the Queqiao service's desktop helper (root).
 #[cfg(target_os = "linux")]
