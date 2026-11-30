@@ -1,0 +1,13 @@
+#!/bin/sh
+# Before the files change (scripts/package_macos.sh; also before an update): the running Queqiao stops. The service
+# (launchd's system domain), the agent of each person signed in (their gui domain) and at the login window, and any
+# viewer. An update the service is installing runs apart and is not touched.
+LABEL_SERVICE=com.queqiao.service
+LABEL_AGENT=com.queqiao.agent
+/bin/launchctl bootout "system/$LABEL_SERVICE" 2> /dev/null || true
+for uid in $(/bin/ps -axo uid=,comm= | /usr/bin/awk '$2 ~ /queqiao-agent$/ { print $1 }' | /usr/bin/sort -u); do
+    [ "$uid" = 0 ] || /bin/launchctl bootout "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
+done
+/usr/bin/pkill -x queqiao-agent 2> /dev/null || true
+/usr/bin/pkill -x queqiao-viewer 2> /dev/null || true
+exit 0

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- /Library/LaunchAgents/com.queqiao.agent.plist: launchd starts the agent in every person's session (Aqua) and at
+     the login window (LoginWindow, as root: the agent for the login window, with the device the person handed over).
+     It is started again when it ends unexpectedly; quitting it (exit 0) ends it until the next sign-in. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.queqiao.agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/Queqiao.app/Contents/MacOS/queqiao-agent</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <array>
+        <string>LoginWindow</string>
+        <string>Aqua</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <string>com.queqiao.mac</string>
+</dict>
+</plist>

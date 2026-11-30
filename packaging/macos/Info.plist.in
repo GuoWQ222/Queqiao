@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Queqiao.app (scripts/package_macos.sh fills in @VERSION@). The agent is the app's program: the menu bar icon and
+     the main window, started by launchd in every session (com.queqiao.agent.plist); the viewer and the service are
+     programs beside it. -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Queqiao</string>
+    <key>CFBundleExecutable</key>
+    <string>queqiao-agent</string>
+    <key>CFBundleIconFile</key>
+    <string>Queqiao</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.queqiao.mac</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Queqiao</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@VERSION@</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>Queqiao help invitation</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>queqiao</string>
+            </array>
+        </dict>
+    </array>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <!-- A menu bar program: no Dock icon for the agent (the viewer shows one while a session window is open). -->
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Queqiao sends your microphone to the computer you control, when you turn the microphone on in a session.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Queqiao saves the files sent to this Mac in Downloads/Queqiao.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Queqiao lists and sends the files you choose from your Desktop when someone of your account asks for them.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Queqiao lists and sends the files you choose from your Documents when someone of your account asks for them.</string>
+    <key>GCSupportedGameControllers</key>
+    <array>
+        <dict>
+            <key>ProfileName</key>
+            <string>ExtendedGamepad</string>
+        </dict>
+    </array>
+</dict>
+</plist>

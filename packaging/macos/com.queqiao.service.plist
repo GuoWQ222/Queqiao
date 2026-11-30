@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- /Library/LaunchDaemons/com.queqiao.service.plist: the Queqiao service (root), kept running by launchd. Its update
+     step runs in a session of its own and must outlive the service it replaces (AbandonProcessGroup). -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.queqiao.service</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/Queqiao.app/Contents/MacOS/queqiao-service</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Library/Logs/Queqiao/service.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/Queqiao/service.log</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <string>com.queqiao.mac</string>
+</dict>
+</plist>

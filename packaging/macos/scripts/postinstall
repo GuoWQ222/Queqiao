@@ -1,0 +1,28 @@
+#!/bin/sh
+# After the files are in place (scripts/package_macos.sh): the launchd jobs root's and readable by all, the service
+# started (system domain), the agent started for the person at the Mac's screen now (their gui domain) rather than at
+# the next sign-in, and the app opened for them, so they see what to allow (Screen Recording, Accessibility).
+# Others signed in get the agent at their next sign-in; the login window gets it when it shows.
+set -u
+LABEL_SERVICE=com.queqiao.service
+LABEL_AGENT=com.queqiao.agent
+SERVICE_PLIST=/Library/LaunchDaemons/$LABEL_SERVICE.plist
+AGENT_PLIST=/Library/LaunchAgents/$LABEL_AGENT.plist
+for plist in "$SERVICE_PLIST" "$AGENT_PLIST"; do
+    /usr/sbin/chown root:wheel "$plist"
+    /bin/chmod 644 "$plist"
+done
+/bin/mkdir -p /Library/Logs/Queqiao
+/bin/launchctl enable "system/$LABEL_SERVICE" 2> /dev/null || true
+/bin/launchctl bootstrap system "$SERVICE_PLIST" 2> /dev/null || /bin/launchctl kickstart -k "system/$LABEL_SERVICE"
+# The person at the screen (the console's owner; root at the login window, where nobody is signed in).
+console=$(/usr/bin/stat -f %Su /dev/console)
+if [ -n "$console" ] && [ "$console" != root ] && [ "$console" != loginwindow ]; then
+    uid=$(/usr/bin/id -u "$console")
+    /bin/launchctl bootout "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
+    /bin/launchctl enable "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
+    /bin/launchctl bootstrap "gui/$uid" "$AGENT_PLIST" 2> /dev/null || /bin/launchctl kickstart -k "gui/$uid/$LABEL_AGENT"
+    /bin/sleep 2
+    /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$console" /usr/bin/open -b com.queqiao.mac 2> /dev/null || true
+fi
+exit 0
