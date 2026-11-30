@@ -7,17 +7,30 @@
 //! - Windows (`win.rs`): `SendInput`; the clipboard and the local input block too. The process must be per-monitor
 //!   DPI aware (the agent is), so desktop positions are physical pixels.
 //! - Linux under X11 (`x11.rs`): the XTEST extension.
+//! - macOS (`mac.rs`): Quartz events posted at the HID level; positions are points there, not pixels (see mac.rs).
+//!   The clipboard is the general pasteboard (`clipboard_mac.rs`), the local input block an event tap
+//!   (`block_mac.rs`). The viewer on a Mac maps its keys with `scancode::MAC_TABLE` and [`mac_keymap`].
 
 #[cfg(windows)]
 mod block;
+#[cfg(target_os = "macos")]
+mod block_mac;
 mod clip;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod clip_convert;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod clipboard_mac;
 #[cfg(target_os = "linux")]
 mod clipboard_x11;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mac_event;
 pub mod mac_keymap;
+#[cfg(any(target_os = "macos", test))]
+mod pasteboard;
 pub mod scancode;
 /// The kernel's virtual devices, for the Queqiao service's desktop helper (root).
 #[cfg(target_os = "linux")]
@@ -31,13 +44,19 @@ mod x11;
 
 #[cfg(windows)]
 pub use block::LocalInputBlock;
+#[cfg(target_os = "macos")]
+pub use block_mac::LocalInputBlock;
 pub use clip::ClipContent;
 #[cfg(windows)]
 pub use clipboard::{Clipboard, read_files as clipboard_files, read_text as clipboard_text};
+#[cfg(target_os = "macos")]
+pub use clipboard_mac::{Clipboard, read_files as clipboard_files, read_text as clipboard_text};
 #[cfg(target_os = "linux")]
 pub use clipboard_x11::{
     Clipboard, LocalInputBlock, read_files as clipboard_files, read_text as clipboard_text,
 };
+#[cfg(target_os = "macos")]
+pub use mac::*;
 #[cfg(target_os = "linux")]
 pub use uinput::UinputInjector;
 #[cfg(windows)]
@@ -45,7 +64,8 @@ pub use win::*;
 #[cfg(target_os = "linux")]
 pub use x11::*;
 
-/// The captured screen's place on the desktop, in physical pixels.
+/// The captured screen's place on the desktop: physical pixels on Windows and Linux, points on macOS (its global
+/// display coordinates; mac.rs also takes a screen's rect in pixels and turns it into points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScreenRect {
     pub left: i32,

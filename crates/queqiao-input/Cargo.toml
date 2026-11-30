@@ -1,6 +1,6 @@
 [package]
 name = "queqiao-input"
-description = "Input on the controlled PC (SendInput on Windows, XTEST under X11) and the clipboard shared between viewer and agent"
+description = "Input on the controlled PC (SendInput on Windows, XTEST under X11, Quartz events on macOS) and the clipboard shared between viewer and agent"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -35,3 +35,56 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # GNOME, KDE: input through the RemoteDesktop portal session shared with the capture.
 queqiao-portal.workspace = true
+
+# macOS: Quartz events, the HID system (Caps Lock), the pasteboard, the Accessibility check.
+[target.'cfg(target_os = "macos")'.dependencies]
+png = "0.17"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSString",
+    "NSURL",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFMachPort",
+    "CFNumber",
+    "CFRunLoop",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGError",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGRemoteOperation",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "NSBitmapImageRep",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSImageRep",
+    "NSPasteboard",
+    "NSPasteboardItem",
+] }
+objc2-application-services = { version = "0.3", default-features = false, features = [
+    "std",
+    "HIServices",
+    "AXUIElement",
+] }
+objc2-io-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "hidsystem",
+    "libc",
+] }
