@@ -4,6 +4,8 @@
 # - package: the universal .pkg (Apple silicon and Intel: the x86_64 build) by scripts/package_macos.sh, without a
 #   server built in and so never for people, installed on the runner, checked (the service and the agent run, signed,
 #   universal) and removed again (scripts/run_macos_pkg_test.sh);
+# - probes: each part's own probes (media, input, sound, virtual screens, the virtual microphone, the viewer's smoke
+#   test), not failing the run yet;
 # - e2e: a queqiao-server, the macOS agent capturing the runner's screen and a viewer probe on the runner: pictures,
 #   input, files, sound; the macOS viewer against the agent where it builds (scripts/run_macos_e2e.sh). The runner's own
 #   agent holds Screen Recording and Accessibility in the image's TCC database, and the programs a job starts are
@@ -114,12 +116,19 @@ jobs:
         with:
           key: package
 
+      - name: The virtual microphone (drivers/queqiao-mac-mic)
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/package
+          bash drivers/queqiao-mac-mic/scripts/build.sh /tmp/macos_driver 2>&1 | tee /tmp/macos_results/package/driver.txt
+
       - name: The universal package
         run: |
           set -o pipefail
           mkdir -p /tmp/macos_results/package
           # No server built in (--no-server): this package is for the runner only, never for people.
-          bash scripts/package_macos.sh --no-server --out /tmp/macos_package 2>&1 | tee /tmp/macos_results/package/package.txt
+          bash scripts/package_macos.sh --no-server --microphone /tmp/macos_driver/QueqiaoMicrophone.driver \
+            --out /tmp/macos_package 2>&1 | tee /tmp/macos_results/package/package.txt
           grep -q PACKAGE_DONE /tmp/macos_results/package/package.txt
 
       - name: Installed, checked and removed on the runner
@@ -174,9 +183,97 @@ jobs:
           path: /tmp/macos_results
           if-no-files-found: ignore
 
+  probes:
+    # Each part's own probes on the runner (they ran on no Mac before): continue-on-error for now, each one's last line
+    # in probes/summary.txt.
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: probes
+
+      - name: Media (capture, VideoToolbox and OpenH264 both ways, H.265)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          bash scripts/run_media_probes_macos.sh 5 2>&1 | tee /tmp/macos_results/probes/media.txt
+          echo "media: $(tail -1 /tmp/macos_results/probes/media.txt)" >> /tmp/macos_results/probes/summary.txt
+          tail -1 /tmp/macos_results/probes/media.txt | grep -q MEDIA_PROBES_PASS
+
+      - name: Input (CGEvent injection, Accessibility required)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          cargo run -q --release -p queqiao-input --example mac_input_probe -- --require 2>&1 \
+            | tee /tmp/macos_results/probes/input.txt
+          echo "input: $(tail -1 /tmp/macos_results/probes/input.txt)" >> /tmp/macos_results/probes/summary.txt
+          tail -1 /tmp/macos_results/probes/input.txt | grep -q MAC_INPUT_PASS
+
+      - name: Sound (the system's sound captured, playback)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          cargo run -q --release -p queqiao-audio --example mac_sound_probe 2>&1 | tee /tmp/macos_results/probes/sound.txt
+          echo "sound: $(tail -1 /tmp/macos_results/probes/sound.txt)" >> /tmp/macos_results/probes/summary.txt
+          tail -1 /tmp/macos_results/probes/sound.txt | grep -q MAC_SOUND_PASS
+
+      - name: Virtual screens and Super Screen
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          cargo run -q --release -p queqiao-vdisplay --example mac_vdisplay_probe -- --super 2>&1 \
+            | tee /tmp/macos_results/probes/vdisplay.txt
+          echo "vdisplay: $(grep -c '^PASS' /tmp/macos_results/probes/vdisplay.txt) passed, $(grep -c '^FAIL' /tmp/macos_results/probes/vdisplay.txt) failed, $(grep -c '^SKIP' /tmp/macos_results/probes/vdisplay.txt) skipped" \
+            >> /tmp/macos_results/probes/summary.txt
+          ! grep -q '^FAIL' /tmp/macos_results/probes/vdisplay.txt
+
+      - name: The virtual microphone, installed and heard (cable_probe)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          {
+            bash drivers/queqiao-mac-mic/scripts/build.sh /tmp/macos_driver
+            sudo rm -rf /Library/Audio/Plug-Ins/HAL/QueqiaoMicrophone.driver
+            sudo mkdir -p /Library/Audio/Plug-Ins/HAL
+            sudo ditto /tmp/macos_driver/QueqiaoMicrophone.driver /Library/Audio/Plug-Ins/HAL/QueqiaoMicrophone.driver
+            sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/QueqiaoMicrophone.driver
+            sudo launchctl kickstart -k system/com.apple.audio.coreaudiod || sudo killall coreaudiod
+            sleep 5
+            cargo run -q --release -p queqiao-audio --example cable_probe -- auto
+          } 2>&1 | tee /tmp/macos_results/probes/microphone.txt
+          echo "microphone: $(tail -1 /tmp/macos_results/probes/microphone.txt)" >> /tmp/macos_results/probes/summary.txt
+
+      - name: The viewer (a test session, Metal then the CPU)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/macos_results/probes
+          { cargo build -q --release -p queqiao-server -p queqiao-viewer --features queqiao-viewer/test-switches \
+              && cargo build -q --release -p queqiao-mobile --example test_agent; } 2>&1 | tee /tmp/macos_results/probes/viewer_build.txt
+          OUT=/tmp/macos_results/viewer bash scripts/run_macos_viewer_smoke.sh 2>&1 | tee /tmp/macos_results/probes/viewer.txt
+          echo "viewer: $(tail -1 /tmp/macos_results/probes/viewer.txt)" >> /tmp/macos_results/probes/summary.txt
+          tail -1 /tmp/macos_results/probes/viewer.txt | grep -q MACOS_VIEWER_SMOKE_PASS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: results-probes
+          path: /tmp/macos_results
+          if-no-files-found: ignore
+
   results:
     # Pushes the results branch: write access only here, and no third-party code.
-    needs: [check, package, e2e]
+    needs: [check, package, e2e, probes]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -198,7 +295,9 @@ jobs:
             echo "check: ${{ needs.check.result }}"
             echo "package: ${{ needs.package.result }} ($(tail -1 package/install_summary.txt 2> /dev/null || echo 'no result'))"
             echo "e2e: ${{ needs.e2e.result }} ($(tail -1 e2e_summary.txt 2> /dev/null || echo 'no result'))"
-            echo "viewer: $(grep -h '^MACOS_VIEWER' e2e_summary.txt 2> /dev/null || echo 'no result')"
+            echo "viewer by address: $(grep -h '^MACOS_VIEWER' e2e_summary.txt 2> /dev/null || echo 'no result')"
+            echo "probes: ${{ needs.probes.result }}"
+            sed 's/^/  /' probes/summary.txt 2> /dev/null || echo "  no probe results"
           } > SUMMARY.txt
           cat SUMMARY.txt
           git init -q

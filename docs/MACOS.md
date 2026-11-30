@@ -113,13 +113,16 @@ account first).
 `scripts/package_macos.sh` (on a Mac; CI runs it): one release build per architecture (macOS 11 as the deployment
 target; OpenSSL built from its source into the programs: a Mac has none of its own), made universal with lipo, into
 `Queqiao.app`: the agent (the bundle's executable, a menu bar app: LSUIElement), the viewer and the service in
-Contents/MacOS; Info.plist with the usage descriptions (microphone, Downloads, Desktop, Documents), the `queqiao` URL
-scheme for help invitations, game controllers; the icon (Queqiao.icns from assets/queqiao.ico); the virtual microphone
-where it is built; `uninstall.sh`. Everything is signed ad hoc with the hardened runtime and the microphone entitlement
-(packaging/macos/entitlements.plist). pkgbuild makes the component (the app not relocatable), productbuild the package
-for both architectures and macOS 11 or later: `Queqiao-<version>.pkg`. Its scripts stop the running Queqiao (the service,
-each signed-in person's agent, the viewers) before the files change, then bootstrap the service in the system domain and
-the agent in the console user's gui domain, and open the app for that person (they see what to allow).
+Contents/MacOS (ScreenCaptureKit linked weakly, checked: they start on macOS 11); Info.plist with the usage descriptions
+(microphone, Downloads, Desktop, Documents), the `queqiao` URL scheme for help invitations, game controllers; the icon
+(Queqiao.icns from assets/queqiao.ico); the virtual microphone (`QueqiaoMicrophone.driver` from
+drivers/queqiao-mac-mic/scripts/build.sh, `--microphone`), which the service checks (its signature) and copies into
+`/Library/Audio/Plug-Ins/HAL` when a viewer first sends its microphone; `uninstall.sh`. Everything is signed ad hoc with
+the hardened runtime and the microphone entitlement (packaging/macos/entitlements.plist). pkgbuild makes the component
+(the app not relocatable), productbuild the package for both architectures and macOS 11 or later:
+`Queqiao-<version>.pkg`. Its scripts stop the running Queqiao (the service, each signed-in person's agent, the viewers)
+before the files change, then bootstrap the service in the system domain and the agent in the console user's gui domain,
+and open the app for that person (they see what to allow).
 
 As on Windows and Linux, a package for people has the account server built in (`--server HOST:PORT --pin SHA256`), or
 says it is meant without one (`--no-server`); `--test` builds the tests' package. The script checks that the shipping
@@ -140,6 +143,10 @@ logs and pictures on the branch `ci-results-macos`, readable without a token):
   installed on the runner, then checked: the service runs (launchd, its socket and status), the agent runs in the
   runner's session and has connected to the service, the programs are universal and signed with the hardened runtime
   and the entitlement; then `uninstall.sh`, after which nothing is left (`scripts/run_macos_pkg_test.sh`);
+- **probes**: each part's own probes on the runner, not failing the run yet: media (scripts/run_media_probes_macos.sh),
+  input (`mac_input_probe --require`), sound (`mac_sound_probe`), virtual screens and Super Screen
+  (`mac_vdisplay_probe --super`), the virtual microphone built, installed and heard (`cable_probe auto`), the viewer's
+  smoke test (scripts/run_macos_viewer_smoke.sh);
 - **e2e**: a queqiao-server, the macOS agent logged in to it capturing the runner's screen, and the mobile core's
   viewer probe: pictures arrive (one decoded into an image), a click and typing reach a test window
   (scripts/macos_test_window.swift), files go both ways, sound packets are counted; where the macOS viewer builds, it
