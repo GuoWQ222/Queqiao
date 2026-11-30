@@ -1492,6 +1492,66 @@ const CHINESE: &[(&str, &str)] = &[
         "Drawing cannot be shown on that PC's screen: {error}",
         "无法在那台电脑的屏幕上显示标注：{error}",
     ),
+    // macOS: the keyboard options and the system permissions (Settings).
+    ("System permissions", "系统权限"),
+    (
+        "Send the system's shortcuts to the other PC",
+        "将系统快捷键发送到另一台电脑",
+    ),
+    (
+        "Cmd+Tab, Cmd+Space and Mission Control's keys go to that PC while its window is in front. Needs Accessibility and Input Monitoring (System permissions).",
+        "会话窗口在前台时，Cmd+Tab、Cmd+Space 和调度中心的按键发送到那台电脑。需要“辅助功能”和“输入监控”权限（见“系统权限”）。",
+    ),
+    ("Use Mac shortcuts", "使用 Mac 快捷键"),
+    (
+        "Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC.",
+        "Cmd+C、V、X、Z、A 和 F 在那台电脑上作为 Ctrl+C、V、X、Z、A 和 F。",
+    ),
+    ("The Command key on that PC", "Command 键在那台电脑上是"),
+    (
+        "Option is Alt there; Delete is Backspace, Fn+Delete is Delete.",
+        "Option 键是 Alt；Delete 键是退格键，Fn+Delete 是删除键。",
+    ),
+    ("Ctrl", "Ctrl"),
+    ("The Windows key", "Windows 键"),
+    ("Screen & System Audio Recording", "录屏与系统录音"),
+    (
+        "Needed for this Mac to be seen and controlled.",
+        "这台 Mac 被查看和控制时需要。",
+    ),
+    ("Accessibility", "辅助功能"),
+    (
+        "Needed for the keyboard and mouse of whoever controls this Mac, and for sending the system's shortcuts to another PC.",
+        "控制这台 Mac 的键盘和鼠标需要，向另一台电脑发送系统快捷键也需要。",
+    ),
+    ("Input Monitoring", "输入监控"),
+    (
+        "Needed for sending the system's shortcuts (Cmd+Tab, Cmd+Space) to the PC you control.",
+        "向你控制的电脑发送系统快捷键（Cmd+Tab、Cmd+Space）时需要。",
+    ),
+    (
+        "Needed for talking to the PC you control through its microphone.",
+        "通过麦克风向你控制的电脑说话时需要。",
+    ),
+    ("Full Disk Access", "完全磁盘访问权限"),
+    (
+        "Optional: files can be sent from and to every folder without macOS asking each time.",
+        "可选：文件可以从任何文件夹发送或接收到任何文件夹，macOS 不再每次询问。",
+    ),
+    ("Allowed. {purpose}", "已允许。{purpose}"),
+    (
+        "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+        "未允许。{purpose}请在列表中打开 Queqiao，然后重新启动 Queqiao。",
+    ),
+    (
+        "Not allowed. {purpose} Turn Queqiao on in the list.",
+        "未允许。{purpose}请在列表中打开 Queqiao。",
+    ),
+    ("Open...", "打开..."),
+    (
+        "Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)",
+        "将系统快捷键发送到那台电脑（Cmd+Tab、Cmd+Space）",
+    ),
 ];
 
 #[cfg(test)]

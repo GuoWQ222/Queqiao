@@ -32,6 +32,50 @@ impl RelayChoice {
     }
 }
 
+/// A Mac viewer's keyboard (used on macOS only; Settings > Keyboard there changes it, a session window reads it as it
+/// opens). The keys themselves go by their place (Command is the Windows key, Option Alt); these change that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacKeyboard {
+    /// The system's shortcuts (Cmd+Tab, Cmd+Space, Mission Control's keys) go to the other PC while the session window
+    /// is in front, through an event tap (Accessibility and Input Monitoring). Off: they work on the Mac.
+    #[serde(default)]
+    pub system_shortcuts: bool,
+    /// Cmd+C, V, X, Z, A and F are Ctrl+C... on the other PC; Command with other keys, or alone, the Windows key.
+    #[serde(default = "mac_shortcuts_default")]
+    pub mac_shortcuts: bool,
+    /// The Command key is Ctrl on the other PC, always.
+    #[serde(default)]
+    pub command_as_ctrl: bool,
+}
+
+fn mac_shortcuts_default() -> bool {
+    true
+}
+
+impl Default for MacKeyboard {
+    fn default() -> MacKeyboard {
+        MacKeyboard {
+            system_shortcuts: false,
+            mac_shortcuts: mac_shortcuts_default(),
+            command_as_ctrl: false,
+        }
+    }
+}
+
+impl MacKeyboard {
+    pub fn load() -> MacKeyboard {
+        load().mac_keyboard
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        change(|stored| stored.mac_keyboard = *self)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == MacKeyboard::default()
+    }
+}
+
 /// The file's parts. What this version does not know is kept as it was (a later version's settings).
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Stored {
@@ -39,6 +83,9 @@ pub(crate) struct Stored {
     pub(crate) keys: crate::hotkeys::Keys,
     #[serde(default)]
     pub(crate) relay: RelayChoice,
+    /// Written only once changed: the file of a Windows or Linux viewer stays as it was.
+    #[serde(default, skip_serializing_if = "MacKeyboard::is_default")]
+    pub(crate) mac_keyboard: MacKeyboard,
     #[serde(flatten)]
     others: serde_json::Map<String, serde_json::Value>,
 }
@@ -99,5 +146,19 @@ mod tests {
         assert!(text.contains(r#""later":{"x":1}"#), "{text}");
         // Automatic is kept without a server name.
         assert!(!text.contains("server"), "{text}");
+        // A Mac's keyboard options: the defaults where the file has none, and not written while they are.
+        assert_eq!(again.mac_keyboard, MacKeyboard::default());
+        assert!(again.mac_keyboard.mac_shortcuts && !again.mac_keyboard.system_shortcuts);
+        assert!(!text.contains("mac_keyboard"), "{text}");
+        let changed = Stored {
+            mac_keyboard: MacKeyboard {
+                system_shortcuts: true,
+                ..MacKeyboard::default()
+            },
+            ..again
+        };
+        let text = serde_json::to_string(&changed).unwrap();
+        let read: Stored = serde_json::from_str(&text).unwrap();
+        assert!(read.mac_keyboard.system_shortcuts && read.mac_keyboard.mac_shortcuts);
     }
 }
