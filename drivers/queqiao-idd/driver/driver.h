@@ -26,7 +26,7 @@
 
 #include "../include/queqiao_idd_ioctl.h"
 
-#define QQIDD_DRIVER_VERSION 0x00010001u  // 0.1.1, as DriverVer in the INF
+#define QQIDD_DRIVER_VERSION 0x00010003u  // 0.1.3, as DriverVer in the INF
 
 namespace qqidd {
 
@@ -97,6 +97,8 @@ struct MonitorSlot {
     UINT32 osTarget = 0;
     FrameConsumer* consumer = nullptr;
     volatile LONG64 frames = 0;
+    // Signalled by the OS when the pointer changes, once the monitor has a hardware cursor (EvtMonitorAssignSwapChain).
+    HANDLE cursorEvent = nullptr;
 };
 
 struct DeviceState {

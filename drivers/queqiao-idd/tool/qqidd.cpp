@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 #include <string>
@@ -658,6 +659,191 @@ static void WakeDisplay() {
     SendInput(1, &input, sizeof(input));
 }
 
+// One captured image of `dup` (BGRA, `width` x `height`), waiting up to `waitMs` for frames: true when an image came
+// (else `image` stays as it was: only the pointer moved, or nothing). `pointerVisible`: the last pointer position a frame
+// reported says it is visible on this output.
+static bool GrabImage(IDXGIOutputDuplication* dup, ID3D11Device* device, ID3D11DeviceContext* context, DWORD waitMs,
+                      std::vector<BYTE>* image, UINT* width, UINT* height, bool* pointerVisible) {
+    bool got = false;
+    const ULONGLONG end = GetTickCount64() + waitMs;
+    while (GetTickCount64() < end) {
+        IDXGIResource* resource = nullptr;
+        DXGI_OUTDUPL_FRAME_INFO fi = {};
+        HRESULT hr = dup->AcquireNextFrame(100, &fi, &resource);
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
+        if (FAILED(hr)) {
+            Fail(L"AcquireNextFrame", static_cast<DWORD>(hr));
+            break;
+        }
+        if (fi.LastMouseUpdateTime.QuadPart != 0) *pointerVisible = fi.PointerPosition.Visible != FALSE;
+        if (fi.LastPresentTime.QuadPart != 0) {
+            ID3D11Texture2D* texture = nullptr;
+            resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture));
+            D3D11_TEXTURE2D_DESC td = {};
+            texture->GetDesc(&td);
+            td.Usage = D3D11_USAGE_STAGING;
+            td.BindFlags = 0;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            td.MiscFlags = 0;
+            ID3D11Texture2D* staging = nullptr;
+            if (SUCCEEDED(device->CreateTexture2D(&td, nullptr, &staging))) {
+                context->CopyResource(staging, texture);
+                D3D11_MAPPED_SUBRESOURCE map = {};
+                if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &map))) {
+                    image->resize(static_cast<size_t>(td.Width) * td.Height * 4);
+                    for (UINT y = 0; y < td.Height; ++y)
+                        memcpy(image->data() + static_cast<size_t>(y) * td.Width * 4,
+                               static_cast<const BYTE*>(map.pData) + static_cast<size_t>(y) * map.RowPitch, td.Width * 4);
+                    context->Unmap(staging, 0);
+                    *width = td.Width;
+                    *height = td.Height;
+                    got = true;
+                }
+                staging->Release();
+            }
+            texture->Release();
+        }
+        resource->Release();
+        dup->ReleaseFrame();
+    }
+    return got;
+}
+
+// Pixels of `a` and `b` (same size) that differ in the square of side `side` around (cx, cy).
+static int Differing(const std::vector<BYTE>& a, const std::vector<BYTE>& b, UINT width, UINT height, int cx, int cy,
+                     int side) {
+    int count = 0;
+    for (int y = cy - side / 2; y < cy + side / 2; ++y) {
+        for (int x = cx - side / 2; x < cx + side / 2; ++x) {
+            if (x < 0 || y < 0 || x >= static_cast<int>(width) || y >= static_cast<int>(height)) continue;
+            const size_t at = (static_cast<size_t>(y) * width + x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                if (abs(static_cast<int>(a[at + c]) - static_cast<int>(b[at + c])) > 24) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+// cursor <id> <WxH@R>: whether the pointer is drawn into the frames of a monitor of this driver. It must not be:
+// Queqiao's viewers draw that PC's pointer from what Desktop Duplication reports, and one in the picture as well came a
+// few frames behind it (two pointers on Super Screen, 2026-12-01). Adds monitor <id> for the test (it goes when this
+// ends), puts the pointer at two places on it, and compares the pictures captured around both: PASS when nothing there
+// changed and the pointer was reported visible (a hardware cursor, apart from the picture), else FAIL with the changed
+// pixels. The pointer is put back where it was.
+static int CmdCursor(int argc, wchar_t** argv) {
+    // Pixels, not scaled points, for the pointer's places and the monitor's.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    QQIDD_MONITOR_CONFIG config;
+    if (!ParseConfig(argc, argv, &config, nullptr)) return wprintf(L"FAIL usage: cursor <id> <WxH@R>\n"), 2;
+    HANDLE h = OpenDriver();
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    QQIDD_MONITOR_INFO info = {};
+    if (!Ioctl(h, IOCTL_QQIDD_ADD_MONITOR, &config, &info, L"IOCTL_QQIDD_ADD_MONITOR")) return CloseHandle(h), 1;
+    UseInputDesktop();
+    WakeDisplay();
+    Resolved r;
+    for (int i = 0; i < 40 && r.gdiName.empty(); ++i) {
+        Sleep(250);
+        // A laptop's stored layout may keep a new monitor off: extended to it, as Super Screen does (not saved, so the
+        // layout comes back when the monitor goes).
+        if (i == 8) SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        r = ResolveMonitor(config.MonitorId);
+    }
+    int rc = 1;
+    POINT before = {};
+    GetCursorPos(&before);
+    IDXGIOutput1* output = nullptr;
+    IDXGIAdapter1* adapter = nullptr;
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    if (r.gdiName.empty() || !EnumDisplaySettingsW(r.gdiName.c_str(), ENUM_CURRENT_SETTINGS, &dm)) {
+        wprintf(L"FAIL monitor %u did not come up\n", config.MonitorId);
+    } else {
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+            for (UINT a = 0; !output && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+                IDXGIOutput* o = nullptr;
+                for (UINT k = 0; adapter->EnumOutputs(k, &o) != DXGI_ERROR_NOT_FOUND; ++k) {
+                    DXGI_OUTPUT_DESC od = {};
+                    o->GetDesc(&od);
+                    if (!output && _wcsicmp(od.DeviceName, r.gdiName.c_str()) == 0)
+                        o->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(&output));
+                    o->Release();
+                }
+                if (!output) {
+                    adapter->Release();
+                    adapter = nullptr;
+                }
+            }
+            factory->Release();
+        }
+    }
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    IDXGIOutputDuplication* dup = nullptr;
+    if (output && SUCCEEDED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                              &device, nullptr, &context)) &&
+        SUCCEEDED(output->DuplicateOutput(device, &dup))) {
+        const int x0 = dm.dmPosition.x, y0 = dm.dmPosition.y;
+        const int w = static_cast<int>(dm.dmPelsWidth), hgt = static_cast<int>(dm.dmPelsHeight);
+        const POINT p1 = {x0 + w / 3, y0 + hgt / 3}, p2 = {x0 + 2 * w / 3, y0 + 2 * hgt / 3};
+        wprintf(L"monitor %u is %ls at %d,%d (%dx%d); the pointer at %d,%d then %d,%d\n", config.MonitorId,
+                r.gdiName.c_str(), x0, y0, w, hgt, p1.x, p1.y, p2.x, p2.y);
+        std::vector<BYTE> a, b;
+        UINT width = 0, height = 0;
+        bool visible = false;
+        // A monitor that has just come up is still being drawn: up to 3 rounds, each after a settled picture, with a
+        // place the pointer never is as the control (the picture changing there too: not settled, again).
+        const POINT control = {x0 + w / 3, y0 + 2 * hgt / 3};
+        for (int round = 1; round <= 3 && rc != 0; ++round) {
+            SetCursorPos(p1.x, p1.y);
+            Sleep(1500);
+            a.clear();
+            bool gotA = false;
+            // Pictures until 0.7 s without a new one (at most 7 s): the first after the duplication began is whole.
+            for (int k = 0; k < 10 && GrabImage(dup, device, context, 700, &a, &width, &height, &visible); ++k) gotA = true;
+            if (!gotA && a.empty()) {
+                wprintf(L"FAIL no picture of the monitor\n");
+                break;
+            }
+            SetCursorPos(p2.x, p2.y);
+            Sleep(300);
+            b = a;
+            const bool imageAfterMove = GrabImage(dup, device, context, 1500, &b, &width, &height, &visible);
+            const int at1 = Differing(a, b, width, height, p1.x - x0, p1.y - y0, 96);
+            const int at2 = Differing(a, b, width, height, p2.x - x0, p2.y - y0, 96);
+            const int elsewhere = Differing(a, b, width, height, control.x - x0, control.y - y0, 96);
+            wprintf(L"round %d, after the move: %ls; pixels changed around the first place %d, the second %d, a place "
+                    L"the pointer never was %d; pointer reported %ls\n",
+                    round, imageAfterMove ? L"a new picture" : L"no new picture (only the pointer moved)", at1, at2,
+                    elsewhere, visible ? L"visible" : L"not visible");
+            if (elsewhere >= 20) continue;
+            if (at1 < 20 && at2 < 20 && visible) {
+                wprintf(L"PASS the pointer is not in the picture (a hardware cursor)\n");
+                rc = 0;
+            } else {
+                wprintf(L"FAIL the pointer is drawn into the picture (or not reported)\n");
+                break;
+            }
+        }
+        if (rc != 0 && width == 0) wprintf(L"FAIL no picture of the monitor\n");
+    } else if (output) {
+        wprintf(L"FAIL no duplication of %ls\n", r.gdiName.c_str());
+    }
+    SetCursorPos(before.x, before.y);
+    if (dup) dup->Release();
+    if (context) context->Release();
+    if (device) device->Release();
+    if (output) output->Release();
+    if (adapter) adapter->Release();
+    CloseHandle(h);
+    return rc;
+}
+
 static int CmdCapture(UINT32 id, const wchar_t* file, UINT32 scale) {
     UseInputDesktop();
     WakeDisplay();  // a powered-off display composes black
@@ -944,6 +1130,7 @@ static void Help() {
             L"  remove <id|all>\n"
             L"  displays                           what this session's Windows shows (CCD, GDI, DPI)\n"
             L"  modes <id> | setmode <id> <WxH@R> | scale <id> [percent] | capture <id> <file.bmp> [1/n]\n"
+            L"  cursor <id> <WxH@R>                  adds monitor <id>: is the pointer drawn into its frames? (must not)\n"
             L"  topology extend|clone|internal|external|database | only <id>   display topology (CCD, not saved)\n"
             L"  awake <id> <seconds>               keep the display on and print the monitor's consumed frames\n"
             L"  churn <rounds>                     stress: add+close handle at once, add+remove at once\n"
@@ -971,6 +1158,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (!wcscmp(cmd, L"modes") && n >= 1) rc = CmdModes(wcstoul(rest[0], nullptr, 10));
     else if (!wcscmp(cmd, L"setmode") && n >= 2) rc = CmdSetMode(wcstoul(rest[0], nullptr, 10), rest[1]);
     else if (!wcscmp(cmd, L"scale") && n >= 1) rc = CmdScale(wcstoul(rest[0], nullptr, 10), n >= 2 ? rest[1] : nullptr);
+    else if (!wcscmp(cmd, L"cursor") && n >= 2) rc = CmdCursor(n, rest);
     else if (!wcscmp(cmd, L"capture") && n >= 2) rc = CmdCapture(wcstoul(rest[0], nullptr, 10), rest[1], n >= 3 ? wcstoul(rest[2], nullptr, 10) : 4);
     else if (!wcscmp(cmd, L"churn") && n >= 1) rc = CmdChurn(wcstoul(rest[0], nullptr, 10));
     else if (!wcscmp(cmd, L"awake") && n >= 2) rc = CmdAwake(wcstoul(rest[0], nullptr, 10), wcstoul(rest[1], nullptr, 10));

@@ -94,6 +94,10 @@ size_t CopyLog(wchar_t* out, size_t outChars) {
 // Slots
 
 static void ResetSlot(MonitorSlot& s) {
+    if (s.cursorEvent) {
+        CloseHandle(s.cursorEvent);
+        s.cursorEvent = nullptr;
+    }
     s.used = false;
     s.arrived = false;
     s.orphaned = false;
@@ -616,9 +620,28 @@ static NTSTATUS EvtMonitorAssignSwapChain(IDDCX_MONITOR monitor, const IDARG_IN_
     }
     AcquireSRWLockExclusive(&state->dataLock);
     s.consumer = consumer;
+    if (!s.cursorEvent) s.cursorEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE cursorEvent = s.cursorEvent;
     ReleaseSRWLockExclusive(&state->dataLock);
     Log(L"monitor %u: swap chain assigned (render adapter %08x:%08x)", context->monitorId, in->RenderAdapterLuid.HighPart,
         in->RenderAdapterLuid.LowPart);
+
+    // The pointer as a hardware cursor: the OS no longer draws it into this monitor's frames. Queqiao's viewers draw
+    // that PC's pointer themselves, from what Desktop Duplication reports, at once; one drawn into the picture as well
+    // came a few frames behind it (two pointers on Super Screen, 2026-12-01). Up to 256 x 256, so that the pointer of a
+    // monitor at 300 % scale is no software cursor either. Nothing here shows the pointer, so its data is never asked
+    // for (IddCxMonitorQueryHardwareCursor); the event only has to exist.
+    if (cursorEvent) {
+        IDARG_IN_SETUP_HWCURSOR cursor = {};
+        cursor.CursorInfo.Size = sizeof(cursor.CursorInfo);
+        cursor.CursorInfo.ColorXorCursorSupport = IDDCX_XOR_CURSOR_SUPPORT_FULL;
+        cursor.CursorInfo.AlphaCursorSupport = TRUE;
+        cursor.CursorInfo.MaxX = 256;
+        cursor.CursorInfo.MaxY = 256;
+        cursor.hNewCursorDataAvailable = cursorEvent;
+        NTSTATUS hw = IddCxMonitorSetupHardwareCursor(monitor, &cursor);
+        Log(L"monitor %u: hardware cursor %ls (0x%08x)", context->monitorId, NT_SUCCESS(hw) ? L"on" : L"refused", hw);
+    }
     return STATUS_SUCCESS;
 }
 
