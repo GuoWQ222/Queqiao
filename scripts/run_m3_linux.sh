@@ -165,9 +165,10 @@ for label in $sessions; do
               agent_expects='command from the viewer: picture: H.265 4:2:0 10-bit'; viewer_expects='the picture is H.265 now'; both_pass=yes ;;
         # H.265 4:4:4 10-bit asked for, as Windows' h265 session: the screen's pixels widened to R10G10B10A2 for NVENC,
         # NVDEC decodes it into three 16-bit planes.
-        # The default (Automatic): AV1 where the agent makes it and the viewer's GPU decodes it.
+        # The default (Automatic): AV1 where the agent makes it and the viewer's GPU decodes it: NVENC's, or SVT-AV1's on
+        # the CPU where the GPU refuses NVENC (the agent's log names which).
         av1) agent_extra=''; viewer_extra="--codec automatic --ui-pictures $out/$label --picture-at 4";
-              agent_expects='command from the viewer: picture: AV1 (NVIDIA NVENC AV1'; viewer_expects='the picture is AV1 now'; both_pass=yes ;;
+              agent_expects='command from the viewer: picture: AV1 ('; viewer_expects='the picture is AV1 now'; both_pass=yes ;;
         # An older driver (NVENC API 11.1, forced): no AV1, so Automatic gives the next best both GPUs do, H.265.
         av1_api11) agent_env=QUEQIAO_NVENC_API=11; agent_extra=''; viewer_extra="--codec automatic --ui-pictures $out/$label --picture-at 4";
               agent_expects='command from the viewer: picture: H.265 4:2:0 (NVIDIA NVENC H.265 4:2:0 (direct, API 11.1)'; viewer_expects='the picture is H.265 now'; both_pass=yes ;;
