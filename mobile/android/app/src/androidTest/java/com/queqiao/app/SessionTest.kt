@@ -808,6 +808,10 @@ class SessionTest {
         val small = listOf("hostname", "os-release", "hosts", "passwd")
             .firstNotNullOfOrNull { name -> entries.firstOrNull { it.isFile && it.label == name } }
             ?: entries.first { it.isFile && it.size in 1..100_000 }
+        // Once the list is drawn with the listing (it comes on the core's thread): a scroll while Compose still lays
+        // it out on the UI thread failed with "Detected multithreaded access to SnapshotStateObserver" (CI, Android 10,
+        // 2026-12-02).
+        rule.waitForIdle()
         rule.onNodeWithTag("files_list").performScrollToNode(hasTestTag("file_pick:${small.label}"))
         press("file_pick:${small.label}")
         rule.waitUntil(5_000) { rule.exists("files_download") }
