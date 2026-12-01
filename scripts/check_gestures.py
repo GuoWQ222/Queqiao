@@ -22,6 +22,7 @@ NAMES = [
     "pinch in: no button",
     "mouse mode, a finger moved right: the pointer right, no button",
     "mouse mode, tap then double tap held and moved: a click, then a drag right",
+    "touch mode, the rail's tab dragged twice and tapped twice: nothing at all",
 ]
 EVENT = re.compile(
     r"^(ButtonPress|ButtonRelease|MotionNotify) event,[^\n]*\n[^\n]*root:\((-?\d+),(-?\d+)\),\n\s*state 0x[0-9a-f]+, "
@@ -116,6 +117,8 @@ def check(n, seg):
         moved = [e for e in motions(seg) if seg.index(e) > seg.index(p[1])]
         drag_ok = r[1][2] > p[1][2] + 20 and len(moved) >= 2
         return click_ok and drag_ok, f"click at {at(p[0])}; down at {at(p[1])}, {len(moved)} moves, up at {at(r[1])}"
+    if n == 11:
+        return not seg, f"{len(presses(seg))} buttons down, {len(releases(seg))} up, {len(motions(seg))} moves"
     return False, "?"
 
 

@@ -207,8 +207,10 @@ class SessionTest {
         val device = arg("device")
         // A saved login from an earlier run: log out first.
         // The gesture guide of a first session never covers what the test checks.
+        // The rail's tab starts where it sits until moved (a run before may have moved it).
         rule.activity.getSharedPreferences("session", android.content.Context.MODE_PRIVATE).edit()
-            .putBoolean(SessionChoices.GUIDE_SEEN, true).commit()
+            .putBoolean(SessionChoices.GUIDE_SEEN, true)
+            .remove(SessionChoices.TAB_PORTRAIT).remove(SessionChoices.TAB_LANDSCAPE).commit()
         rule.waitUntil(20_000) { rule.exists("user") || rule.exists("menu") }
         if (rule.exists("menu")) {
             rule.onNodeWithTag("menu").performClick()
@@ -339,7 +341,8 @@ class SessionTest {
      * down at its start, up at its end; 5 two fingers down: wheel up only; 6 two fingers up: wheel down only; 7 pinch
      * out: no button (the phone zooms; checked here); 8 a tap in the zoomed picture: a left click where the finger is
      * on it; 9 pinch in: no button (back to the whole picture); mouse mode: 10 a finger's move: the pointer right, no
-     * button; 11 a tap, then a double tap held and moved: a click, then the left button down, moved right, up.
+     * button; 11 a tap, then a double tap held and moved: a click, then the left button down, moved right, up; touch
+     * mode again: 12 the rail put away, its tab dragged and tapped ([railTab]): nothing at all.
      */
     private fun gestures() {
         val engine = Engine.get(rule.activity)
@@ -462,7 +465,106 @@ class SessionTest {
         press("mode_touch")
         press("rail_controls")
         rule.waitUntil(5_000) { !rule.exists("mode_touch") }
+        // 12 The rail's tab, in touch mode (where a finger's down alone moves the PC's pointer).
+        railTab(touch)
+        mark()
         Log.i(TAG, "gestures: done")
+    }
+
+    /**
+     * The rail put away to its magpie tab, which a finger drags to any edge (the user's request, 2026-12-01): at first
+     * at the right edge's middle; dragged towards the left side it follows the finger, and let go it slides to the left
+     * edge at the height it was let go; dragged from there towards the top it goes to the top edge where it was let go.
+     * The place is kept (landscape's only: portrait's stays the bottom's middle), and the tab is there again after the
+     * rail was shown and put away once more. A tap on it still brings the rail back. None of it reaches the picture:
+     * no touch event reaches the session view (checked here) and nothing reaches the PC (the gesture record's 12th
+     * part, scripts/check_gestures.py).
+     */
+    private fun railTab(touch: Touch) {
+        val activity = rule.activity
+        val density = activity.resources.displayMetrics.density
+        fun <T> onMain(block: () -> T): T {
+            var result: Result<T>? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { result = runCatching(block) }
+            return result!!.getOrThrow()
+        }
+        fun distance(a: PointF, b: PointF) = kotlin.math.hypot(a.x - b.x, a.y - b.y)
+        val (wide, high) = onMain { activity.window.decorView.width to activity.window.decorView.height }
+        val origin = onMain { IntArray(2).also { activity.window.decorView.getLocationOnScreen(it) } }
+        // The tab's centre on the screen, once it has come to rest (Compose waits for its slide).
+        fun tab(): PointF {
+            rule.waitForIdle()
+            val node = rule.onNodeWithTag("rail_show").fetchSemanticsNode()
+            val at = node.positionInWindow
+            return PointF(origin[0] + at.x + node.size.width / 2f, origin[1] + at.y + node.size.height / 2f)
+        }
+        val seen = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        onMain {
+            (findSession() ?: error("no session view")).setOnTouchListener { _, event ->
+                seen.add(event.actionMasked)
+                false
+            }
+        }
+        try {
+            press("rail_hide")
+            rule.waitUntil(5_000) { rule.exists("rail_show") && !rule.exists("rail_controls") }
+            val first = tab()
+            picture("rail_tab")
+            assertTrue(
+                "the tab at the right edge's middle at first: $first, the window $wide x $high",
+                first.x > origin[0] + wide - 30 * density &&
+                    kotlin.math.abs(first.y - (origin[1] + high / 2f)) < 40 * density,
+            )
+            // Towards the left side, above the middle: the tab follows the finger (less the touch slop).
+            val toLeft = PointF(origin[0] + wide * 0.1f, origin[1] + high * 0.35f)
+            touch.down(0, first)
+            touch.glide(400, 0 to (first to toLeft))
+            val held = tab()
+            assertTrue(
+                "the tab follows the finger: $held, the finger at $toLeft",
+                distance(held, toLeft) < 24 * density,
+            )
+            touch.up(0)
+            val left = tab()
+            picture("rail_tab_left")
+            assertTrue(
+                "let go, the tab slid to the left edge where it was let go: $left, let go at $held",
+                left.x < origin[0] + 30 * density && kotlin.math.abs(left.y - held.y) < 2 * density,
+            )
+            val kept = SessionChoices(activity)
+            assertTrue("landscape's place kept: ${kept.tabLandscape}", kept.tabLandscape.edge == TabEdge.Left)
+            assertTrue("portrait's place its own: ${kept.tabPortrait}", kept.tabPortrait == TabPlace.default(false))
+            // From there towards the top, right of the middle: the top edge.
+            val toTop = PointF(origin[0] + wide * 0.6f, origin[1] + high * 0.08f)
+            touch.down(0, left)
+            touch.glide(400, 0 to (left to toTop))
+            touch.up(0)
+            val top = tab()
+            picture("rail_tab_top")
+            assertTrue(
+                "then at the top edge where it was let go: $top, let go near $toTop",
+                top.y < origin[1] + 30 * density && kotlin.math.abs(top.x - toTop.x) < 24 * density,
+            )
+            val keptTop = SessionChoices(activity).tabLandscape
+            assertTrue("kept: $keptTop", keptTop.edge == TabEdge.Top)
+            // A tap brings the rail back; put away again, the tab is where it was left.
+            touch.tap(top)
+            rule.waitUntil(5_000) { rule.exists("rail_hide") }
+            press("rail_hide")
+            rule.waitUntil(5_000) { rule.exists("rail_show") }
+            val again = tab()
+            assertTrue("put away again, the tab where it was: $again, was $top", distance(again, top) < 2 * density)
+            touch.tap(again)
+            rule.waitUntil(5_000) { rule.exists("rail_controls") }
+            Thread.sleep(300)
+            Log.i(TAG, "rail tab: right $first, held $held, left $left, top $top; ${seen.size} events to the picture")
+            assertTrue(
+                "nothing reached the picture: ${seen.map { MotionEvent.actionToString(it) }}",
+                seen.isEmpty(),
+            )
+        } finally {
+            onMain { findSession()?.setOnTouchListener(null) }
+        }
     }
 
     /** Fingers on the touchscreen through the system's input (screen pixels), as a hand's: each its own pointer. */
