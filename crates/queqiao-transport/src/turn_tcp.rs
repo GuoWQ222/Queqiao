@@ -15,12 +15,17 @@
 //! - The two threads share each socket (`&TcpStream` and `&UdpSocket` read and write): nothing is duplicated. Windows
 //!   duplicates a socket through its process, which the agent the service starts (its token made strict) may not do:
 //!   its TCP connection "could not be shared", and a switch to such a relay froze the session (2026-12-01).
+//! - Up over UDP: when the relay's Allocate answer carries a token (`attr::UP_TOKEN`), the shim sends a Binding with
+//!   it over UDP from a socket of its own, and while the relay answers (every UP_EVERY; UP_FRESH without an answer and
+//!   it stops) ChannelData, the session's own data, goes to the relay over UDP; requests and everything from the relay
+//!   stay on TCP. From Beijing to the Hong Kong relay, TCP took 223 ms (median) and up to 645 ms for a
+//!   picture of 12 Mbit/s, waiting for each lost packet (0.1 to 0.6 % were lost), where UDP took 41 ms (2026-12-01).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use queqiao_core::stun::{self, TcpFrames};
 
@@ -30,6 +35,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the thread that writes checks whether it should stop.
 const STOP_CHECK: Duration = Duration::from_millis(250);
+/// The Binding that ties the UDP socket to the allocation: again this often while the relay answers (a NAT's new
+/// address is tied again in that time), UP_RETRY until it first does, UP_SLOW after UP_TRIES without an answer.
+const UP_EVERY: Duration = Duration::from_secs(2);
+const UP_RETRY: Duration = Duration::from_millis(500);
+const UP_SLOW: Duration = Duration::from_secs(10);
+const UP_TRIES: u32 = 10;
+/// Without an answer for this long, data goes over TCP again.
+const UP_FRESH: Duration = Duration::from_millis(5500);
 
 /// A TCP connection to `address` from `source` (as the routes say when it is unspecified).
 pub fn connect_tcp_from(
@@ -49,6 +62,9 @@ struct Shared {
     stop: AtomicBool,
     stream: Mutex<Option<Arc<TcpStream>>>,
     failure: Mutex<Option<String>>,
+    /// The relay's token for sending over UDP (from its Allocate answer), and whether data goes so now.
+    up_token: Mutex<Option<[u8; 16]>>,
+    up: AtomicBool,
 }
 
 impl Shared {
@@ -100,6 +116,11 @@ impl TcpShim {
             .name("queqiao-turn-tcp".into())
             .spawn(move || run(relay, owner.ip(), socket, thread_shared))?;
         Ok(TcpShim { local, shared })
+    }
+
+    /// Whether the session's data goes to the relay over UDP now (what comes from it stays on TCP).
+    pub fn sending_udp(&self) -> bool {
+        self.shared.up.load(Ordering::Relaxed)
     }
 
     /// Why the connection could not be made or broke, once it did.
@@ -165,6 +186,13 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
                 loop {
                     match frames.next_frame() {
                         Ok(Some(frame)) => {
+                            if let Some(token) = up_token(&frame) {
+                                *reading
+                                    .up_token
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                    Some(token);
+                            }
                             let _ = answers.send(&frame);
                         }
                         Ok(None) => break,
@@ -183,8 +211,17 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
         return;
     }
     let mut buffer = vec![0u8; 65536];
+    let mut up = Up::new(relay, source);
     while !shared.stop.load(Ordering::Relaxed) {
-        let length = match socket.recv(&mut buffer) {
+        let received = socket.recv(&mut buffer);
+        let now = Instant::now();
+        let token = *shared
+            .up_token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        up.tick(token, now);
+        shared.up.store(up.ready(now), Ordering::Relaxed);
+        let length = match received {
             Ok(length) => length,
             Err(error)
                 if matches!(
@@ -197,7 +234,11 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             // An ICMP report on the loopback (the network thread's socket was closed): it goes on until dropped.
             Err(_) => continue,
         };
-        if let Err(error) = (&*stream).write_all(&stun::tcp_frame(buffer[..length].to_vec())) {
+        let datagram = &buffer[..length];
+        if up.ready(now) && stun::parse_channel_data(datagram).is_some() && up.send(datagram) {
+            continue;
+        }
+        if let Err(error) = (&*stream).write_all(&stun::tcp_frame(datagram.to_vec())) {
             shared.fail(format!("TCP connection to {relay}: {error}"));
             break;
         }
@@ -205,11 +246,137 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
     shared.end();
 }
 
+/// The token in the relay's Allocate answer, if `frame` is one with it.
+fn up_token(frame: &[u8]) -> Option<[u8; 16]> {
+    if !stun::is_stun(frame) {
+        return None;
+    }
+    let message = stun::Message::decode(frame)?;
+    if message.class != stun::Class::Success || message.method != stun::method::ALLOCATE {
+        return None;
+    }
+    message.get(stun::attr::UP_TOKEN)?.try_into().ok()
+}
+
+/// Sending to the relay over UDP: its socket (made once there is a token), the Binding last sent and when the relay
+/// last answered one.
+struct Up {
+    relay: SocketAddr,
+    source: IpAddr,
+    socket: Option<UdpSocket>,
+    /// The socket could not be made: TCP only.
+    failed: bool,
+    asked: Option<[u8; 12]>,
+    tries: u32,
+    next: Instant,
+    answered: Option<Instant>,
+}
+
+impl Up {
+    fn new(relay: SocketAddr, source: IpAddr) -> Up {
+        Up {
+            relay,
+            source,
+            socket: None,
+            failed: false,
+            asked: None,
+            tries: 0,
+            next: Instant::now(),
+            answered: None,
+        }
+    }
+
+    /// Takes the relay's answers, and sends the next Binding when it is due.
+    fn tick(&mut self, token: Option<[u8; 16]>, now: Instant) {
+        let Some(token) = token else {
+            return;
+        };
+        if self.failed {
+            return;
+        }
+        if self.socket.is_none() {
+            match self.open() {
+                Ok(socket) => self.socket = Some(socket),
+                Err(_) => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        let Some(socket) = &self.socket else {
+            return;
+        };
+        let mut buffer = [0u8; 1500];
+        while let Ok(length) = socket.recv(&mut buffer) {
+            if let Some(message) = stun::Message::decode(&buffer[..length])
+                && message.class == stun::Class::Success
+                && message.method == stun::method::BINDING
+                && Some(message.transaction) == self.asked
+                && message.get(stun::attr::UP_TOKEN).is_some()
+            {
+                self.answered = Some(now);
+                self.tries = 0;
+            }
+        }
+        if now < self.next {
+            return;
+        }
+        let mut transaction = [0u8; 12];
+        if getrandom::fill(&mut transaction).is_err() {
+            return;
+        }
+        let binding = stun::Message::new(stun::Class::Request, stun::method::BINDING, transaction)
+            .with(stun::attr::UP_TOKEN, token.to_vec())
+            .encode(None, true);
+        let _ = socket.send(&binding);
+        self.asked = Some(transaction);
+        self.tries += 1;
+        self.next = now
+            + if self.ready(now) {
+                UP_EVERY
+            } else if self.tries < UP_TRIES {
+                UP_RETRY
+            } else {
+                UP_SLOW
+            };
+    }
+
+    /// A UDP socket to the relay from the address the TCP connection leaves from (as the routes say when that is
+    /// unspecified), answers taken without waiting.
+    fn open(&self) -> std::io::Result<UdpSocket> {
+        let ip = if self.source.is_unspecified() || self.source.is_ipv4() != self.relay.is_ipv4() {
+            if self.relay.is_ipv4() {
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+            } else {
+                IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+            }
+        } else {
+            self.source
+        };
+        let socket = UdpSocket::bind(SocketAddr::new(ip, 0))?;
+        socket.connect(self.relay)?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    }
+
+    /// Whether data goes over UDP: the relay answered a Binding within UP_FRESH.
+    fn ready(&self, now: Instant) -> bool {
+        self.answered
+            .is_some_and(|answered| now.duration_since(answered) < UP_FRESH)
+    }
+
+    /// `datagram` to the relay over UDP; false when it could not go (it goes over TCP then).
+    fn send(&self, datagram: &[u8]) -> bool {
+        self.socket
+            .as_ref()
+            .is_some_and(|socket| socket.send(datagram).is_ok())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::time::Instant;
 
     #[test]
     fn datagrams_go_over_tcp_framed_and_come_back_as_datagrams() {
@@ -256,6 +423,116 @@ mod tests {
         assert!(shim.failure().is_none());
         // Dropped: the connection ends.
         drop(shim);
+    }
+
+    /// A relay with a token: data goes up over UDP while it answers the Bindings, and over TCP before and after.
+    #[test]
+    fn data_goes_up_over_udp_while_the_relay_answers() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        const TOKEN: [u8; 16] = [7; 16];
+        // The "relay": TCP and UDP on one port number.
+        let (listener, udp) = loop {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            if let Ok(udp) = UdpSocket::bind(listener.local_addr().unwrap()) {
+                break (listener, udp);
+            }
+        };
+        let relay = listener.local_addr().unwrap();
+        let (tcp_sender, over_tcp) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut frames = TcpFrames::default();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let length = match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => return,
+                    Ok(length) => length,
+                };
+                frames.push(&buffer[..length]);
+                while let Ok(Some(frame)) = frames.next_frame() {
+                    // An Allocate is answered with the token.
+                    if let Some(request) = stun::Message::decode(&frame)
+                        && request.method == stun::method::ALLOCATE
+                    {
+                        let answer = request
+                            .reply(stun::Class::Success)
+                            .with(stun::attr::UP_TOKEN, TOKEN.to_vec())
+                            .encode(None, true);
+                        stream.write_all(&stun::tcp_frame(answer)).unwrap();
+                    }
+                    let _ = tcp_sender.send(frame);
+                }
+            }
+        });
+        let answering = Arc::new(AtomicBool::new(true));
+        let still_answering = answering.clone();
+        let (udp_sender, over_udp) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 1500];
+            loop {
+                let Ok((length, from)) = udp.recv_from(&mut buffer) else {
+                    return;
+                };
+                let datagram = &buffer[..length];
+                if let Some(binding) = stun::Message::decode(datagram) {
+                    if binding.get(stun::attr::UP_TOKEN) == Some(&TOKEN[..])
+                        && still_answering.load(Ordering::Relaxed)
+                    {
+                        let answer = binding
+                            .reply(stun::Class::Success)
+                            .with(stun::attr::UP_TOKEN, Vec::new())
+                            .encode(None, true);
+                        udp.send_to(&answer, from).unwrap();
+                    }
+                    continue;
+                }
+                let _ = udp_sender.send(datagram.to_vec());
+            }
+        });
+        let owner = UdpSocket::bind("127.0.0.1:0").unwrap();
+        owner
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let shim = TcpShim::start(relay, owner.local_addr().unwrap()).unwrap();
+        let wait = Duration::from_secs(5);
+        // Before the token: over TCP.
+        let early = stun::channel_data(0x4001, b"early");
+        owner.send_to(&early, shim.local).unwrap();
+        assert_eq!(over_tcp.recv_timeout(wait).unwrap(), early);
+        // The Allocate goes over TCP, its answer (with the token) comes back to the network thread.
+        let allocate = stun::Message::new(stun::Class::Request, stun::method::ALLOCATE, [1; 12])
+            .encode(None, true);
+        owner.send_to(&allocate, shim.local).unwrap();
+        assert_eq!(over_tcp.recv_timeout(wait).unwrap(), allocate);
+        let mut buffer = [0u8; 1500];
+        let (length, _) = owner.recv_from(&mut buffer).unwrap();
+        assert!(up_token(&buffer[..length]).is_some());
+        let start = Instant::now();
+        while !shim.sending_udp() {
+            assert!(start.elapsed() < wait, "no UDP up");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Data over UDP (unpadded, as it was); a request still over TCP.
+        let picture = stun::channel_data(0x4001, b"picture");
+        owner.send_to(&picture, shim.local).unwrap();
+        assert_eq!(over_udp.recv_timeout(wait).unwrap(), picture);
+        assert!(over_tcp.recv_timeout(Duration::from_millis(300)).is_err());
+        let refresh = stun::Message::new(stun::Class::Request, stun::method::REFRESH, [2; 12])
+            .encode(None, true);
+        owner.send_to(&refresh, shim.local).unwrap();
+        assert_eq!(over_tcp.recv_timeout(wait).unwrap(), refresh);
+        // The relay stops answering: within UP_FRESH and a Binding's time, data goes over TCP again.
+        answering.store(false, Ordering::Relaxed);
+        let start = Instant::now();
+        while shim.sending_udp() {
+            assert!(start.elapsed() < UP_FRESH + UP_EVERY + wait, "still UDP up");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let late = stun::channel_data(0x4001, b"late");
+        owner.send_to(&late, shim.local).unwrap();
+        assert_eq!(over_tcp.recv_timeout(wait).unwrap(), late);
+        assert!(shim.failure().is_none());
     }
 
     #[test]

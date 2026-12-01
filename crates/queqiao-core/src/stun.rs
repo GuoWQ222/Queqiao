@@ -38,6 +38,12 @@ pub mod attr {
     pub const XOR_MAPPED_ADDRESS: u16 = 0x0020;
     pub const SOFTWARE: u16 = 0x8022;
     pub const FINGERPRINT: u16 = 0x8028;
+    /// Queqiao's own, comprehension-optional (other STUN servers and clients pass over it): a relay that wants TCP
+    /// puts 16 random bytes in its Allocate answer over TCP, and a Binding request over UDP that carries them ties the
+    /// UDP address it came from to that allocation, whose client may then send its ChannelData over UDP (the relay's
+    /// answer carries the attribute back, empty). What the relay sends its client stays on TCP: from such a relay UDP
+    /// takes a slower route, while UDP to it is as fast as ever and loses nothing to TCP's resending (2026-12-01).
+    pub const UP_TOKEN: u16 = 0xC0E1;
 }
 
 /// The largest frame on a TCP stream: a STUN message of the largest length, or ChannelData of the largest length with

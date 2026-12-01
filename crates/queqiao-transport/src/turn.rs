@@ -143,6 +143,8 @@ pub(crate) struct TurnClient {
     heard_from: Vec<SocketAddr>,
     /// Peers the server refused to relay to (403): never asked for again, nothing sent there.
     refused: HashSet<SocketAddr>,
+    /// Over TCP: whether the notes last said the data goes to the relay over UDP (TcpShim::sending_udp).
+    sending_udp: bool,
 }
 
 impl TurnClient {
@@ -170,6 +172,7 @@ impl TurnClient {
             notes: Vec::new(),
             heard_from: Vec::new(),
             refused: HashSet::new(),
+            sending_udp: false,
         };
         client.request(Request::Allocate, now);
         client
@@ -337,6 +340,19 @@ impl TurnClient {
 
     /// Retransmissions, the allocation refresh and channel renewals that are due.
     pub fn poll(&mut self, now: Instant) {
+        if let Some(sending_udp) = self.shim.as_ref().map(TcpShim::sending_udp)
+            && sending_udp != self.sending_udp
+        {
+            self.sending_udp = sending_udp;
+            self.notes.push(
+                if sending_udp {
+                    "TURN: data to the relay goes over UDP now (what comes from it over TCP)"
+                } else {
+                    "TURN: data to the relay goes over TCP again (no answer over UDP)"
+                }
+                .into(),
+            );
+        }
         if self.failure.is_none()
             && self.relayed.is_none()
             && let Some(why) = self.shim.as_ref().and_then(TcpShim::failure)

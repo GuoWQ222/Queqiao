@@ -7,7 +7,9 @@
 #   1. hong-kong-2 says it serves clients over TCP; both relays join;
 #   2. a viewer that chose hong-kong-2 (relay:hong-kong-2) and an agent that did not: both ends reach it over TCP (the
 #      agent gets it first because the viewer chose it: it relays only between its own allocations), the session passes
-#      through it, and it relays between its two allocations inside;
+#      through it, and it relays between its two allocations inside; both ends send to it over UDP with the token of
+#      their allocation, what comes from it over TCP (2026-12-01: TCP to the Hong Kong relay waited for every lost
+#      packet, up to 645 ms);
 #   3. the same with an agent that cannot reach relays over TCP (tcp:off, as a program from before it): the server
 #      does not give hong-kong-2 to that pair, and the session goes through z-main over UDP;
 #   4. a session that starts direct, the agent's relay z-main (the account server's own comes first among equals), and
@@ -124,6 +126,9 @@ check "$out/viewer1.txt" "RESULT PASS" "session 1: the session passed"
 check "$out/agent1.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 1: the agent's relay over TCP"
 check "$out/agent1.txt" "relayed through 127.0.0.1:$turn_tcp over TCP (hong-kong-2) to 127.0.0.1:" "session 1: the agent relayed through hong-kong-2"
 check "$out/hong-kong-2.txt" "TURN: relaying between two allocations of this server" "session 1: hong-kong-2 relayed inside"
+check "$out/hong-kong-2.txt" "TURN: a TCP client sends over UDP (its token taken)" "session 1: hong-kong-2 took a token over UDP"
+check "$out/viewer1.txt" "TURN: data to the relay goes over UDP now" "session 1: the viewer sent to hong-kong-2 over UDP"
+check "$out/agent1.txt" "TURN: data to the relay goes over UDP now" "session 1: the agent sent to hong-kong-2 over UDP"
 
 # 3. An agent that cannot reach relays over TCP: hong-kong-2 is not given to the pair, the session goes through z-main
 # over UDP.

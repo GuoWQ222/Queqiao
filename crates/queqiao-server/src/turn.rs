@@ -25,6 +25,13 @@
 //! sends UDP from it by a slower route, found 2026-12-01) relays only so, between its own allocations: the account
 //! server gives both ends of a session that relay, over TCP, so none of its traffic leaves it as UDP.
 //!
+//! Such a relay gives each TCP client a token (`attr::UP_TOKEN`, 16 random bytes in the Allocate answer, which only
+//! that connection sees): a Binding request over UDP carrying it ties the UDP address it came from to the allocation,
+//! and ChannelData from that address is then taken as the TCP client's own (one address an allocation, the latest
+//! Binding's). Only its provider's UDP from it is slow: UDP to it is as fast as ever, where TCP turns each lost packet
+//! into a wait for it (a picture going to Hong Kong: up to 645 ms at 12 Mbit/s, 2026-12-01). What goes to the client,
+//! and every request and answer, stays on TCP.
+//!
 //! STUN Binding requests (what is my public address?) are answered for anyone, as every STUN server does.
 //!
 //! On a relay server of its own (`queqiao-server relay`) the secret is the key the account server gave that relay, so
@@ -88,6 +95,9 @@ const TCP_CHECK: Duration = Duration::from_secs(5);
 const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Frames waiting for a TCP client; relayed data that does not fit is dropped, as a datagram would be.
 const TCP_QUEUE: usize = 256;
+/// Relayed data that waited this long for a TCP client is dropped instead of written: a picture that late is of no
+/// use, and a queue that only grows keeps every later one late too (a lost datagram is resent or rebuilt).
+const TCP_STALE: Duration = Duration::from_millis(250);
 
 pub struct TurnConfig {
     /// UDP address for STUN and TURN (port 3478 by default).
@@ -121,11 +131,12 @@ struct Client {
     tcp: bool,
 }
 
-/// Where a client's messages go: out of the main UDP socket, or into its TCP connection's queue (bounded).
+/// Where a client's messages go: out of the main UDP socket, or into its TCP connection's queue (bounded; relayed
+/// data with the time it was queued, answers without).
 #[derive(Clone)]
 enum Sink {
     Udp(Arc<UdpSocket>),
-    Tcp(mpsc::Sender<Vec<u8>>),
+    Tcp(mpsc::Sender<(Option<Instant>, Vec<u8>)>),
 }
 
 impl Sink {
@@ -136,7 +147,7 @@ impl Sink {
                 let _ = socket.send_to(&frame, to).await;
             }
             Sink::Tcp(queue) => {
-                let _ = queue.try_send(stun::tcp_frame(frame));
+                let _ = queue.try_send((Some(Instant::now()), stun::tcp_frame(frame)));
             }
         }
     }
@@ -354,6 +365,9 @@ struct Allocation {
     allocate_response: Vec<u8>,
     task: tokio::task::JoinHandle<()>,
     budget: Budget,
+    /// A TCP client's token for sending over UDP (`attr::UP_TOKEN`), and the UDP address it sends from.
+    up_token: Option<[u8; 16]>,
+    up: Option<SocketAddr>,
 }
 
 /// What an allocation may still relay (the security review of 2026-11-22: there was no limit, so one allocation was
@@ -509,16 +523,22 @@ impl Allocation {
     }
 }
 
-/// The allocations by client, and which client holds each relayed port (for what one allocation sends to another).
+/// The allocations by client, which client holds each relayed port (for what one allocation sends to another), and
+/// TCP clients' tokens and the UDP addresses they send from (`attr::UP_TOKEN`).
 #[derive(Default)]
 struct Table {
     allocations: HashMap<Client, Allocation>,
     ports: HashMap<u16, Client>,
+    up_tokens: HashMap<[u8; 16], Client>,
+    ups: HashMap<SocketAddr, Client>,
 }
 
 impl Table {
     fn insert(&mut self, client: Client, allocation: Allocation) {
         self.ports.insert(allocation.port, client);
+        if let Some(token) = allocation.up_token {
+            self.up_tokens.insert(token, client);
+        }
         self.allocations.insert(client, allocation);
     }
 
@@ -528,7 +548,53 @@ impl Table {
             if self.ports.get(&gone.port) == Some(client) {
                 self.ports.remove(&gone.port);
             }
+            if let Some(token) = gone.up_token {
+                self.up_tokens.remove(&token);
+            }
+            if let Some(up) = gone.up
+                && self.ups.get(&up) == Some(client)
+            {
+                self.ups.remove(&up);
+            }
         }
+    }
+
+    /// A Binding over UDP from `from` with `token`: when it is an allocation's, that allocation's client sends from
+    /// `from` now (its earlier address no longer counts). Whether it was one.
+    fn bind_up(&mut self, token: &[u8], from: SocketAddr) -> bool {
+        let Ok(token) = <[u8; 16]>::try_from(token) else {
+            return false;
+        };
+        let Some(client) = self.up_tokens.get(&token).copied() else {
+            return false;
+        };
+        let Some(allocation) = self.allocations.get_mut(&client) else {
+            return false;
+        };
+        let earlier = allocation.up.replace(from);
+        if let Some(earlier) = earlier
+            && earlier != from
+            && self.ups.get(&earlier) == Some(&client)
+        {
+            self.ups.remove(&earlier);
+        }
+        // An address another allocation sent from (a NAT gave it again): this one's now.
+        if let Some(other) = self.ups.insert(from, client)
+            && other != client
+            && let Some(other) = self.allocations.get_mut(&other)
+            && other.up == Some(from)
+        {
+            other.up = None;
+        }
+        true
+    }
+
+    /// Who sent `packet` from `client`: a UDP address a TCP client sends from is that client.
+    fn sender(&self, client: Client) -> Client {
+        if client.tcp || self.allocations.contains_key(&client) {
+            return client;
+        }
+        self.ups.get(&client.address).copied().unwrap_or(client)
     }
 
     /// Keeps the allocations `keep` says to (the others end).
@@ -546,6 +612,9 @@ impl Table {
 }
 
 type State = Arc<Mutex<Table>>;
+
+/// Whether a TCP client has sent over UDP since the server started (said once in its log).
+static UP_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What the main loop does after handling a packet (the state lock is not held across sends).
 enum Action {
@@ -786,9 +855,12 @@ async fn tcp_client(
         tcp: true,
     };
     let (mut reader, mut writer) = stream.into_split();
-    let (queue, mut queued) = mpsc::channel::<Vec<u8>>(TCP_QUEUE);
+    let (queue, mut queued) = mpsc::channel::<(Option<Instant>, Vec<u8>)>(TCP_QUEUE);
     let writing = tokio::spawn(async move {
-        while let Some(frame) = queued.recv().await {
+        while let Some((queued_at, frame)) = queued.recv().await {
+            if queued_at.is_some_and(|at| at.elapsed() > TCP_STALE) {
+                continue;
+            }
             match tokio::time::timeout(TCP_WRITE_TIMEOUT, writer.write_all(&frame)).await {
                 Ok(Ok(())) => {}
                 _ => break,
@@ -834,7 +906,7 @@ async fn tcp_client(
             };
             allocated |= matches!(action, Some(Action::Allocate { .. }));
             if let Some(reply) = act(&config, &state, &next_port, &sink, client, action).await
-                && queue.send(stun::tcp_frame(reply)).await.is_err()
+                && queue.send((None, stun::tcp_frame(reply))).await.is_err()
             {
                 break 'connection;
             }
@@ -849,6 +921,7 @@ async fn tcp_client(
 fn handle(config: &TurnConfig, table: &mut Table, client: Client, packet: &[u8]) -> Option<Action> {
     let now = Instant::now();
     if let Some((number, payload)) = stun::parse_channel_data(packet) {
+        let client = table.sender(client);
         let allocation = table.allocations.get_mut(&client)?;
         let (peer, until) = *allocation.channels.get(&number)?;
         let allowed = until > now
@@ -862,9 +935,19 @@ fn handle(config: &TurnConfig, table: &mut Table, client: Client, packet: &[u8])
     let message = Message::decode(packet)?;
     match (message.class, message.method) {
         (Class::Request, method::BINDING) => {
-            let reply = message
+            let mut reply = message
                 .reply(Class::Success)
                 .with_address(attr::XOR_MAPPED_ADDRESS, client.address);
+            if !client.tcp
+                && let Some(token) = message.get(attr::UP_TOKEN)
+                && table.bind_up(token, client.address)
+            {
+                reply = reply.with(attr::UP_TOKEN, Vec::new());
+                // Once in the log, that an operator sees clients use it.
+                if !UP_SEEN.swap(true, Ordering::Relaxed) {
+                    println!("TURN: a TCP client sends over UDP (its token taken)");
+                }
+            }
             Some(Action::Reply(reply.encode(None, true)))
         }
         (Class::Indication, method::SEND) => {
@@ -1073,12 +1156,22 @@ async fn allocate(
         return error(request, 508, "Insufficient Capacity");
     };
     let relayed = SocketAddr::new(config.public_ip, port);
-    let response = request
+    // A TCP client of a relay that wants TCP may send over UDP (attr::UP_TOKEN); without random bytes, it does not.
+    let up_token = (client.tcp && config.prefer_tcp)
+        .then(|| {
+            let mut token = [0u8; 16];
+            getrandom::fill(&mut token).ok().map(|()| token)
+        })
+        .flatten();
+    let mut response = request
         .reply(Class::Success)
         .with_address(attr::XOR_RELAYED_ADDRESS, relayed)
         .with_address(attr::XOR_MAPPED_ADDRESS, client.address)
-        .with(attr::LIFETIME, lifetime.to_be_bytes())
-        .encode(Some(&key), true);
+        .with(attr::LIFETIME, lifetime.to_be_bytes());
+    if let Some(token) = up_token {
+        response = response.with(attr::UP_TOKEN, token.to_vec());
+    }
+    let response = response.encode(Some(&key), true);
     let task = tokio::spawn(relay_to_client(
         relay.clone(),
         sink.clone(),
@@ -1103,6 +1196,8 @@ async fn allocate(
                 allocate_transaction: request.transaction,
                 allocate_response: response.clone(),
                 task,
+                up_token,
+                up: None,
             },
         );
     }
@@ -1552,6 +1647,8 @@ mod tcp_tests {
         username: String,
         key: [u8; 16],
         nonce: Vec<u8>,
+        /// The token for sending over UDP its Allocate answer had, if any.
+        up_token: Option<Vec<u8>>,
     }
 
     fn id() -> [u8; 12] {
@@ -1568,6 +1665,7 @@ mod tcp_tests {
                 username,
                 key,
                 nonce: Vec::new(),
+                up_token: None,
             }
         }
 
@@ -1624,6 +1722,7 @@ mod tcp_tests {
                 )
                 .await;
             assert_eq!(answer.class, Class::Success, "{answer:?}");
+            self.up_token = answer.get(attr::UP_TOKEN).map(<[u8]>::to_vec);
             answer.address(attr::XOR_RELAYED_ADDRESS).unwrap()
         }
 
@@ -1638,6 +1737,167 @@ mod tcp_tests {
             )
             .await
         }
+    }
+
+    /// A server on a port free for UDP and TCP (tried until one is), started.
+    async fn start(prefer_tcp: bool, relay_ports: (u16, u16)) -> (Arc<TurnConfig>, SocketAddr) {
+        let (config, server) = loop {
+            let port = std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                let config = TurnConfig::new(
+                    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+                    Ipv4Addr::LOCALHOST.into(),
+                    relay_ports,
+                    false,
+                    [5; 32],
+                    0.0,
+                )
+                .preferring_tcp(prefer_tcp);
+                break (
+                    Arc::new(config),
+                    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+                );
+            }
+        };
+        tokio::spawn(serve(config.clone()));
+        let start = Instant::now();
+        while TcpStream::connect(server).await.is_err() {
+            assert!(start.elapsed() < WAIT, "the server did not start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        (config, server)
+    }
+
+    /// A Binding over UDP from `socket`, with `token` when given: the answer.
+    async fn udp_binding(socket: &UdpSocket, server: SocketAddr, token: Option<&[u8]>) -> Message {
+        let mut binding = Message::new(Class::Request, method::BINDING, id());
+        if let Some(token) = token {
+            binding = binding.with(attr::UP_TOKEN, token.to_vec());
+        }
+        socket
+            .send_to(&binding.encode(None, true), server)
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 1500];
+        let (length, _) = tokio::time::timeout(WAIT, socket.recv_from(&mut buffer))
+            .await
+            .expect("an answer over UDP")
+            .unwrap();
+        Message::decode(&buffer[..length]).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tcp_client_sends_over_udp_with_its_token() {
+        let (config, server) = start(true, (47680, 47699)).await;
+        let mut viewer = TestClient::connect(server, &config, "viewer-pc").await;
+        let mut agent = TestClient::connect(server, &config, "agent-pc").await;
+        let viewer_relayed = viewer.allocate().await;
+        let agent_relayed = agent.allocate().await;
+        assert_eq!(
+            viewer.bind(0x4001, agent_relayed).await.class,
+            Class::Success
+        );
+        assert_eq!(
+            agent.bind(0x4002, viewer_relayed).await.class,
+            Class::Success
+        );
+        let token = viewer.up_token.clone().expect("a token for a TCP client");
+        assert_eq!(token.len(), 16);
+        assert_ne!(Some(&token), agent.up_token.as_ref());
+
+        // Before its Binding, ChannelData over UDP from anywhere is nobody's.
+        let up = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        up.send_to(&stun::channel_data(0x4001, b"early"), server)
+            .await
+            .unwrap();
+        assert!(agent.next(Duration::from_millis(300)).await.is_none());
+        // A wrong token: an ordinary Binding answer, and still nobody's.
+        let wrong = udp_binding(&up, server, Some(&[9u8; 16])).await;
+        assert_eq!(wrong.class, Class::Success);
+        assert!(wrong.get(attr::UP_TOKEN).is_none());
+        assert_eq!(
+            wrong.address(attr::XOR_MAPPED_ADDRESS),
+            Some(up.local_addr().unwrap())
+        );
+        up.send_to(&stun::channel_data(0x4001, b"still early"), server)
+            .await
+            .unwrap();
+        assert!(agent.next(Duration::from_millis(300)).await.is_none());
+
+        // Its token: taken, and its ChannelData over UDP goes as over its TCP connection.
+        let taken = udp_binding(&up, server, Some(&token)).await;
+        assert_eq!(taken.get(attr::UP_TOKEN), Some(&[][..]));
+        up.send_to(&stun::channel_data(0x4001, b"picture"), server)
+            .await
+            .unwrap();
+        let got = agent.next(WAIT).await.unwrap();
+        assert_eq!(
+            stun::parse_channel_data(&got),
+            Some((0x4002, &b"picture"[..]))
+        );
+        // What comes back stays on TCP.
+        agent.send(stun::channel_data(0x4002, b"input")).await;
+        let got = viewer.next(WAIT).await.unwrap();
+        assert_eq!(
+            stun::parse_channel_data(&got),
+            Some((0x4001, &b"input"[..]))
+        );
+        let mut buffer = [0u8; 64];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), up.recv_from(&mut buffer))
+                .await
+                .is_err()
+        );
+
+        // Another address with the token (a NAT gave a new one): that one counts, the earlier no longer.
+        let moved = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        assert!(
+            udp_binding(&moved, server, Some(&token))
+                .await
+                .get(attr::UP_TOKEN)
+                .is_some()
+        );
+        up.send_to(&stun::channel_data(0x4001, b"old address"), server)
+            .await
+            .unwrap();
+        assert!(agent.next(Duration::from_millis(300)).await.is_none());
+        moved
+            .send_to(&stun::channel_data(0x4001, b"new address"), server)
+            .await
+            .unwrap();
+        let got = agent.next(WAIT).await.unwrap();
+        assert_eq!(
+            stun::parse_channel_data(&got),
+            Some((0x4002, &b"new address"[..]))
+        );
+
+        // The viewer's connection ends: its token and address with it.
+        drop(viewer);
+        let start = Instant::now();
+        while config.allocations.load(Ordering::Relaxed) != 1 {
+            assert!(start.elapsed() < WAIT, "the allocation stayed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let gone = udp_binding(&moved, server, Some(&token)).await;
+        assert!(gone.get(attr::UP_TOKEN).is_none());
+        moved
+            .send_to(&stun::channel_data(0x4001, b"after"), server)
+            .await
+            .unwrap();
+        assert!(agent.next(Duration::from_millis(300)).await.is_none());
+    }
+
+    /// A relay that does not want TCP gives no token (its TCP clients have no reason to send over UDP).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_token_from_a_relay_that_does_not_want_tcp() {
+        let (config, server) = start(false, (47700, 47709)).await;
+        let mut viewer = TestClient::connect(server, &config, "viewer-pc").await;
+        viewer.allocate().await;
+        assert!(viewer.up_token.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
