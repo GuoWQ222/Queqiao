@@ -2134,13 +2134,15 @@ impl Hub {
         }
     }
 
-    /// What a device runs on, as the store has it (empty when unknown).
+    /// What a device runs on, as messages to the programs name it ([`listed_platform`]; empty when unknown).
     fn device_platform(&self, device_id: &str) -> String {
-        self.store
-            .lock()
-            .ok()
-            .and_then(|store| store.platform(device_id).ok())
-            .unwrap_or_default()
+        listed_platform(
+            self.store
+                .lock()
+                .ok()
+                .and_then(|store| store.platform(device_id).ok())
+                .unwrap_or_default(),
+        )
     }
 
     fn device_list(&self, user_id: i64) -> Vec<Device> {
@@ -2163,6 +2165,7 @@ impl Hub {
                     .get(&(id.clone(), Role::Viewer))
                     .filter(|c| c.user_id == user_id);
                 let name = agent.or(viewer).map_or(name, |c| c.device_name.clone());
+                let platform = listed_platform(platform);
                 Device {
                     controllable: agent.is_some(),
                     online: agent.is_some() || viewer.is_some(),
@@ -2187,6 +2190,19 @@ impl Hub {
                     .send(Outgoing::Message(ServerMessage::Devices { devices }));
             }
         }
+    }
+}
+
+/// A device's platform as device lists name it. A HarmonyOS device goes out as "android": programs from before the
+/// word "harmonyos" (the 0.1.0 release's, installed on PCs that do not update by themselves) know only "android" and
+/// "ios" as phones, and would list a HarmonyOS phone as a PC. As "android" every program leaves it out, as the user
+/// wants of every device that cannot be controlled (2026-12-01: "harmony, as android, didnt appear at the pc's device
+/// list"). The store keeps "harmonyos".
+fn listed_platform(platform: String) -> String {
+    if platform == "harmonyos" {
+        "android".to_string()
+    } else {
+        platform
     }
 }
 
@@ -2544,9 +2560,14 @@ mod platform_tests {
         // A login that says another known word: changed.
         login("pc-00000001", "Office PC", 2, Role::Agent, "linux");
         assert_eq!(named(pc.user_id, "Office PC").platform, "linux");
-        // A HarmonyOS phone (its core is a Linux build to Rust): kept as such, and a phone in the lists.
+        // A HarmonyOS phone (its core is a Linux build to Rust): kept as such, and in the lists as "android", which
+        // programs from before the word leave out too.
         login("mate-0001", "Mate", 4, Role::Viewer, "harmonyos");
-        assert_eq!(named(pc.user_id, "Mate").platform, "harmonyos");
+        assert_eq!(
+            hub.store.lock().unwrap().platform("mate-0001").unwrap(),
+            "harmonyos"
+        );
+        assert_eq!(named(pc.user_id, "Mate").platform, "android");
         assert!(named(pc.user_id, "Mate").is_phone());
         // A new account from the login form (a Login with `create` becomes a Register): its first device keeps it.
         let made = hub
