@@ -7,14 +7,21 @@
 //! A relay the server wants reached over TCP (`NamedRelay::tcp`) is measured over TCP, as its sessions will go: a
 //! connection, then the Binding requests one after the other on it. The report says this program can reach relays so
 //! (`RelayRtts::tcp`).
+//!
+//! Measured again 30 s after the login and every 10 minutes, with the server's current list (`GetRelays`, on a server
+//! with `features::RELAY_LIST`; tls.rs asks): found 2026-12-01, a program that logged in while relays were rejoining
+//! (the account server had just started) measured only the account server's own, and its gaps counted as far away in
+//! every ranking for hours. The first session after a login waits for the first measurement (`First`, at most
+//! FIRST_WAIT), so that the server ranks with this end's numbers.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use queqiao_core::account::{ClientMessage, RelayRtt};
+use queqiao_core::account::{ClientMessage, NamedRelay, RelayRtt};
 use queqiao_core::stun::{self, Class, Message, TcpFrames, method};
 
 /// Requests to each relay, this far apart; the shortest round trip counts (one late answer does not).
@@ -31,14 +38,48 @@ pub(crate) fn over_tcp() -> bool {
     queqiao_core::forced("tcp").as_deref() != Some("off")
 }
 
+/// How long the first session after a login waits for the first measurement (it takes about 0.5 s; WAIT at most).
+pub(crate) const FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// A measurement under way: done once its round trips went to the server (or it found none).
+#[derive(Clone, Default)]
+pub(crate) struct First(Arc<(Mutex<bool>, Condvar)>);
+
+impl First {
+    fn done(&self) {
+        let (done, signal) = &*self.0;
+        if let Ok(mut done) = done.lock() {
+            *done = true;
+        }
+        signal.notify_all();
+    }
+
+    /// Waits until it is done, at most `limit`.
+    pub(crate) fn wait(&self, limit: std::time::Duration) {
+        let (done, signal) = &*self.0;
+        if let Ok(done) = done.lock() {
+            let _ = signal.wait_timeout_while(done, limit, |done| !*done);
+        }
+    }
+}
+
+/// The addresses of `named` the server wants reached over TCP.
+pub(crate) fn tcp_addresses(named: &[NamedRelay]) -> Vec<String> {
+    named
+        .iter()
+        .filter(|relay| relay.tcp)
+        .map(|relay| relay.address.clone())
+        .collect()
+}
+
 /// Measures `relays` (those of `tcp` over TCP) from `local_ip` on a thread of its own and sends the result through
-/// `commands`.
+/// `commands`; the handle says when that is done.
 pub(crate) fn spawn(
     local_ip: IpAddr,
     relays: Vec<String>,
     tcp: Vec<String>,
     commands: Sender<ClientMessage>,
-) {
+) -> First {
     // That it reaches relays over TCP at once, before the round trips (about 2 s): a session asked for meanwhile by the
     // other end is given the relays that want TCP too (found 2026-12-01: an agent that had just logged in was taken
     // for one that cannot, and its session went past such a relay). The list comes with the round trips.
@@ -48,7 +89,9 @@ pub(crate) fn spawn(
             tcp: true,
         });
     }
-    let _ = std::thread::Builder::new()
+    let first = First::default();
+    let finished = first.clone();
+    let started = std::thread::Builder::new()
         .name("queqiao-relay-rtt".into())
         .spawn(move || {
             let tcp = if over_tcp() { tcp } else { Vec::new() };
@@ -59,7 +102,12 @@ pub(crate) fn spawn(
                     tcp: over_tcp(),
                 });
             }
+            finished.done();
         });
+    if started.is_err() {
+        first.done();
+    }
+    first
 }
 
 /// The shortest round trip to each relay that answered, in the server's words for it; those of `tcp` over TCP.

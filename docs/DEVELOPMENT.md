@@ -150,7 +150,7 @@ Programs that capture the screen or show windows must run in the signed-in perso
 | `scripts/run_login_linux.sh` | The one login form: a new name makes the account, a wrong password is refused, the right one logs in |
 | `scripts/run_takeover_linux.sh`, `scripts\run_takeover_windows.ps1` | One device controls a computer at a time: busy, Take Control, Disconnect |
 | `scripts/run_relays_linux.sh` | Two relay servers joined to an account server: a wrong key and an unknown relay refused, both ends of a session on the same relay, the next one when it does not answer, a relay taken out |
-| `scripts/run_turn_tcp_linux.sh` | TURN over TCP: a relay that prefers TCP and one over UDP; both ends of a session on the TCP relay over TCP, relaying inside it; a pair with a program that cannot (`tcp:off`) goes over UDP |
+| `scripts/run_turn_tcp_linux.sh` | TURN over TCP and the choice of relay: a relay that prefers TCP and relays over UDP; both ends on the TCP relay over TCP, relaying inside it; a pair with a program that cannot (`tcp:off`) goes over UDP; the viewer's switches during a session (to the TCP relay, to a UDP relay that joined after the agent logged in, back to automatic), the agent following; the round trips measured again and ranked with |
 | `scripts/run_standby_linux.sh` | A standby's copy of the accounts: a full copy, then a new user as a change; the standby made the account server, and logins falling back to it |
 | `scripts/run_android_e2e.sh`, `scripts/run_ios_simulator_smoke.sh` | The phone apps against a server and an agent (in CI) |
 

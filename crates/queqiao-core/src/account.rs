@@ -82,6 +82,10 @@ pub mod features {
     /// repository cannot be reached (the user, 2026-11-29: the feed out of the release, the account server as the
     /// fallback).
     pub const UPDATES: &str = "updates";
+    /// `GetRelays` and its answer `Relays`: the relays now, for a program to measure again (2026-12-01: measured only
+    /// at login, a program that logged in while relays were rejoining kept gaps for hours, which the ranking counted
+    /// as far away).
+    pub const RELAY_LIST: &str = "relay_list";
 }
 
 /// The update manifests an account server may hand out (`ClientMessage::GetUpdate`): Windows', the .deb's, the .rpm's
@@ -245,6 +249,9 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tcp: bool,
     },
+    /// The relays now (only to a server with `features::RELAY_LIST`; answered with `Relays`): measured again 30 s after
+    /// the login and every 10 minutes.
+    GetRelays,
     /// How far each relay of `Welcome`'s list is from this device (only to a server with `features::RELAYS`). `tcp`:
     /// this program reaches relays over TCP (TURN over TCP) and measured those `NamedRelay::tcp` marks so; only such
     /// programs are given those relays, and only for sessions with another such program. Such a program says so at
@@ -384,6 +391,12 @@ pub enum ServerMessage {
     /// Something the person should know.
     Notice {
         message: String,
+    },
+    /// The answer to `GetRelays`: as `Welcome`'s `relays` and `named_relays`, now.
+    Relays {
+        relays: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        named_relays: Vec<NamedRelay>,
     },
     /// A device the account has not had logged in to it (each device words this in its own language).
     DeviceJoined {

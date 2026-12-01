@@ -220,16 +220,26 @@ pub struct Peer {
     /// switches), for each gathering; and whether the session was given a relay at its last gathering.
     relay: Mutex<RelayChoice>,
     relay_given: AtomicBool,
-    /// The relay this side reaches over TCP since its last gathering (`TurnClient::over_tcp`), set by the network
-    /// thread: a restart offer names it to the agent, which then gathers with it too (it relays only between its own
-    /// allocations).
-    tcp_relay: Arc<Mutex<Option<IpAddr>>>,
+    /// The relay this side has an address on since its last gathering, and whether it reaches it over TCP
+    /// (`TurnClient::over_tcp`), set by the network thread: a restart offer names it to the agent when the viewer
+    /// chose it or it is reached over TCP, and the agent then gathers with it too.
+    relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
+    /// The relays the other side has an address on (its relayed candidates' IPs), from its last offer or answer.
+    remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
 }
 
-/// The relay `turn` reaches over TCP, if it does and gave an address.
-fn tcp_relay_of(turn: Option<&TurnClient>) -> Option<IpAddr> {
-    turn.filter(|turn| turn.over_tcp() && turn.relayed.is_some())
-        .map(|turn| turn.remote.ip())
+/// The IPs of `relayed` (relayed candidates), each once.
+fn relay_ips(relayed: &[SocketAddr]) -> Vec<IpAddr> {
+    let mut ips: Vec<IpAddr> = relayed.iter().map(SocketAddr::ip).collect();
+    ips.sort();
+    ips.dedup();
+    ips
+}
+
+/// The relay `turn` has an address on, and whether over TCP.
+fn relay_of(turn: Option<&TurnClient>) -> Option<(IpAddr, bool)> {
+    turn.filter(|turn| turn.relayed.is_some())
+        .map(|turn| (turn.remote.ip(), turn.over_tcp()))
 }
 
 /// Bulk data with a data channel of its own and flow control: a sender keeps no more in flight on each than the
@@ -511,9 +521,11 @@ impl Peer {
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
         let sending = Arc::new(Sending::default());
-        let tcp_relay = Arc::new(Mutex::new(tcp_relay_of(turn.as_ref())));
+        let relay_now = Arc::new(Mutex::new(relay_of(turn.as_ref())));
+        let remote_relay_ips = Arc::new(Mutex::new(relay_ips(&remote_relays)));
         let mut network = Network {
-            tcp_relay: tcp_relay.clone(),
+            relay_now: relay_now.clone(),
+            remote_relay_ips: remote_relay_ips.clone(),
             rtc,
             socket,
             local,
@@ -620,7 +632,8 @@ impl Peer {
             files_on_quic,
             relay: Mutex::new(relay),
             relay_given: AtomicBool::new(relay_given),
-            tcp_relay,
+            relay_now,
+            remote_relay_ips,
         })
     }
 
@@ -759,7 +772,29 @@ impl Peer {
 
     /// The relay this side reaches over TCP since its last gathering, if any (a restart offer names it to the agent).
     pub fn tcp_relay(&self) -> Option<IpAddr> {
-        self.tcp_relay.lock().ok().and_then(|relay| *relay)
+        self.relay_now
+            .lock()
+            .ok()
+            .and_then(|relay| *relay)
+            .filter(|(_, tcp)| *tcp)
+            .map(|(ip, _)| ip)
+    }
+
+    /// The relays the other side has an address on, from its last offer or answer.
+    pub fn remote_relays(&self) -> Vec<IpAddr> {
+        self.remote_relay_ips
+            .lock()
+            .map(|ips| ips.clone())
+            .unwrap_or_default()
+    }
+
+    /// The relay this side has an address on since its last gathering, if any.
+    pub fn relay_ip(&self) -> Option<IpAddr> {
+        self.relay_now
+            .lock()
+            .ok()
+            .and_then(|relay| *relay)
+            .map(|(ip, _)| ip)
     }
 
     /// Whether the session was given a relay (at its start, or its last gathering): without one (a direct connection,
@@ -1352,8 +1387,10 @@ fn bind_socket(ip: IpAddr) -> Result<UdpSocket, Error> {
 }
 
 struct Network {
-    /// Shared with the peer: the relay reached over TCP since the last gathering.
-    tcp_relay: Arc<Mutex<Option<IpAddr>>>,
+    /// Shared with the peer: the relay since the last gathering, and whether over TCP.
+    relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
+    /// Shared with the peer: the relays the other side has an address on.
+    remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
     rtc: Rtc,
     socket: UdpSocket,
     local: SocketAddr,
@@ -2450,8 +2487,8 @@ impl Network {
         self.socket = gathering.socket;
         self.local = gathering.local;
         self.turn = gathering.turn;
-        if let Ok(mut relay) = self.tcp_relay.lock() {
-            *relay = tcp_relay_of(self.turn.as_ref());
+        if let Ok(mut relay) = self.relay_now.lock() {
+            *relay = relay_of(self.turn.as_ref());
         }
         self.extras = gathering.extras;
         for extra in &self.extras {
@@ -2519,6 +2556,9 @@ impl Network {
     fn restarted(&mut self, offer: &str, answer: &str, remote: &str) {
         self.stall.restarted(Instant::now());
         self.remote_relays = relayed_candidates(remote);
+        if let Ok(mut ips) = self.remote_relay_ips.lock() {
+            *ips = relay_ips(&self.remote_relays);
+        }
         self.remote_candidates = candidates_of(remote, None);
         let remote_nats = punch::from_sdp(remote);
         self.report.remote_nat = Nat::kind(remote_nats.first());

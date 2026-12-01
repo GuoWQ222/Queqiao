@@ -13,7 +13,12 @@
 #   4. a session that starts direct, the agent's relay z-main (the account server's own comes first among equals), and
 #      the viewer's choices during it (--relay-test): always through a relay (z-main), then the first relay server by
 #      name, hong-kong-2: the agent gathers again with it ("restart-relay") and the session goes through it over TCP; then
-#      direct again (found 2026-12-01: the switch froze the session, the agent having no allocation on that relay).
+#      direct again (found 2026-12-01: the switch froze the session, the agent having no allocation on that relay);
+#   5. a relay over UDP ("a2", on 127.0.0.3) that joins after an agent logged in: the agent measures it again
+#      (remeasure:8, 30 s for people), and follows the viewer's choice of it during a session (relayed through a2: a
+#      viewer's relay there reaches nothing else here), then the automatic choice again (found 2026-12-01: a choice
+#      of relay moved only the viewer's side). Also: the server ranks a viewer's first session with that viewer's
+#      round trips (it waits for its first measurement after the login).
 # Everything the programs keep goes into the test's own folder (XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR).
 # Prints the steps and TURN_TCP_PASS or TURN_TCP_FAIL <why>. Needs Xvfb, xclock.
 # Usage: scripts/run_turn_tcp_linux.sh (CARGO_TARGET_DIR from the environment).
@@ -155,8 +160,54 @@ check "$out/viewer3.txt" "relay test: relay server hong-kong-2 chosen" "session 
 check "$out/viewer3.txt" "the agent asked to gather with the relay 127.0.0.1 too" "session 3: the agent asked to follow"
 check "$out/viewer3.txt" "over TCP (hong-kong-2) to" "session 3: the viewer relayed through hong-kong-2 over TCP"
 check "$out/viewer3.txt" "relay test: PASS" "session 3: the relay test passed (relayed, hong-kong-2, direct again)"
-check "$out/agent3.txt" "the viewer's relay 127.0.0.1 is reached over TCP: gathering again with it" "session 3: the agent followed"
+check "$out/agent3.txt" "the viewer's relay 127.0.0.1: gathering again with it first" "session 3: the agent followed"
 check "$out/agent3.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 3: the agent's relay over TCP"
+
+# The first session of a viewer that had just logged in: ranked with its own round trips.
+first_line=$(grep -m1 "relays for a viewer session" "$out/server.txt")
+if echo "$first_line" | grep -qE "relays for a viewer session: [a-z0-9-]+ \([0-9]+\+[0-9]+ ms\)"; then
+    echo "STEP_PASS the first session ranked with the new viewer's round trips"
+else
+    echo "STEP_FAIL the first session ranked with the new viewer's round trips ($first_line)"
+    failed="$failed first-rtts"
+fi
+
+# 5. A relay that joins after the agent logged in; the viewer's choice of it, followed.
+# shellcheck disable=SC2086
+DISPLAY=:93 "$bin/queqiao-agent" $account --test-device agent-follow --sessions 1 --seconds 150 --force remeasure:8 \
+    --report "$out/agent5.txt" > "$out/agent5.out" 2>&1 < /dev/null &
+agent=$!
+pids+=($agent)
+sleep 3
+"$bin/queqiao-server" add-relay a2 --data "$data" 2> /dev/null | "$bin/queqiao-server" relay-key --data "$out/a2" \
+    > "$out/a2_key.txt" 2>&1
+turn_a2=$(( base + 42 ))
+"$bin/queqiao-server" relay --central "127.0.0.1:$port" --pin "$pin" --public-ip 127.0.0.3 --turn-port "$turn_a2" \
+    --relay-ports "$(( base + 60 ))-$(( base + 79 ))" --data "$out/a2" > "$out/a2.txt" 2>&1 < /dev/null &
+pids+=($!)
+wait_for "$out/server.txt" "relay a2 joined" 15
+check "$out/server.txt" "relay a2 joined" "a2 joined after the agent logged in"
+# Its first report, then the agent's measurement again (8 s after its login).
+sleep 12
+# shellcheck disable=SC2086
+DISPLAY=:94 "$bin/queqiao-viewer" $account --test-device viewer5 --device agent-follow --seconds 60 --width 640 \
+    --relay-test --relay-test-server a2 --report "$out/viewer5.txt" > "$out/viewer5.out" 2>&1 < /dev/null
+for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
+kill "$agent" 2> /dev/null
+check "$out/viewer5.txt" "relay test: relay server a2 chosen" "session 5: a2 chosen during the session"
+check "$out/viewer5.txt" "the agent asked to gather with the relay 127.0.0.3 too" "session 5: the agent asked to follow a2"
+check "$out/viewer5.txt" "relayed through 127.0.0.3:$turn_a2 (a2) to 127.0.0.3:" "session 5: relayed through a2"
+check "$out/viewer5.txt" "the agent asked to go back to the automatic relay too" "session 5: the agent asked back to automatic"
+check "$out/viewer5.txt" "relay test: PASS" "session 5: the relay test passed (relayed, a2, direct again)"
+check "$out/agent5.txt" "the viewer's relay 127.0.0.3: gathering again with it first" "session 5: the agent followed a2"
+check "$out/agent5.txt" "candidate relayed 127.0.0.3:" "session 5: the agent's relay on a2"
+check "$out/agent5.txt" "the viewer went back to the automatic relay: gathering again" "session 5: the agent back to automatic"
+if grep -qE "relays for a agent session: a2 \([0-9]+\+[0-9]+ ms\)" "$out/server.txt"; then
+    echo "STEP_PASS session 5: the agent measured a2 again after it joined"
+else
+    echo "STEP_FAIL session 5: the agent measured a2 again after it joined"
+    failed="$failed remeasure"
+fi
 
 if [ -n "$failed" ]; then
     finish "TURN_TCP_FAIL$failed"

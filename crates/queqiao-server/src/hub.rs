@@ -420,6 +420,7 @@ fn features(signup: bool) -> Vec<String> {
         queqiao_core::account::features::RELAYS.to_string(),
         queqiao_core::account::features::PUNCH.to_string(),
         queqiao_core::account::features::UPDATES.to_string(),
+        queqiao_core::account::features::RELAY_LIST.to_string(),
     ];
     if signup {
         features.push(queqiao_core::account::features::LOGIN_OR_CREATE.to_string());
@@ -1980,6 +1981,12 @@ impl Hub {
                     name,
                     manifest,
                     signature,
+                }));
+            }
+            ClientMessage::GetRelays => {
+                let _ = sender.send(Outgoing::Message(ServerMessage::Relays {
+                    relays: self.relays.addresses(),
+                    named_relays: self.relays.named(),
                 }));
             }
             ClientMessage::RelayRtts { rtts, tcp } => {

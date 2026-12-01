@@ -150,6 +150,11 @@ pub trait Signaling {
     /// The viewer: how the session's path went, anonymous, to the server when it asked for such reports.
     fn report_path(&mut self, _report: &queqiao_core::account::PathReport) {}
 
+    /// Before this side's hello: an account's first relay measurement since its login is waited for here, so that the
+    /// viewer asks for the session's relays with its own round trips and before the agent does (the agent, asking
+    /// first, would not get the relay the viewer chose; found 2026-12-01). Nothing by default.
+    fn before_hello(&mut self) {}
+
     /// Exchanges hellos: both sides must speak the same protocol version and have different roles.
     /// Returns the other side's.
     fn hello(&mut self, role: &str) -> Result<Hello, Error> {
@@ -160,6 +165,7 @@ pub trait Signaling {
     /// confirmed it). An agent busy with another device answers a hello without it with "busy:<that device>"
     /// ([`busy_controller`]).
     fn hello_with(&mut self, role: &str, take_over: bool) -> Result<Hello, Error> {
+        self.before_hello();
         let mut body = hello_body(role);
         if take_over {
             body.push_str(" takeover");

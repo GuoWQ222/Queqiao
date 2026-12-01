@@ -21,10 +21,13 @@
 //!   they work and keeps the others as the way back (the user, 2026-11-27: "Do as you suggest").
 //! - The viewer's relay switch or choice of relay server changed during the session (its control center, the user
 //!   2026-11-29): it gathers again as that says and restarts as after a network change, once a restart under way is
-//!   over ([`Restarter::gather_again`]). The agent keeps its candidates and answers as usual; but when the viewer's
-//!   relay is one reached over TCP, which relays only between its own allocations, the offer comes after a
-//!   "restart-relay" naming it (its IP address), and the agent gathers again with that relay first before it answers
-//!   (found 2026-12-01: a switch to such a relay during a session froze it, the agent having no allocation there).
+//!   over ([`Restarter::gather_again`]). The agent follows: the offer comes after a "restart-relay" naming the
+//!   viewer's relay (its IP address) when the viewer chose one, or "auto" when it went back to the automatic choice,
+//!   and the agent gathers again with that relay first (or in the server's order) before it answers. Found
+//!   2026-12-01: a person in Nanjing chose the Hong Kong relay for a PC in Hong Kong and nothing changed (the agent
+//!   kept its relay in Beijing, and the path through it stayed); a switch to a relay reached over TCP, which relays
+//!   only between its own allocations, froze the session. A restart for another reason names the viewer's relay only
+//!   when it is reached over TCP.
 //! - Never on an address that is gone: gathering waits until the server connection is on one of this PC's addresses
 //!   (the test laptop's mobile data switched off, 2026-11-27: each attempt gathered on the vanished address, through a
 //!   server connection that was dead but not yet noticed, until the session ended after 40 s).
@@ -84,6 +87,10 @@ pub struct Restarter {
     /// that the viewer's offer is on its way (no restart is asked for after that gathering).
     follow: Option<String>,
     offer_coming: bool,
+    /// The viewer: the coming restart is for a change of the relay choice (the agent is told to follow).
+    choice_changed: bool,
+    /// The viewer: whether the agent's relays were checked against this side's at the session's start.
+    start_checked: bool,
     /// How many restarts brought the other side back.
     pub restarts: u32,
 }
@@ -104,6 +111,8 @@ impl Restarter {
             again: false,
             follow: None,
             offer_coming: false,
+            choice_changed: false,
+            start_checked: false,
             restarts: 0,
         }
     }
@@ -189,12 +198,25 @@ impl Restarter {
             },
             PeerEvent::RestartSdp(sdp) => match self.role {
                 Role::Viewer => {
-                    // A relay reached over TCP relays only between its own allocations: the agent gathers with it too.
-                    if let Some(relay) = peer.tcp_relay() {
-                        let _ = signal.send("restart-relay", &relay.to_string());
-                        lines.push(format!(
-                            "the agent asked to gather with the relay {relay} too"
-                        ));
+                    // The agent follows a relay chosen here (and one reached over TCP, which relays only between its
+                    // own allocations), or goes back to the automatic choice with this side.
+                    let follow = match (peer.tcp_relay(), self.choice_changed) {
+                        (Some(relay), _) => Some(relay.to_string()),
+                        (None, true) => Some(
+                            peer.relay_wanted()
+                                .and(peer.relay_ip())
+                                .map_or_else(|| "auto".to_string(), |relay| relay.to_string()),
+                        ),
+                        (None, false) => None,
+                    };
+                    self.choice_changed = false;
+                    if let Some(relay) = follow {
+                        let _ = signal.send("restart-relay", &relay);
+                        lines.push(if relay == "auto" {
+                            "the agent asked to go back to the automatic relay too".into()
+                        } else {
+                            format!("the agent asked to gather with the relay {relay} too")
+                        });
                     }
                     let _ = signal.send("restart-offer", sdp);
                     self.stage = Stage::AwaitAnswer(Instant::now());
@@ -212,6 +234,7 @@ impl Restarter {
     /// after a network change; after a restart under way, which gathered with the choice before.
     pub fn gather_again(&mut self, lines: &mut Vec<String>) {
         self.follow = None;
+        self.choice_changed = true;
         if self.stage == Stage::Idle {
             self.changed = true;
             lines.push("the relay choice changed: gathering again with it".into());
@@ -226,6 +249,24 @@ impl Restarter {
     /// One pass of the session loop: gathers once the server connection is back, starts and follows a restart.
     pub fn step(&mut self, peer: &Peer, signal: &mut dyn Signaling, lines: &mut Vec<String>) {
         let now = Instant::now();
+        // The viewer, once at the start: the agent has no address on the relay this side chose (or reaches over TCP,
+        // which relays only between its own allocations): it asked for its relays before this side's choice reached
+        // the server. A restart at once, the agent following ("restart-relay").
+        if self.role == Role::Viewer && !self.start_checked {
+            self.start_checked = true;
+            let mine = peer
+                .tcp_relay()
+                .or_else(|| peer.relay_wanted().and(peer.relay_ip()));
+            if let Some(relay) = mine
+                && peer.relay_given()
+                && !peer.remote_relays().contains(&relay)
+            {
+                lines.push(format!(
+                    "the agent has no address on the relay {relay}: it is asked to gather with it"
+                ));
+                self.gather_again(lines);
+            }
+        }
         if self.again && self.stage == Stage::Idle {
             self.again = false;
             self.changed = true;
@@ -275,8 +316,12 @@ impl Restarter {
             }
             // The relay credentials come from the server (the chosen relay first); the session loop waits for them.
             let asked = Instant::now();
-            // The agent following the viewer to a relay reached over TCP asks for that one first.
-            let wanted = self.follow.take().or_else(|| peer.relay_wanted());
+            // The agent following the viewer asks for its relay first ("": the server's order).
+            let wanted = match self.follow.take() {
+                Some(relay) if !relay.is_empty() => Some(relay),
+                Some(_) => None,
+                None => peer.relay_wanted(),
+            };
             let servers = signal.ice_servers(wanted.as_deref());
             if asked.elapsed() > Duration::from_millis(100) {
                 lines.push(format!(
@@ -298,14 +343,22 @@ impl Restarter {
         }
         match self.role {
             Role::Agent => {
-                // The viewer's relay is reached over TCP: gather again with it (the offer waits for that).
+                // The viewer chose a relay (or went back to the automatic choice): gather again so (the offer waits
+                // for that).
                 if let Some(relay) = signal.take("restart-relay")
-                    && relay.parse::<std::net::IpAddr>().is_ok()
+                    && (relay == "auto" || relay.parse::<std::net::IpAddr>().is_ok())
                 {
-                    lines.push(format!(
-                        "the viewer's relay {relay} is reached over TCP: gathering again with it"
-                    ));
-                    self.follow = Some(relay);
+                    if relay == "auto" {
+                        lines.push(
+                            "the viewer went back to the automatic relay: gathering again".into(),
+                        );
+                        self.follow = Some(String::new());
+                    } else {
+                        lines.push(format!(
+                            "the viewer's relay {relay}: gathering again with it first"
+                        ));
+                        self.follow = Some(relay);
+                    }
                     self.offer_coming = true;
                     self.changed = true;
                 }

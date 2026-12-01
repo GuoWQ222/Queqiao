@@ -145,13 +145,31 @@ pub(crate) fn open(tcp: TcpStream, server: &str, pin: &str) -> Result<Socket, Er
     Ok(socket)
 }
 
+/// Measuring the relays again (relay_rtt.rs), from `local_ip`: asked of the server (`GetRelays`) REMEASURE_FIRST
+/// after the login (the test switch remeasure:<seconds> shortens it), then every REMEASURE_EVERY. The round trips come
+/// back to this thread on a channel of its own: a sender of the program's own command channel kept here would keep
+/// that channel open after the program let the account go, and its drop would wait for this thread forever (found
+/// 2026-12-01 by the TURN test: a viewer that never ended).
+pub(crate) struct Remeasure {
+    pub local_ip: std::net::IpAddr,
+}
+
+const REMEASURE_FIRST: Duration = Duration::from_secs(30);
+const REMEASURE_EVERY: Duration = Duration::from_secs(600);
+
 /// The connection thread: sends the program's messages, delivers the server's, pings every 20 s and
 /// gives up when the server has been silent for 60 s (it answers every ping).
 pub(crate) fn run(
     mut socket: Socket,
     commands: Receiver<ClientMessage>,
     events: &Sender<AccountEvent>,
+    remeasure: Option<Remeasure>,
 ) -> String {
+    let first = queqiao_core::forced("remeasure")
+        .and_then(|seconds| seconds.parse().ok())
+        .map_or(REMEASURE_FIRST, Duration::from_secs);
+    let mut next_measure = Instant::now() + first;
+    let (measured, measurements) = std::sync::mpsc::channel::<ClientMessage>();
     let _ = socket
         .get_ref()
         .sock
@@ -184,6 +202,22 @@ pub(crate) fn run(
             next_ping = Instant::now() + Duration::from_secs(20);
             if let Err(error) = socket.send(Message::Ping(Vec::new().into())) {
                 return format!("ping: {error}");
+            }
+        }
+        // What a measurement found: to the server as the program's own messages go.
+        while let Ok(message) = measurements.try_recv() {
+            if let Ok(text) = serde_json::to_string(&message)
+                && let Err(error) = socket.send(Message::text(text))
+            {
+                return format!("sending: {error}");
+            }
+        }
+        if remeasure.is_some() && Instant::now() >= next_measure {
+            next_measure = Instant::now() + REMEASURE_EVERY;
+            if let Ok(text) = serde_json::to_string(&ClientMessage::GetRelays)
+                && let Err(error) = socket.send(Message::text(text))
+            {
+                return format!("sending: {error}");
             }
         }
         let read = socket.read();
@@ -260,6 +294,24 @@ pub(crate) fn run(
                         signature,
                     },
                     Ok(ServerMessage::Welcome { .. }) => continue,
+                    // The relays now: measured again in the background (relay_rtt.rs).
+                    Ok(ServerMessage::Relays {
+                        relays,
+                        named_relays,
+                    }) => {
+                        if let Some(remeasure) = &remeasure
+                            && !relays.is_empty()
+                        {
+                            let tcp = crate::relay_rtt::tcp_addresses(&named_relays);
+                            crate::relay_rtt::spawn(
+                                remeasure.local_ip,
+                                relays,
+                                tcp,
+                                measured.clone(),
+                            );
+                        }
+                        continue;
+                    }
                     Err(error) => {
                         AccountEvent::Error(format!("bad message from the server: {error}"))
                     }

@@ -199,6 +199,8 @@ pub struct Account {
     /// The relay servers the account offers, by name (the viewer's choice of relay server): the server's list at login,
     /// and those its sessions were given since (all a server before the list names).
     relays: Vec<NamedRelay>,
+    /// The first relay measurement since the login, until the first session waited for it (`ice_servers`).
+    first_rtts: Option<relay_rtt::First>,
 }
 
 /// How long a session goes on without the server connection while it is made again (a network change: the old one
@@ -452,26 +454,27 @@ impl Account {
 
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
+        // The relays measured again in the background, on a server that lists them on request.
+        let remeasure = features
+            .iter()
+            .any(|f| f == queqiao_core::account::features::RELAY_LIST)
+            .then_some(tls::Remeasure { local_ip });
         let thread = std::thread::Builder::new()
             .name("queqiao-account".into())
             .spawn(move || {
-                let reason = tls::run(socket, command_receiver, &event_sender);
+                let reason = tls::run(socket, command_receiver, &event_sender, remeasure);
                 let _ = event_sender.send(AccountEvent::Closed(reason));
             })?;
-        // How far each relay is, for the server to choose the nearest for each session (in the background).
-        if features
+        // How far each relay is, for the server to choose the nearest for each session (in the background; the first
+        // session waits for it, `ice_servers`). Those the server wants reached over TCP are measured so.
+        let first_rtts = (features
             .iter()
             .any(|f| f == queqiao_core::account::features::RELAYS)
-            && !relays.is_empty()
-        {
-            // Those the server wants reached over TCP are measured so.
-            let tcp: Vec<String> = named_relays
-                .iter()
-                .filter(|relay| relay.tcp)
-                .map(|relay| relay.address.clone())
-                .collect();
-            relay_rtt::spawn(local_ip, relays, tcp, command_sender.clone());
-        }
+            && !relays.is_empty())
+        .then(|| {
+            let tcp = relay_rtt::tcp_addresses(&named_relays);
+            relay_rtt::spawn(local_ip, relays, tcp, command_sender.clone())
+        });
         Ok(Account {
             commands: command_sender,
             events: event_receiver,
@@ -501,6 +504,7 @@ impl Account {
             report_credits: 0,
             network: NetworkWatch::new(),
             relays: Vec::new(),
+            first_rtts,
         }
         .with_relays(named_relays))
     }
@@ -1072,6 +1076,12 @@ pub struct SessionSignal<'a> {
 }
 
 impl Signaling for SessionSignal<'_> {
+    fn before_hello(&mut self) {
+        if let Some(first) = self.account.first_rtts.take() {
+            first.wait(relay_rtt::FIRST_WAIT);
+        }
+    }
+
     fn peer_trusted(&mut self) -> bool {
         self.account.still_trusted(&self.device)
     }
@@ -1271,6 +1281,11 @@ impl Signaling for SessionSignal<'_> {
     /// several relays is told the other device, so both ends get the same one, the nearest to both, and the relay
     /// `prefer` (the viewer's choice, or the test switch relay:<name or IP>) to put first.
     fn ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
+        // The first session after a login: this end's round trips first, so that the server ranks with them (waited for
+        // before the hello already, `before_hello`, unless this program asks without one).
+        if let Some(first) = self.account.first_rtts.take() {
+            first.wait(relay_rtt::FIRST_WAIT);
+        }
         let relays = self
             .account
             .supports(queqiao_core::account::features::RELAYS);

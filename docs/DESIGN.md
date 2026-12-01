@@ -175,8 +175,18 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   `--force network:relay`) offers only the relayed candidate, and `relay:<name or IP>` asks for that relay first. The
   viewer's control center does the same for people (2026-11-29, its Network group: "Always through a relay server",
   the relay server by name from the account's list, `Welcome::named_relays`), kept in viewer_settings.json; a change
-  during a session gathers again and restarts ICE (`Restarter::gather_again`). The choice is the viewer's own relay;
-  the agent keeps the server's choice for its own.
+  during a session gathers again and restarts ICE (`Restarter::gather_again`). The agent follows (2026-12-01: a
+  person in Nanjing chose the Hong Kong relay for a PC in Hong Kong and nothing changed, the path staying through the
+  agent's relay in Beijing): the restart offer comes after a "restart-relay" naming the viewer's relay, or "auto" when
+  it went back to the automatic choice, and the agent gathers again with that relay first before it answers.
+- **Which relay (2026-11-26, measured again 2026-12-01).** Each program measures its round trip to every relay (STUN,
+  over TCP for a relay that wants it) at login, again 30 s later and every 10 minutes with the server's current list
+  (`GetRelays`, `features::RELAY_LIST`), and tells the server (`RelayRtts`). The server ranks the relays for a session
+  by both ends' round trips together and their load; a relay one end did not measure counts as 300 ms, except when that
+  end has measured nothing yet, when the other end's round trip counts twice. The first session after a login waits
+  for that program's first measurement (at most 2.5 s). Measured once at login before, a program that logged in while
+  relays were rejoining kept gaps for hours, and the ranking took the relays it had not measured for far away (two PCs
+  in Beijing were given Hong Kong). The server's log has one line per session's relays with both ends' round trips.
 - **Relay: TURN.** `queqiao-server` includes a TURN server (our own, see "As built in M4" above); both sides get relay candidates from it, so ICE
   falls back to the relay automatically when direct UDP fails. Later: TURN over TLS for networks that block UDP.
 - **TURN over TCP, and relays that prefer it (2026-12-01).** One relay's provider sent its UDP to mainland China by a
@@ -198,6 +208,8 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   - Such a relay relays only between its own allocations (anything else: 403). Both ends of a session use it over TCP
     and ICE can only pair relay with relay there, so none of its traffic leaves it as UDP. Direct paths are offered and
     preferred as always.
+  - During a session the agent follows the viewer to such a relay ("restart-relay", above), also when the viewer did
+    not choose it, since the relay relays only between its own allocations.
   - Client: a relay marked TCP is reached through a shim (`turn_tcp.rs`). Two threads hold the TCP connection, which
     leaves from the session socket's address, and a UDP socket on this machine connected to the session socket. The
     TURN client sends to the shim's address as it would to the relay, so gathering and the network thread are

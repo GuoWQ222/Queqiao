@@ -98,6 +98,31 @@ fn score(candidate: &Candidate) -> f64 {
     candidate.rtt_ms + LOAD_PENALTY_MS * over
 }
 
+/// Both ends' round trips to the relay at `address` together. One that an end did not measure counts as UNKNOWN_RTT_MS;
+/// but when one end has measured nothing at all yet (it logged in moments ago: its first measurement takes about
+/// 0.5 s), the other end's round trip counts twice instead, so that its numbers decide (found 2026-12-01: every relay
+/// 300 ms for that end, and the other end's gaps decided). A gap in a list that is otherwise there stays
+/// UNKNOWN_RTT_MS: the two ends may be far apart, and an end's distance to a relay says nothing of the other's.
+fn pair_rtt(
+    mine: &HashMap<String, u32>,
+    theirs: Option<&HashMap<String, u32>>,
+    address: &str,
+) -> f64 {
+    let theirs_empty = theirs.is_none_or(HashMap::is_empty);
+    let (a, b) = (
+        mine.get(address).map(|ms| f64::from(*ms)),
+        theirs
+            .and_then(|theirs| theirs.get(address))
+            .map(|ms| f64::from(*ms)),
+    );
+    match (a, b) {
+        (Some(a), Some(b)) => a + b,
+        (Some(a), None) if theirs_empty => 2.0 * a,
+        (None, Some(b)) if mine.is_empty() => 2.0 * b,
+        (a, b) => a.unwrap_or(UNKNOWN_RTT_MS) + b.unwrap_or(UNKNOWN_RTT_MS),
+    }
+}
+
 /// The relays in the order to use them: not full before full, then the nearest (load counted in), then by name.
 /// Equally good relays: the account server's own first (where every session went before there were others), then by
 /// name.
@@ -281,9 +306,9 @@ impl Relays {
     /// same order. `prefer` (tests: an IP address) puts the relay there first. `tcp`: both programs reach relays over
     /// TCP (`RelayRtts::tcp`); without it the relays that want TCP are left out.
     ///
-    /// A relay that wants TCP relays only between its own allocations, so both ends must be on it: when `prefer` puts
-    /// one first, the other end, asking within CHOICE_FOR, gets it first too (a relay that does not want TCP is put
-    /// first for the one that chose it only, as before).
+    /// The other end, asking within CHOICE_FOR, gets the relay `prefer` put first, first too (2026-12-01: a person chose
+    /// the Hong Kong relay for a PC in Hong Kong, and the PC kept its relay in Beijing, through which the path stayed).
+    /// A relay that wants TCP relays only between its own allocations, so both ends must be on it anyway.
     pub fn assign(
         &self,
         me: &str,
@@ -303,9 +328,7 @@ impl Relays {
             })
         {
             let wanted = assigned.remove(at);
-            if wanted.tcp
-                && let Some(peer) = peer
-            {
+            if let Some(peer) = peer {
                 self.put_first_for_both(me, peer, &wanted.address);
             }
             assigned.insert(0, wanted);
@@ -362,16 +385,12 @@ impl Relays {
         let order = match kept {
             Some(order) => order,
             None => {
-                let rtt = |rtts: Option<&HashMap<String, u32>>, address: &str| {
-                    rtts.and_then(|rtts| rtts.get(address))
-                        .map_or(UNKNOWN_RTT_MS, |ms| f64::from(*ms))
-                };
                 let candidates = relays
                     .iter()
                     .filter(|(_, relay)| relay.available(now) && (tcp || !relay.tcp))
                     .map(|(name, relay)| Candidate {
                         name: name.clone(),
-                        rtt_ms: rtt(Some(mine), &relay.address) + rtt(theirs, &relay.address),
+                        rtt_ms: pair_rtt(mine, theirs, &relay.address),
                         load: relay.load(now),
                     })
                     .collect();
@@ -555,6 +574,33 @@ mod tests {
     /// Mainland China's servers first (in the README's order, then other cities), then Hong Kong, then overseas by
     /// name; a place's numbered servers together and in order.
     #[test]
+    fn an_end_that_measured_nothing_yet_lets_the_other_ends_numbers_decide() {
+        let rtts = |pairs: &[(&str, u32)]| -> HashMap<String, u32> {
+            pairs
+                .iter()
+                .map(|(a, ms)| ((*a).to_string(), *ms))
+                .collect()
+        };
+        let (beijing, hong_kong) = ("198.51.100.1:3478", "198.51.100.2:3478");
+        // The viewer logged in moments ago; the agent near Hong Kong measured both.
+        let none = HashMap::new();
+        let agent = rtts(&[(beijing, 85), (hong_kong, 3)]);
+        assert_eq!(pair_rtt(&none, Some(&agent), hong_kong), 6.0);
+        assert_eq!(pair_rtt(&none, Some(&agent), beijing), 170.0);
+        assert_eq!(pair_rtt(&agent, Some(&none), hong_kong), 6.0);
+        // Both measured: the sum. A gap in a list that is there: as far away.
+        let viewer = rtts(&[(beijing, 25)]);
+        assert_eq!(pair_rtt(&viewer, Some(&agent), beijing), 110.0);
+        assert_eq!(
+            pair_rtt(&viewer, Some(&agent), hong_kong),
+            UNKNOWN_RTT_MS + 3.0
+        );
+        // Neither measured anything (programs from before): every relay alike.
+        assert_eq!(pair_rtt(&none, Some(&none), beijing), 2.0 * UNKNOWN_RTT_MS);
+        assert_eq!(pair_rtt(&none, None, beijing), 2.0 * UNKNOWN_RTT_MS);
+    }
+
+    #[test]
     fn a_relay_that_wants_tcp_goes_only_to_pairs_that_can_and_to_both_ends() {
         let relays = Relays::new(None, 0.0, "");
         for (index, (name, tcp)) in [("guangzhou", false), ("hong-kong-2", true)]
@@ -632,7 +678,7 @@ mod tests {
         let agent = relays.assign("a3", Some("v3"), &near, None, None, true);
         assert_eq!(names(&viewer)[0].0, "hong-kong-2");
         assert_eq!(names(&agent)[0].0, "hong-kong-2");
-        // A relay that does not want TCP, chosen: first for the one that chose it only, as before.
+        // A relay that does not want TCP, chosen: first for the other end too (it follows the choice).
         let viewer = relays.assign(
             "v4",
             Some("a4"),
@@ -643,7 +689,7 @@ mod tests {
         );
         let agent = relays.assign("a4", Some("v4"), &rtts, None, None, true);
         assert_eq!(names(&viewer)[0].0, "guangzhou");
-        assert_eq!(names(&agent)[0].0, "hong-kong-2");
+        assert_eq!(names(&agent)[0].0, "guangzhou");
         assert!(
             relays
                 .summary()
@@ -903,9 +949,14 @@ mod tests {
             names(relays.assign("v", Some("a"), &none, None, Some("198.51.100.2"), false)),
             ["south", "north"]
         );
+        // The other end of that pair, within CHOICE_FOR: the chosen relay first too.
+        assert_eq!(
+            names(relays.assign("a", Some("v"), &none, None, None, false)),
+            ["south", "north"]
+        );
         // An address no relay has changes nothing.
         assert_eq!(
-            names(relays.assign("v", Some("a"), &none, None, Some("203.0.113.1"), false)),
+            names(relays.assign("v3", Some("a3"), &none, None, Some("203.0.113.1"), false)),
             ["north", "south"]
         );
         // One past the backups is asked for: it comes first all the same (it was cut off before, 2026-11-26).
