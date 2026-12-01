@@ -21,7 +21,10 @@
 //!   they work and keeps the others as the way back (the user, 2026-11-27: "Do as you suggest").
 //! - The viewer's relay switch or choice of relay server changed during the session (its control center, the user
 //!   2026-11-29): it gathers again as that says and restarts as after a network change, once a restart under way is
-//!   over ([`Restarter::gather_again`]). The agent keeps its candidates and answers as usual.
+//!   over ([`Restarter::gather_again`]). The agent keeps its candidates and answers as usual; but when the viewer's
+//!   relay is one reached over TCP, which relays only between its own allocations, the offer comes after a
+//!   "restart-relay" naming it (its IP address), and the agent gathers again with that relay first before it answers
+//!   (found 2026-12-01: a switch to such a relay during a session froze it, the agent having no allocation there).
 //! - Never on an address that is gone: gathering waits until the server connection is on one of this PC's addresses
 //!   (the test laptop's mobile data switched off, 2026-11-27: each attempt gathered on the vanished address, through a
 //!   server connection that was dead but not yet noticed, until the session ended after 40 s).
@@ -77,6 +80,10 @@ pub struct Restarter {
     waiting_said: bool,
     /// The relay choice changed while a restart was under way: gathering again once it is over.
     again: bool,
+    /// The agent: the viewer's relay reached over TCP ("restart-relay"), to ask for first at the next gathering; and
+    /// that the viewer's offer is on its way (no restart is asked for after that gathering).
+    follow: Option<String>,
+    offer_coming: bool,
     /// How many restarts brought the other side back.
     pub restarts: u32,
 }
@@ -95,6 +102,8 @@ impl Restarter {
             gathered_on: None,
             waiting_said: false,
             again: false,
+            follow: None,
+            offer_coming: false,
             restarts: 0,
         }
     }
@@ -146,8 +155,18 @@ impl Restarter {
                     }
                     Role::Agent => {
                         self.stage = Stage::Idle;
+                        // The viewer's relay over TCP came while this gathering was under way: again, with it first.
+                        if self.follow.is_some() {
+                            self.changed = true;
+                            return true;
+                        }
                         match self.waiting_offer.take() {
-                            Some(offer) => peer.accept_restart(offer),
+                            Some(offer) => {
+                                self.offer_coming = false;
+                                peer.accept_restart(offer);
+                            }
+                            // Gathered with the viewer's relay: its offer comes after the "restart-relay".
+                            None if self.offer_coming => {}
                             None => {
                                 let _ = signal.send("restart-request", "");
                                 lines.push("restart asked of the viewer".into());
@@ -170,6 +189,13 @@ impl Restarter {
             },
             PeerEvent::RestartSdp(sdp) => match self.role {
                 Role::Viewer => {
+                    // A relay reached over TCP relays only between its own allocations: the agent gathers with it too.
+                    if let Some(relay) = peer.tcp_relay() {
+                        let _ = signal.send("restart-relay", &relay.to_string());
+                        lines.push(format!(
+                            "the agent asked to gather with the relay {relay} too"
+                        ));
+                    }
                     let _ = signal.send("restart-offer", sdp);
                     self.stage = Stage::AwaitAnswer(Instant::now());
                 }
@@ -185,6 +211,7 @@ impl Restarter {
     /// The viewer's relay choice changed ([`Peer::set_relay_choice`]): gathers again with it and starts ICE again, as
     /// after a network change; after a restart under way, which gathered with the choice before.
     pub fn gather_again(&mut self, lines: &mut Vec<String>) {
+        self.follow = None;
         if self.stage == Stage::Idle {
             self.changed = true;
             lines.push("the relay choice changed: gathering again with it".into());
@@ -248,7 +275,9 @@ impl Restarter {
             }
             // The relay credentials come from the server (the chosen relay first); the session loop waits for them.
             let asked = Instant::now();
-            let servers = signal.ice_servers(peer.relay_wanted().as_deref());
+            // The agent following the viewer to a relay reached over TCP asks for that one first.
+            let wanted = self.follow.take().or_else(|| peer.relay_wanted());
+            let servers = signal.ice_servers(wanted.as_deref());
             if asked.elapsed() > Duration::from_millis(100) {
                 lines.push(format!(
                     "the relay credentials took {} ms (the session loop waited)",
@@ -269,10 +298,22 @@ impl Restarter {
         }
         match self.role {
             Role::Agent => {
+                // The viewer's relay is reached over TCP: gather again with it (the offer waits for that).
+                if let Some(relay) = signal.take("restart-relay")
+                    && relay.parse::<std::net::IpAddr>().is_ok()
+                {
+                    lines.push(format!(
+                        "the viewer's relay {relay} is reached over TCP: gathering again with it"
+                    ));
+                    self.follow = Some(relay);
+                    self.offer_coming = true;
+                    self.changed = true;
+                }
                 if let Some(offer) = signal.take("restart-offer") {
                     if self.changed || matches!(self.stage, Stage::Gathering(_)) {
                         self.waiting_offer = Some(offer);
                     } else {
+                        self.offer_coming = false;
                         peer.accept_restart(offer);
                     }
                 }

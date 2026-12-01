@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # TURN over TCP, end to end on Linux (2026-12-01: a relay whose provider sends UDP from it by a slower route than TCP):
-# an account server of its own on 127.0.0.1 without a relay of its own (--turn-port 0), a relay "hk" that prefers TCP
-# (--prefer-tcp) and a relay "r1" over UDP, joined to it; the Linux agent on Xvfb :93 and viewers (throwaway devices of
-# the same account, --test-device) on :94, every session forced through a relay (--force network:relay):
-#   1. hk says it serves clients over TCP; both relays join;
-#   2. a viewer that chose hk (relay:hk) and an agent that did not: both ends reach hk over TCP (the agent gets it first
-#      because the viewer chose it: hk relays only between its own allocations), the session passes through it, and
-#      hk relays between its two allocations inside;
+# an account server of its own on 127.0.0.1 with its own relay over UDP ("z-main", on 127.0.0.2: each relay has its own
+# address, as relays do, so a choice of relay by address names one), and a relay "hong-kong-2" that prefers TCP
+# (--prefer-tcp, on 127.0.0.1) joined to it; the Linux agent on Xvfb :93 and viewers (throwaway devices of the same
+# account, --test-device) on :94, sessions 1 and 2 forced through a relay (--force network:relay):
+#   1. hong-kong-2 says it serves clients over TCP; both relays join;
+#   2. a viewer that chose hong-kong-2 (relay:hong-kong-2) and an agent that did not: both ends reach it over TCP (the
+#      agent gets it first because the viewer chose it: it relays only between its own allocations), the session passes
+#      through it, and it relays between its two allocations inside;
 #   3. the same with an agent that cannot reach relays over TCP (tcp:off, as a program from before it): the server
-#      does not give hk to that pair, and the session goes through r1 over UDP.
+#      does not give hong-kong-2 to that pair, and the session goes through z-main over UDP;
+#   4. a session that starts direct, the agent's relay z-main (the account server's own comes first among equals), and
+#      the viewer's choices during it (--relay-test): always through a relay (z-main), then the first relay server by
+#      name, hong-kong-2: the agent gathers again with it ("restart-relay") and the session goes through it over TCP; then
+#      direct again (found 2026-12-01: the switch froze the session, the agent having no allocation on that relay).
 # Everything the programs keep goes into the test's own folder (XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR).
 # Prints the steps and TURN_TCP_PASS or TURN_TCP_FAIL <why>. Needs Xvfb, xclock.
 # Usage: scripts/run_turn_tcp_linux.sh (CARGO_TARGET_DIR from the environment).
@@ -68,8 +73,9 @@ password=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 printf '%s\n' "$password" | "$bin/queqiao-server" add-user alice --data "$data" > "$out/add_user.txt" 2>&1
 base=$(( 49000 + RANDOM % 1000 ))
 port=$(( base + 50 ))
-"$bin/queqiao-server" serve --listen "127.0.0.1:$port" --data "$data" --public-ip 127.0.0.1 --turn-port 0 \
-    > "$out/server.txt" 2>&1 < /dev/null &
+turn_tcp=$(( base + 40 )); turn_udp=$(( base + 41 ))
+"$bin/queqiao-server" serve --listen "127.0.0.1:$port" --data "$data" --public-ip 127.0.0.2 --turn-port "$turn_udp" \
+    --relay-ports "$(( base + 20 ))-$(( base + 39 ))" --relay-name z-main > "$out/server.txt" 2>&1 < /dev/null &
 pids+=($!)
 for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.2; done
 
@@ -79,24 +85,22 @@ relay() {
         --relay-ports "$first-$(( first + 19 ))" --data "$out/$name" "${@:4}" > "$out/$name.txt" 2>&1 < /dev/null &
     pids+=($!)
 }
-for name in hk r1; do
+for name in hong-kong-2; do
     "$bin/queqiao-server" add-relay "$name" --data "$data" 2> /dev/null \
         | "$bin/queqiao-server" relay-key --data "$out/$name" > "$out/${name}_key.txt" 2>&1
 done
-turn_hk=$(( base + 40 )); turn_r1=$(( base + 41 ))
-relay hk "$base" "$turn_hk" --prefer-tcp
-relay r1 "$(( base + 20 ))" "$turn_r1"
-# 1. Both join, hk over TCP.
-wait_for "$out/server.txt" "relay hk joined" 15; wait_for "$out/server.txt" "relay r1 joined" 15
-check "$out/server.txt" "relay hk joined" "relay hk joined"
-check "$out/server.txt" "relay r1 joined" "relay r1 joined"
-check "$out/hk.txt" "clients over TCP, relaying between its own allocations only" "hk serves clients over TCP"
-# Their reports carry where they are and that hk wants TCP: give them a few.
+relay hong-kong-2 "$base" "$turn_tcp" --prefer-tcp
+# 1. It joins, over TCP; the account server's own relay is on UDP.
+wait_for "$out/server.txt" "relay hong-kong-2 joined" 15
+check "$out/server.txt" "relay hong-kong-2 joined" "relay hong-kong-2 joined"
+check "$out/server.txt" "STUN/TURN on UDP and TCP 0.0.0.0:$turn_udp for 127.0.0.2" "the account server's own relay"
+check "$out/hong-kong-2.txt" "clients over TCP, relaying between its own allocations only" "hong-kong-2 serves clients over TCP"
+# Their reports carry where they are and that hong-kong-2 wants TCP: give them a few.
 sleep 3
 
 account="--server 127.0.0.1:$port --pin $pin --user alice --password $password"
 
-# 2. The viewer chose hk; the agent did not: both reach it over TCP.
+# 2. The viewer chose hong-kong-2; the agent did not: both reach it over TCP.
 # shellcheck disable=SC2086
 DISPLAY=:93 "$bin/queqiao-agent" $account --test-device agent-tcp --sessions 1 --seconds 60 --force network:relay \
     --report "$out/agent1.txt" > "$out/agent1.out" 2>&1 < /dev/null &
@@ -105,18 +109,19 @@ pids+=($agent)
 sleep 3
 # shellcheck disable=SC2086
 DISPLAY=:94 "$bin/queqiao-viewer" $account --test-device viewer1 --device agent-tcp --seconds 12 --width 640 \
-    --force network:relay,relay:hk --report "$out/viewer1.txt" > "$out/viewer1.out" 2>&1 < /dev/null
+    --force network:relay,relay:hong-kong-2 --report "$out/viewer1.txt" > "$out/viewer1.out" 2>&1 < /dev/null
 for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
 kill "$agent" 2> /dev/null
-check "$out/viewer1.txt" "relay hk first (chosen)" "session 1: the viewer asked hk first"
-check "$out/viewer1.txt" "(TURN server 127.0.0.1:$turn_hk over TCP)" "session 1: the viewer's relay over TCP"
-check "$out/viewer1.txt" "relayed through 127.0.0.1:$turn_hk over TCP (hk) to 127.0.0.1:" "session 1: the viewer relayed through hk"
+check "$out/viewer1.txt" "relay hong-kong-2 first (chosen)" "session 1: the viewer asked hong-kong-2 first"
+check "$out/viewer1.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 1: the viewer's relay over TCP"
+check "$out/viewer1.txt" "relayed through 127.0.0.1:$turn_tcp over TCP (hong-kong-2) to 127.0.0.1:" "session 1: the viewer relayed through hong-kong-2"
 check "$out/viewer1.txt" "RESULT PASS" "session 1: the session passed"
-check "$out/agent1.txt" "(TURN server 127.0.0.1:$turn_hk over TCP)" "session 1: the agent's relay over TCP"
-check "$out/agent1.txt" "relayed through 127.0.0.1:$turn_hk over TCP (hk) to 127.0.0.1:" "session 1: the agent relayed through hk"
-check "$out/hk.txt" "TURN: relaying between two allocations of this server" "session 1: hk relayed inside"
+check "$out/agent1.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 1: the agent's relay over TCP"
+check "$out/agent1.txt" "relayed through 127.0.0.1:$turn_tcp over TCP (hong-kong-2) to 127.0.0.1:" "session 1: the agent relayed through hong-kong-2"
+check "$out/hong-kong-2.txt" "TURN: relaying between two allocations of this server" "session 1: hong-kong-2 relayed inside"
 
-# 3. An agent that cannot reach relays over TCP: hk is not given to the pair, the session goes through r1 over UDP.
+# 3. An agent that cannot reach relays over TCP: hong-kong-2 is not given to the pair, the session goes through z-main
+# over UDP.
 # shellcheck disable=SC2086
 DISPLAY=:93 "$bin/queqiao-agent" $account --test-device agent-udp --sessions 1 --seconds 60 \
     --force network:relay,tcp:off --report "$out/agent2.txt" > "$out/agent2.out" 2>&1 < /dev/null &
@@ -125,14 +130,33 @@ pids+=($agent)
 sleep 3
 # shellcheck disable=SC2086
 DISPLAY=:94 "$bin/queqiao-viewer" $account --test-device viewer2 --device agent-udp --seconds 12 --width 640 \
-    --force network:relay,relay:hk --report "$out/viewer2.txt" > "$out/viewer2.out" 2>&1 < /dev/null
+    --force network:relay,relay:hong-kong-2 --report "$out/viewer2.txt" > "$out/viewer2.out" 2>&1 < /dev/null
 for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
 kill "$agent" 2> /dev/null
-check "$out/viewer2.txt" "relay hk chosen, but not given to this session" "session 2: hk not given to the pair"
-check "$out/viewer2.txt" "relayed through 127.0.0.1:$turn_r1 (r1) to 127.0.0.1:" "session 2: the viewer relayed through r1"
+check "$out/viewer2.txt" "relay hong-kong-2 chosen, but not given to this session" "session 2: hong-kong-2 not given to the pair"
+check "$out/viewer2.txt" "relayed through 127.0.0.2:$turn_udp (z-main) to 127.0.0.2:" "session 2: the viewer relayed through z-main"
 absent "$out/viewer2.txt" "over TCP" "session 2: nothing over TCP"
 check "$out/viewer2.txt" "RESULT PASS" "session 2: the session passed"
-check "$out/agent2.txt" "relayed through 127.0.0.1:$turn_r1 (r1) to 127.0.0.1:" "session 2: the agent relayed through r1"
+check "$out/agent2.txt" "relayed through 127.0.0.2:$turn_udp (z-main) to 127.0.0.2:" "session 2: the agent relayed through z-main"
+
+# 4. Switched to hong-kong-2 during a session whose agent started on z-main.
+# shellcheck disable=SC2086
+DISPLAY=:93 "$bin/queqiao-agent" $account --test-device agent-switch --sessions 1 --seconds 120 \
+    --report "$out/agent3.txt" > "$out/agent3.out" 2>&1 < /dev/null &
+agent=$!
+pids+=($agent)
+sleep 3
+# shellcheck disable=SC2086
+DISPLAY=:94 "$bin/queqiao-viewer" $account --test-device viewer3 --device agent-switch --seconds 60 --width 640 \
+    --relay-test --report "$out/viewer3.txt" > "$out/viewer3.out" 2>&1 < /dev/null
+for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
+kill "$agent" 2> /dev/null
+check "$out/viewer3.txt" "relay test: relay server hong-kong-2 chosen" "session 3: hong-kong-2 chosen during the session"
+check "$out/viewer3.txt" "the agent asked to gather with the relay 127.0.0.1 too" "session 3: the agent asked to follow"
+check "$out/viewer3.txt" "over TCP (hong-kong-2) to" "session 3: the viewer relayed through hong-kong-2 over TCP"
+check "$out/viewer3.txt" "relay test: PASS" "session 3: the relay test passed (relayed, hong-kong-2, direct again)"
+check "$out/agent3.txt" "the viewer's relay 127.0.0.1 is reached over TCP: gathering again with it" "session 3: the agent followed"
+check "$out/agent3.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 3: the agent's relay over TCP"
 
 if [ -n "$failed" ]; then
     finish "TURN_TCP_FAIL$failed"
