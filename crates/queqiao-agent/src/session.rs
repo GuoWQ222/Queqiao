@@ -157,6 +157,9 @@ pub(crate) struct Stats {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GpuEncoders {
     pub(crate) av1: bool,
+    /// AV1 on the CPU (SVT-AV1: Linux with enough cores; `queqiao_codec::can_encode_av1_software`), for a PC whose GPU
+    /// encodes nothing: after every GPU encoder (automatic_codec).
+    pub(crate) av1_software: bool,
     /// H.265 4:2:0 at 8 bits (the GPU makers' encoders or Windows' hardware one; 4:4:4 and 10-bit are tried when asked).
     pub(crate) hevc: bool,
     /// H.265 4:4:4 at 8 bits (NVIDIA's and Intel's encoders; not AMD's).
@@ -176,6 +179,7 @@ impl GpuEncoders {
         let hevc = queqiao_codec::can_encode(VideoCodec::H265, device);
         Self {
             av1: queqiao_codec::can_encode(VideoCodec::Av1, device),
+            av1_software: queqiao_codec::can_encode_av1_software(),
             hevc,
             hevc444: hevc && queqiao_codec::can_encode_hevc444(device),
         }
@@ -307,11 +311,14 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
 /// 13.8 ms median screen change -> shown against 14.9 ms), else H.265 (fewer bits than H.264 for the same picture),
 /// else H.264. But H.265 before AV1 when the viewer wants 4:4:4 colour and both ends do H.265 4:4:4 (`hevc444`): our
 /// AV1 is 4:2:0, one colour for each 2x2 pixels, and text drawn with ClearType (coloured edge pixels made for the
-/// panel's red, green and blue stripes) then came out yellow (2026-11-28, the user's laptop).
+/// panel's red, green and blue stripes) then came out yellow (2026-11-28, the user's laptop). Without any of them, AV1 on this PC's CPU (`av1_software`:
+/// SVT-AV1 at the screen's own size, the viewer decoding it on its GPU) before H.264 from OpenH264 (scaled to 1080p,
+/// 30 frames: blurry text on a PC whose GPUs refuse NVENC, 2026-12-02); never before a GPU encoder.
 pub(crate) fn automatic_codec(
     av1: bool,
     hevc: bool,
     hevc444: bool,
+    av1_software: bool,
 ) -> queqiao_core::protocol::VideoCodec {
     use queqiao_core::protocol::VideoCodec;
     if hevc444 {
@@ -320,6 +327,8 @@ pub(crate) fn automatic_codec(
         VideoCodec::Av1
     } else if hevc {
         VideoCodec::H265
+    } else if av1_software {
+        VideoCodec::Av1
     } else {
         VideoCodec::H264
     }
@@ -1440,7 +1449,7 @@ fn session_with(
     let codec_wait = codec_first
         && GPU_ENCODERS
             .get()
-            .is_none_or(|encoders| encoders.av1 || encoders.hevc);
+            .is_none_or(|encoders| encoders.av1 || encoders.hevc || encoders.av1_software);
     let mut codec_awaited = codec_wait;
     let mut estimates = 0u32;
     let mut start_estimates: Vec<String> = Vec::new();
@@ -2383,7 +2392,8 @@ fn session_with(
                         use queqiao_core::protocol::{CodecPreference, VideoCodec, hevc};
                         // Waits for the background probe if it is still at it.
                         let encoders = *GPU_ENCODERS.get_or_init(|| GpuEncoders::of(&device));
-                        let can_encode_av1 = encoders.av1;
+                        // AV1 asked for by name: the GPU's, else the CPU's (SVT-AV1).
+                        let can_encode_av1 = encoders.av1 || encoders.av1_software;
                         // The viewer says it decodes H.265 only where its GPU does (Main at least).
                         let viewer_hevc = can_decode_hevc & hevc::MAIN != 0;
                         // 4:4:4 colour wanted, and both ends do it (H.265; the viewer's GPU decodes it).
@@ -2395,9 +2405,10 @@ fn session_with(
                             }
                             CodecPreference::H265 if viewer_hevc => VideoCodec::H265,
                             CodecPreference::Automatic => automatic_codec(
-                                can_decode_av1 && can_encode_av1,
+                                can_decode_av1 && encoders.av1,
                                 viewer_hevc && encoders.hevc,
                                 both_444,
+                                can_decode_av1 && encoders.av1_software,
                             ),
                             _ => VideoCodec::H264,
                         };
@@ -3901,14 +3912,21 @@ mod tests {
     fn automatic_takes_the_best_codec_both_gpus_do() {
         use queqiao_core::protocol::VideoCodec;
         // (both do AV1, both do H.265, 4:4:4 wanted and both do it) -> the codec.
-        assert_eq!(automatic_codec(true, true, false), VideoCodec::Av1);
-        assert_eq!(automatic_codec(true, false, false), VideoCodec::Av1);
+        assert_eq!(automatic_codec(true, true, false, false), VideoCodec::Av1);
+        assert_eq!(automatic_codec(true, false, false, false), VideoCodec::Av1);
         // the test laptop's Iris Xe makes no AV1, but H.265: the PC controlling it gets H.265, not H.264.
-        assert_eq!(automatic_codec(false, true, false), VideoCodec::H265);
-        assert_eq!(automatic_codec(false, false, false), VideoCodec::H264);
+        assert_eq!(automatic_codec(false, true, false, false), VideoCodec::H265);
+        assert_eq!(
+            automatic_codec(false, false, false, false),
+            VideoCodec::H264
+        );
         // 4:4:4 wanted and possible: H.265 4:4:4 before AV1 4:2:0 (sharp coloured text, no yellow ClearType).
-        assert_eq!(automatic_codec(true, true, true), VideoCodec::H265);
-        assert_eq!(automatic_codec(false, true, true), VideoCodec::H265);
+        assert_eq!(automatic_codec(true, true, true, false), VideoCodec::H265);
+        assert_eq!(automatic_codec(false, true, true, false), VideoCodec::H265);
+        // AV1 on the CPU: before OpenH264, never before a GPU's H.265 (the PC whose GPUs refuse NVENC, 2026-12-02).
+        assert_eq!(automatic_codec(false, false, false, true), VideoCodec::Av1);
+        assert_eq!(automatic_codec(false, true, false, true), VideoCodec::H265);
+        assert_eq!(automatic_codec(true, true, false, true), VideoCodec::Av1);
     }
 
     #[test]

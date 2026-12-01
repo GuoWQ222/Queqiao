@@ -1524,6 +1524,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "hwcodec-svt-av1-src"
+version = "0.1.0+4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3391dc4893e117f3dd6047d241eac9930dbce524f489254e8d5ffd2ae10042da"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3024,6 +3030,7 @@ dependencies = [
  "openh264-sys2",
  "queqiao-capture",
  "queqiao-core",
+ "queqiao-svtav1",
  "windows",
  "x11rb",
 ]
@@ -3192,6 +3199,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "queqiao-svtav1"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "cmake",
+ "hwcodec-svt-av1-src",
+]
+
+[[package]]
 name = "queqiao-terminal"
 version = "0.1.0"
 dependencies = [
@@ -3241,6 +3257,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",

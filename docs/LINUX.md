@@ -144,6 +144,19 @@ agent makes it with NVENC API 12 where the driver has it (8-bit 4:2:0), the view
 does, and the viewer's default (Automatic) gets AV1 when both can, else H.265 when both can, else H.264; run_m3_linux.sh's av1 session checks
 it (colours too), av1_api11 the agent on API 11.1 (an older driver): H.264.
 
+AV1 on the CPU (2026-12-02): a PC whose GPU encodes nothing (no NVIDIA GPU, or one whose driver refuses NVENC) sent
+H.264 from OpenH264, which starts within 1080p at 30 frames: a 2560x1440 screen came out scaled and blurry. Such an
+agent now encodes AV1 with SVT-AV1 4.2.0 (crate queqiao-svtav1, built from its source with CMake and NASM: a static
+library behind a small C shim) at the screen's own size: real-time mode, one picture in and its packet out (low delay,
+no look-ahead), constant bitrate changed with the estimate between pictures, screen-content tools (palette, intra block
+copy) on, key frames only when asked for, each with its sequence header; BT.709 limited range from the CPU converter's
+NV12, split into three planes. It is offered only with 8 or more CPU threads, with preset 10 (up to 1080p) or 11
+(above) and SVT-AV1's level of parallelism 4, or 5 from 24 threads (not all of a big machine's cores). The viewer's
+Automatic takes it after every GPU encoder (hardware AV1, H.265 and H.265 4:4:4 first) and before OpenH264, when the
+viewer decodes AV1; AV1 chosen by name takes it too. examples/linux_av1_probe captures the screen, encodes it this
+way and writes an IVF file a decoder can check: 2560x1440 at 60 frames took 9.5 ms a frame to encode (median; 95th
+percentile 17.6 ms) plus 5.2 ms to convert and split, and every frame decoded (dav1d).
+
 GNOME without the portal's question (2026-11-28, opt-in): with "Control GNOME without asking" turned on in the
 controlled PC's settings (When controlled), sessions of the account's own devices open GNOME's own interfaces instead of
 the portal: org.gnome.Mutter.RemoteDesktop (the keyboard and pointer) and a linked org.gnome.Mutter.ScreenCast session

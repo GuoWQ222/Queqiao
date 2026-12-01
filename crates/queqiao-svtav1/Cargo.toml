@@ -1,0 +1,16 @@
+[package]
+name = "queqiao-svtav1"
+description = "AV1 on the CPU for agents without a GPU encoder: SVT-AV1 (built from its source) behind a small C shim; Linux on x86-64 and AArch64"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+links = "SvtAv1Enc"
+
+[dependencies]
+
+# The build only acts for Linux targets (not OpenHarmony); elsewhere the crate is empty.
+[build-dependencies]
+cc = "1"
+cmake = "0.1"
+# SVT-AV1 4.2.0's source as released (checked 2026-12-02: its tree is the release tarball's, without googletest).
+hwcodec-svt-av1-src = "=0.1.0"

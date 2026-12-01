@@ -1,8 +1,9 @@
 //! The agent's encoding pipeline on Linux, with the API of Windows' `ScreenEncoder` (docs/LINUX.md): the captured
 //! frame (B, G, R, X in memory) -> the encoder's input on the CPU -> the encoder. NVIDIA's NVENC on CUDA first (any
 //! size it takes, the screen's own first), OpenH264 within the software limits when no GPU encoder works, as on
-//! Windows. Inputs: NV12 at the encode size (cpu_convert.rs: BT.709 limited range, bilinear scaling, one thread per
-//! band), or for 4:4:4 the screen's pixels as they are (NVENC converts them, as on Windows). VA-API comes next.
+//! Windows; for AV1 without a GPU encoder, SVT-AV1 on the CPU at the screen's own size (svt.rs). Inputs: NV12 at the
+//! encode size (cpu_convert.rs: BT.709 limited range, bilinear scaling, one thread per band), or for 4:4:4 the
+//! screen's pixels as they are (NVENC converts them, as on Windows). VA-API comes next.
 
 use std::time::Instant;
 
@@ -12,6 +13,7 @@ use crate::config::{EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming};
 use crate::cpu_convert::{Tap, bgra_to_nv12, bgra_to_p010, bgra_to_rgb10, taps};
 use crate::nvenc_cuda::{Input, NvencCuda};
 use crate::software_core::SoftwareCore;
+use crate::svt::SvtCore;
 use crate::{EncodeFormat, SOFTWARE_START, VideoCodec, candidate_sizes};
 
 /// The CUDA GPU NVENC runs on: the first (the one driving the display on most desktops).
@@ -24,6 +26,8 @@ enum Backend {
     Nvenc(Box<NvencCuda>),
     /// Boxed: OpenH264's encoder state is several kilobytes.
     Software(Box<SoftwareCore>),
+    /// AV1 on the CPU (SVT-AV1).
+    Svt(Box<SvtCore>),
 }
 
 /// The encoder a `ScreenEncoder` opened, as Windows' `H264Encoder`.
@@ -54,6 +58,20 @@ impl H264Encoder {
                 Err(error) => skipped.push(format!("Nvenc: {error}")),
             },
         }
+        // AV1 without a GPU encoder: SVT-AV1 (not when a GPU encoder is forced).
+        if config.codec == VideoCodec::Av1
+            && matches!(choice, EncoderChoice::Auto | EncoderChoice::Software)
+        {
+            match SvtCore::open(config) {
+                Ok(core) => {
+                    return Ok(Self {
+                        backend: Backend::Svt(Box::new(core)),
+                        skipped,
+                    });
+                }
+                Err(error) => skipped.push(error),
+            }
+        }
         let software_possible = config.codec == VideoCodec::H264
             && config.format == EncodeFormat::H264
             && matches!(choice, EncoderChoice::Auto | EncoderChoice::Software);
@@ -75,6 +93,7 @@ impl H264Encoder {
         match &self.backend {
             Backend::Nvenc(encoder) => encoder.name(),
             Backend::Software(core) => &core.name,
+            Backend::Svt(core) => &core.name,
         }
     }
 
@@ -82,10 +101,17 @@ impl H264Encoder {
         matches!(self.backend, Backend::Nvenc(_))
     }
 
+    /// Whether it encodes the screen at its own size (a GPU encoder, or SVT-AV1); OpenH264 starts within
+    /// SOFTWARE_START.
+    fn takes_the_screens_size(&self) -> bool {
+        matches!(self.backend, Backend::Nvenc(_) | Backend::Svt(_))
+    }
+
     /// Where a software encoder's time goes.
     pub fn software_timing(&self) -> Option<SoftwareTiming> {
         match &self.backend {
             Backend::Software(core) => Some(core.timing),
+            Backend::Svt(core) => Some(core.timing),
             Backend::Nvenc(_) => None,
         }
     }
@@ -104,7 +130,8 @@ impl H264Encoder {
     pub fn format(&self) -> EncodeFormat {
         match &self.backend {
             Backend::Nvenc(encoder) => encoder.format(),
-            Backend::Software(_) => EncodeFormat::H264,
+            // AV1 is said by the config's codec; its format stays the 4:2:0 8-bit placeholder.
+            Backend::Software(_) | Backend::Svt(_) => EncodeFormat::H264,
         }
     }
 
@@ -112,7 +139,7 @@ impl H264Encoder {
     fn input(&self) -> Input {
         match &self.backend {
             Backend::Nvenc(encoder) => encoder.input(),
-            Backend::Software(_) => Input::Nv12,
+            Backend::Software(_) | Backend::Svt(_) => Input::Nv12,
         }
     }
 
@@ -120,6 +147,7 @@ impl H264Encoder {
         match &mut self.backend {
             Backend::Nvenc(encoder) => encoder.set_bitrate(bitrate),
             Backend::Software(core) => core.set_bitrate(bitrate),
+            Backend::Svt(core) => core.set_bitrate(bitrate),
         }
         .map_err(Error::new)
     }
@@ -145,6 +173,14 @@ impl H264Encoder {
             Backend::Software(core) => {
                 let [y, uv] = planes else {
                     return Err(Error::new("OpenH264 takes NV12"));
+                };
+                core.encode_nv12(y, uv, pitch, size, time, keyframe, convert_ms)
+                    .map_err(Error::new)?;
+                core.poll(out);
+            }
+            Backend::Svt(core) => {
+                let [y, uv] = planes else {
+                    return Err(Error::new("SVT-AV1 takes NV12 here"));
                 };
                 core.encode_nv12(y, uv, pitch, size, time, keyframe, convert_ms)
                     .map_err(Error::new)?;
@@ -253,7 +289,7 @@ impl ScreenEncoder {
         )
     }
 
-    /// As `with_limit`, in `codec` (H.265: NVENC only; AV1: not on Linux yet).
+    /// As `with_limit`, in `codec` (H.265: NVENC only; AV1: NVENC, else SVT-AV1 on the CPU).
     pub fn with_codec(
         device: &Device,
         context: &Context,
@@ -308,7 +344,7 @@ impl ScreenEncoder {
                     ..EncoderConfig::for_screen(w, h, fps)
                 };
                 match H264Encoder::new(&config, choice) {
-                    Ok(encoder) if encoder.is_hardware() || limit.0 != u32::MAX => {
+                    Ok(encoder) if encoder.takes_the_screens_size() || limit.0 != u32::MAX => {
                         opened = Some((encoder, config));
                         break 'attempts;
                     }
@@ -586,10 +622,11 @@ mod tests {
         assert!(frames[0].keyframe);
     }
 
-    /// AV1 where NVENC makes it (API 12 and a GPU with AV1): its keyframe carries the sequence header (what a decoder
-    /// starts from), the next frame does not. Elsewhere the error says AV1.
+    /// AV1 where NVENC makes it (API 12 and a GPU with AV1), else from SVT-AV1 on the CPU (svt.rs) where that is
+    /// usable: its keyframe carries the sequence header (what a decoder starts from), the next frame does not.
+    /// Elsewhere the error says AV1.
     #[test]
-    fn av1_where_nvenc_makes_it() {
+    fn av1_from_nvenc_else_the_cpu() {
         let made = ScreenEncoder::with_codec(
             &Device,
             &Context,
@@ -599,16 +636,25 @@ mod tests {
             None,
             VideoCodec::Av1,
         );
-        if !can_encode(VideoCodec::Av1, &Device) {
+        let maker = if can_encode(VideoCodec::Av1, &Device) {
+            "NVENC AV1"
+        } else if crate::can_encode_av1_software() {
+            "SVT-AV1"
+        } else {
             let error = made.err().unwrap();
             assert!(error.message().contains("AV1"), "{error}");
             return;
-        }
+        };
         let mut encoder = made.unwrap();
         assert!(
-            encoder.encoder().name().contains("NVENC AV1"),
+            encoder.encoder().name().contains(maker),
             "{}",
             encoder.encoder().name()
+        );
+        // At the size asked for (OpenH264 would start within SOFTWARE_START).
+        assert_eq!(
+            (encoder.config().width, encoder.config().height),
+            (1920, 1080)
         );
         let key = encoder
             .encode_bgra(&picture(1920, 1080, 0), 1920 * 4, true)

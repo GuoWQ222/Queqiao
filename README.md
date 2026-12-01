@@ -131,7 +131,7 @@ Queqiao automatically selects a video format that both ends support. You can als
 | **Windows** | AMD | AMF (H.264, H.265) | AMF (H.264, H.265) |
 | **Windows** | Any vendor | Media Foundation (H.264, H.265, AV1) | Media Foundation (H.264, H.265, AV1) |
 | **Linux** | NVIDIA | NVENC (H.264, H.265, AV1) | NVDEC (H.264, H.265, AV1) |
-| **Linux** | Intel, AMD and others | OpenH264 (H.264, software) | OpenH264 (H.264, software) |
+| **Linux** | Intel, AMD and others | SVT-AV1 (AV1, software, 8 or more CPU threads), OpenH264 (H.264, software) | OpenH264 (H.264, software) |
 | **macOS** | Apple silicon and Intel | VideoToolbox (H.264, H.265) | VideoToolbox (H.264, H.265) |
 
 On Windows, AV1 decoding uses Media Foundation across vendors. All desktop platforms can encode and decode H.264 on the CPU with OpenH264.

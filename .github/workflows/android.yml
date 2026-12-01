@@ -73,9 +73,10 @@ jobs:
       - name: Build the server and the Linux agent
         run: |
           sudo apt-get update -q
-          # The agent's windows (egui on OpenGL through Mesa, winit on X11), the test's clock.
+          # The agent's windows (egui on OpenGL through Mesa, winit on X11), the test's clock; NASM for SVT-AV1 (the
+          # agent's AV1 on the CPU).
           sudo apt-get install -y -q xvfb x11-apps x11-utils libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 \
-            libgbm1 libwayland-egl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core
+            libgbm1 libwayland-egl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core nasm
           set -o pipefail
           cargo build -q --release --features queqiao-agent/test-switches -p queqiao-server -p queqiao-agent 2>&1 | tee /tmp/android_e2e/build_agent.txt
 

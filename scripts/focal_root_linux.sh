@@ -26,9 +26,10 @@ proot_url=https://github.com/proot-me/proot/releases/download/v5.5.0/proot
 # Its SHA-256 as the release's SHA256SUMS gives it: anything else is refused.
 proot_sha256=db185300a9daabbce86aca7632d8c7fdc4249f6f153171954013b70c5f491ec0
 proot=$root.proot
-# What the build takes (C and C++ compilers, CMake for libopus, Perl for OpenSSL, dpkg-deb and rpmbuild for the
-# packages), and what the programs' smoke test on 20.04 takes (an X server, a clock to show, Mesa, fonts).
-packages=(build-essential cmake pkg-config perl make python3 dpkg-dev rpm binutils file ca-certificates curl xz-utils
+# What the build takes (C and C++ compilers, CMake for libopus and SVT-AV1, NASM for SVT-AV1's x86 assembly, Perl for
+# OpenSSL, dpkg-deb and rpmbuild for the packages), and what the programs' smoke test on 20.04 takes (an X server, a
+# clock to show, Mesa, fonts).
+packages=(build-essential cmake nasm pkg-config perl make python3 dpkg-dev rpm binutils file ca-certificates curl xz-utils
     xvfb x11-apps libxkbcommon0 libxkbcommon-x11-0 libegl1 libgl1 libgl1-mesa-dri libx11-xcb1 libxcursor1 libxi6
     libxrandr2 libxtst6 libpulse0 fontconfig fonts-dejavu-core procps psmisc)
 
@@ -57,7 +58,7 @@ case "${1:-}" in
             [ -s "$root.tar.gz" ] || curl -s -o "$root.tar.gz" "$base" || { echo FOCAL_FAIL download; exit 1; }
             tar -xzf "$root.tar.gz" -C "$root" || { echo FOCAL_FAIL unpack; exit 1; }
         fi
-        if ! [ -x "$root/usr/bin/cmake" ] || ! [ -x "$root/usr/bin/Xvfb" ]; then
+        if ! [ -x "$root/usr/bin/cmake" ] || ! [ -x "$root/usr/bin/Xvfb" ] || ! [ -x "$root/usr/bin/nasm" ]; then
             cp /etc/resolv.conf "$root/etc/resolv.conf"
             cat > "$root/etc/apt/sources.list" << EOF
 deb $archive focal main restricted universe

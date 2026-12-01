@@ -88,6 +88,8 @@ mod software;
 mod software_core;
 #[cfg(windows)]
 mod software_decode;
+#[cfg(target_os = "linux")]
+mod svt;
 // The parameter-set parser serves the Windows decoders and macOS's (Linux decoders: docs/LINUX.md step 3).
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod sps;
@@ -132,6 +134,20 @@ pub use mac_decode::{
 pub use mac_screen::{H264Encoder, ScreenEncoder, can_encode, can_encode_hevc444};
 #[cfg(windows)]
 pub use screen::ScreenEncoder;
+
+/// Whether this PC encodes AV1 on the CPU (SVT-AV1: Linux, with svt.rs's MIN_THREADS or more), for an agent whose
+/// GPU encodes nothing: the agent prefers any GPU encoder to it. Not when a test forces an encoder (software: H.264
+/// only, as for H.265).
+pub fn can_encode_av1_software() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        svt::usable() && EncoderChoice::from_env() == EncoderChoice::Auto
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
 
 /// Software encoders (on the CPU) start at no more than this size (long side, short side) and rate.
 pub const SOFTWARE_START: (u32, u32, u32) = (1920, 1080, 30);
