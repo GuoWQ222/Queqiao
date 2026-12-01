@@ -1880,6 +1880,42 @@ impl Hub {
                     prefer.as_deref(),
                     my_tcp && their_tcp,
                 );
+                // What each session was given and why (the user, 2026-12-01: "automation chose hong kong 2 ... but
+                // actually beijing is better"): the relays in order with both ends' round trips ("?": not measured,
+                // ranked as 300 ms), whether a relay was asked for, whether both ends reach relays over TCP. No device
+                // or account is named.
+                let measured = |rtts: Option<&HashMap<String, u32>>, address: &str| {
+                    rtts.and_then(|rtts| rtts.get(address))
+                        .map_or_else(|| "?".to_string(), |ms| ms.to_string())
+                };
+                println!(
+                    "relays for a {} session: {}{}{}",
+                    role_name(identity.role),
+                    assigned
+                        .iter()
+                        .map(|relay| format!(
+                            "{} ({}+{} ms)",
+                            if relay.label.is_empty() {
+                                "main"
+                            } else {
+                                &relay.label
+                            },
+                            measured(Some(&mine), &relay.address),
+                            measured(theirs.as_ref(), &relay.address)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    if prefer.is_some() {
+                        "; one asked for first"
+                    } else {
+                        ""
+                    },
+                    if my_tcp && their_tcp {
+                        "; TCP both"
+                    } else {
+                        ""
+                    }
+                );
                 let mut accesses = assigned.into_iter().map(|relay| {
                     let (username, password, expires) = crate::turn::credentials_with(
                         &relay.key,
