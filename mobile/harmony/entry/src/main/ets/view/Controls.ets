@@ -13,20 +13,30 @@ import {
 import { Engine } from '../model/Engine';
 import { Keys } from '../model/Keys';
 import {
-  Decoding, Device, Figures, frameDelayMs, K, RelayChoice, RelayServer, Screens, SessionState, SuperScreen
+  Cutout, Decoding, Device, Figures, frameDelayMs, K, RelayChoice, RelayServer, Screens, SessionState, SuperScreen
 } from '../model/Models';
+import { TabPoint, TabRoom } from '../model/RailTab';
 import { SessionInput } from '../model/SessionInput';
 import { Dialogs } from './Dialogs';
 import { AppWindow } from './AppWindow';
 
 /*
  * The session's controls (the Android app's SessionControls.kt): a quick rail on the screen's edge (the right in
- * landscape, the bottom in portrait) and the control center it opens: quick tiles, the input mode, and pages for the
- * picture, security and privacy, shortcut keys and the network. Also the figures on the picture and the gesture guide.
+ * landscape, the bottom in portrait), put away to a magpie tab that can be dragged to any edge, and the control center
+ * it opens: quick tiles, the input mode, and pages for the picture, security and privacy, shortcut keys and the
+ * network. Also the figures on the picture and the gesture guide.
  */
 
 const RAIL = 68;
 const BAR = 64;
+/** The put-away rail's tab: its size, and how far it sits past the edge (vp; the rest stays to be tapped). */
+const TAB = 44;
+const TAB_OUT = 14;
+/** How far the tab keeps from the corners along an edge (a screen's rounded corners). */
+const TAB_MARGIN = 8;
+/** A finger moved less than this (vp) on the tab is a tap, not a drag (the system's touch slop on phones). */
+const TAB_SLOP = 8;
+const TAB_SLIDE_MS = 200;
 /** The share of the screen's height the session tools may cover at most (portrait). */
 const TOOLS_MAX_SHARE = 0.6;
 
@@ -209,9 +219,95 @@ export struct QuickRail {
   @ObjectLink choices: SessionChoices;
   @Prop landscape: boolean = false;
   @Prop panelOpen: boolean = false;
+  @StorageProp(K.cutout) cutout: Cutout = new Cutout();
+  /** The room the tab moves in: the session's whole view (vp), as measured. */
+  @State roomWidth: number = 0;
+  @State roomHeight: number = 0;
+  /** Where a finger holds the tab (its centre, vp), while one does. */
+  @State held: boolean = false;
+  @State heldX: number = 0;
+  @State heldY: number = 0;
+  private grabX: number = 0;
+  private grabY: number = 0;
   actions: SessionActions | null = null;
   onControls: () => void = () => {
   };
+
+  /** The tab's room now, clear of the display's cutouts (at most a quarter of it each way, whatever is reported). */
+  private room(): TabRoom {
+    const c = this.cutout;
+    const right = c.rightFrom >= 0 ? this.roomWidth - c.rightFrom : 0;
+    const bottom = c.bottomFrom >= 0 ? this.roomHeight - c.bottomFrom : 0;
+    const across = (inset: number, length: number) => Math.min(Math.max(inset, 0), length / 4);
+    return new TabRoom(this.roomWidth, this.roomHeight, across(c.left, this.roomWidth), across(c.top, this.roomHeight),
+      across(right, this.roomWidth), across(bottom, this.roomHeight), TAB, TAB_OUT, TAB_MARGIN);
+  }
+
+  /** The tab's centre: where a finger holds it, else its place for the way the phone is turned. */
+  private tabAt(): TabPoint {
+    return this.held ? new TabPoint(this.heldX, this.heldY) :
+      this.room().center(this.choices.tabPlace(this.landscape));
+  }
+
+  /** Let go: to the nearest edge, sliding, where it stays (kept for portrait and landscape each). */
+  private letGo(): void {
+    if (!this.held) {
+      return;
+    }
+    const place = this.room().snap(this.heldX, this.heldY);
+    animateTo({ duration: TAB_SLIDE_MS, curve: Curve.EaseOut }, () => {
+      this.choices.placeTab(this.landscape, place);
+      this.held = false;
+    });
+  }
+
+  /**
+   * The put-away rail: only a magpie tab half past an edge; a tap brings the rail back where it always is. A drag
+   * (past the touch slop) moves the tab with the finger; let go, it slides to the nearest edge and keeps its place
+   * along it (TabRoom.snap). The tab takes its touches whole: the picture's touch layer below never gets them, so
+   * neither a tap nor a drag of it moves or clicks anything on the PC.
+   */
+  @Builder
+  tab() {
+    Stack() {
+      Stack() {
+        Image($r('app.media.magpie')).width(24).height(24)
+      }
+      .width(TAB)
+      .height(TAB)
+      .borderRadius(22)
+      .backgroundColor(Q.alpha(Q.Night, 0.78))
+      .border({ width: 1.5, color: Q.Gold, radius: 22 })
+      .position({ x: this.tabAt().x - TAB / 2, y: this.tabAt().y - TAB / 2 })
+      .visibility(this.roomWidth > 0 ? Visibility.Visible : Visibility.Hidden)
+      .gesture(
+        PanGesture({ fingers: 1, direction: PanDirection.All, distance: TAB_SLOP })
+          .onActionStart(() => {
+            const at = this.tabAt();
+            this.grabX = at.x;
+            this.grabY = at.y;
+            this.heldX = at.x;
+            this.heldY = at.y;
+            this.held = true;
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            const at = this.room().clamp(this.grabX + event.offsetX, this.grabY + event.offsetY);
+            this.heldX = at.x;
+            this.heldY = at.y;
+          })
+          .onActionEnd(() => this.letGo())
+          .onActionCancel(() => this.letGo())
+      )
+      .onClick(() => this.choices.hideRail(false))
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAreaChange((before: Area, now: Area) => {
+      this.roomWidth = Number(now.width);
+      this.roomHeight = Number(now.height);
+    })
+  }
 
   @Builder
   items() {
@@ -244,17 +340,7 @@ export struct QuickRail {
 
   build() {
     if (this.choices.railHidden) {
-      // Only a magpie tab half off the edge: the rail comes back from it.
-      Stack() {
-        Image($r('app.media.magpie')).width(24).height(24)
-      }
-      .width(44)
-      .height(44)
-      .borderRadius(22)
-      .backgroundColor(Q.alpha(Q.Night, 0.78))
-      .border({ width: 1.5, color: Q.Gold, radius: 22 })
-      .translate({ x: this.landscape ? 14 : 0, y: this.landscape ? 0 : 14 })
-      .onClick(() => this.choices.hideRail(false))
+      this.tab()
     } else if (this.landscape) {
       Column() {
         this.items()

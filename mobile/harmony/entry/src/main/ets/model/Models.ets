@@ -159,6 +159,17 @@ export class VideoSize {
   height: number = 0;
 }
 
+/**
+ * The display's cutouts (a camera's hole) in the window, in vp: how far in from the left and the top they reach, and
+ * where those on the right and at the bottom begin (from the left and the top; -1: none there).
+ */
+export class Cutout {
+  left: number = 0;
+  top: number = 0;
+  rightFrom: number = -1;
+  bottomFrom: number = -1;
+}
+
 /** One transfer as the core reports it. */
 export class TransferJob {
   id: number = 0;
@@ -269,5 +280,6 @@ export class K {
   static readonly windowHeight: string = 'qq.windowHeight';
   static readonly topInset: string = 'qq.topInset';
   static readonly bottomInset: string = 'qq.bottomInset';
+  static readonly cutout: string = 'qq.cutout';
   static readonly foreground: string = 'qq.foreground';
 }

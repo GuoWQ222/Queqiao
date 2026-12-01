@@ -1,5 +1,5 @@
 import { display, window } from '@kit.ArkUI';
-import { K } from '../model/Models';
+import { Cutout, K } from '../model/Models';
 
 /** The app's main window: how it turns, whether it stays on, the system's bars. */
 export class AppWindow {
@@ -8,12 +8,7 @@ export class AppWindow {
   static attach(win: window.Window): void {
     AppWindow.main = win;
     const size = (rect: window.Rect) => {
-      // In vp: the display's pixels per vp (the UI may not be there yet for px2vp).
-      let density = 3;
-      try {
-        density = display.getDefaultDisplaySync().densityPixels;
-      } catch (e) {
-      }
+      const density = AppWindow.density();
       AppStorage.setOrCreate<boolean>(K.landscape, rect.width > rect.height);
       AppStorage.setOrCreate<number>(K.windowWidth, rect.width / density);
       AppStorage.setOrCreate<number>(K.windowHeight, rect.height / density);
@@ -26,7 +21,45 @@ export class AppWindow {
       });
     } catch (e) {
     }
+    // The display's cutouts, which the session's tab keeps clear of; again whenever they change (the phone turned).
+    try {
+      AppWindow.cutout(win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT));
+      win.on('avoidAreaChange', (change: window.AvoidAreaOptions) => {
+        if (change.type === window.AvoidAreaType.TYPE_CUTOUT) {
+          AppWindow.cutout(change.area);
+        }
+      });
+    } catch (e) {
+    }
     AppWindow.orientation(window.Orientation.AUTO_ROTATION_RESTRICTED);
+  }
+
+  /** The display's pixels per vp, for sizes in vp (the UI may not be there yet for px2vp). */
+  private static density(): number {
+    try {
+      return display.getDefaultDisplaySync().densityPixels;
+    } catch (e) {
+      return 3;
+    }
+  }
+
+  /** The window's cutouts (Cutout, in vp) from the system's area to avoid (pixels). */
+  private static cutout(area: window.AvoidArea): void {
+    const density = AppWindow.density();
+    const cutout = new Cutout();
+    if (area.leftRect.width > 0) {
+      cutout.left = (area.leftRect.left + area.leftRect.width) / density;
+    }
+    if (area.topRect.height > 0) {
+      cutout.top = (area.topRect.top + area.topRect.height) / density;
+    }
+    if (area.rightRect.width > 0) {
+      cutout.rightFrom = area.rightRect.left / density;
+    }
+    if (area.bottomRect.height > 0) {
+      cutout.bottomFrom = area.bottomRect.top / density;
+    }
+    AppStorage.setOrCreate<Cutout>(K.cutout, cutout);
   }
 
   static orientation(orientation: window.Orientation): void {

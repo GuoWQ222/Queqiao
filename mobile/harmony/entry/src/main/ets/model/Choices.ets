@@ -1,8 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { window } from '@kit.ArkUI';
+import { TabPlace } from './RailTab';
 
 const RAIL_HIDDEN = 'rail_hidden';
+const TAB_PORTRAIT = 'rail_tab_portrait';
+const TAB_LANDSCAPE = 'rail_tab_landscape';
 const SHOW_FIGURES = 'show_figures';
 const GAME_MOUSE = 'game_mouse';
 const SENSITIVITY = 'sensitivity';
@@ -81,6 +84,9 @@ export class SessionChoices {
   /** Mouse counts per vp, times this, while moves go as movement (kept; one of SENSITIVITIES). */
   sensitivity: number = 1;
   railHidden: boolean = false;
+  /** Where the put-away rail's tab sits, upright and on its side (kept; the rail's own edge's middle at first). */
+  tabPortrait: TabPlace = TabPlace.standard(false);
+  tabLandscape: TabPlace = TabPlace.standard(true);
   showFigures: boolean = false;
 
   constructor(context: common.Context) {
@@ -91,6 +97,8 @@ export class SessionChoices {
     this.gameMouse = this.prefs.getSync(GAME_MOUSE, true) as boolean;
     this.sensitivity = this.prefs.getSync(SENSITIVITY, 1) as number;
     this.railHidden = this.prefs.getSync(RAIL_HIDDEN, false) as boolean;
+    this.tabPortrait = TabPlace.parse(this.prefs.getSync(TAB_PORTRAIT, '') as string) ?? TabPlace.standard(false);
+    this.tabLandscape = TabPlace.parse(this.prefs.getSync(TAB_LANDSCAPE, '') as string) ?? TabPlace.standard(true);
     this.showFigures = this.prefs.getSync(SHOW_FIGURES, false) as boolean;
   }
 
@@ -120,6 +128,19 @@ export class SessionChoices {
   hideRail(hidden: boolean): void {
     this.railHidden = hidden;
     this.save(RAIL_HIDDEN, hidden);
+  }
+
+  tabPlace(landscape: boolean): TabPlace {
+    return landscape ? this.tabLandscape : this.tabPortrait;
+  }
+
+  placeTab(landscape: boolean, place: TabPlace): void {
+    if (landscape) {
+      this.tabLandscape = place;
+    } else {
+      this.tabPortrait = place;
+    }
+    this.save(landscape ? TAB_LANDSCAPE : TAB_PORTRAIT, place.saved());
   }
 
   figuresOnPicture(show: boolean): void {
