@@ -12,6 +12,9 @@
 //!   adapter, as the UDP would).
 //! - It ends when its handle is dropped, or the relay closes the connection. A connection that cannot be made, or
 //!   breaks, is told to the TURN client as its failure: the next relay is asked, as with UDP.
+//! - The two threads share each socket (`&TcpStream` and `&UdpSocket` read and write): nothing is duplicated. Windows
+//!   duplicates a socket through its process, which the agent the service starts (its token made strict) may not do:
+//!   its TCP connection "could not be shared", and a switch to such a relay froze the session (2026-12-01).
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
@@ -44,7 +47,7 @@ pub fn connect_tcp_from(
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
-    stream: Mutex<Option<TcpStream>>,
+    stream: Mutex<Option<Arc<TcpStream>>>,
     failure: Mutex<Option<String>>,
 }
 
@@ -126,10 +129,7 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
     };
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let (Ok(mut reader), Ok(keep)) = (stream.try_clone(), stream.try_clone()) else {
-        shared.fail("the TCP connection could not be shared".into());
-        return;
-    };
+    let stream = Arc::new(stream);
     {
         let mut kept = shared
             .stream
@@ -139,12 +139,10 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
-        *kept = Some(keep);
+        *kept = Some(stream.clone());
     }
-    let Ok(answers) = socket.try_clone() else {
-        shared.end();
-        return;
-    };
+    let socket = Arc::new(socket);
+    let (reader, answers) = (stream.clone(), socket.clone());
     let reading = shared.clone();
     let reader_thread = std::thread::Builder::new()
         .name("queqiao-turn-tcp-in".into())
@@ -152,7 +150,7 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             let mut frames = TcpFrames::default();
             let mut buffer = vec![0u8; 16384];
             loop {
-                match reader.read(&mut buffer) {
+                match (&*reader).read(&mut buffer) {
                     Ok(0) => {
                         reading.fail(format!("the relay {relay} closed the TCP connection"));
                         break;
@@ -184,7 +182,6 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
         shared.end();
         return;
     }
-    let mut writer = stream;
     let mut buffer = vec![0u8; 65536];
     while !shared.stop.load(Ordering::Relaxed) {
         let length = match socket.recv(&mut buffer) {
@@ -200,7 +197,7 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             // An ICMP report on the loopback (the network thread's socket was closed): it goes on until dropped.
             Err(_) => continue,
         };
-        if let Err(error) = writer.write_all(&stun::tcp_frame(buffer[..length].to_vec())) {
+        if let Err(error) = (&*stream).write_all(&stun::tcp_frame(buffer[..length].to_vec())) {
             shared.fail(format!("TCP connection to {relay}: {error}"));
             break;
         }
