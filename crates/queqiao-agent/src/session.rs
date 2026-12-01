@@ -2758,22 +2758,54 @@ fn session_with(
                 }
                 // The viewer reports the path (the agent would count each session twice).
                 PeerEvent::PathReport(_) => {}
-                PeerEvent::Path(path) => lines.push(format!(
-                    "path after {} ms: {path}",
-                    started.elapsed().as_millis()
-                )),
+                PeerEvent::Path(path) => {
+                    lines.push(format!(
+                        "path after {} ms: {path}",
+                        started.elapsed().as_millis()
+                    ));
+                    // Another path (an ICE restart): str0m's estimator made anew, from what the estimate was before
+                    // the switch (estimate.rs).
+                    if let Some(start) = estimate_guard.path_changed(Instant::now()) {
+                        if estimate_guard.path_restarts <= 20 {
+                            lines.push(format!(
+                                "{} ms: the path changed: the estimate starts again from {:.1} Mbit/s (its delay trend made anew)",
+                                started.elapsed().as_millis(),
+                                start as f64 / 1e6
+                            ));
+                        }
+                        peer.reset_bitrate(start);
+                        last_estimate = start;
+                    }
+                }
                 PeerEvent::Note(note) => {
                     lines.push(format!("{} ms: {note}", started.elapsed().as_millis()))
                 }
                 PeerEvent::Bitrate(estimate) => {
+                    // Fallen to under half right after a change of path (the old path's packets still reported):
+                    // started again once more (estimate.rs).
+                    let after_path = estimate_guard.after_path(Instant::now(), estimate);
+                    if let Some(start) = after_path {
+                        if estimate_guard.path_restarts <= 20 {
+                            lines.push(format!(
+                                "{} ms: the estimate fell to {:.1} Mbit/s right after the path changed: started again from {:.1}",
+                                started.elapsed().as_millis(),
+                                estimate as f64 / 1e6,
+                                start as f64 / 1e6
+                            ));
+                        }
+                        peer.reset_bitrate(start);
+                    }
                     // Fallen to a fraction while little was sent (str0m's cut from what was acknowledged, on a
                     // still screen): started again from most of what it was (estimate.rs).
-                    let estimate = match estimate_guard.estimate(
-                        Instant::now(),
-                        estimate,
-                        encoder.bitrate(),
-                        peer.video_backlog(),
-                    ) {
+                    let estimate = match after_path.or_else(|| {
+                        estimate_guard.estimate(
+                            Instant::now(),
+                            estimate,
+                            encoder.bitrate(),
+                            peer.video_backlog(),
+                        )
+                    }) {
+                        Some(restart) if after_path.is_some() => restart,
                         Some(restart) => {
                             if estimate_guard.restarts <= 20 {
                                 lines.push(format!(
@@ -3562,8 +3594,9 @@ fn session_with(
         rate_fit.highest
     ));
     lines.push(format!(
-        "estimate: started again {} times after falling while little was sent ({} undone: the link had narrowed); str0m's probes toward {:.1} Mbit/s at the end",
+        "estimate: started again {} times after falling while little was sent and {} times at a change of path ({} undone: the link had narrowed); str0m's probes toward {:.1} Mbit/s at the end",
         estimate_guard.restarts,
+        estimate_guard.path_restarts,
         estimate_guard.undone,
         last_desired as f64 / 1e6
     ));

@@ -16,6 +16,8 @@
 #      the viewer's choices during it (--relay-test): always through a relay (z-main), then the first relay server by
 #      name, hong-kong-2: the agent gathers again with it ("restart-relay") and the session goes through it over TCP; then
 #      direct again (found 2026-12-01: the switch froze the session, the agent having no allocation on that relay);
+#      at each change of path the agent's bandwidth estimator is made anew (found 2026-12-01: moved from a direct path
+#      to a relay in Hong Kong, the estimate fell from 29.4 to 0.4 Mbit/s and took 10 s to come back);
 #   5. a relay over UDP ("a2", on 127.0.0.3) that joins after an agent logged in: the agent measures it again
 #      (remeasure:8, 30 s for people), and follows the viewer's choice of it during a session (relayed through a2: a
 #      viewer's relay there reaches nothing else here), then the automatic choice again (found 2026-12-01: a choice
@@ -167,6 +169,7 @@ check "$out/viewer3.txt" "over TCP (hong-kong-2) to" "session 3: the viewer rela
 check "$out/viewer3.txt" "relay test: PASS" "session 3: the relay test passed (relayed, hong-kong-2, direct again)"
 check "$out/agent3.txt" "the viewer's relay 127.0.0.1: gathering again with it first" "session 3: the agent followed"
 check "$out/agent3.txt" "(TURN server 127.0.0.1:$turn_tcp over TCP)" "session 3: the agent's relay over TCP"
+check "$out/agent3.txt" "the path changed: the estimate starts again from" "session 3: the agent's estimate made anew at each change of path"
 
 # The first session of a viewer that had just logged in: ranked with its own round trips.
 first_line=$(grep -m1 "relays for a viewer session" "$out/server.txt")
