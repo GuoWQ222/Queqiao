@@ -3,7 +3,10 @@
 //! (the app paused) and comes back, disconnects. With QQ_PROBE_SEND, QQ_PROBE_FETCH and QQ_PROBE_RECEIVED set, it also
 //! sends a file as the Android app does (an open descriptor, under a name of its own), lists the PC's folder holding
 //! QQ_PROBE_FETCH and fetches that file into QQ_PROBE_RECEIVED (the script compares both copies). With QQ_PROBE_VIDEO
-//! it writes the pictures as they came into that file. The events it got are printed as they come.
+//! it writes the pictures as they came into that file. With QQ_PROBE_DROP=<file>, once the device is listed it writes
+//! "ready" there and waits while the script starts the server again (its connections end, as Android ends an app's in
+//! the background): the core must log in again by itself and list the device again, then the session goes on as
+//! always. The events it got are printed as they come.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -67,6 +70,47 @@ fn main() {
     if !listed {
         println!("CORE_PROBE_FAIL the device was not listed online");
         return;
+    }
+    // The account's connection ended while the app was idle (2026-12-02: "not logged in" until the app was started
+    // again): logged in again by itself, the device listed again, before the session.
+    if let Ok(marker) = std::env::var("QQ_PROBE_DROP")
+        && help.is_none()
+    {
+        let _ = std::fs::write(&marker, "ready");
+        let (mut lost, mut again) = (false, false);
+        let back = events(
+            &core,
+            Instant::now() + Duration::from_secs(45),
+            &mut |value| {
+                if value
+                    .get("error")
+                    .is_some_and(|error| error["what"] == "server")
+                {
+                    lost = true;
+                }
+                if lost && value.get("logged_in").is_some() {
+                    again = true;
+                }
+                if again && let Some(Value::Array(list)) = value.get("devices") {
+                    for device in list {
+                        if device["name"] == args[6] && device["online"] == true {
+                            device_id = device["id"].as_str().unwrap_or("").to_string();
+                            return true;
+                        }
+                    }
+                }
+                false
+            },
+        );
+        if !back {
+            println!(
+                "CORE_PROBE_FAIL not logged in again after the connection ended (lost: {lost}, logged in again: {again})"
+            );
+            return;
+        }
+        println!(
+            "probe: logged in again by itself after the connection ended, the device listed again"
+        );
     }
     match &help {
         Some((id, code)) => {

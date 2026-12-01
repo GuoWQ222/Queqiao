@@ -285,6 +285,18 @@ impl Account {
         Self::open(login, device, role, credentials)
     }
 
+    /// The saved login again, after the connection was lost: as `connect` with its refresh token, the error saying
+    /// whether the server refused the login (`true`: the token revoked, the device removed; trying again will not
+    /// help) rather than not being reached.
+    pub fn reconnect(
+        login: &mut SavedLogin,
+        device: &DeviceIdentity,
+        role: Role,
+    ) -> Result<Account, (Error, bool)> {
+        Self::open_with(login, device, role, Credentials::Saved)
+            .map_err(|failed| (failed.error, failed.refused))
+    }
+
     /// One form for logging in and signing up (the user, 2026-11-26): a known name logs in with its password; a name
     /// the server does not know makes the account and logs in (on a server that takes new accounts; `created` then
     /// says so, for the person to be told). An earlier server refuses a new name as a wrong login.

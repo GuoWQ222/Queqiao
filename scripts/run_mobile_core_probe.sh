@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # The mobile core (crates/queqiao-mobile) against a queqiao-server of its own on 127.0.0.1 and the Linux agent on
 # Xvfb :93, without a phone: examples/core_probe logs in as the apps do, connects, counts frames, sends input. Checks
-# the agent's report (frames sent, input received) too. Output in /tmp/queqiao_core_probe.
+# the agent's report (frames sent, input received) too. Last, the account's connection ended while the app is idle
+# (the server started again, as Android ends a backgrounded app's connections): the core logs in again by itself and
+# connects (2026-12-02: it said "not logged in" until the app was started again). Output in /tmp/queqiao_core_probe.
 # Prints CORE_PROBE_PASS ... and MOBILE_CORE_PASS, or MOBILE_CORE_FAIL <why>.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -27,10 +29,14 @@ pin=$(printf '%s\n' "$init" | grep -o 'fingerprint: [0-9a-f]\{64\}' | head -1 | 
 password=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 printf '%s\n' "$password" | "$bin/queqiao-server" add-user tester --data "$data" > /dev/null 2>&1
 port=$(( 47600 + RANDOM % 300 ))
-"$bin/queqiao-server" serve --listen "127.0.0.1:$port" --data "$data" --public-ip 127.0.0.1 --turn-port 0 \
-    > "$out/server.txt" 2>&1 &
-pids+=($!)
-for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.2; done
+serve() {
+    "$bin/queqiao-server" serve --listen "127.0.0.1:$port" --data "$data" --public-ip 127.0.0.1 --turn-port 0 \
+        >> "$out/server.txt" 2>&1 &
+    server=$!
+    pids+=($server)
+    for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && break; sleep 0.2; done
+}
+serve
 device=$(cat /proc/sys/kernel/hostname)
 # Files both ways: the agent saves what comes into its own download folder (user-dirs.dirs), the probe fetches a file of
 # the agent's machine into a folder of its own; both copies compared after the run.
@@ -88,4 +94,25 @@ help_id=$(tr -d ' \r\n' < "$out/help_id.txt" 2> /dev/null)
     > "$out/probe_help.txt" 2>&1
 grep -v '^event: ' "$out/probe_help.txt" | tail -3
 grep -q CORE_PROBE_PASS "$out/probe_help.txt" || finish "MOBILE_CORE_FAIL help session"
+
+# The account's connection ended while the app is idle: once the probe lists a fresh agent, the server starts again
+# (every connection ends); the core must log in again by itself, list the device again and connect.
+DISPLAY=:93 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
+    --test-device probe-drop --sessions 1 --seconds 120 --report "$out/agent_drop_report.txt" > "$out/agent_drop.txt" 2>&1 &
+pids+=($!)
+sleep 3
+QQ_PROBE_DROP=$out/drop_ready "$bin/examples/core_probe" "$probe_folder" "127.0.0.1:$port" "$pin" tester "$password" \
+    probe-drop "${SECONDS_RUN:-14}" > "$out/probe_drop.txt" 2>&1 &
+probe=$!
+pids+=($probe)
+for _ in $(seq 80); do [ -s "$out/drop_ready" ] && break; sleep 0.5; done
+[ -s "$out/drop_ready" ] || finish "MOBILE_CORE_FAIL drop: the device was not listed before the drop"
+kill "$server"
+wait "$server" 2> /dev/null
+sleep 1
+serve
+wait "$probe"
+grep -v '^event: ' "$out/probe_drop.txt" | tail -3
+grep -q "logged in again by itself" "$out/probe_drop.txt" || finish "MOBILE_CORE_FAIL drop: not logged in again by itself"
+grep -q CORE_PROBE_PASS "$out/probe_drop.txt" || finish "MOBILE_CORE_FAIL drop: no session after logging in again"
 finish MOBILE_CORE_PASS

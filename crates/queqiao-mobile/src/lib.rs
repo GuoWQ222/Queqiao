@@ -480,6 +480,7 @@ impl Core {
                 PathBuf::from(folder).join("received")
             },
             relay: RelayChoice::default(),
+            reconnect: None,
         };
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -839,6 +840,21 @@ struct Engine {
     files_folder: PathBuf,
     /// How sessions reach the PC (the app's "relay"; automatic until it says).
     relay: RelayChoice,
+    /// The account's connection lost (Android ends an app's connections after a while in the background: "Software
+    /// caused connection abort", os error 103, 2026-12-02): when to log in again with the saved login, and how often
+    /// that failed. Before, the app said "not logged in" until it was started again.
+    reconnect: Option<(Instant, u32)>,
+}
+
+/// The first try to log in again after the connection was lost, and the longest wait between tries (1, 2, 4... s).
+const RECONNECT_FIRST: Duration = Duration::from_secs(1);
+const RECONNECT_MOST: Duration = Duration::from_secs(60);
+
+/// The wait before the try after `failed` failed ones: RECONNECT_FIRST doubled each time, at most RECONNECT_MOST.
+fn reconnect_wait(failed: u32) -> Duration {
+    RECONNECT_FIRST
+        .saturating_mul(1u32 << failed.min(6))
+        .min(RECONNECT_MOST)
 }
 
 impl Engine {
@@ -858,6 +874,12 @@ impl Engine {
                     Ok(request) => self.handle(request),
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
+            }
+            // The account's connection lost: logged in again with the saved login when the next try is due.
+            if self.account.is_none()
+                && self.reconnect.is_some_and(|(due, _)| Instant::now() >= due)
+            {
+                self.log_in_again();
             }
             let mut busy = false;
             // The session's events.
@@ -999,6 +1021,7 @@ impl Engine {
             Request::LogOut => {
                 self.end_session("logged out");
                 self.account = None;
+                self.reconnect = None;
                 let _ = SavedLogin::default().save(AccountRole::Viewer);
                 self.emit(json!({"logged_out": {}}));
             }
@@ -1315,6 +1338,73 @@ impl Engine {
         }
     }
 
+    /// Logs in again with the saved login after the account's connection was lost (`reconnect`). A login the server
+    /// refuses (its token revoked, this device removed) is final: the app shows its login page. Otherwise the next try
+    /// waits longer (reconnect_wait). True when logged in.
+    fn log_in_again(&mut self) -> bool {
+        let failed = self.reconnect.map_or(0, |(_, failed)| failed);
+        let Some(mut login) =
+            SavedLogin::load(AccountRole::Viewer).filter(|login| login.refresh_token.is_some())
+        else {
+            self.reconnect = None;
+            self.emit(json!({"logged_out": {}}));
+            return false;
+        };
+        let mut device = match DeviceIdentity::load_or_create() {
+            Ok(device) => device,
+            Err(error) => {
+                self.reconnect = Some((Instant::now() + reconnect_wait(failed), failed + 1));
+                self.emit(json!({"error": {"what": "server", "message": error.to_string()}}));
+                return false;
+            }
+        };
+        if !self.device_name.is_empty() {
+            device.name = self.device_name.clone();
+        }
+        match Account::reconnect(&mut login, &device, AccountRole::Viewer) {
+            Ok(account) => {
+                let _ = login.save(AccountRole::Viewer);
+                self.reconnect = None;
+                self.emit(json!({"logged_in": {
+                    "device": device.id,
+                    "route": account.route(),
+                    "user": account.user,
+                    "created": false,
+                }}));
+                self.account = Some(account);
+                true
+            }
+            Err((error, true)) => {
+                self.reconnect = None;
+                self.emit(json!({"error": {"what": "login", "message": error.to_string()}}));
+                self.emit(json!({"logged_out": {}}));
+                false
+            }
+            Err((error, false)) => {
+                let wait = reconnect_wait(failed);
+                self.reconnect = Some((Instant::now() + wait, failed + 1));
+                self.emit(json!({"error": {"what": "server", "message": format!(
+                    "no connection to the server, trying again in {} s: {error}",
+                    wait.as_secs()
+                )}}));
+                false
+            }
+        }
+    }
+
+    /// Logged in, or logged in again at once when the connection was lost (a tap on Connect after the app was in the
+    /// background); `what`: the request's name for the error when there is no login to use.
+    fn logged_in_for(&mut self, what: &str) -> bool {
+        if self.account.is_some() {
+            return true;
+        }
+        if self.reconnect.is_some() {
+            return self.log_in_again();
+        }
+        self.emit(json!({"error": {"what": what, "message": "not logged in"}}));
+        false
+    }
+
     fn on_account(&mut self, event: AccountEvent) {
         match event {
             AccountEvent::Devices(devices) => {
@@ -1327,6 +1417,7 @@ impl Engine {
             }
             AccountEvent::Closed(reason) => {
                 self.account = None;
+                self.reconnect = Some((Instant::now() + RECONNECT_FIRST, 0));
                 self.emit(json!({"error": {"what": "server", "message": reason}}));
             }
             _ => {}
@@ -1340,8 +1431,10 @@ impl Engine {
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect();
+        if !self.logged_in_for("help") {
+            return;
+        }
         let Some(account) = self.account.as_mut() else {
-            self.emit(json!({"error": {"what": "help", "message": "not logged in"}}));
             return;
         };
         match account.request_help(&help_id, code.trim()) {
@@ -1362,8 +1455,7 @@ impl Engine {
     /// a session no relay can carry with that switch on fails with "no_relay", and the app offers the direct way once.
     fn connect(&mut self, device: &str, take_over: bool, direct_once: bool) {
         self.end_session("another session");
-        if self.account.is_none() {
-            self.emit(json!({"error": {"what": "connect", "message": "not logged in"}}));
+        if !self.logged_in_for("connect") {
             return;
         }
         self.emit(json!({"session": {"state": "connecting", "device": device}}));
@@ -1757,6 +1849,15 @@ mod tests {
     }
 
     use super::*;
+
+    /// After the account's connection is lost: 1, 2, 4 ... s between the tries to log in again, at most a minute.
+    #[test]
+    fn logging_in_again_waits_longer_after_each_failure() {
+        let waits: Vec<u64> = (0..9)
+            .map(|failed| reconnect_wait(failed).as_secs())
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
 
     #[test]
     fn take_over_and_end_control_are_read_and_earlier_apps_still_connect() {
