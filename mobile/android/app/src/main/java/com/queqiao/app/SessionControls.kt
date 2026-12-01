@@ -1,16 +1,22 @@
 package com.queqiao.app
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,11 +26,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +43,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -42,10 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -53,13 +66,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /*
- * The session's controls: a quick rail on the screen's edge (the right in landscape, the bottom in portrait) and the
- * control center it opens: quick tiles, the input mode, and pages for the picture, security and privacy, shortcut keys
- * and the network. Also the figures shown on the picture and the gesture guide of a first session.
+ * The session's controls: a quick rail on the screen's edge (the right in landscape, the bottom in portrait), put away
+ * to a magpie tab that can be dragged to any edge, and the control center it opens: quick tiles, the input mode, and
+ * pages for the picture, security and privacy, shortcut keys and the network. Also the figures shown on the picture and
+ * the gesture guide of a first session.
  */
 
 /** The control center's pages. */
@@ -121,6 +139,11 @@ class SessionChoices(context: Context) {
 
     var railHidden by mutableStateOf(prefs.getBoolean(RAIL_HIDDEN, false))
         private set
+    /** Where the put-away rail's tab sits, upright and on its side (kept; the rail's own edge's middle at first). */
+    var tabPortrait by mutableStateOf(TabPlace.parse(prefs.getString(TAB_PORTRAIT, null)) ?: TabPlace.default(false))
+        private set
+    var tabLandscape by mutableStateOf(TabPlace.parse(prefs.getString(TAB_LANDSCAPE, null)) ?: TabPlace.default(true))
+        private set
     var showFigures by mutableStateOf(prefs.getBoolean(SHOW_FIGURES, false))
         private set
     val guideSeen: Boolean get() = prefs.getBoolean(GUIDE_SEEN, false)
@@ -128,6 +151,13 @@ class SessionChoices(context: Context) {
     fun hideRail(hidden: Boolean) {
         railHidden = hidden
         prefs.edit().putBoolean(RAIL_HIDDEN, hidden).apply()
+    }
+
+    fun tabPlace(landscape: Boolean): TabPlace = if (landscape) tabLandscape else tabPortrait
+
+    fun placeTab(landscape: Boolean, place: TabPlace) {
+        if (landscape) tabLandscape = place else tabPortrait = place
+        prefs.edit().putString(if (landscape) TAB_LANDSCAPE else TAB_PORTRAIT, place.saved()).apply()
     }
 
     fun figuresOnPicture(show: Boolean) {
@@ -148,6 +178,9 @@ class SessionChoices(context: Context) {
         val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
         /** Set by the session test too, so the guide never covers what it checks. */
         const val GUIDE_SEEN = "guide_seen"
+        /** The tab's places ([TabPlace.saved]); the session test starts from the default ones. */
+        const val TAB_PORTRAIT = "rail_tab_portrait"
+        const val TAB_LANDSCAPE = "rail_tab_landscape"
     }
 }
 
@@ -296,21 +329,7 @@ fun QuickRail(
     modifier: Modifier = Modifier,
 ) {
     if (choices.railHidden) {
-        // Only a magpie tab half off the edge: the rail comes back from it.
-        Box(
-            modifier
-                .then(if (landscape) Modifier.offset(x = 14.dp) else Modifier.offset(y = 14.dp))
-                .safeDrawingPadding()
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(Q.Night.copy(alpha = 0.78f))
-                .border(1.5.dp, Q.Gold, CircleShape)
-                .clickable { choices.hideRail(false) }
-                .testTag("rail_show"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(painterResource(R.drawable.magpie), stringResource(R.string.rail_show), Modifier.size(24.dp))
-        }
+        RailTab(landscape, choices, modifier)
         return
     }
     val items: @Composable () -> Unit = {
@@ -372,6 +391,99 @@ fun QuickRail(
         ) {
             items()
             hide()
+        }
+    }
+}
+
+/** The put-away rail's tab: its size, and how far it sits past the safe area's edge (the rest stays to be tapped). */
+private val TAB = 44.dp
+private val TAB_OUT = 14.dp
+/** How far the tab keeps from the safe area's corners along an edge (a screen's rounded corners). */
+private val TAB_MARGIN = 8.dp
+private const val TAB_SLIDE_MS = 200
+
+/**
+ * The put-away rail: only a magpie tab half past an edge of the screen; a tap brings the rail back where it always is.
+ * A drag (past the system's touch slop) moves the tab with the finger; let go, it slides to the nearest edge and keeps
+ * its place along it ([TabRoom.snap]), kept for portrait and landscape each. The tab takes its touches whole: the
+ * picture below never gets them, so neither a tap nor a drag of it moves or clicks anything on the PC, and its area
+ * is kept from the system's back swipe on the screen's sides.
+ */
+@Composable
+private fun RailTab(landscape: Boolean, choices: SessionChoices, modifier: Modifier) {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val safe = WindowInsets.safeDrawing
+    val scope = rememberCoroutineScope()
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val room = with(density) {
+            TabRoom(
+                width = constraints.maxWidth.toFloat(), height = constraints.maxHeight.toFloat(),
+                left = safe.getLeft(density, direction).toFloat(), top = safe.getTop(density).toFloat(),
+                right = safe.getRight(density, direction).toFloat(), bottom = safe.getBottom(density).toFloat(),
+                size = TAB.toPx(), out = TAB_OUT.toPx(), margin = TAB_MARGIN.toPx(),
+            )
+        }
+        val rest = room.center(choices.tabPlace(landscape)).let { (x, y) -> Offset(x, y) }
+        // Where a finger holds the tab, and its slide to an edge after: it is drawn there instead of at its place.
+        var held by remember { mutableStateOf<Offset?>(null) }
+        val slide = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+        var sliding by remember { mutableStateOf(false) }
+        var slideJob by remember { mutableStateOf<Job?>(null) }
+        // The gesture outlives a recomposition: it reads the room and the place as they are when the finger moves.
+        val roomNow by rememberUpdatedState(room)
+        val restNow by rememberUpdatedState(rest)
+        val landscapeNow by rememberUpdatedState(landscape)
+        fun shown(): Offset = held ?: if (sliding) slide.value else restNow
+        fun letGo() {
+            val from = held ?: return
+            val place = roomNow.snap(from.x, from.y)
+            choices.placeTab(landscapeNow, place)
+            val to = roomNow.center(place).let { (x, y) -> Offset(x, y) }
+            // Started at once, so the slide takes over from the finger in the same frame.
+            slideJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    slide.snapTo(from)
+                    sliding = true
+                    held = null
+                    slide.animateTo(to, tween(TAB_SLIDE_MS))
+                } finally {
+                    sliding = false
+                }
+            }
+        }
+        val half = with(density) { TAB.toPx() } / 2
+        Box(
+            Modifier
+                .offset {
+                    val at = held ?: if (sliding) slide.value else rest
+                    IntOffset((at.x - half).roundToInt(), (at.y - half).roundToInt())
+                }
+                .size(TAB)
+                .systemGestureExclusion()
+                .clip(CircleShape)
+                .background(Q.Night.copy(alpha = 0.78f))
+                .border(1.5.dp, Q.Gold, CircleShape)
+                // A drag past the touch slop takes the touches from the tap below, so the rail does not open after it.
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = {
+                            held = shown()
+                            slideJob?.cancel()
+                        },
+                        onDragEnd = { letGo() },
+                        onDragCancel = { letGo() },
+                    ) { change, amount ->
+                        change.consume()
+                        val at = (held ?: return@detectDragGestures) + amount
+                        held = roomNow.clamp(at.x, at.y).let { (x, y) -> Offset(x, y) }
+                    }
+                }
+                .clickable { choices.hideRail(false) }
+                .testTag("rail_show"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.magpie), stringResource(R.string.rail_show), Modifier.size(24.dp))
         }
     }
 }
