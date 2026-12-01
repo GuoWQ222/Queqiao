@@ -45,6 +45,8 @@ data class SessionState(
     /** The relay's place ("Shanghai"; `relayZh` "上海"), empty when direct or unnamed. */
     val relay: String = "",
     val relayZh: String = "",
+    /** How the packets travel: "UDP", or "TCP" through a relay reached over TCP; empty until a path is known. */
+    val transport: String = "",
     val message: String = "",
     val passwordNeeded: Boolean = false,
     /** "busy": another device controls the PC (`controller`; empty: someone of another account helping). */
@@ -550,6 +552,7 @@ class Engine private constructor(context: Context) {
                         path = s.optString("path"),
                         relay = s.optString("relay"),
                         relayZh = s.optString("relay_zh"),
+                        transport = s.optString("transport"),
                     )
                     "failed" -> state.copy(
                         stage = "failed",

@@ -1114,7 +1114,7 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
                 !relayed -> stringResource(R.string.net_direct)
                 place.isNotEmpty() -> stringResource(R.string.net_relayed, place)
                 else -> stringResource(R.string.net_relayed_plain)
-            },
+            } + state.transport.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(),
         ),
         Triple(R.string.net_rtt, "net_round_trip", figures.rttMs?.let { "%.0f ms".format(it) } ?: "—"),
         Triple(R.string.net_fps, "net_frame_rate", "%.0f fps".format(figures.fps)),
@@ -1220,15 +1220,20 @@ private fun ChoiceRow(label: String, chosen: Boolean, tag: String, last: Boolean
 
 // On the picture.
 
-/** The figures in the picture's corner ("42 ms · 60 fps · 3.1 Mbit/s", and the loss), when chosen on the Network page. */
+/**
+ * The figures in the picture's corner ("UDP · 42 ms · 60 fps · 3.1 Mbit/s", and the loss), when chosen on the Network
+ * page: how the packets travel first (the user, 2026-12-01: "show the tcp or udp").
+ */
 @Composable
 fun FiguresOnPicture(engine: Engine, modifier: Modifier = Modifier) {
     val figures by engine.figures.collectAsState()
+    val state by engine.session.collectAsState()
+    val transport = state.transport.takeIf { it.isNotEmpty() }?.let { "$it · " }.orEmpty()
     val delay = figures.rttMs?.let { "%.0f ms · ".format(it) } ?: ""
     // The loss once there is some.
     val loss = figures.lossPercent?.takeIf { it >= 0.1 }?.let { " · %.1f %% loss".format(it) } ?: ""
     Text(
-        delay + "%.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps) + loss,
+        transport + delay + "%.0f fps · %.1f Mbit/s".format(figures.fps, figures.mbps) + loss,
         color = Q.NightText, fontSize = 11.sp,
         modifier = modifier
             .safeDrawingPadding()

@@ -1568,7 +1568,9 @@ impl Engine {
                     queqiao_core::text::relay_place_for(name, false),
                     queqiao_core::text::relay_place_for(name, true),
                 );
-                self.emit(json!({"session": {"state": "path", "path": path, "relayed": path.starts_with("relayed"), "relay": relay, "relay_zh": relay_zh}}));
+                // How the packets travel: "UDP", or "TCP" through a relay reached over TCP.
+                let transport = queqiao_transport::path_transport(&path);
+                self.emit(json!({"session": {"state": "path", "path": path, "relayed": path.starts_with("relayed"), "relay": relay, "relay_zh": relay_zh, "transport": transport}}));
             }
             PeerEvent::Data(bytes) => match Message::decode(&bytes) {
                 Some(Message::Pong { id, sent_us }) if id == session.ping_id => {

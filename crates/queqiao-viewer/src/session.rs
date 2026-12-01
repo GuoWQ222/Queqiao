@@ -292,6 +292,8 @@ pub(crate) struct TitleStatus {
     pub(crate) relayed: bool,
     /// The relay's name from the account server ("shanghai"), when relayed and it has one.
     pub(crate) relay: String,
+    /// How this side's packets travel: "UDP", or "TCP" through a relay reached over TCP; empty until a path is known.
+    pub(crate) transport: &'static str,
     pub(crate) title: String,
     pub(crate) notice: Option<(String, Instant)>,
     /// Counters at the last update, for the rates.
@@ -306,6 +308,7 @@ impl TitleStatus {
             agent: agent.to_string(),
             relayed: false,
             relay: String::new(),
+            transport: "",
             title: String::new(),
             notice: None,
             last: (Instant::now(), 0, 0),
@@ -1338,6 +1341,7 @@ pub(crate) fn run_session(
             let place = if decoder.is_hardware() { "GPU" } else { "CPU" };
             overlay.set_figures(Figures {
                 relayed: status.relayed,
+                transport: status.transport,
                 relay: if status.relayed {
                     queqiao_core::text::relay_place(&status.relay)
                 } else {
@@ -2849,6 +2853,7 @@ pub(crate) fn run_session(
                     status.relay = queqiao_transport::relay_name(&path)
                         .unwrap_or_default()
                         .to_string();
+                    status.transport = queqiao_transport::path_transport(&path);
                     last_path = Some((path.clone(), Instant::now()));
                     lines.push(format!(
                         "path after {} ms: {path}",

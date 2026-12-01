@@ -73,6 +73,22 @@ pub fn relay_name(path: &str) -> Option<&str> {
     .then_some(name)
 }
 
+/// How this side's packets travel on a path (`PeerEvent::Path`), for the session's figures: "TCP" when relayed through
+/// a relay reached over TCP ("relayed through 198.51.100.1:3478 over TCP (hong-kong-2) to ..."), else "UDP" (a direct
+/// path, a relay over UDP, the other side's relay: this side sends datagrams).
+pub fn path_transport(path: &str) -> &'static str {
+    // The relay's address, then "over TCP" when so.
+    let mut words = path
+        .strip_prefix("relayed through ")
+        .unwrap_or("")
+        .split(' ');
+    if words.nth(1) == Some("over") && words.next() == Some("TCP") {
+        "TCP"
+    } else {
+        "UDP"
+    }
+}
+
 /// Whether a UDP receive failed only because an earlier datagram drew an ICMP message: Windows reports "port
 /// unreachable" as WSAECONNRESET (10054) and "time to live exceeded" as WSAENETRESET (10052) on the next receive. The
 /// socket is fine and the next receive goes on. On a campus network (2026-11-29), "time exceeded" came 430 times in a
@@ -118,6 +134,35 @@ mod path_tests {
                 "relayed through that PC's relay 198.51.100.1:47203 (shanghai) (from 10.0.0.2:5000)"
             ),
             Some("shanghai")
+        );
+    }
+
+    #[test]
+    fn the_transport_is_read_from_the_path() {
+        use super::path_transport;
+        assert_eq!(
+            path_transport(
+                "relayed through 198.51.100.1:3478 over TCP (hong-kong-2) to 198.51.100.1:47203"
+            ),
+            "TCP"
+        );
+        assert_eq!(
+            path_transport("relayed through 198.51.100.1:3478 over TCP to 198.51.100.1:47203"),
+            "TCP"
+        );
+        assert_eq!(
+            path_transport("relayed through 198.51.100.1:3478 (shanghai) to 198.51.100.1:47203"),
+            "UDP"
+        );
+        assert_eq!(
+            path_transport(
+                "relayed through that PC's relay 198.51.100.1:47203 (from 10.0.0.2:5000)"
+            ),
+            "UDP"
+        );
+        assert_eq!(
+            path_transport("direct to 203.0.113.5:4000 (from 10.0.0.2:5000)"),
+            "UDP"
         );
     }
 

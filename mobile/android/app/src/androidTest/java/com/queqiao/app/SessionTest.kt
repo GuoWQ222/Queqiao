@@ -293,6 +293,8 @@ class SessionTest {
         rule.waitUntil(5_000) { rule.exists("page_network") }
         press("page_network")
         rule.waitUntil(5_000) { rule.exists("net_path") }
+        // How the packets travel, from the session's path: UDP here (no relay over TCP in this test).
+        rule.waitUntil(5_000) { Engine.get(rule.activity).session.value.transport == "UDP" }
         picture("controls_network")
         relayChoice()
         press("tools_back")

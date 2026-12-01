@@ -814,9 +814,15 @@ impl SessionOverlay {
                 } else {
                     tr("Direct")
                 };
+                // With how the packets travel: "Relayed · TCP", "Direct · UDP".
+                let path = if figures.transport.is_empty() {
+                    path.to_string()
+                } else {
+                    format!("{path} · {}", figures.transport)
+                };
                 text(
                     dc,
-                    path,
+                    &path,
                     rect(pad + px(14, s), px(8, s), w - 2 * pad, px(20, s)),
                     fonts.1,
                     TEXT,

@@ -824,7 +824,13 @@ impl Bar {
         } else {
             tr("Direct")
         };
-        card.text(path, pad + 14, 18, NAME_SIZE, TEXT);
+        // With how the packets travel: "Relayed · TCP", "Direct · UDP".
+        let path = if figures.transport.is_empty() {
+            path.to_string()
+        } else {
+            format!("{path} · {}", figures.transport)
+        };
+        card.text(&path, pad + 14, 18, NAME_SIZE, TEXT);
         card.text_right(&delay, width - pad - 24, 18, NAME_SIZE, dot);
         let elapsed = figures.elapsed.as_secs();
         let dash = |value: &str| {

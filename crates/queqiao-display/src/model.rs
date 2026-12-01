@@ -380,6 +380,8 @@ pub const BAR_END: u16 = 0xFFE0;
 #[derive(Clone, Debug, Default)]
 pub struct Figures {
     pub relayed: bool,
+    /// How the packets travel (the user, 2026-12-01: "show the tcp or udp"): "UDP", "TCP"; empty until known.
+    pub transport: &'static str,
     /// The relay's place as shown ("Shanghai", "上海"); empty for a direct session or a relay without a name.
     pub relay: String,
     pub delay_ms: Option<f64>,
