@@ -123,6 +123,12 @@ final class VideoDecoder {
                     size = dimensions
                     DispatchQueue.main.async { self.onSize(dimensions) }
                 }
+                // The codec and size for the session's Network page.
+                let info = StreamInfo(codec: hevc ? "H.265" : "H.264", width: Int(dimensions.width),
+                                      height: Int(dimensions.height))
+                DispatchQueue.main.async {
+                    if Engine.shared.stream != info { Engine.shared.stream = info }
+                }
             }
         }
         if layerFailed() {

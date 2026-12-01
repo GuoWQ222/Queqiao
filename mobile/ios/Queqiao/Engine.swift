@@ -44,6 +44,13 @@ struct Figures: Equatable {
     var relayed = false
 }
 
+/// The picture as the decoder reads it from the stream: its codec ("H.264", "H.265") and size in pixels.
+struct StreamInfo: Equatable {
+    var codec: String
+    var width: Int
+    var height: Int
+}
+
 /// The app's side of the Rust core (crates/queqiao-mobile, through include/queqiao_mobile.h): starts it, turns its
 /// events into state the views observe, and sends commands. One per app.
 final class Engine: ObservableObject {
@@ -60,6 +67,10 @@ final class Engine: ObservableObject {
     /// The PC's screens: how many, which one is shown.
     @Published var screenCount = 1
     @Published var currentScreen = 0
+    /// The session's picture as decoded (VideoDecoder sets it), nil until its first format.
+    @Published var stream: StreamInfo?
+    /// View only (the session's tile, for that session): no input reaches the PC, no pointer, wheel, keys or typing.
+    @Published var viewOnly = false
     /// A help request waits for its answer.
     @Published var helping = false
     private(set) var ownDeviceId = ""
@@ -143,6 +154,8 @@ final class Engine: ObservableObject {
     func connect(_ device: Device, takeOver: Bool = false) {
         session = SessionState()
         figures = Figures()
+        stream = nil
+        viewOnly = false
         screen = .session(device)
         command(["connect": ["device": device.id, "take_over": takeOver]])
     }
@@ -157,18 +170,24 @@ final class Engine: ObservableObject {
 
     func remove(_ device: Device) { command(["remove_device": device.id]) }
 
-    // Input: the picture's 0..1 coordinates, buttons, the wheel, keys by scancode.
+    // Input: the picture's 0..1 coordinates, buttons, the wheel, keys by scancode (none while view only).
     func move(_ x: CGFloat, _ y: CGFloat) {
+        guard !viewOnly else { return }
         command(["move": ["x": Double(min(max(x, 0), 1)), "y": Double(min(max(y, 0), 1))]])
     }
 
-    func button(_ name: String, down: Bool) { command(["button": ["button": name, "down": down]]) }
+    func button(_ name: String, down: Bool) {
+        guard !viewOnly else { return }
+        command(["button": ["button": name, "down": down]])
+    }
 
     func wheel(_ delta: Int, horizontal: Bool = false) {
+        guard !viewOnly else { return }
         command(["wheel": ["delta": delta, "horizontal": horizontal]])
     }
 
     func key(_ scancode: Int, down: Bool) {
+        guard !viewOnly else { return }
         command(["key": ["scancode": scancode, "extended": Keys.extended(scancode), "down": down]])
     }
 
@@ -178,8 +197,11 @@ final class Engine: ObservableObject {
 
     func sendClipboard(_ text: String) { command(["clipboard": text]) }
 
-    /// Text typed on the PC as characters (any language).
-    func typeText(_ text: String) { command(["text": text]) }
+    /// Text typed on the PC as characters (any language); none while view only.
+    func typeText(_ text: String) {
+        guard !viewOnly else { return }
+        command(["text": text])
+    }
 
     /// Helping someone: their help ID and code (empty: the person there is asked).
     func help(id: String, code: String) {
@@ -191,6 +213,9 @@ final class Engine: ObservableObject {
     func wake(_ device: Device) { command(["wake": device.id]) }
 
     func picture(fps: Int, quality: String) { command(["picture": ["fps": fps, "quality": quality]]) }
+
+    /// The picture's short side at most (1080, 720), or 0 for the PC's screen as it is.
+    func resolution(_ shortSide: Int) { command(["resolution": shortSide]) }
 
     func showScreen(_ n: Int) { command(["screen": n]) }
 
@@ -294,6 +319,8 @@ final class Engine: ObservableObject {
             helping = false
             session = SessionState()
             figures = Figures()
+            stream = nil
+            viewOnly = false
             screen = .session(Device(id: granted["id"] as? String ?? "", name: granted["name"] as? String ?? "",
                                      online: true, controllable: true))
         }

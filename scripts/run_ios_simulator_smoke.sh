@@ -62,7 +62,7 @@ typed=$(printf 'typed \344\270\255\346\226\207 \303\251')
 pids+=($!)
 sleep 3
 SIMCTL_CHILD_QUEQIAO_TEST_CONNECT=sim-test-pc SIMCTL_CHILD_QUEQIAO_TEST_TYPE="$typed" \
-    xcrun simctl launch "$device" com.queqiao.app > "$out/launch3.txt" 2>&1 || finish "IOS_SMOKE_FAIL launch 3"
+    xcrun simctl launch "$device" com.queqiao.app -queqiaoSkipGuide > "$out/launch3.txt" 2>&1 || finish "IOS_SMOKE_FAIL launch 3"
 sleep 15
 xcrun simctl io "$device" screenshot "$out/session.png" > /dev/null 2>&1
 for _ in $(seq 80); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done

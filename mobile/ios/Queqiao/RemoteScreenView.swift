@@ -159,6 +159,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
             return
         }
         guard fingers == 1, let touch = now.first else { return }
+        // View only: one finger does nothing (the drawn pointer stays where the PC's is); two still zoom and move.
+        guard !engine.viewOnly else { return }
         let p = touch.location(in: self)
         if !moved && hypot(p.x - downAt.x, p.y - downAt.y) > slop {
             moved = true
@@ -234,7 +236,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     private func onLongPress() {
-        guard !moved, fingers == 1 else { return }
+        guard !moved, fingers == 1, !engine.viewOnly else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         moved = true
         if mode == .touch {
