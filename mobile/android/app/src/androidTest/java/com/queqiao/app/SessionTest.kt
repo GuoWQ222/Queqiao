@@ -541,9 +541,18 @@ class SessionTest {
             touch.up(0)
             val top = tab()
             picture("rail_tab_top")
+            // The top edge is the safe area's: below the status bar where it is shown (API 27 and 29 show it on the
+            // side; 24 px there at density 1 put the tab at y 32, 2026-12-01).
+            val safeTop = onMain {
+                androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
+                    ?.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                            androidx.core.view.WindowInsetsCompat.Type.displayCutout(),
+                    )?.top ?: 0
+            }
             assertTrue(
-                "then at the top edge where it was let go: $top, let go near $toTop",
-                top.y < origin[1] + 30 * density && kotlin.math.abs(top.x - toTop.x) < 24 * density,
+                "then at the top edge where it was let go: $top (the safe area from $safeTop), let go near $toTop",
+                top.y < origin[1] + safeTop + 30 * density && kotlin.math.abs(top.x - toTop.x) < 24 * density,
             )
             val keptTop = SessionChoices(activity).tabLandscape
             assertTrue("kept: $keptTop", keptTop.edge == TabEdge.Top)
