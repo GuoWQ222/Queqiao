@@ -10,13 +10,16 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,17 +27,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
@@ -42,11 +46,11 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,8 +69,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
@@ -314,7 +318,7 @@ class SessionActions(
     }
 }
 
-private val RAIL = 68.dp
+internal val RAIL = 68.dp
 private val BAR = 64.dp
 
 // The quick rail.
@@ -365,16 +369,7 @@ fun QuickRail(
         }
     }
     if (landscape) {
-        Column(
-            modifier
-                .fillMaxHeight()
-                .width(RAIL)
-                .background(Q.Night.copy(alpha = 0.88f))
-                .safeDrawingPadding()
-                .padding(vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceEvenly,
-        ) {
+        LandscapeRail(modifier) {
             items()
             hide()
         }
@@ -393,6 +388,33 @@ fun QuickRail(
             hide()
         }
     }
+}
+
+/**
+ * The rail on the screen's right in landscape: its buttons RAIL wide, inside the safe area of its own edge (the right,
+ * the top and the bottom), which it adds to its width. The other edges' cutouts and bars are not its: given all of
+ * them (safeDrawingPadding inside a RAIL-wide rail), a phone turned with its camera or its navigation buttons on the
+ * left gave the buttons RAIL less that, against the rail's right edge, and their labels were cut to one character
+ * (2026-12-02). `insets`: the screen's safe area (tests give their own).
+ */
+@Composable
+internal fun LandscapeRail(
+    modifier: Modifier = Modifier,
+    insets: WindowInsets = WindowInsets.safeDrawing,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .testTag("rail")
+            .fillMaxHeight()
+            .background(Q.Night.copy(alpha = 0.88f))
+            .windowInsetsPadding(insets.only(WindowInsetsSides.End + WindowInsetsSides.Vertical))
+            .width(RAIL)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly,
+        content = content,
+    )
 }
 
 /** The put-away rail's tab: its size, and how far it sits past the safe area's edge (the rest stays to be tapped). */
