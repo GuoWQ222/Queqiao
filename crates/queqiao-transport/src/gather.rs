@@ -76,21 +76,26 @@ pub(crate) fn gather(
     let started = Instant::now();
     let deadline = started + GATHER_LIMIT;
     let mut notes = Vec::new();
+    // The TCP shims (`turn_tcp`) answer this socket at its own address, or the loopback when it is on "any".
+    let owner = socket.local_addr()?;
     // The relays in the server's order; each asked when the one before refused or was slow (RELAY_FALLBACK).
     let mut queue: VecDeque<_> = servers.turn.iter().chain(&servers.backups).collect();
     let mut turns: Vec<(TurnClient, Instant)> = Vec::new();
     if let Some(first) = queue.pop_front() {
-        turns.push((TurnClient::new(first, started), started));
+        turns.push((TurnClient::start(first, owner, started), started));
     }
-    // A plain STUN binding only without TURN (an allocation reports the public address too).
-    let mut binding = match (turns.is_empty(), servers.stun, relay_only) {
-        (true, Some(server), false) => Some(Binding::new(server)),
+    // A plain STUN binding only without TURN over UDP (an allocation over UDP reports the public address too; one over
+    // TCP the TCP connection's).
+    let udp_turn = turns.iter().any(|(client, _)| !client.over_tcp());
+    let mut binding = match (udp_turn, servers.stun, relay_only) {
+        (false, Some(server), false) => Some(Binding::new(server)),
         _ => None,
     };
     // A Binding to each of the other servers for the NAT (not the one already asked above).
     let asked: Vec<SocketAddr> = turns
         .iter()
-        .map(|(client, _)| client.server)
+        .filter(|(client, _)| !client.over_tcp())
+        .map(|(client, _)| client.remote)
         .chain(binding.as_ref().map(|binding| binding.server))
         .collect();
     let mut probes: Vec<Binding> = if relay_only || !host.is_ipv4() {
@@ -118,14 +123,14 @@ pub(crate) fn gather(
         {
             notes.push(format!(
                 "relay {} {}: asking {} too",
-                latest.server,
+                latest.remote,
                 latest.failure.clone().unwrap_or_else(|| format!(
                     "gave no address in {} ms",
                     RELAY_FALLBACK.as_millis()
                 )),
                 next.address
             ));
-            turns.push((TurnClient::new(next, now), now));
+            turns.push((TurnClient::start(next, owner, now), now));
         }
         for (client, _) in &mut turns {
             client.poll(now);
@@ -292,8 +297,9 @@ pub(crate) fn gather(
             Some(relayed) => {
                 candidates.push(Candidate::relayed(relayed, host, "udp").map_err(err)?);
                 notes.push(format!(
-                    "candidate relayed {relayed} (TURN server {})",
-                    client.server
+                    "candidate relayed {relayed} (TURN server {}{})",
+                    client.remote,
+                    if client.over_tcp() { " over TCP" } else { "" }
                 ));
                 Some(client)
             }
@@ -301,7 +307,7 @@ pub(crate) fn gather(
                 let reason = client.failure.clone().unwrap_or_else(|| {
                     format!(
                         "no answer from the TURN server at {} in time",
-                        client.server
+                        client.remote
                     )
                 });
                 notes.push(format!("no relay: {reason}"));

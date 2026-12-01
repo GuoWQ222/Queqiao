@@ -1,5 +1,6 @@
-//! STUN and TURN over UDP (RFC 8489 / 8656), the relay of last resort when two devices cannot reach each
-//! other directly.
+//! STUN and TURN (RFC 8489 / 8656), the relay of last resort when two devices cannot reach each other directly: over
+//! UDP, and over TCP on the same port (each connection a client of its own, its messages framed as RFC 8656 section
+//! 12.5 has it). Relayed addresses are UDP either way.
 //!
 //! Security rules:
 //! - Relaying needs credentials, and only logged-in devices get them (`credentials`, asked for over the
@@ -14,6 +15,15 @@
 //!   sessions, each permitted by port: a permission for one relayed address is not one for every allocation),
 //!   and to private and shared (100.64/10) addresses only with `--relay-private` (tests and LAN-only servers).
 //! - At most 4 allocations per device, a fixed port range, nonces that change every hour.
+//! - Over TCP: at most TCP_PER_IP connections from one address and MAX_TCP in all, a connection without an allocation
+//!   closes after TCP_IDLE, one whose client does not read within TCP_WRITE_TIMEOUT closes, and a stream that is not
+//!   STUN or TURN closes at once. A connection's allocation ends with it. A TCP client and a UDP client never share an
+//!   allocation, even from the same address and port number.
+//!
+//! What one allocation sends to another of this server's relayed addresses goes straight to that allocation's client
+//! (`inside`), not out of one relay port and into the other. A relay that prefers TCP (`--prefer-tcp`: its provider
+//! sends UDP from it by a slower route, found 2026-12-01) relays only so, between its own allocations: the account
+//! server gives both ends of a session that relay, over TCP, so none of its traffic leaves it as UDP.
 //!
 //! STUN Binding requests (what is my public address?) are answered for anyone, as every STUN server does.
 //!
@@ -25,12 +35,14 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use queqiao_core::stun::{self, Class, Message, attr, method};
-use tokio::net::UdpSocket;
+use queqiao_core::stun::{self, Class, Message, TcpFrames, attr, method};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::mpsc;
 
 use crate::store::hex;
 
@@ -61,6 +73,17 @@ const SHARE_FROM: f64 = 0.92;
 const SHARE_TO: f64 = 0.88;
 const SHARE_GROW: f64 = 1.05;
 const SHARE_FLOOR: f64 = 125e3;
+/// TCP connections from one address (a campus or a carrier's NAT puts many people behind one), and in all.
+const TCP_PER_IP: usize = 64;
+const MAX_TCP: usize = 1024;
+/// A TCP connection without an allocation closes after this much silence (the round-trip checks need seconds).
+const TCP_IDLE: Duration = Duration::from_secs(20);
+/// How often a TCP connection checks that it is still needed (its allocation not swept away).
+const TCP_CHECK: Duration = Duration::from_secs(5);
+/// A client that has not taken what is sent to it in this long is gone.
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Frames waiting for a TCP client; relayed data that does not fit is dropped, as a datagram would be.
+const TCP_QUEUE: usize = 256;
 
 pub struct TurnConfig {
     /// UDP address for STUN and TURN (port 3478 by default).
@@ -79,6 +102,40 @@ pub struct TurnConfig {
     /// Bytes relayed so far (each went out once), and the allocations now: for the load reports.
     pub relayed: AtomicU64,
     pub allocations: AtomicUsize,
+    /// Of `relayed`, the bytes one allocation sent to another of this server's (both ends of a session here).
+    pub inside: AtomicU64,
+    /// Clients are told to come over TCP (`TurnAccess::tcp`), and it relays only between its own allocations
+    /// (`--prefer-tcp`).
+    pub prefer_tcp: bool,
+}
+
+/// A TURN client: where it is, and whether it came over TCP (a connection of its own) or UDP. A TCP and a UDP client
+/// from the same address and port number are two clients (the security check of 2026-12-01: one NAT can give both).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Client {
+    address: SocketAddr,
+    tcp: bool,
+}
+
+/// Where a client's messages go: out of the main UDP socket, or into its TCP connection's queue (bounded).
+#[derive(Clone)]
+enum Sink {
+    Udp(Arc<UdpSocket>),
+    Tcp(mpsc::Sender<Vec<u8>>),
+}
+
+impl Sink {
+    /// Relayed data for the client at `to`: dropped when its TCP queue is full, as a datagram would be.
+    async fn data(&self, to: SocketAddr, frame: Vec<u8>) {
+        match self {
+            Sink::Udp(socket) => {
+                let _ = socket.send_to(&frame, to).await;
+            }
+            Sink::Tcp(queue) => {
+                let _ = queue.try_send(stun::tcp_frame(frame));
+            }
+        }
+    }
 }
 
 /// Relay credentials made with `secret` for a logged-in program ("agent", "viewer") of a device of an account:
@@ -116,7 +173,15 @@ impl TurnConfig {
             capacity,
             relayed: AtomicU64::new(0),
             allocations: AtomicUsize::new(0),
+            inside: AtomicU64::new(0),
+            prefer_tcp: false,
         }
+    }
+
+    /// With clients told to come over TCP, relaying only between its own allocations (`--prefer-tcp`) or not.
+    pub fn preferring_tcp(mut self, prefer_tcp: bool) -> TurnConfig {
+        self.prefer_tcp = prefer_tcp;
+        self
     }
 
     /// Credentials for this server's own relay (`credentials_with` its secret).
@@ -190,9 +255,13 @@ impl TurnConfig {
     fn peer_allowed(&self, peer: SocketAddr) -> bool {
         let ip = peer.ip();
         if ip == self.public_ip {
-            return (self.relay_ports.0..=self.relay_ports.1).contains(&peer.port());
+            return self.relay_port(peer.port());
         }
-        address_allowed(ip, self.allow_private) && !this_machine(ip)
+        !self.prefer_tcp && address_allowed(ip, self.allow_private) && !this_machine(ip)
+    }
+
+    fn relay_port(&self, port: u16) -> bool {
+        (self.relay_ports.0..=self.relay_ports.1).contains(&port)
     }
 }
 
@@ -268,6 +337,10 @@ struct Allocation {
     username: String,
     key: [u8; 16],
     relay: Arc<UdpSocket>,
+    /// The relayed address's port.
+    port: u16,
+    /// Where its client's messages go.
+    sink: Sink,
     expires: Instant,
     /// By `permission`: an IP address with port 0, or an exact relayed address of this server.
     permissions: HashMap<SocketAddr, Instant>,
@@ -353,9 +426,10 @@ fn next_level(level: f64, rates: &[f64], capacity: f64) -> f64 {
 
 /// Works out the fair share every SHARE_STEP and counts the allocations.
 fn share(config: &TurnConfig, state: &State, level: &mut f64, elapsed: f64) {
-    let Ok(mut allocations) = state.lock() else {
+    let Ok(mut table) = state.lock() else {
         return;
     };
+    let allocations = &mut table.allocations;
     let rates: Vec<f64> = allocations
         .values()
         .map(|allocation| allocation.budget.used as f64 / elapsed.max(0.001))
@@ -431,12 +505,50 @@ impl Allocation {
     }
 }
 
-type State = Arc<Mutex<HashMap<SocketAddr, Allocation>>>;
+/// The allocations by client, and which client holds each relayed port (for what one allocation sends to another).
+#[derive(Default)]
+struct Table {
+    allocations: HashMap<Client, Allocation>,
+    ports: HashMap<u16, Client>,
+}
+
+impl Table {
+    fn insert(&mut self, client: Client, allocation: Allocation) {
+        self.ports.insert(allocation.port, client);
+        self.allocations.insert(client, allocation);
+    }
+
+    fn remove(&mut self, client: &Client) {
+        if let Some(gone) = self.allocations.remove(client) {
+            gone.task.abort();
+            if self.ports.get(&gone.port) == Some(client) {
+                self.ports.remove(&gone.port);
+            }
+        }
+    }
+
+    /// Keeps the allocations `keep` says to (the others end).
+    fn retain(&mut self, mut keep: impl FnMut(&Allocation) -> bool) {
+        let gone: Vec<Client> = self
+            .allocations
+            .iter()
+            .filter(|(_, allocation)| !keep(allocation))
+            .map(|(client, _)| *client)
+            .collect();
+        for client in gone {
+            self.remove(&client);
+        }
+    }
+}
+
+type State = Arc<Mutex<Table>>;
 
 /// What the main loop does after handling a packet (the state lock is not held across sends).
 enum Action {
     Reply(Vec<u8>),
     Relay(Arc<UdpSocket>, SocketAddr, Vec<u8>),
+    /// Relayed data for a client of this server (from one of its allocations to another): its sink, its address.
+    Deliver(Sink, SocketAddr, Vec<u8>),
     Allocate {
         username: String,
         key: [u8; 16],
@@ -462,7 +574,9 @@ async fn bind_udp(config: &TurnConfig, port: u16) -> std::io::Result<UdpSocket> 
 
 pub async fn serve(config: Arc<TurnConfig>) -> std::io::Result<()> {
     let socket = Arc::new(bind_udp(&config, config.listen.port()).await?);
-    let state: State = Arc::new(Mutex::new(HashMap::new()));
+    let port = socket.local_addr()?.port();
+    let state: State = Arc::new(Mutex::new(Table::default()));
+    let next_port = Arc::new(AtomicU32::new(0));
     let sweeper = state.clone();
     let sweep_config = config.clone();
     tokio::spawn(async move {
@@ -488,11 +602,23 @@ pub async fn serve(config: Arc<TurnConfig>) -> std::io::Result<()> {
             last = now;
         }
     });
-    let mut next_port = config.relay_ports.0;
+    // TURN over TCP on the same port; without it (the port taken) the server goes on over UDP.
+    match bind_tcp(&config, port).await {
+        Ok(listener) => {
+            tokio::spawn(serve_tcp(
+                config.clone(),
+                state.clone(),
+                listener,
+                next_port.clone(),
+            ));
+        }
+        Err(error) => eprintln!("TURN over TCP on port {port}: {error}; UDP only"),
+    }
+    let sink = Sink::Udp(socket.clone());
     let mut buffer = vec![0u8; 65536];
     loop {
         // An error from one datagram (a reset, an ICMP message) is not the end of the relay, nor of the server.
-        let (length, client) = match socket.recv_from(&mut buffer).await {
+        let (length, from) = match socket.recv_from(&mut buffer).await {
             Ok(received) => received,
             Err(error) if error.kind() == ErrorKind::ConnectionReset => continue,
             Err(error) => {
@@ -501,100 +627,264 @@ pub async fn serve(config: Arc<TurnConfig>) -> std::io::Result<()> {
                 continue;
             }
         };
+        let client = Client {
+            address: from,
+            tcp: false,
+        };
         let action = {
-            let mut allocations = state
+            let mut table = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            handle(&config, &mut allocations, client, &buffer[..length])
+            handle(&config, &mut table, client, &buffer[..length])
         };
-        match action {
-            Some(Action::Reply(bytes)) => {
-                let _ = socket.send_to(&bytes, client).await;
-            }
-            Some(Action::Relay(relay, peer, bytes)) => {
-                let _ = relay.send_to(&bytes, peer).await;
-            }
-            Some(Action::Allocate {
-                username,
-                key,
-                request,
-                lifetime,
-            }) => {
-                let reply = allocate(
-                    &config,
-                    &state,
-                    &socket,
-                    &mut next_port,
-                    client,
-                    username,
-                    key,
-                    &request,
-                    lifetime,
-                )
-                .await;
-                let _ = socket.send_to(&reply, client).await;
-            }
-            None => {}
+        if let Some(reply) = act(&config, &state, &next_port, &sink, client, action).await {
+            let _ = socket.send_to(&reply, from).await;
         }
     }
 }
 
-fn handle(
-    config: &TurnConfig,
-    allocations: &mut HashMap<SocketAddr, Allocation>,
-    client: SocketAddr,
-    packet: &[u8],
-) -> Option<Action> {
+/// Does what handling a message said to; the reply to send its client, if any.
+async fn act(
+    config: &Arc<TurnConfig>,
+    state: &State,
+    next_port: &AtomicU32,
+    sink: &Sink,
+    client: Client,
+    action: Option<Action>,
+) -> Option<Vec<u8>> {
+    match action? {
+        Action::Reply(bytes) => Some(bytes),
+        Action::Relay(relay, peer, bytes) => {
+            let _ = relay.send_to(&bytes, peer).await;
+            None
+        }
+        Action::Deliver(to, address, frame) => {
+            to.data(address, frame).await;
+            None
+        }
+        Action::Allocate {
+            username,
+            key,
+            request,
+            lifetime,
+        } => Some(
+            allocate(
+                config, state, next_port, sink, client, username, key, &request, lifetime,
+            )
+            .await,
+        ),
+    }
+}
+
+/// A TCP listener on `port`, on the public address itself when it is this machine's (as `bind_udp`).
+async fn bind_tcp(config: &TurnConfig, port: u16) -> std::io::Result<TcpListener> {
+    if config.listen.ip().is_unspecified()
+        && !config.public_ip.is_unspecified()
+        && let Ok(listener) = TcpListener::bind(SocketAddr::new(config.public_ip, port)).await
+    {
+        return Ok(listener);
+    }
+    TcpListener::bind(SocketAddr::new(config.listen.ip(), port)).await
+}
+
+/// TCP connections now, in all and by address.
+#[derive(Default)]
+struct TcpCount {
+    all: usize,
+    by_ip: HashMap<IpAddr, usize>,
+}
+
+/// One TCP connection's place in `TcpCount`, given back when it ends.
+struct TcpSlot {
+    count: Arc<Mutex<TcpCount>>,
+    ip: IpAddr,
+}
+
+impl TcpSlot {
+    fn take(count: &Arc<Mutex<TcpCount>>, ip: IpAddr) -> Option<TcpSlot> {
+        let mut taken = count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let from_ip = taken.by_ip.get(&ip).copied().unwrap_or(0);
+        if taken.all >= MAX_TCP || from_ip >= TCP_PER_IP {
+            return None;
+        }
+        taken.all += 1;
+        taken.by_ip.insert(ip, from_ip + 1);
+        Some(TcpSlot {
+            count: count.clone(),
+            ip,
+        })
+    }
+}
+
+impl Drop for TcpSlot {
+    fn drop(&mut self) {
+        let mut taken = self
+            .count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        taken.all = taken.all.saturating_sub(1);
+        if let Some(from_ip) = taken.by_ip.get_mut(&self.ip) {
+            *from_ip -= 1;
+            if *from_ip == 0 {
+                taken.by_ip.remove(&self.ip);
+            }
+        }
+    }
+}
+
+async fn serve_tcp(
+    config: Arc<TurnConfig>,
+    state: State,
+    listener: TcpListener,
+    next_port: Arc<AtomicU32>,
+) {
+    let count = Arc::new(Mutex::new(TcpCount::default()));
+    loop {
+        let (stream, from) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // Out of file descriptors and the like: not the end of the server.
+                eprintln!("TURN over TCP: {error}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let Some(slot) = TcpSlot::take(&count, from.ip()) else {
+            continue;
+        };
+        tokio::spawn(tcp_client(
+            config.clone(),
+            state.clone(),
+            stream,
+            from,
+            next_port.clone(),
+            slot,
+        ));
+    }
+}
+
+/// One client over TCP: its frames handled as datagrams would be, its replies and relayed data written in order. The
+/// connection ends when the client closes it, sends something that is not STUN or TURN, stops reading, stays silent
+/// without an allocation, or its allocation ends; and its allocation ends with it.
+async fn tcp_client(
+    config: Arc<TurnConfig>,
+    state: State,
+    stream: TcpStream,
+    from: SocketAddr,
+    next_port: Arc<AtomicU32>,
+    _slot: TcpSlot,
+) {
+    let _ = stream.set_nodelay(true);
+    let client = Client {
+        address: from,
+        tcp: true,
+    };
+    let (mut reader, mut writer) = stream.into_split();
+    let (queue, mut queued) = mpsc::channel::<Vec<u8>>(TCP_QUEUE);
+    let writing = tokio::spawn(async move {
+        while let Some(frame) = queued.recv().await {
+            match tokio::time::timeout(TCP_WRITE_TIMEOUT, writer.write_all(&frame)).await {
+                Ok(Ok(())) => {}
+                _ => break,
+            }
+        }
+    });
+    let sink = Sink::Tcp(queue.clone());
+    let mut frames = TcpFrames::default();
+    let mut buffer = vec![0u8; 16384];
+    let mut heard = Instant::now();
+    let mut allocated = false;
+    'connection: loop {
+        let length = match tokio::time::timeout(TCP_CHECK, reader.read(&mut buffer)).await {
+            Ok(Ok(0) | Err(_)) => break,
+            Ok(Ok(length)) => length,
+            Err(_) => {
+                let has = state
+                    .lock()
+                    .is_ok_and(|table| table.allocations.contains_key(&client));
+                let unneeded = if has {
+                    false
+                } else {
+                    allocated || heard.elapsed() >= TCP_IDLE
+                };
+                if unneeded || queue.is_closed() {
+                    break;
+                }
+                continue;
+            }
+        };
+        heard = Instant::now();
+        frames.push(&buffer[..length]);
+        loop {
+            let frame = match frames.next_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(stun::NotTurn) => break 'connection,
+            };
+            let action = {
+                let mut table = state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                handle(&config, &mut table, client, &frame)
+            };
+            allocated |= matches!(action, Some(Action::Allocate { .. }));
+            if let Some(reply) = act(&config, &state, &next_port, &sink, client, action).await
+                && queue.send(stun::tcp_frame(reply)).await.is_err()
+            {
+                break 'connection;
+            }
+        }
+    }
+    if let Ok(mut table) = state.lock() {
+        table.remove(&client);
+    }
+    writing.abort();
+}
+
+fn handle(config: &TurnConfig, table: &mut Table, client: Client, packet: &[u8]) -> Option<Action> {
     let now = Instant::now();
     if let Some((number, payload)) = stun::parse_channel_data(packet) {
-        let allocation = allocations.get_mut(&client)?;
+        let allocation = table.allocations.get_mut(&client)?;
         let (peer, until) = *allocation.channels.get(&number)?;
         let allowed = until > now
             && allocation.permitted(config.public_ip, peer, now)
             && allocation.budget.take(now, payload.len());
-        if allowed {
-            config
-                .relayed
-                .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        if !allowed {
+            return None;
         }
-        return allowed.then(|| Action::Relay(allocation.relay.clone(), peer, payload.to_vec()));
+        return relay(config, table, client, peer, payload, now);
     }
     let message = Message::decode(packet)?;
     match (message.class, message.method) {
         (Class::Request, method::BINDING) => {
             let reply = message
                 .reply(Class::Success)
-                .with_address(attr::XOR_MAPPED_ADDRESS, client);
+                .with_address(attr::XOR_MAPPED_ADDRESS, client.address);
             Some(Action::Reply(reply.encode(None, true)))
         }
         (Class::Indication, method::SEND) => {
-            let allocation = allocations.get_mut(&client)?;
+            let allocation = table.allocations.get_mut(&client)?;
             let peer = message.address(attr::XOR_PEER_ADDRESS)?;
             let data = message.get(attr::DATA)?;
             let allowed = allocation.permitted(config.public_ip, peer, now)
                 && allocation.budget.take(now, data.len());
-            if allowed {
-                config
-                    .relayed
-                    .fetch_add(data.len() as u64, Ordering::Relaxed);
+            if !allowed {
+                return None;
             }
-            allowed.then(|| Action::Relay(allocation.relay.clone(), peer, data.to_vec()))
+            relay(config, table, client, peer, data, now)
         }
         (Class::Request, method::ALLOCATE) => Some(check_allocate(
             config,
-            allocations,
+            &table.allocations,
             client,
             &message,
             packet,
         )),
         (Class::Request, method::REFRESH | method::CREATE_PERMISSION | method::CHANNEL_BIND) => {
             Some(Action::Reply(authenticated(
-                config,
-                allocations,
-                client,
-                &message,
-                packet,
-                now,
+                config, table, client, &message, packet, now,
             )))
         }
         (Class::Request, _) => Some(Action::Reply(
@@ -604,6 +894,80 @@ fn handle(
                 .encode(None, true),
         )),
         _ => None,
+    }
+}
+
+/// `payload` from `client`'s allocation (allowed to go, its budget taken) to `peer`: straight to the client of the
+/// allocation `peer` is, when it is one of this server's relayed addresses and that client gave permission; else out
+/// of the relay port.
+fn relay(
+    config: &TurnConfig,
+    table: &mut Table,
+    client: Client,
+    peer: SocketAddr,
+    payload: &[u8],
+    now: Instant,
+) -> Option<Action> {
+    let sender = table.allocations.get(&client)?;
+    let (socket, from) = (
+        sender.relay.clone(),
+        SocketAddr::new(config.public_ip, sender.port),
+    );
+    let target = (peer.ip() == config.public_ip && config.relay_port(peer.port()))
+        .then(|| table.ports.get(&peer.port()).copied())
+        .flatten()
+        .filter(|target| *target != client);
+    if let Some(target) = target
+        && let Some(receiver) = table.allocations.get_mut(&target)
+        && receiver.port == peer.port()
+    {
+        // Inside this server: what its relay port would have taken in, without the trip out and back.
+        if !receiver.permitted(config.public_ip, from, now)
+            || !receiver.budget.take(now, payload.len())
+        {
+            return None;
+        }
+        config
+            .relayed
+            .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        // Once in the log, that an operator sees sessions use it so (a relay that prefers TCP: all of them).
+        if config
+            .inside
+            .fetch_add(payload.len() as u64, Ordering::Relaxed)
+            == 0
+        {
+            println!(
+                "TURN: relaying between two allocations of this server (both ends of a session here)"
+            );
+        }
+        return Some(Action::Deliver(
+            receiver.sink.clone(),
+            target.address,
+            to_client(receiver, from, payload),
+        ));
+    }
+    config
+        .relayed
+        .fetch_add(payload.len() as u64, Ordering::Relaxed);
+    Some(Action::Relay(socket, peer, payload.to_vec()))
+}
+
+/// What a peer at `peer` sent to `allocation`'s relayed address, framed for its client: ChannelData on the channel
+/// bound to that peer, else a Data indication.
+fn to_client(allocation: &Allocation, peer: SocketAddr, payload: &[u8]) -> Vec<u8> {
+    match allocation.by_peer.get(&peer) {
+        Some(&number) => stun::channel_data(number, payload),
+        None => Message::new(
+            Class::Indication,
+            method::DATA,
+            crate::store::random_bytes(12)
+                .ok()
+                .and_then(|b| b.try_into().ok())
+                .unwrap_or([0; 12]),
+        )
+        .with_address(attr::XOR_PEER_ADDRESS, peer)
+        .with(attr::DATA, payload)
+        .encode(None, false),
     }
 }
 
@@ -626,8 +990,8 @@ fn error(message: &Message, code: u16, reason: &str) -> Vec<u8> {
 /// Checks an Allocate's credentials; the allocation itself is made by `allocate` (it binds a socket).
 fn check_allocate(
     config: &TurnConfig,
-    allocations: &HashMap<SocketAddr, Allocation>,
-    client: SocketAddr,
+    allocations: &HashMap<Client, Allocation>,
+    client: Client,
     message: &Message,
     packet: &[u8],
 ) -> Action {
@@ -683,9 +1047,9 @@ fn check_allocate(
 async fn allocate(
     config: &Arc<TurnConfig>,
     state: &State,
-    main: &Arc<UdpSocket>,
-    next_port: &mut u16,
-    client: SocketAddr,
+    next_port: &AtomicU32,
+    sink: &Sink,
+    client: Client,
     username: String,
     key: [u8; 16],
     request: &Message,
@@ -695,8 +1059,8 @@ async fn allocate(
     let count = u32::from(last - first) + 1;
     let mut relay = None;
     for _ in 0..count {
-        let port = *next_port;
-        *next_port = if port >= last { first } else { port + 1 };
+        // The ports in turn (shared by the UDP loop and the TCP connections).
+        let port = first + (next_port.fetch_add(1, Ordering::Relaxed) % count) as u16;
         if let Ok(socket) = bind_udp(config, port).await {
             relay = Some((Arc::new(socket), port));
             break;
@@ -709,23 +1073,25 @@ async fn allocate(
     let response = request
         .reply(Class::Success)
         .with_address(attr::XOR_RELAYED_ADDRESS, relayed)
-        .with_address(attr::XOR_MAPPED_ADDRESS, client)
+        .with_address(attr::XOR_MAPPED_ADDRESS, client.address)
         .with(attr::LIFETIME, lifetime.to_be_bytes())
         .encode(Some(&key), true);
     let task = tokio::spawn(relay_to_client(
         relay.clone(),
-        main.clone(),
+        sink.clone(),
         state.clone(),
         client,
         config.clone(),
     ));
-    if let Ok(mut allocations) = state.lock() {
-        allocations.insert(
+    if let Ok(mut table) = state.lock() {
+        table.insert(
             client,
             Allocation {
                 username,
                 key,
                 relay,
+                port,
+                sink: sink.clone(),
                 expires: Instant::now() + Duration::from_secs(u64::from(lifetime)),
                 permissions: HashMap::new(),
                 channels: HashMap::new(),
@@ -743,23 +1109,22 @@ async fn allocate(
 /// Refresh, CreatePermission and ChannelBind: only for the allocation's owner, with its key.
 fn authenticated(
     config: &TurnConfig,
-    allocations: &mut HashMap<SocketAddr, Allocation>,
-    client: SocketAddr,
+    table: &mut Table,
+    client: Client,
     message: &Message,
     packet: &[u8],
     now: Instant,
 ) -> Vec<u8> {
     // Made with revoked credentials: gone (the sweep would end it in a few seconds anyway).
-    if allocations
+    if table
+        .allocations
         .get(&client)
         .is_some_and(|allocation| config.is_revoked(&allocation.username))
     {
-        if let Some(gone) = allocations.remove(&client) {
-            gone.task.abort();
-        }
+        table.remove(&client);
         return error(message, 437, "Allocation Mismatch");
     }
-    let Some(allocation) = allocations.get_mut(&client) else {
+    let Some(allocation) = table.allocations.get_mut(&client) else {
         return error(message, 437, "Allocation Mismatch");
     };
     if !message.has_integrity {
@@ -782,9 +1147,7 @@ fn authenticated(
         method::REFRESH => {
             let requested = message.u32(attr::LIFETIME).unwrap_or(DEFAULT_LIFETIME);
             if requested == 0 {
-                if let Some(gone) = allocations.remove(&client) {
-                    gone.task.abort();
-                }
+                table.remove(&client);
                 return success(
                     message
                         .reply(Class::Success)
@@ -883,9 +1246,9 @@ fn peer_addresses(message: &Message) -> Vec<SocketAddr> {
 /// What peers send to a relayed address goes to its client, if the client gave them permission.
 async fn relay_to_client(
     relay: Arc<UdpSocket>,
-    main: Arc<UdpSocket>,
+    sink: Sink,
     state: State,
-    client: SocketAddr,
+    client: Client,
     config: Arc<TurnConfig>,
 ) {
     let public_ip = config.public_ip;
@@ -897,10 +1260,10 @@ async fn relay_to_client(
             Err(_) => return,
         };
         let framed = {
-            let Ok(mut allocations) = state.lock() else {
+            let Ok(mut table) = state.lock() else {
                 return;
             };
-            let Some(allocation) = allocations.get_mut(&client) else {
+            let Some(allocation) = table.allocations.get_mut(&client) else {
                 return;
             };
             let now = Instant::now();
@@ -908,22 +1271,9 @@ async fn relay_to_client(
                 continue;
             }
             config.relayed.fetch_add(length as u64, Ordering::Relaxed);
-            match allocation.by_peer.get(&peer) {
-                Some(&number) => stun::channel_data(number, &buffer[..length]),
-                None => Message::new(
-                    Class::Indication,
-                    method::DATA,
-                    crate::store::random_bytes(12)
-                        .ok()
-                        .and_then(|b| b.try_into().ok())
-                        .unwrap_or([0; 12]),
-                )
-                .with_address(attr::XOR_PEER_ADDRESS, peer)
-                .with(attr::DATA, &buffer[..length])
-                .encode(None, false),
-            }
+            to_client(allocation, peer, &buffer[..length])
         };
-        let _ = main.send_to(&framed, client).await;
+        sink.data(client.address, framed).await;
     }
 }
 
@@ -936,17 +1286,11 @@ fn sweep(config: &TurnConfig, state: &State) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .retain(|_, at| *at >= oldest);
-    let Ok(mut allocations) = state.lock() else {
+    let Ok(mut table) = state.lock() else {
         return;
     };
-    allocations.retain(|_, allocation| {
-        let alive = allocation.expires > now && !config.is_revoked(&allocation.username);
-        if !alive {
-            allocation.task.abort();
-        }
-        alive
-    });
-    for allocation in allocations.values_mut() {
+    table.retain(|allocation| allocation.expires > now && !config.is_revoked(&allocation.username));
+    for allocation in table.allocations.values_mut() {
         allocation.permissions.retain(|_, until| *until > now);
         allocation.channels.retain(|_, (_, until)| *until > now);
         let channels = &allocation.channels;
@@ -1188,5 +1532,209 @@ mod tests {
         let later = format!("{}:7:dev1:viewer", unix_now() + 1 + CREDENTIAL_SECONDS);
         assert!(!config.is_revoked(&later));
         assert!(config.is_revoked("not a username"));
+    }
+}
+
+/// TURN over TCP against the running server: two clients over TCP, each with an allocation, relaying to each other
+/// inside the server, as a relay that prefers TCP serves a session.
+#[cfg(test)]
+mod tcp_tests {
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    struct TestClient {
+        stream: TcpStream,
+        frames: TcpFrames,
+        username: String,
+        key: [u8; 16],
+        nonce: Vec<u8>,
+    }
+
+    fn id() -> [u8; 12] {
+        crate::store::random_bytes(12).unwrap().try_into().unwrap()
+    }
+
+    impl TestClient {
+        async fn connect(server: SocketAddr, config: &TurnConfig, device: &str) -> TestClient {
+            let (username, password, _) = config.credentials(7, device, "agent");
+            let key = stun::long_term_key(&username, REALM, &password);
+            TestClient {
+                stream: TcpStream::connect(server).await.unwrap(),
+                frames: TcpFrames::default(),
+                username,
+                key,
+                nonce: Vec::new(),
+            }
+        }
+
+        async fn send(&mut self, frame: Vec<u8>) {
+            self.stream
+                .write_all(&stun::tcp_frame(frame))
+                .await
+                .unwrap();
+        }
+
+        /// The next frame, or None when nothing comes within `wait`.
+        async fn next(&mut self, wait: Duration) -> Option<Vec<u8>> {
+            let mut buffer = [0u8; 4096];
+            loop {
+                if let Some(frame) = self.frames.next_frame().unwrap() {
+                    return Some(frame);
+                }
+                let length = tokio::time::timeout(wait, self.stream.read(&mut buffer))
+                    .await
+                    .ok()?
+                    .ok()?;
+                if length == 0 {
+                    return None;
+                }
+                self.frames.push(&buffer[..length]);
+            }
+        }
+
+        async fn answer(&mut self) -> Message {
+            Message::decode(&self.next(WAIT).await.expect("an answer")).expect("STUN")
+        }
+
+        /// A request with the long-term credentials.
+        async fn request(&mut self, message: Message) -> Message {
+            let message = message
+                .with(attr::USERNAME, self.username.as_bytes())
+                .with(attr::REALM, REALM.as_bytes())
+                .with(attr::NONCE, self.nonce.clone());
+            self.send(message.encode(Some(&self.key), true)).await;
+            self.answer().await
+        }
+
+        async fn allocate(&mut self) -> SocketAddr {
+            let first = Message::new(Class::Request, method::ALLOCATE, id())
+                .with(attr::REQUESTED_TRANSPORT, stun::TRANSPORT_UDP);
+            self.send(first.encode(None, true)).await;
+            let challenge = self.answer().await;
+            assert_eq!(challenge.error_code(), Some(401));
+            self.nonce = challenge.get(attr::NONCE).unwrap().to_vec();
+            let answer = self
+                .request(
+                    Message::new(Class::Request, method::ALLOCATE, id())
+                        .with(attr::REQUESTED_TRANSPORT, stun::TRANSPORT_UDP),
+                )
+                .await;
+            assert_eq!(answer.class, Class::Success, "{answer:?}");
+            answer.address(attr::XOR_RELAYED_ADDRESS).unwrap()
+        }
+
+        async fn bind(&mut self, number: u16, peer: SocketAddr) -> Message {
+            self.request(
+                Message::new(Class::Request, method::CHANNEL_BIND, id())
+                    .with(
+                        attr::CHANNEL_NUMBER,
+                        [(number >> 8) as u8, number as u8, 0, 0],
+                    )
+                    .with_address(attr::XOR_PEER_ADDRESS, peer),
+            )
+            .await
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_clients_over_tcp_relay_to_each_other_inside_the_server() {
+        // A UDP port that is free, for both protocols (tried until one is).
+        let (config, server) = loop {
+            let port = std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                let config = TurnConfig::new(
+                    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+                    Ipv4Addr::LOCALHOST.into(),
+                    (47640, 47679),
+                    false,
+                    [5; 32],
+                    0.0,
+                )
+                .preferring_tcp(true);
+                break (
+                    Arc::new(config),
+                    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+                );
+            }
+        };
+        tokio::spawn(serve(config.clone()));
+        let start = Instant::now();
+        while TcpStream::connect(server).await.is_err() {
+            assert!(start.elapsed() < WAIT, "the server did not start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Over TCP a Binding tells the TCP connection's address.
+        let mut viewer = TestClient::connect(server, &config, "viewer-pc").await;
+        let binding = Message::new(Class::Request, method::BINDING, id());
+        viewer.send(binding.encode(None, true)).await;
+        let mapped = viewer.answer().await.address(attr::XOR_MAPPED_ADDRESS);
+        assert_eq!(mapped, Some(viewer.stream.local_addr().unwrap()));
+
+        let mut agent = TestClient::connect(server, &config, "agent-pc").await;
+        let viewer_relayed = viewer.allocate().await;
+        let agent_relayed = agent.allocate().await;
+        assert_ne!(viewer_relayed, agent_relayed);
+        assert_eq!(
+            viewer.bind(0x4001, agent_relayed).await.class,
+            Class::Success
+        );
+        assert_eq!(
+            agent.bind(0x4002, viewer_relayed).await.class,
+            Class::Success
+        );
+
+        // A relay that prefers TCP relays only between its own allocations.
+        let outside: SocketAddr = "203.0.113.9:5000".parse().unwrap();
+        assert_eq!(agent.bind(0x4003, outside).await.error_code(), Some(403));
+        let permission = agent
+            .request(
+                Message::new(Class::Request, method::CREATE_PERMISSION, id())
+                    .with_address(attr::XOR_PEER_ADDRESS, outside),
+            )
+            .await;
+        assert_eq!(permission.error_code(), Some(403));
+
+        // ChannelData one way, a Send indication the other: each arrives on the receiver's own channel, inside.
+        viewer.send(stun::channel_data(0x4001, b"picture")).await;
+        let got = agent.next(WAIT).await.unwrap();
+        assert_eq!(
+            stun::parse_channel_data(&got),
+            Some((0x4002, &b"picture"[..]))
+        );
+        let send = Message::new(Class::Indication, method::SEND, id())
+            .with_address(attr::XOR_PEER_ADDRESS, viewer_relayed)
+            .with(attr::DATA, b"input".to_vec());
+        agent.send(send.encode(None, false)).await;
+        let got = viewer.next(WAIT).await.unwrap();
+        assert_eq!(
+            stun::parse_channel_data(&got),
+            Some((0x4001, &b"input"[..]))
+        );
+        assert_eq!(config.inside.load(Ordering::Relaxed), 12);
+        assert_eq!(config.relayed.load(Ordering::Relaxed), 12);
+
+        // Something that is not TURN: the connection is closed.
+        let mut stranger = TcpStream::connect(server).await.unwrap();
+        stranger.write_all(&[0x16, 3, 1, 2, 0, 1]).await.unwrap();
+        let mut buffer = [0u8; 16];
+        let closed = tokio::time::timeout(WAIT, stranger.read(&mut buffer)).await;
+        assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+
+        // The viewer's connection ends: its allocation with it, and what the agent sends there goes nowhere.
+        drop(viewer);
+        let start = Instant::now();
+        while config.allocations.load(Ordering::Relaxed) != 1 {
+            assert!(start.elapsed() < WAIT, "the allocation stayed");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        agent.send(stun::channel_data(0x4002, b"late")).await;
+        assert!(agent.next(Duration::from_millis(300)).await.is_none());
+        assert_eq!(config.inside.load(Ordering::Relaxed), 12);
     }
 }

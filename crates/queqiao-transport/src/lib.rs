@@ -17,6 +17,7 @@ mod restart;
 mod shape;
 mod signal;
 mod turn;
+mod turn_tcp;
 
 pub use interfaces::{connect_direct, connect_direct_noted, public_address, uplinks};
 pub use peer::{
@@ -30,6 +31,7 @@ pub use signal::{
     hello_body,
 };
 pub use turn::{IceServers, TurnServer};
+pub use turn_tcp::connect_tcp_from;
 
 /// A transport error, with a readable reason.
 #[derive(Debug)]
@@ -88,6 +90,12 @@ const WSAENETRESET: i32 = 10052;
 mod path_tests {
     #[test]
     fn the_relays_name_is_read_back_from_the_path() {
+        assert_eq!(
+            super::relay_name(
+                "relayed through 198.51.100.1:3478 over TCP (hong-kong-2) to 198.51.100.1:47203"
+            ),
+            Some("hong-kong-2")
+        );
         let named = "relayed through 198.51.100.1:3478 (shanghai) to 198.51.100.1:47203";
         assert_eq!(super::relay_name(named), Some("shanghai"));
         assert_eq!(

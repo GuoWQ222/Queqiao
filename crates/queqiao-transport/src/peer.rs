@@ -1669,21 +1669,30 @@ impl Network {
                             .select(packet.source, packet.destination, Instant::now());
                         let path = match relayed {
                             // With the relay's name when the account server gave one ("relayed through
-                            // 198.51.100.1:3478 (shanghai) to ..."; relay_name reads it back).
-                            Some(server) => match self
-                                .turn
-                                .as_ref()
-                                .map(|turn| turn.name.as_str())
-                                .filter(|name| !name.is_empty())
-                            {
-                                Some(name) => format!(
-                                    "relayed through {server} ({name}) to {}",
-                                    packet.destination
-                                ),
-                                None => {
-                                    format!("relayed through {server} to {}", packet.destination)
+                            // 198.51.100.1:3478 (shanghai) to ..."; relay_name reads it back), and "over TCP"
+                            // after the address when it goes so.
+                            Some(server) => {
+                                let over = if self.turn.as_ref().is_some_and(TurnClient::over_tcp) {
+                                    " over TCP"
+                                } else {
+                                    ""
+                                };
+                                match self
+                                    .turn
+                                    .as_ref()
+                                    .map(|turn| turn.name.as_str())
+                                    .filter(|name| !name.is_empty())
+                                {
+                                    Some(name) => format!(
+                                        "relayed through {server}{over} ({name}) to {}",
+                                        packet.destination
+                                    ),
+                                    None => format!(
+                                        "relayed through {server}{over} to {}",
+                                        packet.destination
+                                    ),
                                 }
-                            },
+                            }
                             // Straight to the other side's relay: relayed all the same (it was shown as direct,
                             // 2026-11-25, the test laptop behind a phone's hotspot).
                             // Named by its address among the relays the account server named for this session (both
@@ -2680,7 +2689,7 @@ impl Network {
         if let Some(shaper) = self.shaper.as_mut() {
             shaper.offer(Instant::now(), source, destination, contents);
             return match self.turn.as_ref() {
-                Some(turn) if turn.relayed == Some(source) => Some(turn.server),
+                Some(turn) if turn.relayed == Some(source) => Some(turn.remote),
                 _ => None,
             };
         }
@@ -2707,7 +2716,7 @@ impl Network {
         match self.turn.as_mut() {
             Some(turn) if turn.relayed == Some(source) => {
                 turn.send(destination, contents, Instant::now());
-                Some(turn.server)
+                Some(turn.remote)
             }
             _ => {
                 if self.cut_off(destination) {

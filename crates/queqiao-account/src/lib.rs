@@ -464,7 +464,13 @@ impl Account {
             .any(|f| f == queqiao_core::account::features::RELAYS)
             && !relays.is_empty()
         {
-            relay_rtt::spawn(local_ip, relays, command_sender.clone());
+            // Those the server wants reached over TCP are measured so.
+            let tcp: Vec<String> = named_relays
+                .iter()
+                .filter(|relay| relay.tcp)
+                .map(|relay| relay.address.clone())
+                .collect();
+            relay_rtt::spawn(local_ip, relays, tcp, command_sender.clone());
         }
         Ok(Account {
             commands: command_sender,
@@ -1272,8 +1278,11 @@ impl Signaling for SessionSignal<'_> {
         let prefer = prefer
             .filter(|_| relays)
             .map(|wanted| self.account.relay_to_ask_for(wanted));
-        self.account
-            .send(ClientMessage::GetIceServers { peer, prefer });
+        self.account.send(ClientMessage::GetIceServers {
+            peer,
+            prefer,
+            tcp: relay_rtt::over_tcp(),
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut other = Vec::new();
         let result = loop {
@@ -1301,6 +1310,7 @@ impl Signaling for SessionSignal<'_> {
                             username: access.username,
                             password: access.password,
                             name: access.name,
+                            tcp: access.tcp && relay_rtt::over_tcp(),
                         })
                     };
                     // The relays' names, for the viewer's choice of relay server (a server before its list names only
@@ -1309,6 +1319,7 @@ impl Signaling for SessionSignal<'_> {
                         .learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
                             name: access.name.clone(),
                             address: access.address.clone(),
+                            tcp: access.tcp,
                         }));
                     let turn = match turn {
                         Some(access) => Some(server(access)?),

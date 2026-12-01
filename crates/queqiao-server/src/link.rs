@@ -52,13 +52,17 @@ pub enum FromRelay {
     /// HMAC-SHA256 (`proof`) with its key over both nonces, hex.
     #[serde(rename = "relay_proof")]
     Proof { proof: String },
-    /// Where clients reach it (host:port, UDP), its capacity and what it relays now, in Mbit/s.
+    /// Where clients reach it (host:port, UDP), its capacity and what it relays now, in Mbit/s. `tcp`: clients are to
+    /// come over TCP, and it relays only between its own allocations (`relay --prefer-tcp`); false from relays before
+    /// it (and account servers before it ignore it: such a relay is then handed out as any other).
     #[serde(rename = "relay_load")]
     Load {
         address: String,
         capacity_mbps: f64,
         rate_mbps: f64,
         allocations: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tcp: bool,
     },
     /// A standby (`relay --standby`): the accounts' changes after `after` (0: a full copy), and where it would serve
     /// the accounts once made the account server (host:port, TCP) with its certificate's fingerprint.
@@ -362,6 +366,7 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
                     capacity_mbps: side.capacity_mbps,
                     rate_mbps,
                     allocations: side.turn.allocations.load(Ordering::Relaxed) as u32,
+                    tcp: side.turn.prefer_tcp,
                 };
                 timeout(STEP_TIMEOUT, sink.send(send(&load))).await.map_err(|_| "sending timed out")?.map_err(|e| e.to_string())?;
             }
@@ -505,10 +510,34 @@ mod tests {
             capacity_mbps: 100.0,
             rate_mbps: 1.5,
             allocations: 2,
+            tcp: false,
         };
         let text = serde_json::to_string(&load).unwrap();
         assert!(text.contains("\"type\":\"relay_load\""));
+        assert!(!text.contains("tcp"), "as relays before it wrote it");
         assert_eq!(serde_json::from_str::<FromRelay>(&text).unwrap(), load);
+        // A relay that wants TCP says so; an account server before it reads the report all the same.
+        let tcp = FromRelay::Load {
+            address: "198.51.100.1:3478".into(),
+            capacity_mbps: 100.0,
+            rate_mbps: 1.5,
+            allocations: 2,
+            tcp: true,
+        };
+        let text = serde_json::to_string(&tcp).unwrap();
+        assert_eq!(serde_json::from_str::<FromRelay>(&text).unwrap(), tcp);
+        #[derive(Deserialize)]
+        #[serde(tag = "type")]
+        enum Before {
+            #[serde(rename = "relay_load")]
+            Load {
+                address: String,
+                #[allow(dead_code)]
+                allocations: u32,
+            },
+        }
+        let Before::Load { address, .. } = serde_json::from_str::<Before>(&text).unwrap();
+        assert_eq!(address, "198.51.100.1:3478");
         let revoke = ToRelay::Revoke {
             device: "d".into(),
             programs: vec!["agent".into()],

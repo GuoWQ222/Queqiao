@@ -380,6 +380,8 @@ struct Connection {
     controlled_by: String,
     /// How far the device is from each relay (address: milliseconds), as it measured (`RelayRtts`).
     rtts: HashMap<String, u32>,
+    /// It reaches relays over TCP (`RelayRtts::tcp`).
+    tcp: bool,
     /// Path reports it may still send: one per `IceServers` that asked for them, at most 4 (a connection cannot fill
     /// the statistics by itself).
     report_credits: u32,
@@ -707,6 +709,7 @@ impl Hub {
                 sender: sender.clone(),
                 controlled_by: String::new(),
                 rtts: HashMap::new(),
+                tcp: false,
                 report_credits: 0,
                 update_asked: None,
             },
@@ -885,7 +888,7 @@ impl Hub {
                             eprintln!("standby {name}: copying the accounts from change {after}");
                             tokio::spawn(self.clone().stream_changes(name.clone(), changes_sender.clone(), *after));
                         }
-                        if let Ok(FromRelay::Load { address: at, capacity_mbps, rate_mbps, allocations }) = message
+                        if let Ok(FromRelay::Load { address: at, capacity_mbps, rate_mbps, allocations, tcp }) = message
                         {
                             let still = self
                                 .store
@@ -903,7 +906,7 @@ impl Hub {
                                 && !at.ip().is_unspecified()
                                 && at.port() != 0
                             {
-                                self.relays.report(&name, id, at.to_string(), sane(capacity_mbps), sane(rate_mbps), allocations);
+                                self.relays.report(&name, id, at.to_string(), sane(capacity_mbps), sane(rate_mbps), allocations, tcp);
                             }
                         }
                     }
@@ -1831,7 +1834,7 @@ impl Hub {
                     let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
                 }
             }
-            ClientMessage::GetIceServers { peer, prefer } => {
+            ClientMessage::GetIceServers { peer, prefer, tcp } => {
                 // Relay credentials only ever go to a logged-in device, for itself: for the relays nearest to it and
                 // the session's other device, with room (Relays::assign), each made with that relay's key.
                 let opposite = match identity.role {
@@ -1839,18 +1842,22 @@ impl Hub {
                     Role::Viewer => Role::Agent,
                 };
                 let peer = peer.filter(|peer| *peer != identity.device_id);
-                let (mine, other) = match self.online.lock() {
-                    Ok(online) => (
+                let ((mine, my_tcp), other) = match self.online.lock() {
+                    Ok(mut online) => (
                         online
-                            .get(&(identity.device_id.clone(), identity.role))
-                            .map(|connection| connection.rtts.clone())
+                            .get_mut(&(identity.device_id.clone(), identity.role))
+                            .map(|connection| {
+                                // Said here too: its round trips may come only after this, right after a login.
+                                connection.tcp |= tcp;
+                                (connection.rtts.clone(), connection.tcp)
+                            })
                             .unwrap_or_default(),
                         peer.as_ref().and_then(|peer| {
                             let connection = online.get(&(peer.clone(), opposite))?;
-                            Some((connection.user_id, connection.rtts.clone()))
+                            Some((connection.user_id, connection.rtts.clone(), connection.tcp))
                         }),
                     ),
-                    Err(_) => (HashMap::new(), None),
+                    Err(_) => ((HashMap::new(), false), None),
                 };
                 // Only a device it may have a session with counts: its own account's, or one a help code joined.
                 let allowed = |user_id: i64| {
@@ -1859,16 +1866,19 @@ impl Hub {
                             .as_deref()
                             .is_some_and(|peer| self.granted(&identity.device_id, peer))
                 };
-                let (peer, theirs) = match other {
-                    Some((user_id, rtts)) if allowed(user_id) => (peer, Some(rtts)),
-                    _ => (None, None),
+                let (peer, theirs, their_tcp) = match other {
+                    Some((user_id, rtts, tcp)) if allowed(user_id) => (peer, Some(rtts), tcp),
+                    _ => (None, None, false),
                 };
+                // A relay that wants TCP only when both ends reach relays over TCP: it relays only between its own
+                // allocations, so both must be on it.
                 let assigned = self.relays.assign(
                     &identity.device_id,
                     peer.as_deref(),
                     &mine,
                     theirs.as_ref(),
                     prefer.as_deref(),
+                    my_tcp && their_tcp,
                 );
                 let mut accesses = assigned.into_iter().map(|relay| {
                     let (username, password, expires) = crate::turn::credentials_with(
@@ -1883,6 +1893,7 @@ impl Hub {
                         password,
                         expires,
                         name: relay.label,
+                        tcp: relay.tcp,
                     }
                 });
                 let turn = accesses.next();
@@ -1935,7 +1946,7 @@ impl Hub {
                     signature,
                 }));
             }
-            ClientMessage::RelayRtts { rtts } => {
+            ClientMessage::RelayRtts { rtts, tcp } => {
                 // Only for relays this server hands out, within reason.
                 let rtts: HashMap<String, u32> = rtts
                     .into_iter()
@@ -1948,6 +1959,7 @@ impl Hub {
                         online.get_mut(&(identity.device_id.clone(), identity.role))
                 {
                     connection.rtts = rtts;
+                    connection.tcp = tcp;
                 }
             }
             ClientMessage::PathReport { report } => {

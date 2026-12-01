@@ -241,9 +241,19 @@ pub enum ClientMessage {
         /// names match only the address.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prefer: Option<String>,
+        /// This program reaches relays over TCP (as `RelayRtts::tcp`, which may come only later after a login).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tcp: bool,
     },
-    /// How far each relay of `Welcome`'s list is from this device (only to a server with `features::RELAYS`).
-    RelayRtts { rtts: Vec<RelayRtt> },
+    /// How far each relay of `Welcome`'s list is from this device (only to a server with `features::RELAYS`). `tcp`:
+    /// this program reaches relays over TCP (TURN over TCP) and measured those `NamedRelay::tcp` marks so; only such
+    /// programs are given those relays, and only for sessions with another such program. False from programs before
+    /// it.
+    RelayRtts {
+        rtts: Vec<RelayRtt>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tcp: bool,
+    },
     /// Viewer: how one session's path went, anonymous (no address, device or account goes in it, and the server keeps
     /// only counts by day). Only to a server whose `IceServers` asked for them (`PunchSettings::reports`), at most
     /// once per `IceServers` it gave.
@@ -290,6 +300,10 @@ pub enum ClientMessage {
 pub struct NamedRelay {
     pub name: String,
     pub address: String,
+    /// Reached over TCP (`TurnAccess::tcp`): a program that can measures it so (`RelayRtts`). False from servers
+    /// before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tcp: bool,
 }
 
 /// Relay access for one device: TURN long-term credentials that the server's TURN part accepts for new
@@ -305,6 +319,10 @@ pub struct TurnAccess {
     /// before it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Reach this relay over TCP (TURN over TCP, RFC 8656), not UDP: a relay whose provider sends UDP from it by a
+    /// slower route (`queqiao-server relay --prefer-tcp`). Only to programs that said they can (`RelayRtts::tcp`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tcp: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -477,6 +495,7 @@ mod tests {
             named_relays: vec![NamedRelay {
                 name: "beijing".into(),
                 address: "198.51.100.7:3478".into(),
+                tcp: false,
             }],
             standbys: vec![Standby {
                 server: "198.51.100.8:47100".into(),
@@ -558,6 +577,7 @@ mod tests {
         let plain = ClientMessage::GetIceServers {
             peer: None,
             prefer: None,
+            tcp: false,
         };
         assert_eq!(
             serde_json::to_string(&plain).unwrap(),
@@ -570,6 +590,7 @@ mod tests {
         let named = ClientMessage::GetIceServers {
             peer: Some("d2".into()),
             prefer: Some("198.51.100.8".into()),
+            tcp: true,
         };
         let text = serde_json::to_string(&named).unwrap();
         assert_eq!(serde_json::from_str::<ClientMessage>(&text).unwrap(), named);
@@ -587,7 +608,17 @@ mod tests {
             password: "p".into(),
             expires: 1,
             name: "beijing".into(),
+            tcp: false,
         };
+        assert!(!serde_json::to_string(&access).unwrap().contains("tcp"));
+        // Over TCP: said only then; a program before it reads the relay as any other.
+        let over_tcp = TurnAccess {
+            tcp: true,
+            ..access.clone()
+        };
+        let text = serde_json::to_string(&over_tcp).unwrap();
+        assert!(text.contains("\"tcp\":true"));
+        assert_eq!(serde_json::from_str::<TurnAccess>(&text).unwrap(), over_tcp);
         let new = ServerMessage::IceServers {
             stun: Some("198.51.100.7:3478".into()),
             turn: Some(access.clone()),
@@ -606,10 +637,20 @@ mod tests {
                 relay: "198.51.100.7:3478".into(),
                 ms: 31,
             }],
+            tcp: true,
         };
         let text = serde_json::to_string(&rtts).unwrap();
         assert!(text.contains("\"type\":\"relay_rtts\""));
         assert_eq!(serde_json::from_str::<ClientMessage>(&text).unwrap(), rtts);
+        // From a program before it: no TCP.
+        let before = r#"{"type":"relay_rtts","rtts":[]}"#;
+        assert_eq!(
+            serde_json::from_str::<ClientMessage>(before).unwrap(),
+            ClientMessage::RelayRtts {
+                rtts: vec![],
+                tcp: false
+            }
+        );
     }
 
     #[test]

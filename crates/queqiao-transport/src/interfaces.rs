@@ -147,7 +147,7 @@ pub fn connect_direct_noted(
     (stream, notes)
 }
 
-fn connect_from(
+pub(crate) fn connect_from(
     source: IpAddr,
     address: SocketAddr,
     timeout: Duration,

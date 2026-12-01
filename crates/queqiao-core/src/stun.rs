@@ -1,7 +1,7 @@
 //! STUN (RFC 8489) and TURN (RFC 8656) messages, shared by the TURN client in queqiao-transport and the
 //! STUN/TURN server in queqiao-server. Only what Queqiao uses: Binding, Allocate, Refresh, CreatePermission,
 //! ChannelBind, Send and Data, long-term credentials (MESSAGE-INTEGRITY with HMAC-SHA1), FINGERPRINT, and
-//! ChannelData framing.
+//! ChannelData framing, over UDP and over TCP ([`TcpFrames`]).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -39,6 +39,10 @@ pub mod attr {
     pub const SOFTWARE: u16 = 0x8022;
     pub const FINGERPRINT: u16 = 0x8028;
 }
+
+/// The largest frame on a TCP stream: a STUN message of the largest length, or ChannelData of the largest length with
+/// its padding.
+pub const MAX_TCP_FRAME: usize = HEADER + 0xFFFF;
 
 /// REQUESTED-TRANSPORT value for UDP (protocol 17).
 pub const TRANSPORT_UDP: [u8; 4] = [17, 0, 0, 0];
@@ -228,6 +232,82 @@ pub fn parse_channel_data(bytes: &[u8]) -> Option<(u16, &[u8])> {
     Some((channel, bytes.get(4..4 + length)?))
 }
 
+/// A TCP stream that is not STUN or TURN (it is closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotTurn;
+
+/// The length of the frame a TCP stream holds from `bytes` on, padding included, by its header: a STUN message (20 bytes
+/// and its length) or ChannelData (4 bytes and its length, padded to a multiple of 4 over TCP: RFC 8656 section 12.5).
+/// None until the first 4 bytes are in; NotTurn when they start neither.
+pub fn tcp_frame_length(bytes: &[u8]) -> Result<Option<usize>, NotTurn> {
+    let Some(header) = bytes.get(..4) else {
+        return Ok(None);
+    };
+    let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+    match header[0] {
+        0x00..=0x3F if length.is_multiple_of(4) => Ok(Some(HEADER + length)),
+        0x40..=0x7F => Ok(Some(4 + length.next_multiple_of(4))),
+        _ => Err(NotTurn),
+    }
+}
+
+/// A frame for a TCP stream: ChannelData padded to a multiple of 4 bytes, a STUN message as it is.
+pub fn tcp_frame(mut frame: Vec<u8>) -> Vec<u8> {
+    if frame
+        .first()
+        .is_some_and(|first| (0x40..=0x7F).contains(first))
+    {
+        frame.resize(frame.len().next_multiple_of(4), 0);
+    }
+    frame
+}
+
+/// What a TCP stream of STUN and TURN carries, cut into its frames (each as it would come in a datagram: ChannelData
+/// without its padding). It never holds more than one frame and what came with it.
+#[derive(Default)]
+pub struct TcpFrames {
+    buffer: Vec<u8>,
+    start: usize,
+}
+
+impl TcpFrames {
+    pub fn push(&mut self, data: &[u8]) {
+        if self.start > 0 && self.start >= self.buffer.len() / 2 {
+            self.buffer.drain(..self.start);
+            self.start = 0;
+        }
+        self.buffer.extend_from_slice(data);
+    }
+
+    /// The next whole frame, if one is in.
+    pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, NotTurn> {
+        let rest = &self.buffer[self.start..];
+        let Some(length) = tcp_frame_length(rest)? else {
+            return Ok(None);
+        };
+        if rest.len() < length {
+            return Ok(None);
+        }
+        let used = if rest[0] & 0xC0 == 0 {
+            length
+        } else {
+            4 + usize::from(u16::from_be_bytes([rest[2], rest[3]]))
+        };
+        let frame = rest[..used].to_vec();
+        self.start += length;
+        if self.start == self.buffer.len() {
+            self.buffer.clear();
+            self.start = 0;
+        }
+        Ok(Some(frame))
+    }
+
+    /// Bytes waiting for the rest of their frame.
+    pub fn waiting(&self) -> usize {
+        self.buffer.len() - self.start
+    }
+}
+
 /// The long-term credential key: MD5("username:realm:password").
 pub fn long_term_key(username: &str, realm: &str, password: &str) -> [u8; 16] {
     Md5::digest(format!("{username}:{realm}:{password}").as_bytes()).into()
@@ -410,6 +490,64 @@ mod tests {
         let framed = channel_data(0x4001, b"payload");
         assert_eq!(parse_channel_data(&framed), Some((0x4001, &b"payload"[..])));
         assert!(!is_stun(&framed));
+    }
+
+    #[test]
+    fn tcp_streams_are_cut_into_their_frames() {
+        let binding = Message::new(Class::Request, method::BINDING, [7; 12]).encode(None, true);
+        let data = channel_data(0x4001, b"hello");
+        assert_eq!(tcp_frame(data.clone()).len(), 12);
+        assert_eq!(tcp_frame(binding.clone()), binding);
+        let stream: Vec<u8> = [
+            binding.clone(),
+            tcp_frame(data.clone()),
+            tcp_frame(channel_data(0x4002, b"")),
+            binding.clone(),
+        ]
+        .concat();
+        // Any cut of the stream: in one piece, a byte at a time, and split inside the headers.
+        for step in [stream.len(), 1, 3, 7] {
+            let mut frames = TcpFrames::default();
+            let mut out = Vec::new();
+            for piece in stream.chunks(step) {
+                frames.push(piece);
+                while let Some(frame) = frames.next_frame().unwrap() {
+                    out.push(frame);
+                }
+            }
+            assert_eq!(
+                out,
+                vec![
+                    binding.clone(),
+                    data.clone(),
+                    channel_data(0x4002, b""),
+                    binding.clone()
+                ]
+            );
+            assert_eq!(frames.waiting(), 0);
+        }
+        // Neither STUN nor ChannelData (a TLS ClientHello), or a STUN length that is not a multiple of 4: not a TURN
+        // stream.
+        let mut frames = TcpFrames::default();
+        frames.push(&[0x16, 3, 1, 2, 0, 1]);
+        assert_eq!(frames.next_frame(), Err(NotTurn));
+        assert_eq!(tcp_frame_length(&[0x80, 1, 0, 4]), Err(NotTurn));
+        assert_eq!(tcp_frame_length(&[0x00, 1, 0, 6]), Err(NotTurn));
+        assert_eq!(tcp_frame_length(&[0x40, 1]), Ok(None));
+        // The longest of each fits MAX_TCP_FRAME.
+        assert_eq!(
+            tcp_frame_length(&[0x7F, 0xFF, 0xFF, 0xFF]),
+            Ok(Some(4 + 0x10000))
+        );
+        assert_eq!(
+            tcp_frame_length(&[0x01, 0x01, 0xFF, 0xFC]),
+            Ok(Some(20 + 0xFFFC))
+        );
+        assert!(
+            [4 + 0x10000, 20 + 0xFFFC]
+                .iter()
+                .all(|length| *length <= MAX_TCP_FRAME)
+        );
     }
 }
 

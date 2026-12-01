@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use queqiao_core::stun::{self, Class, Message, attr, method};
 
+use crate::turn_tcp::TcpShim;
+
 /// A TURN server and the credentials for it.
 #[derive(Clone, Debug)]
 pub struct TurnServer {
@@ -22,6 +24,8 @@ pub struct TurnServer {
     pub password: String,
     /// The relay's name from the account server ("shanghai"), for the session window; empty when unknown.
     pub name: String,
+    /// Reached over TCP (`TurnAccess::tcp`, [`crate::turn_tcp`]).
+    pub tcp: bool,
 }
 
 /// The STUN and TURN servers for a session: from queqiao-server, or none for a direct connection.
@@ -109,7 +113,12 @@ pub(crate) enum Incoming {
 }
 
 pub(crate) struct TurnClient {
+    /// Where its datagrams go and come from: the relay, or the shim to it over TCP.
     pub server: SocketAddr,
+    /// The relay's own address (for the notes).
+    pub remote: SocketAddr,
+    /// The connection to the relay, when over TCP.
+    shim: Option<TcpShim>,
     /// The relay's name (TurnServer::name).
     pub name: String,
     username: String,
@@ -141,6 +150,8 @@ impl TurnClient {
     pub fn new(server: &TurnServer, now: Instant) -> TurnClient {
         let mut client = TurnClient {
             server: server.address,
+            remote: server.address,
+            shim: None,
             name: server.name.clone(),
             username: server.username.clone(),
             password: server.password.clone(),
@@ -162,6 +173,41 @@ impl TurnClient {
         };
         client.request(Request::Allocate, now);
         client
+    }
+
+    /// As `new`, over TCP when the relay wants it: through a shim for the network thread's socket bound at `owner`
+    /// (over UDP when the shim cannot be made, which a note says).
+    pub fn start(server: &TurnServer, owner: SocketAddr, now: Instant) -> TurnClient {
+        if !server.tcp {
+            return TurnClient::new(server, now);
+        }
+        match TcpShim::start(server.address, owner) {
+            Ok(shim) => {
+                let mut client = TurnClient::new(
+                    &TurnServer {
+                        address: shim.local,
+                        ..server.clone()
+                    },
+                    now,
+                );
+                client.remote = server.address;
+                client.shim = Some(shim);
+                client
+            }
+            Err(error) => {
+                let mut client = TurnClient::new(server, now);
+                client.notes.push(format!(
+                    "TURN over TCP to {}: {error}; over UDP",
+                    server.address
+                ));
+                client
+            }
+        }
+    }
+
+    /// Whether it reaches the relay over TCP.
+    pub fn over_tcp(&self) -> bool {
+        self.shim.is_some()
     }
 
     pub fn take_outbox(&mut self) -> Vec<Vec<u8>> {
@@ -260,7 +306,10 @@ impl TurnClient {
             (request, Class::Error) => self.on_error(request, &message, now),
             (Request::Allocate, Class::Success) => {
                 self.relayed = message.address(attr::XOR_RELAYED_ADDRESS);
-                self.mapped = message.address(attr::XOR_MAPPED_ADDRESS);
+                // Over TCP the relay saw the TCP connection's address, no use for UDP.
+                if self.shim.is_none() {
+                    self.mapped = message.address(attr::XOR_MAPPED_ADDRESS);
+                }
                 if self.relayed.is_none() {
                     self.failure = Some("the TURN server gave no relayed address".into());
                 }
@@ -288,6 +337,12 @@ impl TurnClient {
 
     /// Retransmissions, the allocation refresh and channel renewals that are due.
     pub fn poll(&mut self, now: Instant) {
+        if self.failure.is_none()
+            && self.relayed.is_none()
+            && let Some(why) = self.shim.as_ref().and_then(TcpShim::failure)
+        {
+            self.failure = Some(why);
+        }
         let due: Vec<[u8; 12]> = self
             .pending
             .iter()
@@ -309,7 +364,7 @@ impl TurnClient {
             match request {
                 Request::Allocate | Request::Refresh => {
                     self.failure =
-                        Some(format!("the TURN server at {} did not answer", self.server));
+                        Some(format!("the TURN server at {} did not answer", self.remote));
                 }
                 Request::ChannelBind(peer) => {
                     self.notes
@@ -469,6 +524,7 @@ mod tests {
             username: String::new(),
             password: String::new(),
             name: name.into(),
+            tcp: false,
         };
         let mut servers = IceServers {
             turn: Some(relay(1, "beijing")),
@@ -508,6 +564,7 @@ mod tests {
             username: "1999999999:device".into(),
             password: "secret".into(),
             name: String::new(),
+            tcp: false,
         };
         let now = Instant::now();
         let mut client = TurnClient::new(&server, now);

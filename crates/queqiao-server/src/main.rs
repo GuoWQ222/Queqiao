@@ -1,11 +1,11 @@
 //! queqiao-server: accounts, devices, presence, and the signaling that lets an account's devices connect
-//! to each other (TLS WebSockets), plus STUN and the TURN relay (UDP) for devices that cannot reach each
-//! other directly.
+//! to each other (TLS WebSockets), plus STUN and the TURN relay (over UDP and TCP) for devices that cannot reach
+//! each other directly.
 //!
 //! queqiao-server serve [--listen 0.0.0.0:47100] [--data <folder>] [--name <host name or IP>]...
 //!                      [--public-ip <IP>] [--turn-port 3478] [--relay-ports 47200-47399] [--relay-private]
 //!     Starts the server. On first start it makes a self-signed certificate for the given names and prints
-//!     its SHA-256 fingerprint, which clients pin (--pin). STUN/TURN listen on UDP --turn-port (0: off) and
+//!     its SHA-256 fingerprint, which clients pin (--pin). STUN/TURN listen on UDP and TCP --turn-port (0: off) and
 //!     need the address clients reach this server at (--public-ip, or the first --name that is an IP);
 //!     relayed addresses use --relay-ports. --relay-private also relays to private and 100.64/10
 //!     addresses (tests, LAN-only servers).
@@ -25,11 +25,15 @@
 //! queqiao-server relay-key [--data <folder>]
 //!     On a relay server: keeps the key (one line on standard input, never the command line) in relay.key.
 //! queqiao-server relay --central <host:port> --pin <sha256> --public-ip <IP> [--data <folder>] [--turn-port 3478]
-//!                      [--relay-ports 47200-47399] [--capacity-mbps 100] [--standby [--accounts-port 47100]]
+//!                      [--relay-ports 47200-47399] [--capacity-mbps 100] [--prefer-tcp]
+//!                      [--standby [--accounts-port 47100]]
 //!     Runs STUN/TURN only, joined to the account server at --central (its certificate pinned). More than one
 //!     --central/--pin: the first that takes it (the account server, then a standby made the account server).
 //!     --standby: also keeps a live copy of the accounts in its folder; `serve` on that folder makes it the account
 //!     server (stop the relay first, and the old account server if it still runs).
+//!     --prefer-tcp: for a relay whose provider sends UDP from it by a slower route than TCP (2026-12-01). The account
+//!     server then gives it only to sessions whose two programs reach relays over TCP, both ends on it, and it relays
+//!     only between its own allocations, so none of its traffic leaves it as UDP (TCP --turn-port must be open).
 //! --capacity-mbps (serve and relay): what the server may send in all; nearly full, it shares that fairly.
 //! queqiao-server punch [on|off] [--rounds <n>] [--reports on|off] [--data <folder>]
 //!     Punching for the sessions from now on: on or off, the most rounds a
@@ -99,8 +103,9 @@ fn main() {
                 "       queqiao-server relay --central <host:port> --pin <sha256> --public-ip <IP> [--data <folder>]"
             );
             println!(
-                "                            [--turn-port 3478] [--relay-ports 47200-47399] [--capacity-mbps 100] [--standby]"
+                "                            [--turn-port 3478] [--relay-ports 47200-47399] [--capacity-mbps 100] [--prefer-tcp]"
             );
+            println!("                            [--standby]");
             println!(
                 "       queqiao-server punch [on|off] [--rounds <n, 0: no limit>] [--reports on|off] [--data <folder>]"
             );
@@ -415,8 +420,16 @@ fn relay(args: &[String]) -> Result<(), String> {
     let turn = Arc::new(config);
     println!("{}", queqiao_core::banner(env!("CARGO_PKG_NAME")));
     println!(
-        "relay {name}: STUN/TURN on UDP {} for {}, relay ports {}-{}, {capacity} Mbit/s; account server {central}",
-        turn.listen, turn.public_ip, turn.relay_ports.0, turn.relay_ports.1
+        "relay {name}: STUN/TURN on UDP and TCP {} for {}, relay ports {}-{}, {capacity} Mbit/s{}; account server {central}",
+        turn.listen,
+        turn.public_ip,
+        turn.relay_ports.0,
+        turn.relay_ports.1,
+        if turn.prefer_tcp {
+            ", clients over TCP, relaying between its own allocations only"
+        } else {
+            ""
+        }
     );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -454,7 +467,7 @@ fn serve(args: &[String]) -> Result<(), String> {
     println!("certificate fingerprint (clients: --pin): {fingerprint}");
     match &turn {
         Some(turn) => println!(
-            "STUN/TURN on UDP {} for {}, relay ports {}-{}{}",
+            "STUN/TURN on UDP and TCP {} for {}, relay ports {}-{}{}",
             turn.listen,
             turn.public_ip,
             turn.relay_ports.0,
@@ -548,12 +561,15 @@ fn turn_config(args: &[String], names: &[String]) -> Result<Option<turn::TurnCon
     };
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
-    Ok(Some(turn::TurnConfig::new(
-        SocketAddr::new(IpAddr::from([0, 0, 0, 0]), port),
-        public_ip,
-        relay_ports,
-        args.iter().any(|arg| arg == "--relay-private"),
-        secret,
-        capacity_mbps(args)? * 1e6 / 8.0,
-    )))
+    Ok(Some(
+        turn::TurnConfig::new(
+            SocketAddr::new(IpAddr::from([0, 0, 0, 0]), port),
+            public_ip,
+            relay_ports,
+            args.iter().any(|arg| arg == "--relay-private"),
+            secret,
+            capacity_mbps(args)? * 1e6 / 8.0,
+        )
+        .preferring_tcp(args.iter().any(|arg| arg == "--prefer-tcp")),
+    ))
 }
