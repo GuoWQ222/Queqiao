@@ -75,7 +75,7 @@
 
 <img src="docs/images/relay-server-locations.png" width="900" alt="8 relay servers in 6 cities. Beijing, Shanghai, Guangzhou, Chengdu and the first Hong Kong server each have a peak bandwidth of 200 Mbps. Hong Kong2 and both Los Angeles servers are China Optimized and each has 200 Mbps of bandwidth.">
 
-<img src="docs/images/latency.png" width="720" alt="Same LAN: 7 ms. LAN to a 4G/5G phone hotspot: 50 ms. Mainland China LAN to a US AT&amp;T network: 160 ms.">
+<img src="docs/images/latency.png" width="900" alt="Direct P2P latency is 7 ms over Wi-Fi on the same LAN, 10 ms over Wi-Fi on LANs in different areas, and 35 ms between a 4G/5G phone hotspot and a PC on Wi-Fi. From a LAN in Beijing, latency is 38 ms to the Hong Kong2 relay and 160 ms to the Los Angeles relay.">
 
 ---
 
