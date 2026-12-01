@@ -29,10 +29,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.waterfall
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -62,7 +67,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -435,15 +443,25 @@ private const val TAB_SLIDE_MS = 200
 private fun RailTab(landscape: Boolean, choices: SessionChoices, modifier: Modifier) {
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val safe = WindowInsets.safeDrawing
+    // What takes a whole edge: the system's bars when shown, the keyboard, a screen's curved edges. A display cutout
+    // (a camera's hole) only where it is ([cutoutBoxes]): as an inset it walled off its whole side (TabRoom).
+    val edges = WindowInsets.systemBars.union(WindowInsets.ime).union(WindowInsets.waterfall)
+    // Read so that a change of the cutout (the phone turned) composes the tab again; its boxes come from the view.
+    val cutout = WindowInsets.displayCutout
+    cutout.getLeft(density, direction) + cutout.getTop(density) + cutout.getRight(density, direction) +
+        cutout.getBottom(density)
+    val view = LocalView.current
+    // Where this box is in the window: the cutouts' boxes are the window's.
+    var origin by remember { mutableStateOf(Offset.Zero) }
     val scope = rememberCoroutineScope()
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }) {
         val room = with(density) {
             TabRoom(
                 width = constraints.maxWidth.toFloat(), height = constraints.maxHeight.toFloat(),
-                left = safe.getLeft(density, direction).toFloat(), top = safe.getTop(density).toFloat(),
-                right = safe.getRight(density, direction).toFloat(), bottom = safe.getBottom(density).toFloat(),
+                left = edges.getLeft(density, direction).toFloat(), top = edges.getTop(density).toFloat(),
+                right = edges.getRight(density, direction).toFloat(), bottom = edges.getBottom(density).toFloat(),
                 size = TAB.toPx(), out = TAB_OUT.toPx(), margin = TAB_MARGIN.toPx(),
+                cutouts = cutoutBoxes(view, origin),
             )
         }
         val rest = room.center(choices.tabPlace(landscape)).let { (x, y) -> Offset(x, y) }
@@ -507,6 +525,15 @@ private fun RailTab(landscape: Boolean, choices: SessionChoices, modifier: Modif
         ) {
             Image(painterResource(R.drawable.magpie), stringResource(R.string.rail_show), Modifier.size(24.dp))
         }
+    }
+}
+
+/** The display's cutouts (Android 9 and later: their bounding boxes) in the coordinates of a box at [origin]. */
+private fun cutoutBoxes(view: android.view.View, origin: Offset): List<CutoutBox> {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return emptyList()
+    val rects = view.rootWindowInsets?.displayCutout?.boundingRects ?: return emptyList()
+    return rects.map {
+        CutoutBox(it.left - origin.x, it.top - origin.y, it.right - origin.x, it.bottom - origin.y)
     }
 }
 

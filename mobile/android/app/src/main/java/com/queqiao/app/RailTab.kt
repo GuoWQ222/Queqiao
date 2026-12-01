@@ -28,13 +28,20 @@ data class TabPlace(val edge: TabEdge, val along: Float) {
     }
 }
 
+/** A rectangle of the screen in pixels: a display cutout's bounding box (a camera's hole, a notch). */
+data class CutoutBox(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
 /**
- * The room the tab moves in, in pixels: the screen ([width] x [height]) and its safe area's insets ([left], [top],
- * [right], [bottom]: cutouts, the system's bars when shown, the keyboard), the tab [size] across, how far it sits past
- * the safe area's edge ([out], less than half its size, so most of it stays to be tapped), and how far it keeps from
- * the safe area's corners along an edge ([margin]: a screen's rounded corners). Any place on any edge leaves the whole
- * visible part of the tab inside the safe area, whatever the size and the insets are now (after the phone turned or
- * the window changed size).
+ * The room the tab moves in, in pixels: the screen ([width] x [height]) and the insets that take a whole edge ([left],
+ * [top], [right], [bottom]: the system's bars when shown, the keyboard, a screen's curved edges), the display's cutouts
+ * as they are ([cutouts]: a camera's hole takes a small part of an edge only), the tab [size] across, how far it sits
+ * past the edge ([out], less than half its size, so most of it stays to be tapped), and how far it keeps from the
+ * corners along an edge and from a cutout ([margin]: a screen's rounded corners). Any place on any edge leaves the
+ * whole visible part of the tab inside the insets and clear of the cutouts, whatever the size and the insets are now
+ * (after the phone turned or the window changed size).
+ *
+ * The cutouts were the whole edge's before (the safe area's inset): turned to landscape, a phone's camera hole made an
+ * invisible wall along all of that side, and the tab could not reach it anywhere (the user, 2026-12-02).
  */
 data class TabRoom(
     val width: Float,
@@ -46,15 +53,45 @@ data class TabRoom(
     val size: Float,
     val out: Float,
     val margin: Float,
+    val cutouts: List<CutoutBox> = emptyList(),
 ) {
     private val half get() = size / 2
 
-    /** The tab's centre across an edge: on the safe area's edge, moved [out] past it. */
+    /** The tab's centre across an edge: on the edge, moved [out] past it. */
     private fun across(edge: TabEdge): Float = when (edge) {
         TabEdge.Left -> left + half - out
         TabEdge.Top -> top + half - out
         TabEdge.Right -> width - right - half + out
         TabEdge.Bottom -> height - bottom - half + out
+    }
+
+    /** A cutout grown by [margin] all round: how near the tab may come. */
+    private fun CutoutBox.kept() = CutoutBox(left - margin, top - margin, right + margin, bottom + margin)
+
+    /** Whether the tab with its centre at ([x], [y]) comes nearer a cutout than [margin]. */
+    private fun CutoutBox.reached(x: Float, y: Float): Boolean {
+        val kept = kept()
+        return x + half > kept.left && x - half < kept.right && y + half > kept.top && y - half < kept.bottom
+    }
+
+    /** The tab's centre across [edge] at [along]: on the edge, or in from it past a cutout there. */
+    private fun across(edge: TabEdge, along: Float): Float {
+        var at = across(edge)
+        // Again after each move: one cutout's way out may reach another.
+        repeat(cutouts.size) {
+            for (cutout in cutouts) {
+                val (x, y) = if (edge == TabEdge.Left || edge == TabEdge.Right) at to along else along to at
+                if (!cutout.reached(x, y)) continue
+                val kept = cutout.kept()
+                at = when (edge) {
+                    TabEdge.Left -> kept.right + half
+                    TabEdge.Top -> kept.bottom + half
+                    TabEdge.Right -> kept.left - half
+                    TabEdge.Bottom -> kept.top - half
+                }
+            }
+        }
+        return at
     }
 
     /** The range of the tab's centre along an edge (its middle only when the room is too small for the tab). */
@@ -71,16 +108,34 @@ data class TabRoom(
     fun center(place: TabPlace): Pair<Float, Float> {
         val span = span(place.edge)
         val along = span.start + (span.endInclusive - span.start) * place.along.coerceIn(0f, 1f)
-        val across = across(place.edge)
+        val across = across(place.edge, along)
         return if (place.edge == TabEdge.Left || place.edge == TabEdge.Right) across to along else along to across
     }
 
-    /** The tab's centre while a finger moves it: anywhere between where it would sit on each of the four edges. */
+    /**
+     * The tab's centre while a finger moves it: anywhere between where it would sit on each of the four edges, and
+     * clear of the cutouts (moved out of one the shortest way, so it slides round a camera's hole).
+     */
     fun clamp(x: Float, y: Float): Pair<Float, Float> {
         val (minX, maxX) = across(TabEdge.Left) to across(TabEdge.Right)
         val (minY, maxY) = across(TabEdge.Top) to across(TabEdge.Bottom)
-        return (if (maxX >= minX) x.coerceIn(minX, maxX) else (minX + maxX) / 2) to
-            (if (maxY >= minY) y.coerceIn(minY, maxY) else (minY + maxY) / 2)
+        fun inside(x: Float, y: Float) =
+            (if (maxX >= minX) x.coerceIn(minX, maxX) else (minX + maxX) / 2) to
+                (if (maxY >= minY) y.coerceIn(minY, maxY) else (minY + maxY) / 2)
+        var at = inside(x, y)
+        repeat(cutouts.size) {
+            for (cutout in cutouts) {
+                if (!cutout.reached(at.first, at.second)) continue
+                val kept = cutout.kept()
+                val (ax, ay) = at
+                at = listOf(
+                    kept.left - half to ay, kept.right + half to ay, ax to kept.top - half, ax to kept.bottom + half,
+                ).map { (cx, cy) -> inside(cx, cy) }
+                    .filter { (cx, cy) -> !cutout.reached(cx, cy) }
+                    .minByOrNull { (cx, cy) -> hypot(cx - ax, cy - ay) } ?: at
+            }
+        }
+        return at
     }
 
     /**
@@ -94,7 +149,7 @@ data class TabRoom(
             val span = span(edge)
             val sideways = edge == TabEdge.Left || edge == TabEdge.Right
             val along = (if (sideways) y else x).coerceIn(span.start, span.endInclusive)
-            val across = across(edge)
+            val across = across(edge, along)
             val distance = if (sideways) hypot(x - across, y - along) else hypot(x - along, y - across)
             if (distance < bestDistance) {
                 bestDistance = distance

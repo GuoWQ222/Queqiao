@@ -11,7 +11,8 @@ class RailTabTest {
     private fun room(
         width: Float = 1000f, height: Float = 500f,
         left: Float = 0f, top: Float = 0f, right: Float = 0f, bottom: Float = 0f,
-    ) = TabRoom(width, height, left, top, right, bottom, size = 40f, out = 10f, margin = 5f)
+        cutouts: List<CutoutBox> = emptyList(),
+    ) = TabRoom(width, height, left, top, right, bottom, size = 40f, out = 10f, margin = 5f, cutouts = cutouts)
 
     private fun assertAt(x: Float, y: Float, actual: Pair<Float, Float>) {
         assertEquals(x, actual.first, 1e-3f)
@@ -31,6 +32,44 @@ class RailTabTest {
         assertAt(1000f - 30f - 20f + 10f, 250f, room(right = 30f).center(TabPlace.default(true)))
         assertAt(500f, 500f - 20f - 20f + 10f, room(height = 500f, bottom = 20f).center(TabPlace.default(false)))
         assertAt(990f, (60f + 500f) / 2, room(top = 60f).center(TabPlace.default(true)))
+    }
+
+    /**
+     * A camera's hole keeps the tab from itself only (the user, 2026-12-02: in landscape the hole's inset walled off
+     * the whole left side): a phone turned with its hole on the left, 80 px deep from 200 to 300 px down.
+     */
+    @Test
+    fun aCameraHoleKeepsTheTabFromItselfOnly() {
+        val hole = room(cutouts = listOf(CutoutBox(0f, 200f, 80f, 300f)))
+        fun leftAt(y: Float) = hole.center(TabPlace(TabEdge.Left, (y - 25f) / 450f))
+        // Away from the hole the tab reaches the left edge as it does the others: 10 px past it.
+        assertAt(10f, 50f, leftAt(50f))
+        assertAt(10f, 450f, leftAt(450f))
+        // Beside the hole it stays its margin clear of it (80 + 5 + 20), and just past it it is back at the edge.
+        assertAt(105f, 250f, leftAt(250f))
+        assertAt(105f, 180f, leftAt(180f))
+        assertAt(10f, 325f, leftAt(325f))
+        // Let go beside the hole: on the left side there, where it sits beside it.
+        assertPlace(TabEdge.Left, (250f - 25f) / 450f, hole.snap(30f, 250f))
+        // Dragged into the hole it goes round it the shortest way (above it, the first of two as near), and moves freely
+        // elsewhere.
+        assertAt(10f, 175f, hole.clamp(10f, 250f))
+        assertAt(10f, 325f, hole.clamp(10f, 290f))
+        assertAt(200f, 250f, hole.clamp(200f, 250f))
+        // Without a hole, as always.
+        assertAt(10f, 250f, room().center(TabPlace(TabEdge.Left, (250f - 25f) / 450f)))
+    }
+
+    /** A notch at the top in portrait keeps the tab below it there, and only there. */
+    @Test
+    fun aNotchKeepsTheTabBelowItOnlyWhereItIs() {
+        val notch = room(width = 500f, height = 1000f, cutouts = listOf(CutoutBox(200f, 0f, 300f, 60f)))
+        fun topAt(x: Float) = notch.center(TabPlace(TabEdge.Top, (x - 25f) / 450f))
+        assertAt(250f, 85f, topAt(250f))
+        assertAt(100f, 10f, topAt(100f))
+        assertAt(400f, 10f, topAt(400f))
+        // The other edges do not see it.
+        assertAt(490f, 500f, notch.center(TabPlace(TabEdge.Right, 0.5f)))
     }
 
     @Test
