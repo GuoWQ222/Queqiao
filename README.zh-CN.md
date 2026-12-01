@@ -73,7 +73,7 @@
 
 ### 延迟
 
-<img src="docs/images/relay-server-locations.png" width="900" alt="8 台中转服务器分布在 6 座城市。北京、上海、广州、成都及香港一号的峰值带宽均为 200 Mbps。香港二号和洛杉矶的两台服务器均使用中国优化线路，每台带宽为 200 Mbps。">
+<img src="docs/images/relay-server-locations-zh-CN.png" width="900" alt="8 台中转服务器分布在 6 座城市。北京、上海、广州、成都及香港一号的峰值带宽均为 200 Mbps。香港二号和洛杉矶的两台服务器均使用中国优化线路，每台带宽为 200 Mbps。">
 
 <img src="docs/images/latency-zh-CN.png" width="900" alt="P2P 直连时，同一局域网内通过 Wi-Fi 连接为 7 ms，不同区域的局域网之间通过 Wi-Fi 连接为 10 ms，4G/5G 手机热点与电脑 Wi-Fi 之间为 35 ms。从北京局域网到香港 2 号中转服务器为 38 ms，到洛杉矶中转服务器为 160 ms。">
 
