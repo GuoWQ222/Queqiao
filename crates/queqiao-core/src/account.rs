@@ -247,8 +247,8 @@ pub enum ClientMessage {
     },
     /// How far each relay of `Welcome`'s list is from this device (only to a server with `features::RELAYS`). `tcp`:
     /// this program reaches relays over TCP (TURN over TCP) and measured those `NamedRelay::tcp` marks so; only such
-    /// programs are given those relays, and only for sessions with another such program. False from programs before
-    /// it.
+    /// programs are given those relays, and only for sessions with another such program. Such a program says so at
+    /// once after logging in (no round trips yet), then sends the round trips. False from programs before it.
     RelayRtts {
         rtts: Vec<RelayRtt>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

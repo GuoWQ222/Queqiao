@@ -39,6 +39,15 @@ pub(crate) fn spawn(
     tcp: Vec<String>,
     commands: Sender<ClientMessage>,
 ) {
+    // That it reaches relays over TCP at once, before the round trips (about 2 s): a session asked for meanwhile by the
+    // other end is given the relays that want TCP too (found 2026-12-01: an agent that had just logged in was taken
+    // for one that cannot, and its session went past such a relay). The list comes with the round trips.
+    if over_tcp() {
+        let _ = commands.send(ClientMessage::RelayRtts {
+            rtts: Vec::new(),
+            tcp: true,
+        });
+    }
     let _ = std::thread::Builder::new()
         .name("queqiao-relay-rtt".into())
         .spawn(move || {
