@@ -413,6 +413,30 @@ pub(crate) fn session(
 
 /// The Network group as things are now: `choice`, the relay servers the account offers (by name), whether the session
 /// was given a relay (a change then reaches it at once).
+/// The watchdog's name for a window event, and what tells it apart (a menu item's id).
+fn window_step(event: &WindowEvent) -> (&'static str, u32) {
+    match event {
+        WindowEvent::Menu(id) => ("a menu command", u32::from(*id)),
+        WindowEvent::Value { id, .. } => ("a slider", u32::from(*id)),
+        WindowEvent::Key { scancode, .. } => ("a key", u32::from(*scancode)),
+        WindowEvent::FilesDropped(_) => ("files dropped", 0),
+        _ => ("a window event", 0),
+    }
+}
+
+/// The watchdog's name for a network event.
+fn peer_step(event: &PeerEvent) -> &'static str {
+    match event {
+        PeerEvent::Video { .. } => "a network event: video",
+        PeerEvent::Audio { .. } => "a network event: sound",
+        PeerEvent::Data(_) => "a network event: a message",
+        PeerEvent::StreamData(..) => "a network event: stream data",
+        PeerEvent::Path(_) => "a network event: the path",
+        PeerEvent::Closed(_) => "a network event: closed",
+        _ => "a network event",
+    }
+}
+
 fn relay_panel_now(
     peer: &Peer,
     signal: &mut dyn Signaling,
@@ -566,6 +590,12 @@ pub(crate) fn run_session(
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
     lines.push(format!("agent: {agent}"));
+    // The session loop's watchdog, and the viewer's own session log (watchdog.rs): a step that blocks is written down
+    // as it happens.
+    let watchdog = crate::watchdog::Watchdog::start(
+        &format!("{} {agent}", queqiao_core::local_time_minutes()),
+        started,
+    );
     // ICE started again inside the session after a network change on either side (queqiao_transport::Restarter): its
     // signaling goes through `signal` (the account's session, or a link to the account's thread).
     let mut restarter = queqiao_transport::Restarter::new(Role::Viewer);
@@ -1137,6 +1167,7 @@ pub(crate) fn run_session(
     let mut last_notice: Option<(String, Instant)> = None;
 
     'session: loop {
+        watchdog.step("the loop's own work", 0);
         if let Some(overlay) = overlay.as_mut() {
             overlay.tick();
             if overlay.take_card_closed() {
@@ -1438,6 +1469,12 @@ pub(crate) fn run_session(
             ));
         }
         for event in window.take_events().into_iter().chain(test_events) {
+            let (step, detail) = window_step(&event);
+            watchdog.step(step, detail);
+            // Every command chosen (a click on the bar or the control center; Super Screen's among them).
+            if let WindowEvent::Menu(id) = event {
+                watchdog.note(&format!("menu command {id:#x}"));
+            }
             // The control center's volume slider.
             if let WindowEvent::Value { id, value } = event {
                 if id == MENU_VOLUME {
@@ -2285,10 +2322,13 @@ pub(crate) fn run_session(
                 );
             }
         }
+        watchdog.step("the network's restarter", 0);
         restarter.step(&peer, signal, lines);
 
+        watchdog.step("waiting for the network", 0);
         let mut event = peer.wait_event(Duration::from_millis(2));
         while let Some(current) = event.take() {
+            watchdog.step(peer_step(&current), 0);
             match current {
                 PeerEvent::Connected => connected_after = Some(started.elapsed()),
                 PeerEvent::ChannelOpen => {
@@ -2475,6 +2515,7 @@ pub(crate) fn run_session(
                             break 'frame;
                         }
                         let decode_start = Instant::now();
+                        watchdog.step("decode", data.len() as u32);
                         decoder
                             .decode(&data, time_90khz as i64, &mut decoded)
                             .map_err(|e| format!("decode: {}", describe(e)))?;
@@ -2483,6 +2524,12 @@ pub(crate) fn run_session(
                             .push(decode_start.elapsed().as_secs_f64() * 1e3);
                         for picture in decoded.drain(..) {
                             stats.decoded += 1;
+                            if picture_size != (picture.width, picture.height) {
+                                watchdog.note(&format!(
+                                    "pictures at {}x{}",
+                                    picture.width, picture.height
+                                ));
+                            }
                             picture_size = (picture.width, picture.height);
                             // Tests: pictures at the Super Screen's size, then off again.
                             if let Some((width, height)) = options.super_screen_test
@@ -2531,6 +2578,7 @@ pub(crate) fn run_session(
                                 }
                             }
                             let show_start = Instant::now();
+                            watchdog.step("show the picture", 0);
                             presenter
                                 .show(&picture.texture, picture_size, &window)
                                 .map_err(|e| format!("show: {}", describe(e)))?;
@@ -2899,6 +2947,7 @@ pub(crate) fn run_session(
                 },
                 PeerEvent::KeyframeRequested => {}
                 PeerEvent::Path(path) => {
+                    watchdog.note(&format!("path: {path}"));
                     status.relayed = path.starts_with("relayed");
                     status.relay = queqiao_transport::relay_name(&path)
                         .unwrap_or_default()
@@ -3129,6 +3178,8 @@ pub(crate) fn run_session(
         "ended: {}",
         closed.unwrap_or_else(|| "time is up".into())
     ));
+    watchdog.step("the session's end", 0);
+    watchdog.finish(lines);
     let test_steps = input_test_steps(options).len();
     let test_done = !options.input_test || test_step == test_steps;
     if relay_test.as_ref().is_some_and(|test| test.step < 4) {

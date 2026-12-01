@@ -31,6 +31,7 @@ mod options;
 mod pointer;
 mod session;
 mod system_keys;
+mod watchdog;
 
 #[cfg(windows)]
 mod win;
