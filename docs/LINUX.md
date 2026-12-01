@@ -252,7 +252,13 @@ shown, a notice afterwards: the person's agent when the session is unlocked or e
 keeps it for whoever signs in next. Where an X11 screen lets it, the helper shows the session banner there.
 
 Packages and updates: scripts/package_linux.sh makes the .deb and the .rpm (packaging/linux: the unit, the system user,
-folders, uinput, PAM, desktop entries, icons from assets/queqiao.ico). An installed Queqiao updates through the service:
+folders, uinput, PAM, desktop entries, icons from assets/queqiao.ico). The packages for people are built in an Ubuntu
+20.04 root (scripts/focal_root_linux.sh setup, then `scripts/focal_root_linux.sh package --server ... --pin ...`), so the
+programs need glibc 2.31 at most and run on Ubuntu 20.04, Debian 11, Fedora 32 and every later one; OpenSSL is built
+into them (no libssl of the system's). The package script checks both and writes the glibc the programs need into the
+.deb's and the .rpm's dependencies (2026-12-01: packages built on 22.04 needed glibc 2.35 and OpenSSL 3, and Ubuntu
+20.04 could neither install nor run them). On 20.04 the person's desktop is captured on X11 (its default session);
+Wayland there would need PipeWire 0.3, which 20.04 does not have. An installed Queqiao updates through the service:
 the person's agent finds the manifest for its kind of package on the feed, downloads and checks it, and hands it to the
 service, which checks it again (the release key, size and SHA-256, a later version, the system's kind of package and
 Queqiao's name), installs it from a systemd unit of its own (installing restarts the service) and puts back the package

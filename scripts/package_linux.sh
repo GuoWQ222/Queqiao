@@ -1,7 +1,10 @@
 #!/bin/bash
 # Queqiao's Linux packages (docs/LINUX.md): a .deb (Ubuntu, Debian) and an .rpm (Fedora, openSUSE, RHEL), from one
 # release build and packaging/linux (files.txt says what goes where). On a Linux build machine with Rust and dpkg-deb;
-# the .rpm needs rpmbuild (on Ubuntu: the rpm package).
+# the .rpm needs rpmbuild (on Ubuntu: the rpm package). The packages for people are built on the oldest system they
+# support, Ubuntu 20.04 (scripts/focal_root_linux.sh package ...): the programs then need glibc 2.31 at most, which this
+# checks (2026-12-01: built on 22.04 they needed 2.35 and OpenSSL 3, and Ubuntu 20.04 could neither install nor run
+# them). OpenSSL is built here and linked into the programs, so they need no system OpenSSL (1.1 or 3).
 # Usage: scripts/package_linux.sh [--test] [--version x.y.z] [--out <folder>] (--server <host:port> --pin <sha256> | --no-server)
 #   --test     the tests' build (the test-switches features: the options the service's test settings pass to its
 #              agents); never published
@@ -12,7 +15,8 @@
 #              the public repository.
 #   --no-server  packages without a server built in, meant so (a self-hosted server: every new person types it and its
 #              SHA-256). One of the two is needed, except with --test.
-# Environment: CARGO_ARGS (more for cargo build, e.g. --offline).
+# Environment: CARGO_ARGS (more for cargo build, e.g. --offline); GLIBC_MAX (2.31): the newest glibc the programs for
+# people may need.
 # Prints PACKAGE_DEB <file>, PACKAGE_RPM <file>, then PACKAGE_DONE, or PACKAGE_FAIL <step>.
 set -u
 ws=$(cd "$(dirname "$0")/.." && pwd)
@@ -57,6 +61,34 @@ else
     echo "server built in: none (typed in the login form)"
 fi
 
+# OpenSSL (str0m's DTLS), built here and linked statically, from the source the openssl-src crate carries (the version
+# Cargo.lock names), as scripts/package_macos.sh does: /usr/local as the prefix, no engines or modules (nothing loaded
+# at run time), none of our C flags. Kept in the build folder for the next run of the same version.
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+openssl_version=$(awk '/^name = "openssl-src"$/ { getline; gsub(/"/, "", $3); print $3 }' "$ws/Cargo.lock")
+[ -n "$openssl_version" ] || fail "openssl-src's version not in Cargo.lock"
+# shellcheck disable=SC2086
+(cd "$ws" && cargo fetch -q ${CARGO_ARGS:-}) || fail "cargo fetch"
+openssl_source=$(ls -d "$cargo_home"/registry/src/*/"openssl-src-$openssl_version"/openssl 2> /dev/null | head -1)
+[ -f "$openssl_source/Configure" ] || fail "no source of OpenSSL (openssl-src $openssl_version) in $cargo_home"
+openssl_folder=$target/openssl-linux-$openssl_version
+openssl_dir=$openssl_folder/install/usr/local
+if ! [ -f "$openssl_dir/lib/libssl.a" ] || ! [ -f "$openssl_dir/lib/libcrypto.a" ]; then
+    echo "building OpenSSL $openssl_version"
+    rm -rf "$openssl_folder" && mkdir -p "$openssl_folder/source" && cp -R "$openssl_source/." "$openssl_folder/source/"         || fail "OpenSSL source"
+    (
+        cd "$openssl_folder/source" || exit 1
+        unset CFLAGS CXXFLAGS
+        perl ./Configure linux-x86_64 --prefix=/usr/local --openssldir=/usr/local/ssl --libdir=lib no-shared no-module \
+            no-engine no-tests no-comp no-zlib no-zlib-dynamic no-legacy no-ssl3 no-md2 no-rc5 no-weak-ssl-ciphers \
+            no-camellia no-idea no-seed > "$openssl_folder/configure.log" 2>&1 \
+            && make -j "$(nproc)" build_libs > "$openssl_folder/make.log" 2>&1 \
+            && make install_dev DESTDIR="$openssl_folder/install" > "$openssl_folder/install.log" 2>&1
+    ) || { tail -20 "$openssl_folder"/*.log; fail "OpenSSL"; }
+fi
+export OPENSSL_NO_VENDOR=1 OPENSSL_STATIC=1 OPENSSL_DIR=$openssl_dir
+
 features=()
 [ $test = 1 ] && features=(--features "queqiao-agent/test-switches,queqiao-viewer/test-switches,queqiao-service/test-switches")
 build_dir=$target
@@ -65,8 +97,6 @@ if [ $test = 0 ]; then
     # error messages (/root/.cargo/registry/src/<mirror>/..., the builder's folders: the security review of
     # 2026-11-26): rewritten to cargo/..., rustup/..., queqiao/..., target/.... In a folder of its own (as Windows'
     # target\ship): with other flags than the tests' builds, a shared one would build everything again each time.
-    cargo_home=${CARGO_HOME:-$HOME/.cargo}
-    rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     build_dir=$target/ship
     sep=$(printf '\037')
     export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$rustup_home=rustup$sep--remap-path-prefix=$build_dir=target$sep--remap-path-prefix=$ws=queqiao"
@@ -157,6 +187,25 @@ if [ $test = 0 ]; then
     done
     echo "release key: ${release_key:0:16}... (not the test key)"
 fi
+# What the programs need of the system: glibc (the newest symbol version they use, the packages' dependency) and no
+# OpenSSL of the system's (built in above). For people, glibc 2.31 at most (Ubuntu 20.04, Debian 11): built on a newer
+# system they would not run there.
+glibc_max=${GLIBC_MAX:-2.31}
+glibc=2.17
+for program in queqiao-agent queqiao-viewer queqiao-service; do
+    file=$stage/usr/lib/queqiao/$program
+    if readelf -d "$file" | grep -E 'NEEDED.*(libssl|libcrypto)' > /dev/null; then
+        fail "$program links the system's OpenSSL"
+    fi
+    newest=$(objdump -T "$file" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+    [ -n "$newest" ] || fail "$program: no glibc symbol versions read"
+    glibc=$(printf '%s\n%s\n' "$glibc" "$newest" | sort -V | tail -1)
+done
+echo "the programs need glibc $glibc or newer, no system OpenSSL"
+if [ $test = 0 ] && [ "$(printf '%s\n%s\n' "$glibc" "$glibc_max" | sort -V | tail -1)" != "$glibc_max" ]; then
+    fail "the programs need glibc $glibc, newer than $glibc_max: build in the Ubuntu 20.04 root (scripts/focal_root_linux.sh package ...)"
+fi
+
 # The server asked for is in the programs that log in.
 if [ -n "$server" ]; then
     for program in queqiao-agent queqiao-viewer; do
@@ -175,7 +224,7 @@ Package: queqiao
 Version: $version
 Architecture: amd64
 Maintainer: Queqiao <129141646+GuoWQ222@users.noreply.github.com>
-Depends: libc6 (>= 2.35), libstdc++6, libgcc-s1, libssl3 | libssl3t64, curl, systemd
+Depends: libc6 (>= $glibc), libstdc++6, libgcc-s1, curl, systemd
 Recommends: libpulse0, libpipewire-0.3-0 | libpipewire-0.3-0t64, libxkbcommon0, libegl1, zenity, libnotify-bin, xdg-desktop-portal
 Section: net
 Priority: optional
@@ -201,7 +250,8 @@ if command -v rpmbuild > /dev/null 2>&1; then
     install -m 0644 "$ws/packaging/linux/pam.fedora" "$rpm_stage/etc/pam.d/queqiao" || fail "rpm pam"
     top=$out/rpmbuild
     rm -rf "$top" && mkdir -p "$top/SPECS" || fail rpmbuild
-    sed -e "s|@VERSION@|$version|" -e "s|@STAGE@|$rpm_stage|" "$ws/packaging/linux/rpm/queqiao.spec.in" > "$top/SPECS/queqiao.spec"
+    sed -e "s|@VERSION@|$version|" -e "s|@STAGE@|$rpm_stage|" -e "s|@GLIBC@|$glibc|" "$ws/packaging/linux/rpm/queqiao.spec.in" \
+        > "$top/SPECS/queqiao.spec"
     rpmbuild -bb --quiet --define "_topdir $top" --define "_rpmdir $out" \
         --define "_build_name_fmt %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" "$top/SPECS/queqiao.spec" \
         > "$out/rpmbuild.log" 2>&1 || { tail -5 "$out/rpmbuild.log"; fail rpmbuild; }
