@@ -106,7 +106,7 @@
 |---|---|:---:|:---:|
 | **Windows** | Windows 10（1809 或更高版本）、Windows 11，x64 | ✅ | ✅ 安装服务后也可访问登录界面 |
 | **Linux** | glibc 2.31 或更高版本（Ubuntu 20.04+、Debian 11+、Fedora 32+），x86_64 | ✅ | ✅ 支持 X11 和 Wayland（Wayland 需要 PipeWire 0.3，即 Ubuntu 22.04+），安装服务后也可访问登录界面 |
-| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | ✅ | ✅ 需安装服务，并授予“录屏与系统录音”和“辅助功能”权限 |
+| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | 即将推出 | 即将推出 |
 | **Android** | Android 8.0 或更高版本 | 即将推出 | ❌ 不支持 |
 | **iOS / iPadOS** | iOS 15 或更高版本 | 即将推出 | ❌ 不支持，iOS 不允许应用远程控制本机 |
 | **HarmonyOS NEXT** | HarmonyOS 5（API 12）或更高版本 | 即将推出 | ❌ 不支持 |

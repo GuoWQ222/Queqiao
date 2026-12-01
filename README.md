@@ -106,7 +106,7 @@ Sessions on a phone work the same way. Choose a device and tap **Connect**. Tap 
 |---|---|:---:|:---:|
 | **Windows** | Windows 10 (1809 or later), Windows 11; x64 | ✅ | ✅ including the sign-in screen, with the service |
 | **Linux** | glibc 2.31 or later (Ubuntu 20.04+, Debian 11+, Fedora 32+); x86_64 | ✅ | ✅ on X11 and Wayland (Wayland needs PipeWire 0.3: Ubuntu 22.04+), including the sign-in screen, with the service |
-| **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | ✅ | ✅ with the service; needs the Screen Recording and Accessibility permissions |
+| **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | Coming soon | Coming soon |
 | **Android** | Android 8.0 or later | Coming soon | ❌ Not supported |
 | **iOS / iPadOS** | iOS 15 or later | Coming soon | ❌ Not supported (iOS does not allow apps to remotely control the device) |
 | **HarmonyOS NEXT** | HarmonyOS 5 (API 12) or later | Coming soon | ❌ Not supported |
