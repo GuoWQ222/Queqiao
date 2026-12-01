@@ -409,9 +409,10 @@ impl Peer {
                 let (offer, pending) = api
                     .apply()
                     .ok_or_else(|| Error("nothing to offer".into()))?;
+                let offer = offered(&offer.to_sdp_string(), relay_only);
                 let offer = match &identity {
-                    Some(identity) => quic::add_to_sdp(&offer.to_sdp_string(), identity),
-                    None => offer.to_sdp_string(),
+                    Some(identity) => quic::add_to_sdp(&offer, identity),
+                    None => offer,
                 };
                 let offer = punch::add_to_sdp(&offer, &local_nats);
                 signal.send("offer", &offer)?;
@@ -432,11 +433,10 @@ impl Peer {
                 remote_candidates = candidates_of(&offer_text, None);
                 let offer = SdpOffer::from_sdp_string(&offer_text).map_err(err)?;
                 let answer = rtc.sdp_api().accept_offer(offer).map_err(err)?;
+                let answer = offered(&answer.to_sdp_string(), relay_only);
                 let answer = match (&identity, &peer_quic) {
-                    (Some(identity), Some(_)) => {
-                        quic::add_to_sdp(&answer.to_sdp_string(), identity)
-                    }
-                    _ => answer.to_sdp_string(),
+                    (Some(identity), Some(_)) => quic::add_to_sdp(&answer, identity),
+                    _ => answer,
                 };
                 // Only to a Queqiao that punches too (it sent its own NAT): an older one is not told.
                 let answer = if remote_nats.is_empty() {
@@ -593,6 +593,7 @@ impl Peer {
             video_noted: (0, 0, 0, None),
             fec_tx: None,
             parity_left_out: 0,
+            stale_sends: (0, false),
             video_pts: Vec::new(),
             losses: VecDeque::new(),
             fec_rx: fec::Receiver::new(),
@@ -1024,6 +1025,29 @@ fn receive_extra(
             Err(_) => return,
         }
     }
+}
+
+/// The candidates this side offers, as the SDP leaving it says them (offers and answers, at the start and at each ICE
+/// restart). Never the peer-reflexive ones: str0m's ICE agent adds those it learns from its checks' answers to its own
+/// candidates, for its own pairs, and its SDP then lists them with the others; on sockets that gathering again has
+/// since closed they kept a dead way in play at every restart (2026-12-02: the phone's "always through a relay server"
+/// froze the session, `send_now`). While "always through a relay server" is on (`relay_only`), the relay's alone.
+fn offered(sdp: &str, relay_only: bool) -> String {
+    let keep = |line: &str| {
+        let Some(candidate) = line.strip_prefix("a=candidate:") else {
+            return true;
+        };
+        let mut words = candidate.split_whitespace();
+        let kind = words.by_ref().find(|word| *word == "typ").and(words.next());
+        match kind {
+            Some("prflx") => false,
+            Some("relay") => true,
+            _ => !relay_only,
+        }
+    };
+    sdp.split_inclusive('\n')
+        .filter(|line| keep(line.trim_end()))
+        .collect()
 }
 
 /// The relayed candidates of an SDP (`a=candidate:<foundation> <component> <transport> <priority> <address> <port>
@@ -1471,6 +1495,9 @@ struct Network {
     fec_tx: Option<fec::Sender>,
     /// Parity datagrams made but not sent while the link was full (the report).
     parity_left_out: u64,
+    /// Datagrams ICE wanted sent from an address that is no longer one of this side's sockets (`send_now`), and
+    /// whether that was said since this side last gathered.
+    stale_sends: (u64, bool),
     video_pts: Vec<u8>,
     /// The loss the other side reported (str0m's stats, once a second) over the last seconds: how much parity.
     losses: VecDeque<(Instant, f32)>,
@@ -2145,8 +2172,8 @@ impl Network {
                 api.ice_restart(true);
                 match api.apply() {
                     Some((offer, pending)) => {
-                        let offer =
-                            punch::add_to_sdp(&offer.to_sdp_string(), &self.restart.local_nats);
+                        let offer = offered(&offer.to_sdp_string(), self.restart.relay_only);
+                        let offer = punch::add_to_sdp(&offer, &self.restart.local_nats);
                         self.restart.pending = Some((pending, offer.clone()));
                         self.note("ICE restart: offer made".into());
                         let _ = self.events.send(PeerEvent::RestartSdp(offer));
@@ -2535,6 +2562,7 @@ impl Network {
         self.restart.servers = servers;
         self.restart.main_gone = false;
         self.restart.moves += 1;
+        self.stale_sends.1 = false;
         // Punching keeps nothing of the old network: it starts again with the restart's answer.
         if let Some(punch) = self.punch.as_mut() {
             punch.stop();
@@ -2555,7 +2583,7 @@ impl Network {
         };
         match self.rtc.sdp_api().accept_offer(sdp) {
             Ok(answer) => {
-                let answer = answer.to_sdp_string();
+                let answer = offered(&answer.to_sdp_string(), self.restart.relay_only);
                 let answer = if punch::from_sdp(&offer).is_empty() {
                     answer
                 } else {
@@ -2802,12 +2830,36 @@ impl Network {
                 if self.cut_off(destination) {
                     return None;
                 }
-                let socket = self
-                    .extras
-                    .iter()
-                    .find(|extra| extra.local == source)
-                    .map_or(&self.socket, |extra| &extra.socket);
-                let _ = socket.send_to(contents, destination);
+                // From one of this side's sockets: the main one, or an uplink's or punching's. Not from another (found
+                // 2026-12-02, a phone switching to "always through a relay server" after punching had found a direct
+                // path: the picture froze until the session ended): the ICE agent keeps the peer-reflexive candidates
+                // it learned from its checks' answers, on sockets that gathering again has since closed, and this side
+                // cannot take them out. Sent from the main socket instead, as before, their checks left by another
+                // port: the NAT gave each a new public port, ICE learned that one too, every restart kept them all and
+                // offered them (on "always through a relay server" too), and no restart ever brought the other side
+                // back. Left out, those pairs fail and ICE takes one that works.
+                let socket = if source == self.local {
+                    Some(&self.socket)
+                } else {
+                    self.extras
+                        .iter()
+                        .find(|extra| extra.local == source)
+                        .map(|extra| &*extra.socket)
+                };
+                match socket {
+                    Some(socket) => {
+                        let _ = socket.send_to(contents, destination);
+                    }
+                    None => {
+                        self.stale_sends.0 += 1;
+                        if !self.stale_sends.1 {
+                            self.stale_sends.1 = true;
+                            self.note(format!(
+                                "ICE sends from {source}, a socket gathering again closed: left out (that pair fails)"
+                            ));
+                        }
+                    }
+                }
                 None
             }
         }
@@ -2926,6 +2978,33 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    use super::offered;
+
+    /// The SDP leaving this side (`offered`): never the peer-reflexive candidates the ICE agent learned (a phone's
+    /// relay switch froze the session, 2026-12-02), only the relay's while "always through a relay server" is on, and
+    /// every other line as it was.
+    #[test]
+    fn learned_candidates_are_never_offered_and_relay_only_offers_the_relay() {
+        let sdp = "v=0\r\n\
+            a=ice-ufrag:abcd\r\n\
+            a=candidate:1 1 udp 2130706431 10.0.0.2 5000 typ host\r\n\
+            a=candidate:2 1 udp 1694498815 203.0.113.7 6000 typ srflx raddr 10.0.0.2 rport 5000\r\n\
+            a=candidate:3 1 udp 1862270975 203.0.113.7 23544 typ prflx raddr 10.0.0.2 rport 4999\r\n\
+            a=candidate:4 1 udp 16777215 198.51.100.9 47248 typ relay raddr 10.0.0.2 rport 5000\r\n\
+            a=end-of-candidates\r\n";
+        let all = offered(sdp, false);
+        assert_eq!(all.matches("a=candidate:").count(), 3, "{all}");
+        assert!(!all.contains("typ prflx"));
+        let relay = offered(sdp, true);
+        assert_eq!(relay.matches("a=candidate:").count(), 1, "{relay}");
+        assert!(relay.contains("198.51.100.9 47248 typ relay"));
+        // Nothing else changes, line endings included.
+        assert!(relay.starts_with("v=0\r\na=ice-ufrag:abcd\r\n"));
+        assert!(relay.ends_with("typ relay raddr 10.0.0.2 rport 5000\r\na=end-of-candidates\r\n"));
+        let plain = "v=0\r\na=candidate:1 1 udp 2130706431 10.0.0.2 5000 typ host\r\n";
+        assert_eq!(offered(plain, false), plain);
+    }
+
     /// "Always through a relay server" offers only the relay, and nothing direct without one either: the start fails
     /// then instead of going direct unsaid (the security check of 2026-11-29, L-3). Off, everything is offered.
     #[test]

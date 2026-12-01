@@ -1546,7 +1546,9 @@ impl Engine {
         session.peer.set_relay_choice(choice);
         let now = session.peer.relay_given();
         if now {
-            session.restarter.gather_again(&mut Vec::new());
+            let mut lines = Vec::new();
+            session.restarter.gather_again(&mut lines);
+            lines.iter().for_each(|line| trace(line));
         }
         self.emit(json!({"relay_choice": {"now": now}}));
     }
@@ -1558,9 +1560,11 @@ impl Engine {
             return;
         };
         let mut signal = account.session(&session.device, AccountRole::Agent, &session.id);
+        let mut lines = Vec::new();
         session
             .restarter
-            .step(&session.peer, &mut signal, &mut Vec::new());
+            .step(&session.peer, &mut signal, &mut lines);
+        lines.iter().for_each(|line| trace(line));
     }
 
     /// One event of the session; Some(why) when it ends.
@@ -1732,6 +1736,7 @@ impl Engine {
                         .report_path(&report);
                 }
             }
+            PeerEvent::Note(line) => trace(&line),
             event @ (PeerEvent::NetworkChanged
             | PeerEvent::Disconnected
             | PeerEvent::Reconnected
@@ -1741,9 +1746,11 @@ impl Engine {
                 if let Some(account) = self.account.as_mut() {
                     let mut signal =
                         account.session(&session.device, AccountRole::Agent, &session.id);
+                    let mut lines = Vec::new();
                     session
                         .restarter
-                        .on_event(&event, &session.peer, &mut signal, &mut Vec::new());
+                        .on_event(&event, &session.peer, &mut signal, &mut lines);
+                    lines.iter().for_each(|line| trace(line));
                 }
             }
             _ => {}
@@ -1768,6 +1775,17 @@ impl Engine {
             self.emit(json!({"session": {"state": "ended", "device": session.device, "why": why, "seconds": seconds, "frames": session.frames, "frames_dropped": session.frames_dropped, "files_cut_off": files_cut_off}}));
         }
     }
+}
+
+/// A line of the session's way through the network (the transport's notes: candidates, the path, TURN; and its ICE
+/// restarts): to logcat on Android (tag QueqiaoNet, which Firebase Test Lab keeps), to standard error elsewhere (the
+/// probes' output). The phone kept none before: a relay switch that froze phone sessions (2026-12-02) could be read
+/// only from the PC's side.
+fn trace(line: &str) {
+    #[cfg(target_os = "android")]
+    android::log(line);
+    #[cfg(not(target_os = "android"))]
+    eprintln!("net: {line}");
 }
 
 /// Whether an encoded frame (Annex B for H.264 and H.265, OBUs for AV1) holds a keyframe: an IDR slice (H.264 type 5,

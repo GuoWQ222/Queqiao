@@ -9,6 +9,24 @@ use jni::sys::{jboolean, jint, jlong, jstring};
 
 use crate::Core;
 
+// Android's log (liblog, in every Android): the session's network lines go to logcat (`crate::trace`).
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(
+        priority: std::ffi::c_int,
+        tag: *const std::ffi::c_char,
+        text: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+}
+
+/// `line` to logcat at the info level, tag QueqiaoNet.
+pub(crate) fn log(line: &str) {
+    const INFO: std::ffi::c_int = 4;
+    if let Ok(text) = std::ffi::CString::new(line) {
+        unsafe { __android_log_write(INFO, c"QueqiaoNet".as_ptr(), text.as_ptr()) };
+    }
+}
+
 fn core<'a>(handle: jlong) -> Option<&'a Core> {
     unsafe { (handle as *const Core).as_ref() }
 }

@@ -6,7 +6,9 @@
 //! it writes the pictures as they came into that file. With QQ_PROBE_DROP=<file>, once the device is listed it writes
 //! "ready" there and waits while the script starts the server again (its connections end, as Android ends an app's in
 //! the background): the core must log in again by itself and list the device again, then the session goes on as
-//! always. The events it got are printed as they come.
+//! always. With QQ_PROBE_RELAY, once pictures come it turns "always through a relay server" on as the app's Network
+//! page does (2026-12-02: on phones the picture froze and the path stayed direct): the path must become relayed and
+//! pictures go on through it. The events it got are printed as they come.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -137,6 +139,12 @@ fn main() {
         std::env::var_os("QQ_PROBE_VIDEO").and_then(|path| std::fs::File::create(path).ok());
     let (mut files_started, mut listed, mut files_done) = (false, false, false);
     let mut last_transfers = Value::Null;
+    // QQ_PROBE_RELAY: "always through a relay server" turned on during the session; when the relayed path came, and the
+    // pictures after it.
+    let relay_test = std::env::var_os("QQ_PROBE_RELAY").is_some() && help.is_none();
+    let (mut relay_at, mut relayed_after, mut relay_now) =
+        (None::<Instant>, None::<Duration>, None::<bool>);
+    let mut frames_relayed = 0u64;
     while started.elapsed() < Duration::from_secs(seconds) {
         if files_test && sent_input && !files_started {
             files_started = true;
@@ -156,6 +164,11 @@ fn main() {
             core.command(&json!({"pause": {"paused": false, "sound": true}}).to_string());
             resumed_at = Some(Instant::now());
         }
+        if relay_test && sent_input && relay_at.is_none() && frames > 20 {
+            println!("probe: always through a relay server: on");
+            core.command(&json!({"relay": {"always": true, "server": ""}}).to_string());
+            relay_at = Some(Instant::now());
+        }
         while let Some(event) = core.next_event(Duration::ZERO) {
             println!("event: {event}");
             if event.contains("\"stats\"")
@@ -173,6 +186,16 @@ fn main() {
                 return;
             }
             let value: Value = serde_json::from_str(&event).unwrap_or(Value::Null);
+            if let Some(choice) = value.get("relay_choice") {
+                relay_now = Some(choice["now"] == true);
+            }
+            if let Some(at) = relay_at
+                && relayed_after.is_none()
+                && value["session"]["state"] == "path"
+                && value["session"]["relayed"] == true
+            {
+                relayed_after = Some(at.elapsed());
+            }
             if let Some(problem) = value.get("files_problem") {
                 println!("CORE_PROBE_FAIL files: {problem}");
                 return;
@@ -204,6 +227,9 @@ fn main() {
         }
         if let Some(frame) = core.next_frame(Duration::from_millis(20)) {
             frames += 1;
+            if relayed_after.is_some() {
+                frames_relayed += 1;
+            }
             bytes += frame.data.len();
             if let Some(file) = video.as_mut() {
                 let _ = std::io::Write::write_all(file, &frame.data);
@@ -290,6 +316,20 @@ fn main() {
                 "CORE_PROBE_FAIL no keyframe within {} ms of coming back",
                 KEYFRAME_AFTER_RESUME.as_millis()
             );
+            return;
+        }
+    }
+    if relay_test {
+        println!(
+            "relay switch: said to reach this session {}, the path relayed {}, {frames_relayed} frames through the relay",
+            relay_now.map_or("never".to_string(), |now| now.to_string()),
+            relayed_after.map_or("never".to_string(), |d| format!(
+                "after {} ms",
+                d.as_millis()
+            ))
+        );
+        if relay_at.is_none() || relayed_after.is_none() || frames_relayed < 30 {
+            println!("CORE_PROBE_FAIL relay switch");
             return;
         }
     }
