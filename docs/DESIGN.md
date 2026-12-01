@@ -178,7 +178,35 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   during a session gathers again and restarts ICE (`Restarter::gather_again`). The choice is the viewer's own relay;
   the agent keeps the server's choice for its own.
 - **Relay: TURN.** `queqiao-server` includes a TURN server (our own, see "As built in M4" above); both sides get relay candidates from it, so ICE
-  falls back to the relay automatically when direct UDP fails. Later: TURN over TCP/TLS for UDP-blocked networks.
+  falls back to the relay automatically when direct UDP fails. Later: TURN over TLS for networks that block UDP.
+- **TURN over TCP, and relays that prefer it (2026-12-01).** One relay's provider sent its UDP to mainland China by a
+  slower route once a datagram was 64 bytes or more (30-60 ms more, so every picture packet), while TCP, small UDP and
+  everything coming in took the fast one.
+  - Every TURN server (`serve` and `relay`) also takes TURN over TCP on its TURN port (RFC 8656 section 12.5: STUN
+    messages and ChannelData back to back on the stream, ChannelData padded to 4 bytes; `stun::TcpFrames`). Each
+    connection is a client of its own, never sharing an allocation with a UDP client of the same address. Relayed
+    addresses stay UDP.
+  - Bounds: at most 64 connections per address and 1024 in all; a connection without an allocation closes after 20 s
+    of silence; one whose client does not read for 10 s closes; a stream that is not STUN or TURN closes at once; an
+    allocation ends with its connection.
+  - What an allocation sends to another relayed address of the same server goes straight to that allocation's client
+    (`TurnConfig::inside`), not out of one relay port and into the other.
+  - `relay --prefer-tcp`: the relay tells the account server (`relay_load.tcp`). The account server marks it
+    (`TurnAccess::tcp`, `NamedRelay::tcp`) and gives it only to sessions whose two programs reach relays over TCP
+    (`RelayRtts::tcp`, `GetIceServers::tcp`). When one end chose it, the other end, asking within a minute, gets it
+    first too.
+  - Such a relay relays only between its own allocations (anything else: 403). Both ends of a session use it over TCP
+    and ICE can only pair relay with relay there, so none of its traffic leaves it as UDP. Direct paths are offered and
+    preferred as always.
+  - Client: a relay marked TCP is reached through a shim (`turn_tcp.rs`). Two threads hold the TCP connection, which
+    leaves from the session socket's address, and a UDP socket on this machine connected to the session socket. The
+    TURN client sends to the shim's address as it would to the relay, so gathering and the network thread are
+    unchanged. The relay's round trips are measured over TCP (connect, then Binding requests on the connection). The
+    session's path reads "relayed through <relay> over TCP (<name>) to ...".
+  - Compatibility: every new field is optional (serde defaults). Older programs never get such a relay; older relays
+    and account servers read the new messages as before.
+  - `scripts/run_turn_tcp_linux.sh` runs it end to end: a relay that prefers TCP and one over UDP; a pair that can,
+    and a pair with a program that cannot (`--force tcp:off`).
 - **Direct paths past ICE (2026-11-27, `queqiao-transport` `punch.rs`, our own design).** ICE fails directly when one side is behind a
   symmetric NAT (a phone carrier's) and the other's firewall lets in only answers to its own sends (Windows' own, in
   front of a public address): the PC controlling the test laptop on its mobile network went through the relay.

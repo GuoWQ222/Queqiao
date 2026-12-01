@@ -101,7 +101,7 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
 `queqiao-server init --name <its address>` makes the data folder, certificate and key and prints the certificate's
 fingerprint; `queqiao-server add-user <name>` adds a user (the password on standard input) and `remove-user`,
 `remove-device` take things away; `queqiao-server serve --name <its address>` runs it: accounts on TCP 47100, STUN/TURN
-on UDP 3478, relayed addresses on UDP 47200-47399 (`--listen`, `--turn-port`, `--relay-ports`, `--public-ip`;
+on UDP and TCP 3478, relayed addresses on UDP 47200-47399 (`--listen`, `--turn-port`, `--relay-ports`, `--public-ip`;
 `--relay-private` also relays to private addresses, for servers on a LAN only; `--allow-signup` lets people make
 accounts from the login window, at most 3 an hour from one address; `--capacity-mbps` is what the server may send in
 all, 100 by default).
@@ -126,6 +126,9 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
   between its sessions. `remove-relay <name>` takes one out at once; `relays` lists them.
 - A relay checks the relay passwords itself (the account server makes them with that relay's key) and is told of every
   password that was revoked (a logout, a removed device, a new account password).
+- `--prefer-tcp` is for a relay whose provider sends UDP from it by a slower route than TCP. Its sessions' programs
+  reach it over TCP (TCP 3478 must be open), both ends on it, and it relays only between its own allocations, so none
+  of its traffic leaves as UDP. It goes only to sessions whose two programs can do so (programs from 2026-12-01 on).
 - `--standby` also keeps a live copy of the accounts in its folder: a full copy first, then each change as it is made
   (a change log written by triggers, so the command-line tools' changes are in it too). The programs are told of the
   standby and keep it with their login. To make it the account server: stop its relay (and the old account server, if
@@ -147,6 +150,7 @@ Programs that capture the screen or show windows must run in the signed-in perso
 | `scripts/run_login_linux.sh` | The one login form: a new name makes the account, a wrong password is refused, the right one logs in |
 | `scripts/run_takeover_linux.sh`, `scripts\run_takeover_windows.ps1` | One device controls a computer at a time: busy, Take Control, Disconnect |
 | `scripts/run_relays_linux.sh` | Two relay servers joined to an account server: a wrong key and an unknown relay refused, both ends of a session on the same relay, the next one when it does not answer, a relay taken out |
+| `scripts/run_turn_tcp_linux.sh` | TURN over TCP: a relay that prefers TCP and one over UDP; both ends of a session on the TCP relay over TCP, relaying inside it; a pair with a program that cannot (`tcp:off`) goes over UDP |
 | `scripts/run_standby_linux.sh` | A standby's copy of the accounts: a full copy, then a new user as a change; the standby made the account server, and logins falling back to it |
 | `scripts/run_android_e2e.sh`, `scripts/run_ios_simulator_smoke.sh` | The phone apps against a server and an agent (in CI) |
 
