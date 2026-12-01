@@ -79,8 +79,11 @@ pub(crate) const MENU_FILE_TRANSFER: u16 = 0x1720;
 /// The control center's volume slider (WindowEvent::Value).
 pub(crate) const MENU_VOLUME: u16 = 0x1730;
 
-/// That PC's next screen (the control center).
+/// That PC's next screen (the control center; also its key, Ctrl+Alt+Right unless changed).
 pub(crate) const MENU_NEXT_SCREEN: u16 = 0x1740;
+
+/// That PC's previous screen (the control center; also its key, Ctrl+Alt+Left unless changed).
+pub(crate) const MENU_PREVIOUS_SCREEN: u16 = 0x17A0;
 
 /// End the session (the control center's last item).
 pub(crate) const MENU_END: u16 = 0x1750;
@@ -915,8 +918,7 @@ pub(crate) fn run_session(
             display,
             super_screen,
             relay,
-            &keys.full_screen().text(),
-            &keys.game_mouse().text(),
+            keys,
             volume,
         ));
         show_relay_choice(window, relay);
@@ -1623,8 +1625,9 @@ pub(crate) fn run_session(
                         files_ui.open(&mut transfers, lines);
                         None
                     }
-                    MENU_NEXT_SCREEN if screen_count > 1 => {
-                        current_screen = (current_screen + 1) % screen_count;
+                    MENU_NEXT_SCREEN | MENU_PREVIOUS_SCREEN if screen_count > 1 => {
+                        let step = if id == MENU_NEXT_SCREEN { 1 } else { -1 };
+                        current_screen = stepped_screen(current_screen, screen_count, step);
                         for other in 0..screen_count {
                             window.check_menu_item(MENU_SCREENS + 16 * u16::from(other), other == current_screen);
                         }
@@ -1720,10 +1723,12 @@ pub(crate) fn run_session(
                     MENU_HOTKEYS => {
                         // Each key in turn (Cancel keeps it); an empty boss key turns it off.
                         let mut changed = keys.clone();
-                        let asks: [(&str, &mut String, bool); 3] = [
+                        let asks: [(&str, &mut String, bool); 5] = [
                             (tr("Full screen key (for example Ctrl+Alt+Enter):"), &mut changed.full_screen, false),
                             (tr("Game mouse key (for example Ctrl+Alt+M):"), &mut changed.game_mouse, false),
                             (tr("Boss key, hides this window at once (for example Ctrl+Alt+H; empty: none):"), &mut changed.boss_key, true),
+                            (tr("Previous screen key (for example Ctrl+Alt+Left):"), &mut changed.previous_screen, false),
+                            (tr("Next screen key (for example Ctrl+Alt+Right):"), &mut changed.next_screen, false),
                         ];
                         for (prompt, value, may_be_empty) in asks {
                             if let Some(typed) = ask_text(tr("Queqiao"), prompt, value) {
@@ -1855,6 +1860,42 @@ pub(crate) fn run_session(
                 window.set_game_mouse(on);
                 window.check_menu_item(MENU_GAME_MOUSE, on);
                 continue;
+            }
+            // The screen keys (Ctrl+Alt+Left and Ctrl+Alt+Right unless changed): that PC's previous or next screen, as
+            // the control center's items. Taken here even when that PC has one screen (the keys never go there).
+            if let WindowEvent::Key {
+                scancode,
+                extended,
+                down: true,
+            } = event
+            {
+                let step = if keys
+                    .previous_screen()
+                    .matches(scancode, extended, &held_keys)
+                {
+                    -1
+                } else if keys.next_screen().matches(scancode, extended, &held_keys) {
+                    1
+                } else {
+                    0
+                };
+                if step != 0 {
+                    if screen_count > 1 {
+                        current_screen = stepped_screen(current_screen, screen_count, step);
+                        for other in 0..screen_count {
+                            window.check_menu_item(
+                                MENU_SCREENS + 16 * u16::from(other),
+                                other == current_screen,
+                            );
+                        }
+                        peer.send_data(Message::Command(Command::Screen(current_screen)).encode());
+                        lines.push(format!(
+                            "screen key: that PC's screen {} of {screen_count}",
+                            current_screen + 1
+                        ));
+                    }
+                    continue;
+                }
             }
             // Leaving the window gives the pointer back.
             if event == WindowEvent::FocusLost && window.is_game_mouse() {
@@ -3560,6 +3601,14 @@ pub(crate) fn summary(values: &mut [f64]) -> String {
 }
 
 /// `value` mouse counts at `percent` speed; what is left of a count is kept in `rest` (hundredths) for the next.
+/// That PC's screen `step` (1: next, -1: previous) from `current` of `count`, round the end.
+pub(crate) fn stepped_screen(current: u8, count: u8, step: i8) -> u8 {
+    if count == 0 {
+        return 0;
+    }
+    (i16::from(current) + i16::from(step)).rem_euclid(i16::from(count)) as u8
+}
+
 pub(crate) fn scaled_move(value: i32, percent: u32, rest: &mut i32) -> i32 {
     let total = value * percent as i32 + *rest;
     let out = total / 100;
@@ -3716,6 +3765,16 @@ fn shortcuts_label() -> &'static str {
 mod tests {
     use super::*;
 
+    #[test]
+    fn screens_step_round_the_end() {
+        assert_eq!(stepped_screen(0, 3, 1), 1);
+        assert_eq!(stepped_screen(2, 3, 1), 0);
+        assert_eq!(stepped_screen(0, 3, -1), 2);
+        assert_eq!(stepped_screen(1, 2, -1), 0);
+        assert_eq!(stepped_screen(0, 1, 1), 0);
+        assert_eq!(stepped_screen(0, 0, -1), 0);
+    }
+
     /// Windows reports system-menu commands masked with 0xFFF0: every id must be a multiple of 16, and all different
     /// (an id that is not came back as another item: the opacity items once all acted as "Opaque").
     #[test]
@@ -3745,6 +3804,7 @@ mod tests {
             MENU_FILE_TRANSFER,
             MENU_VOLUME,
             MENU_NEXT_SCREEN,
+            MENU_PREVIOUS_SCREEN,
             MENU_END,
             MENU_LOCK_AFTER,
         ];

@@ -450,6 +450,14 @@ const CHINESE: &[(&str, &str)] = &[
         "游戏鼠标快捷键（例如 Ctrl+Alt+M）：",
     ),
     (
+        "Previous screen key (for example Ctrl+Alt+Left):",
+        "上一个屏幕快捷键（例如 Ctrl+Alt+Left）：",
+    ),
+    (
+        "Next screen key (for example Ctrl+Alt+Right):",
+        "下一个屏幕快捷键（例如 Ctrl+Alt+Right）：",
+    ),
+    (
         "Boss key, hides this window at once (for example Ctrl+Alt+H; empty: none):",
         "老板键，立即隐藏此窗口（例如 Ctrl+Alt+H；留空：不用）：",
     ),
@@ -1085,6 +1093,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Control center", "控制中心"),
     ("Screen", "屏幕"),
     ("Next screen", "切换下一个屏幕"),
+    ("Previous screen", "切换上一个屏幕"),
     ("Window", "窗口"),
     ("Sound", "声音"),
     ("Security", "安全"),
@@ -1406,6 +1415,8 @@ const CHINESE: &[(&str, &str)] = &[
     ("Restore the default keys", "还原默认按键"),
     ("Full screen or back to a window", "远控窗口全屏/窗口化"),
     ("Game mouse on or off", "开启/关闭游戏鼠标"),
+    ("That PC's previous screen", "切换到那台电脑的上一个屏幕"),
+    ("That PC's next screen", "切换到那台电脑的下一个屏幕"),
     (
         "Boss key: hide the session window and its sound at once",
         "老板键：立即隐藏远控窗口和声音",

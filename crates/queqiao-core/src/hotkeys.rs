@@ -160,6 +160,12 @@ pub struct Keys {
     pub game_mouse: String,
     #[serde(default)]
     pub boss_key: String,
+    /// That PC's previous and next screen (the user, 2026-12-01: as other remote-control software, Ctrl+Alt+Left
+    /// and Ctrl+Alt+Right).
+    #[serde(default = "default_previous_screen")]
+    pub previous_screen: String,
+    #[serde(default = "default_next_screen")]
+    pub next_screen: String,
 }
 
 fn default_full_screen() -> String {
@@ -170,12 +176,22 @@ fn default_game_mouse() -> String {
     "Ctrl+Alt+M".into()
 }
 
+fn default_previous_screen() -> String {
+    "Ctrl+Alt+Left".into()
+}
+
+fn default_next_screen() -> String {
+    "Ctrl+Alt+Right".into()
+}
+
 impl Default for Keys {
     fn default() -> Keys {
         Keys {
             full_screen: default_full_screen(),
             game_mouse: default_game_mouse(),
             boss_key: String::new(),
+            previous_screen: default_previous_screen(),
+            next_screen: default_next_screen(),
         }
     }
 }
@@ -204,6 +220,18 @@ impl Keys {
 
     pub fn boss_key(&self) -> Option<Hotkey> {
         Hotkey::parse(&self.boss_key)
+    }
+
+    pub fn previous_screen(&self) -> Hotkey {
+        Hotkey::parse(&self.previous_screen)
+            .or_else(|| Hotkey::parse(&default_previous_screen()))
+            .expect("the default parses")
+    }
+
+    pub fn next_screen(&self) -> Hotkey {
+        Hotkey::parse(&self.next_screen)
+            .or_else(|| Hotkey::parse(&default_next_screen()))
+            .expect("the default parses")
     }
 }
 
@@ -272,9 +300,34 @@ mod tests {
             full_screen: "nonsense".into(),
             game_mouse: "M".into(),
             boss_key: "also nonsense".into(),
+            previous_screen: "Left".into(),
+            next_screen: String::new(),
         };
         assert_eq!(broken.full_screen().text(), "Ctrl+Alt+Enter");
         assert_eq!(broken.game_mouse().text(), "Ctrl+Alt+M");
         assert_eq!(broken.boss_key(), None);
+        assert_eq!(broken.previous_screen().text(), "Ctrl+Alt+Left");
+        assert_eq!(broken.next_screen().text(), "Ctrl+Alt+Right");
+        // Keys kept before the screen keys existed: theirs, and the screen keys' defaults.
+        let older: Keys = serde_json::from_str(
+            r#"{"full_screen":"Ctrl+Alt+F","game_mouse":"Ctrl+Alt+G","boss_key":""}"#,
+        )
+        .unwrap();
+        assert_eq!(older.full_screen().text(), "Ctrl+Alt+F");
+        assert_eq!(older.previous_screen().text(), "Ctrl+Alt+Left");
+        assert_eq!(older.next_screen().text(), "Ctrl+Alt+Right");
+    }
+
+    /// The screen keys are the arrow keys (extended), not the number pad's 4 and 6 with Num Lock off.
+    #[test]
+    fn the_screen_keys_are_the_arrows() {
+        let keys = Keys::default();
+        let held: HashSet<(u16, bool)> = [(CTRL, false), (ALT, false)].into_iter().collect();
+        assert!(keys.previous_screen().matches(0x4B, true, &held));
+        assert!(keys.next_screen().matches(0x4D, true, &held));
+        assert!(!keys.previous_screen().matches(0x4B, false, &held));
+        assert!(!keys.next_screen().matches(0x4B, true, &held));
+        let ctrl_only: HashSet<(u16, bool)> = [(CTRL, false)].into_iter().collect();
+        assert!(!keys.next_screen().matches(0x4D, true, &ctrl_only));
     }
 }

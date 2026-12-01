@@ -14,21 +14,21 @@ use crate::session::{
     MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS,
     MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE,
     MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY,
-    MENU_POINTER_SHAPE, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO,
-    MENU_RELAY_SERVERS, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO, MENU_SCREENS,
-    MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
+    MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS,
+    MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO,
+    MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
     MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
     MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
-pub(crate) const GROUP_PICTURE: usize = 2;
+pub(crate) const GROUP_PICTURE: usize = 3;
 // Opened only by the tests' options (--ui-panel-network), which a shipping build has not.
 #[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
-pub(crate) const GROUP_NETWORK: usize = 8;
+pub(crate) const GROUP_NETWORK: usize = 9;
 
-/// The control center's items. `screens`: that PC's screens once it told them (names); `full_screen_key`,
-/// `game_mouse_key`: the keys as the person set them; `volume`: the sound's volume now.
+/// The control center's items. `screens`: that PC's screens once it told them (names); `keys`: the session window's
+/// keys as the person set them (shown beside their items); `volume`: the sound's volume now.
 /// That PC's resolution as it last told it (`Message::DisplayModes`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThatResolution {
@@ -136,8 +136,7 @@ pub(crate) fn items(
     display: Option<&ThatResolution>,
     super_screen: &SuperScreen,
     relay: &RelayPanel,
-    full_screen_key: &str,
-    game_mouse_key: &str,
+    keys: &queqiao_core::hotkeys::Keys,
     volume: u8,
 ) -> Vec<PanelItem> {
     vec![
@@ -146,19 +145,28 @@ pub(crate) fn items(
             tr("Screen"),
             screen_items(screens, display, super_screen),
         ),
-        PanelItem::action(MENU_NEXT_SCREEN, tr("Next screen")).icon(PanelIcon::NextScreen),
+        PanelItem::action(MENU_PREVIOUS_SCREEN, tr("Previous screen"))
+            .icon(PanelIcon::PreviousScreen)
+            .shortcut(&keys.previous_screen().text()),
+        PanelItem::action(MENU_NEXT_SCREEN, tr("Next screen"))
+            .icon(PanelIcon::NextScreen)
+            .shortcut(&keys.next_screen().text()),
         PanelItem::group(PanelIcon::Picture, tr("Picture"), picture_items()),
         PanelItem::group(PanelIcon::Window, tr("Window"), window_items()),
         PanelItem::group(PanelIcon::Sound, tr("Sound"), sound_items(volume)),
         PanelItem::group(PanelIcon::Security, tr("Security"), security_items()),
-        PanelItem::group(PanelIcon::Input, tr("Input"), input_items(game_mouse_key)),
+        PanelItem::group(
+            PanelIcon::Input,
+            tr("Input"),
+            input_items(&keys.game_mouse().text()),
+        ),
         PanelItem::group(PanelIcon::Tools, tr("Tools"), tool_items()),
         PanelItem::group(PanelIcon::Network, tr("Network"), network_items(relay)),
         PanelItem::group(PanelIcon::More, tr("More"), more_items()),
         PanelItem::Separator,
         PanelItem::action(MENU_FULL_SCREEN, tr("Full screen"))
             .icon(PanelIcon::FullScreen)
-            .shortcut(full_screen_key),
+            .shortcut(&keys.full_screen().text()),
         PanelItem::action(MENU_END, tr("End session"))
             .icon(PanelIcon::End)
             .danger(),
@@ -505,8 +513,7 @@ mod tests {
             Some(&display),
             &super::SuperScreen::default(),
             &relay,
-            "Ctrl+Alt+Enter",
-            "Ctrl+Alt+M",
+            &queqiao_core::hotkeys::Keys::default(),
             100,
         );
         let mut ids = Vec::new();

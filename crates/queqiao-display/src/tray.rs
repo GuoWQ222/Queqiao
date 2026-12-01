@@ -58,6 +58,9 @@ pub(crate) const MENU_KEEP_AWAKE_NEVER: u16 = 246;
 pub(crate) const MENU_KEEP_AWAKE_ALWAYS: u16 = 247;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) const MENU_KEEP_AWAKE_POWER: u16 = 248;
+// The session window's screen keys (after the permissions' ids, settings::tests).
+pub(crate) const MENU_KEY_PREVIOUS_SCREEN: u16 = 251;
+pub(crate) const MENU_KEY_NEXT_SCREEN: u16 = 252;
 
 /// The agent's word for a keep-awake choice (its settings' `keep_awake`), and back.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -136,6 +139,16 @@ pub(crate) fn choose_local(item: u16, dialogs: &dyn Dialogs) -> Local {
             &mut keys.boss_key,
             tr("Boss key, hides this window at once (for example Ctrl+Alt+H; empty: none):"),
             true,
+        ),
+        MENU_KEY_PREVIOUS_SCREEN => (
+            &mut keys.previous_screen,
+            tr("Previous screen key (for example Ctrl+Alt+Left):"),
+            false,
+        ),
+        MENU_KEY_NEXT_SCREEN => (
+            &mut keys.next_screen,
+            tr("Next screen key (for example Ctrl+Alt+Right):"),
+            false,
         ),
         _ => return Local::Other,
     };

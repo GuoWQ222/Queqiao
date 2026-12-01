@@ -12,9 +12,10 @@ use crate::model::HelpMode;
 use crate::tray::{
     MENU_ALLOW, MENU_ASK, MENU_AUTO_UPDATE, MENU_AUTOSTART, MENU_CLIPBOARD, MENU_FILES,
     MENU_FIXED_CODE, MENU_GNOME_DIRECT, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY,
-    MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE, MENU_KEYS_DEFAULT,
-    MENU_LANGUAGE_EN, MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LOCK_AFTER, MENU_PASSWORD,
-    MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
+    MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
+    MENU_KEY_NEXT_SCREEN, MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN,
+    MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LOCK_AFTER, MENU_PASSWORD, MENU_TERMINAL,
+    MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
 };
 #[cfg(any(target_os = "macos", test))]
 use crate::tray::{
@@ -344,6 +345,30 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                     sub: true,
                     ..row(
                         "",
+                        tr("That PC's previous screen"),
+                        "",
+                        Control::Keys {
+                            id: MENU_KEY_PREVIOUS_SCREEN,
+                            keys: keys(&shown.keys.previous_screen().text()),
+                        },
+                    )
+                },
+                Row {
+                    sub: true,
+                    ..row(
+                        "",
+                        tr("That PC's next screen"),
+                        "",
+                        Control::Keys {
+                            id: MENU_KEY_NEXT_SCREEN,
+                            keys: keys(&shown.keys.next_screen().text()),
+                        },
+                    )
+                },
+                Row {
+                    sub: true,
+                    ..row(
+                        "",
                         tr("Boss key: hide the session window and its sound at once"),
                         "",
                         Control::Keys {
@@ -620,6 +645,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(full_screen, ["Ctrl", "Alt", "Enter"]);
+        let screen_keys: Vec<Vec<String>> = rows
+            .iter()
+            .filter_map(|row| match &row.control {
+                Control::Keys { id, keys }
+                    if *id == MENU_KEY_PREVIOUS_SCREEN || *id == MENU_KEY_NEXT_SCREEN =>
+                {
+                    Some(keys.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(screen_keys, [["Ctrl", "Alt", "←"], ["Ctrl", "Alt", "→"]]);
     }
 
     /// A Mac's keyboard cards and permissions tab (built on every system, shown on macOS).

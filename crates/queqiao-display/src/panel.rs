@@ -9,6 +9,7 @@
 pub enum PanelIcon {
     None,
     Screen,
+    PreviousScreen,
     NextScreen,
     Picture,
     Window,
@@ -29,7 +30,9 @@ impl PanelIcon {
         match self {
             PanelIcon::None => "",
             PanelIcon::Screen => "\u{E7F4}",
-            PanelIcon::NextScreen => "\u{E8AB}",
+            // Back and Forward: that PC's previous and next screen.
+            PanelIcon::PreviousScreen => "\u{E72B}",
+            PanelIcon::NextScreen => "\u{E72A}",
             PanelIcon::Picture => "\u{E91B}",
             PanelIcon::Window => "\u{E737}",
             PanelIcon::Sound => "\u{E767}",
@@ -49,7 +52,8 @@ impl PanelIcon {
         match self {
             PanelIcon::None => "",
             PanelIcon::Screen => "🖵",
-            PanelIcon::NextScreen => "⇄",
+            PanelIcon::PreviousScreen => "←",
+            PanelIcon::NextScreen => "→",
             PanelIcon::Picture => "🖼",
             PanelIcon::Window => "□",
             PanelIcon::Sound => "🔊",
