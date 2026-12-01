@@ -107,6 +107,43 @@ pub fn rank(mut candidates: Vec<Candidate>) -> Vec<String> {
     candidates.into_iter().map(|c| c.name).collect()
 }
 
+/// The places listed first, in this order (the user, 2026-12-01: "relay list reorganized: china server first, then
+/// hongkong, then outseas"): mainland China's (as the README names them, then other cities), then Hong Kong. Every other
+/// place is overseas and comes after them, by name.
+const LISTED_FIRST: [&str; 12] = [
+    "beijing",
+    "shanghai",
+    "guangzhou",
+    "chengdu",
+    "shenzhen",
+    "chongqing",
+    "hangzhou",
+    "nanjing",
+    "wuhan",
+    "xian",
+    "qingdao",
+    "hong-kong",
+];
+
+/// Where a relay server goes in the list the programs show (`named`): by its place in [`LISTED_FIRST`], else after them,
+/// then by name. A number after the place ("los-angeles-2") keeps a place's servers together, in order.
+fn listed_order(name: &str) -> (usize, String) {
+    let name = name.to_ascii_lowercase().replace(['_', ' '], "-");
+    let place = match name.rsplit_once('-') {
+        Some((place, number))
+            if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            place
+        }
+        _ => name.as_str(),
+    };
+    let rank = LISTED_FIRST
+        .iter()
+        .position(|first| *first == place)
+        .unwrap_or(LISTED_FIRST.len());
+    (rank, name)
+}
+
 /// The order given to a session (its two device ids, in order), and when.
 type Choices = HashMap<(String, String), (Vec<String>, Instant)>;
 
@@ -221,7 +258,7 @@ impl Relays {
             })
             .filter(|relay| !relay.name.is_empty())
             .collect();
-        named.sort_by(|a, b| a.name.cmp(&b.name));
+        named.sort_by_cached_key(|relay| listed_order(&relay.name));
         named
     }
 
@@ -467,6 +504,40 @@ impl Relays {
 mod tests {
     use super::*;
 
+    /// Mainland China's servers first (in the README's order, then other cities), then Hong Kong, then overseas by
+    /// name; a place's numbered servers together and in order.
+    #[test]
+    fn relay_servers_are_listed_china_then_hong_kong_then_overseas() {
+        let mut names = vec![
+            "los-angeles-2",
+            "shanghai",
+            "tokyo",
+            "hong-kong",
+            "chengdu",
+            "los-angeles-1",
+            "Beijing",
+            "guangzhou",
+            "wuhan",
+            "hong_kong-2",
+        ];
+        names.sort_by_cached_key(|name| listed_order(name));
+        assert_eq!(
+            names,
+            [
+                "Beijing",
+                "shanghai",
+                "guangzhou",
+                "chengdu",
+                "wuhan",
+                "hong-kong",
+                "hong_kong-2",
+                "los-angeles-1",
+                "los-angeles-2",
+                "tokyo",
+            ]
+        );
+    }
+
     fn candidate(name: &str, rtt_ms: f64, load: f64) -> Candidate {
         Candidate {
             name: name.into(),
@@ -578,7 +649,8 @@ mod tests {
         }
         let names =
             |assigned: Vec<Assigned>| assigned.into_iter().map(|a| a.name).collect::<Vec<_>>();
-        // The viewer's choice of relay server: each by name, the account server's own by its --relay-name.
+        // The viewer's choice of relay server: each by name, the account server's own by its --relay-name; mainland
+        // China's first, in the README's order.
         let named: Vec<(String, String)> = relays
             .named()
             .into_iter()
@@ -588,8 +660,8 @@ mod tests {
             named,
             [
                 ("beijing".to_string(), "198.51.100.9:3478".to_string()),
-                ("chengdu".to_string(), "198.51.100.1:3478".to_string()),
                 ("guangzhou".to_string(), "198.51.100.2:3478".to_string()),
+                ("chengdu".to_string(), "198.51.100.1:3478".to_string()),
             ]
         );
         let none = HashMap::new();
