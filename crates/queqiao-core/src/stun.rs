@@ -264,13 +264,28 @@ pub fn tcp_frame(mut frame: Vec<u8>) -> Vec<u8> {
 
 /// What a TCP stream of STUN and TURN carries, cut into its frames (each as it would come in a datagram: ChannelData
 /// without its padding). It never holds more than one frame and what came with it.
-#[derive(Default)]
 pub struct TcpFrames {
     buffer: Vec<u8>,
     start: usize,
+    limit: usize,
+}
+
+impl Default for TcpFrames {
+    fn default() -> TcpFrames {
+        TcpFrames::limited(MAX_TCP_FRAME)
+    }
 }
 
 impl TcpFrames {
+    /// Frames of at most `limit` bytes: a longer one makes the stream NotTurn (a server's bound on what it holds).
+    pub fn limited(limit: usize) -> TcpFrames {
+        TcpFrames {
+            buffer: Vec::new(),
+            start: 0,
+            limit,
+        }
+    }
+
     pub fn push(&mut self, data: &[u8]) {
         if self.start > 0 && self.start >= self.buffer.len() / 2 {
             self.buffer.drain(..self.start);
@@ -285,6 +300,9 @@ impl TcpFrames {
         let Some(length) = tcp_frame_length(rest)? else {
             return Ok(None);
         };
+        if length > self.limit {
+            return Err(NotTurn);
+        }
         if rest.len() < length {
             return Ok(None);
         }
@@ -532,6 +550,16 @@ mod tests {
         frames.push(&[0x16, 3, 1, 2, 0, 1]);
         assert_eq!(frames.next_frame(), Err(NotTurn));
         assert_eq!(tcp_frame_length(&[0x80, 1, 0, 4]), Err(NotTurn));
+        // Longer than the limit: not waited for.
+        let mut frames = TcpFrames::limited(1024);
+        frames.push(&[0x40, 1, 0x04, 0x01]);
+        assert_eq!(frames.next_frame(), Err(NotTurn));
+        let mut frames = TcpFrames::limited(1024);
+        frames.push(&tcp_frame(channel_data(0x4001, &[7; 1020])));
+        assert_eq!(
+            frames.next_frame(),
+            Ok(Some(channel_data(0x4001, &[7; 1020])))
+        );
         assert_eq!(tcp_frame_length(&[0x00, 1, 0, 6]), Err(NotTurn));
         assert_eq!(tcp_frame_length(&[0x40, 1]), Ok(None));
         // The longest of each fits MAX_TCP_FRAME.

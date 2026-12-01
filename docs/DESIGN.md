@@ -186,9 +186,9 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
     messages and ChannelData back to back on the stream, ChannelData padded to 4 bytes; `stun::TcpFrames`). Each
     connection is a client of its own, never sharing an allocation with a UDP client of the same address. Relayed
     addresses stay UDP.
-  - Bounds: at most 64 connections per address and 1024 in all; a connection without an allocation closes after 20 s
-    of silence; one whose client does not read for 10 s closes; a stream that is not STUN or TURN closes at once; an
-    allocation ends with its connection.
+  - Bounds: at most 64 connections per address and 1024 in all; a connection without an allocation 20 s after it was
+    made closes, however much it sends; one whose client does not read for 10 s closes; a stream that is not STUN or
+    TURN, or a frame over 8 kB from a client, closes it at once; an allocation ends with its connection.
   - What an allocation sends to another relayed address of the same server goes straight to that allocation's client
     (`TurnConfig::inside`), not out of one relay port and into the other.
   - `relay --prefer-tcp`: the relay tells the account server (`relay_load.tcp`). The account server marks it

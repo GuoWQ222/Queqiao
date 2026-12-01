@@ -16,8 +16,8 @@
 //!   and to private and shared (100.64/10) addresses only with `--relay-private` (tests and LAN-only servers).
 //! - At most 4 allocations per device, a fixed port range, nonces that change every hour.
 //! - Over TCP: at most TCP_PER_IP connections from one address and MAX_TCP in all, a connection without an allocation
-//!   closes after TCP_IDLE, one whose client does not read within TCP_WRITE_TIMEOUT closes, and a stream that is not
-//!   STUN or TURN closes at once. A connection's allocation ends with it. A TCP client and a UDP client never share an
+//!   closes TCP_IDLE after it was made, one whose client does not read within TCP_WRITE_TIMEOUT closes, and a stream
+//!   that is not STUN or TURN, or sends a frame over TCP_MAX_FRAME, closes at once. A connection's allocation ends with it. A TCP client and a UDP client never share an
 //!   allocation, even from the same address and port number.
 //!
 //! What one allocation sends to another of this server's relayed addresses goes straight to that allocation's client
@@ -76,8 +76,12 @@ const SHARE_FLOOR: f64 = 125e3;
 /// TCP connections from one address (a campus or a carrier's NAT puts many people behind one), and in all.
 const TCP_PER_IP: usize = 64;
 const MAX_TCP: usize = 1024;
-/// A TCP connection without an allocation closes after this much silence (the round-trip checks need seconds).
+/// A TCP connection without an allocation closes this long after it was made (the round-trip checks need seconds),
+/// however much it sends.
 const TCP_IDLE: Duration = Duration::from_secs(20);
+/// The longest frame a client may send over TCP: its datagrams are under 1.6 kB (a picture packet and TURN's header);
+/// a longer frame would only make the server hold it.
+const TCP_MAX_FRAME: usize = 8192;
 /// How often a TCP connection checks that it is still needed (its allocation not swept away).
 const TCP_CHECK: Duration = Duration::from_secs(5);
 /// A client that has not taken what is sent to it in this long is gone.
@@ -766,8 +770,8 @@ async fn serve_tcp(
 }
 
 /// One client over TCP: its frames handled as datagrams would be, its replies and relayed data written in order. The
-/// connection ends when the client closes it, sends something that is not STUN or TURN, stops reading, stays silent
-/// without an allocation, or its allocation ends; and its allocation ends with it.
+/// connection ends when the client closes it, sends something that is not STUN or TURN (or too long), stops reading,
+/// has no allocation TCP_IDLE after it was made, or its allocation ends; and its allocation ends with it.
 async fn tcp_client(
     config: Arc<TurnConfig>,
     state: State,
@@ -792,9 +796,9 @@ async fn tcp_client(
         }
     });
     let sink = Sink::Tcp(queue.clone());
-    let mut frames = TcpFrames::default();
+    let mut frames = TcpFrames::limited(TCP_MAX_FRAME);
     let mut buffer = vec![0u8; 16384];
-    let mut heard = Instant::now();
+    let made = Instant::now();
     let mut allocated = false;
     'connection: loop {
         let length = match tokio::time::timeout(TCP_CHECK, reader.read(&mut buffer)).await {
@@ -804,19 +808,18 @@ async fn tcp_client(
                 let has = state
                     .lock()
                     .is_ok_and(|table| table.allocations.contains_key(&client));
-                let unneeded = if has {
-                    false
-                } else {
-                    allocated || heard.elapsed() >= TCP_IDLE
-                };
+                let unneeded = !has && (allocated || made.elapsed() >= TCP_IDLE);
                 if unneeded || queue.is_closed() {
                     break;
                 }
                 continue;
             }
         };
-        heard = Instant::now();
         frames.push(&buffer[..length]);
+        // Without an allocation it may not stay by sending a little now and then.
+        if !allocated && made.elapsed() >= TCP_IDLE {
+            break;
+        }
         loop {
             let frame = match frames.next_frame() {
                 Ok(Some(frame)) => frame,
