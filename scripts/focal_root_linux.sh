@@ -78,7 +78,7 @@ EOF
                 || { tail -5 "$root.apt.log"; echo FOCAL_FAIL apt-install; exit 1; }
         fi
         inside /bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp /tmp/.X11-unix'
-        run_inside 'ldd --version | head -1; cc --version | head -1; cmake --version | head -1; cargo --version' \
+        run_inside 'ldd --version | head -1; cc --version | head -1; cmake --version | head -1; nasm -v; cargo --version' \
             || { echo FOCAL_FAIL toolchain; exit 1; }
         echo FOCAL_READY
         ;;
@@ -88,6 +88,10 @@ EOF
         ;;
     package)
         shift
+        # A root made before a tool joined the list (NASM for SVT-AV1, 2026-12-02) lacks it until setup runs again.
+        for tool in cmake nasm; do
+            [ -x "$root/usr/bin/$tool" ] || { echo "FOCAL_FAIL no $tool in the root: run $0 setup first"; exit 1; }
+        done
         run_inside "$(printf '%q ' bash scripts/package_linux.sh "$@")"
         ;;
     *)
