@@ -461,7 +461,7 @@ impl RelayTest {
         &mut self,
         since_first: Option<Duration>,
         path: Option<&(String, Instant)>,
-        first_relay: Option<String>,
+        first_relay: Option<(String, usize)>,
         (restarts, busy): (u32, bool),
         lines: &mut Vec<String>,
     ) -> Vec<WindowEvent> {
@@ -486,7 +486,7 @@ impl RelayTest {
             1 if fresh.is_some_and(|path| path.starts_with("relayed")) => {
                 self.seen
                     .push(format!("relayed {waited} ms after the switch"));
-                let Some(relay) = first_relay else {
+                let Some((relay, at)) = first_relay else {
                     return self.fail("no relay server to choose", lines, back());
                 };
                 lines.push(format!("relay test: relay server {relay} chosen"));
@@ -494,7 +494,8 @@ impl RelayTest {
                 self.step = 2;
                 self.since = Some(Instant::now());
                 self.restarts = restarts;
-                vec![menu(MENU_RELAY_SERVERS)]
+                // Each relay server's menu command, 16 apart (show_relay_choice).
+                vec![menu(MENU_RELAY_SERVERS + 16 * at as u16)]
             }
             2 if fresh.is_some_and(|path| {
                 path.starts_with("relayed")
@@ -1417,7 +1418,15 @@ pub(crate) fn run_session(
         }
         if let Some(test) = relay_test.as_mut() {
             let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
-            let first_relay = relay_panel.names().first().cloned();
+            // The relay server to choose: the one --relay-test-server names (its place in the list), else the first.
+            let names = relay_panel.names();
+            let first_relay = match &options.relay_test_server {
+                Some(wanted) => names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(wanted))
+                    .map(|at| (names[at].clone(), at)),
+                None => names.first().map(|name| (name.clone(), 0)),
+            };
             test_events.extend(test.events(
                 since_first,
                 last_path.as_ref(),

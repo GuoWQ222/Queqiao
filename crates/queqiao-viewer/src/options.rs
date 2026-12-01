@@ -158,8 +158,11 @@ pub(crate) struct Options {
     /// DragTest; scripts\drag_window.ps1 -Place puts the window there).
     pub(crate) drag_test: Option<f64>,
     /// Tests: the Network group's choices during the session through the window's menu commands (session::RelayTest):
-    /// always through a relay, the first relay server, then both back.
+    /// always through a relay, the first relay server (or the one `--relay-test-server` names), then both back.
     pub(crate) relay_test: bool,
+    /// Tests: the relay server the relay test chooses (2026-12-01: a switch to hong-kong-2, a relay reached over TCP,
+    /// checked between real PCs).
+    pub(crate) relay_test_server: Option<String>,
 }
 
 impl Options {
@@ -281,6 +284,7 @@ pub(crate) fn test_switch(
         "--ui-panel-scales" => options.ui_panel_inner = Some(1),
         "--ui-panel-network" => options.ui_panel_group = Some(crate::control::GROUP_NETWORK),
         "--relay-test" => options.relay_test = true,
+        "--relay-test-server" => options.relay_test_server = Some(args.next()?),
         "--clipboard-test" => options.clipboard_test = true,
         "--send-file" => options.send_files.push(PathBuf::from(args.next()?)),
         "--sound-device" => options.sound_device = Some(args.next()?),
@@ -439,6 +443,7 @@ mod option_tests {
             "--drag-test",
             "--frame-times",
             "--relay-test",
+            "--relay-test-server",
             "--ui-panel-network",
         ] {
             assert!(
