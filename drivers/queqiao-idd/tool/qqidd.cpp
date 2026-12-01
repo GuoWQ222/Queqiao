@@ -17,6 +17,7 @@
 #include <wtsapi32.h>
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -844,6 +845,129 @@ static int CmdCursor(int argc, wchar_t** argv) {
     return rc;
 }
 
+// Pictures (not pointer-only updates) Desktop Duplication gives within `ms`, and the pointer-only updates in `moves`.
+// With `around` set, the pointer goes round a circle there (radius 200 px, a step every 16 ms) meanwhile, as a hand
+// on the mouse would.
+static int CountPictures(IDXGIOutputDuplication* dup, DWORD ms, const POINT* around = nullptr, int* moves = nullptr) {
+    int pictures = 0, pointerOnly = 0, step = 0;
+    const ULONGLONG start = GetTickCount64(), end = start + ms;
+    ULONGLONG nextMove = start;
+    while (GetTickCount64() < end) {
+        if (around && GetTickCount64() >= nextMove) {
+            const double a = step++ * 0.12;
+            SetCursorPos(around->x + static_cast<int>(200 * cos(a)), around->y + static_cast<int>(200 * sin(a)));
+            nextMove += 16;
+        }
+        IDXGIResource* resource = nullptr;
+        DXGI_OUTDUPL_FRAME_INFO fi = {};
+        HRESULT hr = dup->AcquireNextFrame(around ? 8 : 50, &fi, &resource);
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) continue;
+        if (FAILED(hr)) break;
+        if (fi.LastPresentTime.QuadPart != 0) ++pictures;
+        else if (fi.LastMouseUpdateTime.QuadPart != 0) ++pointerOnly;
+        resource->Release();
+        dup->ReleaseFrame();
+    }
+    if (moves) *moves = pointerOnly;
+    return pictures;
+}
+
+// idle <id> <WxH@R>: how many pictures a monitor of this driver makes while nothing changes, the pointer resting on
+// it, then resting elsewhere: a still desktop makes none (a few at most). The driver 0.1.3.0 left the hardware
+// cursor's changes untaken, and the OS presented the desktop again at every refresh: 60 a second (2026-12-02). Adds
+// monitor <id> for the test; the pointer is put back where it was. PASS under 5 a second either way.
+static int CmdIdle(int argc, wchar_t** argv) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    QQIDD_MONITOR_CONFIG config;
+    if (!ParseConfig(argc, argv, &config, nullptr)) return wprintf(L"FAIL usage: idle <id> <WxH@R>\n"), 2;
+    HANDLE h = OpenDriver();
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    QQIDD_MONITOR_INFO info = {};
+    if (!Ioctl(h, IOCTL_QQIDD_ADD_MONITOR, &config, &info, L"IOCTL_QQIDD_ADD_MONITOR")) return CloseHandle(h), 1;
+    UseInputDesktop();
+    WakeDisplay();
+    Resolved r;
+    for (int i = 0; i < 40 && r.gdiName.empty(); ++i) {
+        Sleep(250);
+        if (i == 8) SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        r = ResolveMonitor(config.MonitorId);
+    }
+    int rc = 1;
+    POINT before = {};
+    GetCursorPos(&before);
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    IDXGIOutput1* output = nullptr;
+    IDXGIAdapter1* adapter = nullptr;
+    if (!r.gdiName.empty() && EnumDisplaySettingsW(r.gdiName.c_str(), ENUM_CURRENT_SETTINGS, &dm)) {
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+            for (UINT a = 0; !output && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+                IDXGIOutput* o = nullptr;
+                for (UINT k = 0; adapter->EnumOutputs(k, &o) != DXGI_ERROR_NOT_FOUND; ++k) {
+                    DXGI_OUTPUT_DESC od = {};
+                    o->GetDesc(&od);
+                    if (!output && _wcsicmp(od.DeviceName, r.gdiName.c_str()) == 0)
+                        o->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(&output));
+                    o->Release();
+                }
+                if (!output) {
+                    adapter->Release();
+                    adapter = nullptr;
+                }
+            }
+            factory->Release();
+        }
+    } else {
+        wprintf(L"FAIL monitor %u did not come up\n", config.MonitorId);
+    }
+    ID3D11Device* device = nullptr;
+    IDXGIOutputDuplication* dup = nullptr;
+    if (output && SUCCEEDED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                              &device, nullptr, nullptr)) &&
+        SUCCEEDED(output->DuplicateOutput(device, &dup))) {
+        const POINT on = {dm.dmPosition.x + static_cast<int>(dm.dmPelsWidth) / 2,
+                          dm.dmPosition.y + static_cast<int>(dm.dmPelsHeight) / 2};
+        // Elsewhere: the primary monitor's middle when that is not this one, else this one's corner.
+        const POINT primary = {GetSystemMetrics(SM_CXSCREEN) / 2, GetSystemMetrics(SM_CYSCREEN) / 2};
+        const bool primaryIsOther = dm.dmPosition.x != 0 || dm.dmPosition.y != 0;
+        const POINT off = primaryIsOther ? primary : POINT{dm.dmPosition.x + 2, dm.dmPosition.y + 2};
+        SetCursorPos(on.x, on.y);
+        Sleep(300);
+        CountPictures(dup, 2000);  // what the move and the new monitor made
+        const int resting = CountPictures(dup, 3000);
+        // The pointer moving on it, as a hand on the mouse: at first, and after 20 s of it (a monitor whose pointer
+        // the OS took back from the hardware cursor draws it into each picture again).
+        int movesFirst = 0, movesLater = 0;
+        const int movingFirst = CountPictures(dup, 3000, &on, &movesFirst);
+        CountPictures(dup, 20000, &on);
+        const int movingLater = CountPictures(dup, 3000, &on, &movesLater);
+        SetCursorPos(off.x, off.y);
+        Sleep(300);
+        CountPictures(dup, 1000);
+        const int away = CountPictures(dup, 3000);
+        wprintf(L"monitor %u is %ls (%ux%u); pictures in 3 s: %d with the pointer resting on it, %d with it moving on it "
+                L"(%d pointer-only updates), %d with it moving after 20 s more (%d pointer-only), %d with it %ls\n",
+                config.MonitorId, r.gdiName.c_str(), dm.dmPelsWidth, dm.dmPelsHeight, resting, movingFirst, movesFirst,
+                movingLater, movesLater, away, primaryIsOther ? L"on the primary monitor" : L"in its corner");
+        if (resting < 15 && movingFirst < 15 && movingLater < 15 && away < 15) {
+            wprintf(L"PASS a still desktop makes no pictures here, nor a moving pointer\n");
+            rc = 0;
+        } else {
+            wprintf(L"FAIL the monitor makes pictures for a still desktop or a moving pointer\n");
+        }
+    } else if (output) {
+        wprintf(L"FAIL no duplication of %ls\n", r.gdiName.c_str());
+    }
+    SetCursorPos(before.x, before.y);
+    if (dup) dup->Release();
+    if (device) device->Release();
+    if (output) output->Release();
+    if (adapter) adapter->Release();
+    CloseHandle(h);
+    return rc;
+}
+
 static int CmdCapture(UINT32 id, const wchar_t* file, UINT32 scale) {
     UseInputDesktop();
     WakeDisplay();  // a powered-off display composes black
@@ -1131,6 +1255,7 @@ static void Help() {
             L"  displays                           what this session's Windows shows (CCD, GDI, DPI)\n"
             L"  modes <id> | setmode <id> <WxH@R> | scale <id> [percent] | capture <id> <file.bmp> [1/n]\n"
             L"  cursor <id> <WxH@R>                  adds monitor <id>: is the pointer drawn into its frames? (must not)\n"
+            L"  idle <id> <WxH@R>                    adds monitor <id>: does it make pictures while nothing changes? (must not)\n"
             L"  topology extend|clone|internal|external|database | only <id>   display topology (CCD, not saved)\n"
             L"  awake <id> <seconds>               keep the display on and print the monitor's consumed frames\n"
             L"  churn <rounds>                     stress: add+close handle at once, add+remove at once\n"
@@ -1159,6 +1284,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (!wcscmp(cmd, L"setmode") && n >= 2) rc = CmdSetMode(wcstoul(rest[0], nullptr, 10), rest[1]);
     else if (!wcscmp(cmd, L"scale") && n >= 1) rc = CmdScale(wcstoul(rest[0], nullptr, 10), n >= 2 ? rest[1] : nullptr);
     else if (!wcscmp(cmd, L"cursor") && n >= 2) rc = CmdCursor(n, rest);
+    else if (!wcscmp(cmd, L"idle") && n >= 2) rc = CmdIdle(n, rest);
     else if (!wcscmp(cmd, L"capture") && n >= 2) rc = CmdCapture(wcstoul(rest[0], nullptr, 10), rest[1], n >= 3 ? wcstoul(rest[2], nullptr, 10) : 4);
     else if (!wcscmp(cmd, L"churn") && n >= 1) rc = CmdChurn(wcstoul(rest[0], nullptr, 10));
     else if (!wcscmp(cmd, L"awake") && n >= 2) rc = CmdAwake(wcstoul(rest[0], nullptr, 10), wcstoul(rest[1], nullptr, 10));
