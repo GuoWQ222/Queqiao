@@ -175,7 +175,8 @@ fn listed_order(name: &str) -> (usize, String) {
 }
 
 /// The order given to a session (its two device ids, in order), and when.
-type Choices = HashMap<(String, String), (Vec<String>, Instant)>;
+/// A pair's order: the relays' names, when it was made, and whether a viewer's choice put its relay first in it.
+type Choices = HashMap<(String, String), (Vec<String>, Instant, bool)>;
 
 pub struct Relays {
     local: Option<Arc<TurnConfig>>,
@@ -318,6 +319,13 @@ impl Relays {
         prefer: Option<&str>,
         tcp: bool,
     ) -> Vec<Assigned> {
+        // Back to the automatic choice (the viewer's, or its agent following it): the relay chosen before for the pair
+        // is forgotten, and the relays ranked again; the other end, asking within CHOICE_FOR, gets that order.
+        if prefer == Some(queqiao_core::account::AUTOMATIC_RELAY)
+            && let Some(peer) = peer
+        {
+            self.forget_choice(me, peer);
+        }
         let mut assigned = self.ranked(me, peer, mine, theirs, tcp);
         if let Some(ip) = prefer
             && let Some(at) = assigned.iter().position(|relay| {
@@ -337,6 +345,20 @@ impl Relays {
         assigned
     }
 
+    /// The pair's order dropped when a viewer's choice made it (a relay put first): the next request ranks again.
+    fn forget_choice(&self, me: &str, peer: &str) {
+        let pair = if me <= peer {
+            (me.to_string(), peer.to_string())
+        } else {
+            (peer.to_string(), me.to_string())
+        };
+        if let Ok(mut choices) = self.choices.lock()
+            && choices.get(&pair).is_some_and(|(_, _, chosen)| *chosen)
+        {
+            choices.remove(&pair);
+        }
+    }
+
     /// The pair's order (as the other end gets it within CHOICE_FOR) with the relay at `address` first.
     fn put_first_for_both(&self, me: &str, peer: &str, address: &str) {
         let name = self.relays.lock().ok().and_then(|relays| {
@@ -351,10 +373,11 @@ impl Relays {
             (peer.to_string(), me.to_string())
         };
         if let (Some(name), Ok(mut choices)) = (name, self.choices.lock())
-            && let Some((order, _)) = choices.get_mut(&pair)
+            && let Some((order, _, chosen)) = choices.get_mut(&pair)
         {
             order.retain(|other| *other != name);
             order.insert(0, name);
+            *chosen = true;
         }
     }
 
@@ -379,8 +402,8 @@ impl Relays {
         };
         let kept = pair.as_ref().and_then(|pair| {
             let mut choices = self.choices.lock().ok()?;
-            choices.retain(|_, (_, at)| now.saturating_duration_since(*at) < CHOICE_FOR);
-            choices.get(pair).map(|(order, _)| order.clone())
+            choices.retain(|_, (_, at, _)| now.saturating_duration_since(*at) < CHOICE_FOR);
+            choices.get(pair).map(|(order, _, _)| order.clone())
         });
         let order = match kept {
             Some(order) => order,
@@ -411,7 +434,7 @@ impl Relays {
                     first.reserved.push(now);
                 }
                 if let (Some(pair), Ok(mut choices)) = (pair, self.choices.lock()) {
-                    choices.insert(pair, (order.clone(), now));
+                    choices.insert(pair, (order.clone(), now, false));
                 }
                 order
             }
@@ -929,6 +952,53 @@ mod tests {
         assert_eq!(
             names(relays.assign("even-v", Some("even-a"), &even, Some(&even), None, false))[0],
             MAIN
+        );
+    }
+
+    /// A relay chosen, then the automatic choice again within CHOICE_FOR: the relays ranked again for both ends
+    /// (2026-12-02: the session stayed on the relay chosen, Hong Kong 2, Beijing being nearer).
+    #[test]
+    fn back_to_the_automatic_choice_ranks_again_for_both_ends() {
+        let relays = relays_with(&[("near", "198.51.100.1:3478"), ("far", "198.51.100.2:3478")]);
+        let rtts: HashMap<String, u32> = [
+            ("198.51.100.1:3478".to_string(), 10),
+            ("198.51.100.2:3478".to_string(), 90),
+        ]
+        .into();
+        let names =
+            |assigned: Vec<Assigned>| assigned.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        let auto = Some(queqiao_core::account::AUTOMATIC_RELAY);
+        // Automatic: the nearest first, for both ends.
+        assert_eq!(
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false))[0],
+            "near"
+        );
+        assert_eq!(
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            "near"
+        );
+        // The far one chosen: first for both ends.
+        let far = Some("198.51.100.2");
+        assert_eq!(
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), far, false))[0],
+            "far"
+        );
+        assert_eq!(
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            "far"
+        );
+        // Back to automatic: the nearest again, for the viewer and the agent following it, either asking first.
+        assert_eq!(
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), auto, false))[0],
+            "near"
+        );
+        assert_eq!(
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false))[0],
+            "near"
+        );
+        assert_eq!(
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            "near"
         );
     }
 

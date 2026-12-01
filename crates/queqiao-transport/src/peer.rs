@@ -226,6 +226,8 @@ pub struct Peer {
     relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
     /// The relays the other side has an address on (its relayed candidates' IPs), from its last offer or answer.
     remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
+    /// Viewer or agent (what it asks the server for: `relay_to_ask`).
+    role: Role,
 }
 
 /// The IPs of `relayed` (relayed candidates), each once.
@@ -329,7 +331,7 @@ impl Peer {
             };
         });
         let local_ip = signal.local_ip()?;
-        let mut servers = signal.ice_servers(chosen_relay(&relay).as_deref())?;
+        let mut servers = signal.ice_servers(relay_to_ask(role, &relay).as_deref())?;
         let mut relay_notes = Vec::new();
         let relay_only = arrange(&mut servers, &relay, &mut relay_notes);
         let relay_given = servers.turn.is_some();
@@ -618,6 +620,7 @@ impl Peer {
                 let _ = network.events.send(PeerEvent::Closed(reason));
             })?;
         Ok(Peer {
+            role,
             commands: command_sender,
             events: event_receiver,
             wake,
@@ -768,6 +771,11 @@ impl Peer {
     /// automatic).
     pub fn relay_wanted(&self) -> Option<String> {
         chosen_relay(&self.relay_choice())
+    }
+
+    /// What this side asks the server for first when it gathers again ([`relay_to_ask`]).
+    pub fn relay_to_ask(&self) -> Option<String> {
+        relay_to_ask(self.role, &self.relay_choice())
     }
 
     /// The relay this side reaches over TCP since its last gathering, if any (a restart offer names it to the agent).
@@ -1191,6 +1199,15 @@ struct Restart {
 
 /// The relay to ask for first: the test switch relay:<name or IP>, else the relay server `relay` names (None:
 /// automatic, the account server's choice).
+/// What `role` asks the server for first (`GetIceServers::prefer`): the relay chosen, else, for the viewer, whose choice
+/// it is, the automatic choice said outright (queqiao_core::account::AUTOMATIC_RELAY: a relay chosen before for the
+/// pair is forgotten). The agent asks for nothing of its own: it gets the order the viewer's request made.
+fn relay_to_ask(role: Role, relay: &RelayChoice) -> Option<String> {
+    chosen_relay(relay).or_else(|| {
+        (role == Role::Viewer).then(|| queqiao_core::account::AUTOMATIC_RELAY.to_string())
+    })
+}
+
 fn chosen_relay(relay: &RelayChoice) -> Option<String> {
     queqiao_core::forced("relay")
         .or_else(|| (!relay.server.is_empty()).then(|| relay.server.clone()))

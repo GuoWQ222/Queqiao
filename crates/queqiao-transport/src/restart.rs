@@ -317,10 +317,12 @@ impl Restarter {
             // The relay credentials come from the server (the chosen relay first); the session loop waits for them.
             let asked = Instant::now();
             // The agent following the viewer asks for its relay first ("": the server's order).
+            // Back to the automatic choice: said outright, so that the server forgets the relay chosen before
+            // (queqiao_core::account::AUTOMATIC_RELAY).
             let wanted = match self.follow.take() {
                 Some(relay) if !relay.is_empty() => Some(relay),
-                Some(_) => None,
-                None => peer.relay_wanted(),
+                Some(_) => Some(queqiao_core::account::AUTOMATIC_RELAY.to_string()),
+                None => peer.relay_to_ask(),
             };
             let servers = signal.ice_servers(wanted.as_deref());
             if asked.elapsed() > Duration::from_millis(100) {

@@ -210,6 +210,14 @@ check "$out/viewer5.txt" "relay test: PASS" "session 5: the relay test passed (r
 check "$out/agent5.txt" "the viewer's relay 127.0.0.3: gathering again with it first" "session 5: the agent followed a2"
 check "$out/agent5.txt" "candidate relayed 127.0.0.3:" "session 5: the agent's relay on a2"
 check "$out/agent5.txt" "the viewer went back to the automatic relay: gathering again" "session 5: the agent back to automatic"
+# Back to automatic, the server ranks again: the agent's relay is the nearest (all equal here: the account server's own,
+# z-main on 127.0.0.2), no longer a2 (2026-12-02: the session stayed on the relay chosen).
+after_auto=$(sed -n '/the viewer went back to the automatic relay/,$p' "$out/agent5.txt" | grep -m1 "candidate relayed")
+case "$after_auto" in
+    *"candidate relayed 127.0.0.2:"*) echo "STEP_PASS session 5: back to automatic, the agent's relay is z-main again" ;;
+    *) failed="$failed (session 5: back to automatic, the agent's relay: ${after_auto:-none})"
+       echo "STEP_FAIL session 5: back to automatic, the agent's relay: ${after_auto:-none}" ;;
+esac
 if grep -qE "relays for a agent session: a2 \([0-9]+\+[0-9]+ ms\)" "$out/server.txt"; then
     echo "STEP_PASS session 5: the agent measured a2 again after it joined"
 else

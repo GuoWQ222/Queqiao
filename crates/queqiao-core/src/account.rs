@@ -67,6 +67,13 @@ impl Device {
 
 /// What a server can do beyond the first protocol, listed in `Welcome` (programs send those messages only to a
 /// server that names them).
+/// `GetIceServers::prefer` from a viewer whose relay choice is automatic, and from its agent following it back there: a
+/// relay chosen before for the pair is forgotten (the server keeps a pair's order a while, so that both ends get the
+/// same, a chosen relay first in it), and the relays ranked again. Before, a session whose viewer went back to
+/// automatic stayed on the relay chosen (2026-12-02: Hong Kong 2, Beijing being nearer). A server before it takes it for
+/// an address no relay has: nothing changes there.
+pub const AUTOMATIC_RELAY: &str = "auto";
+
 pub mod features {
     /// `ControlState` and `EndControl`; the device list's `controlled_by`.
     pub const CONTROL_STATE: &str = "control_state";
