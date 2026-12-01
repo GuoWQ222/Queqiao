@@ -622,10 +622,12 @@ class SessionTest {
         picture("edge_swipe")
         Log.i(TAG, "edge swipe, bars hidden: ${kept.size} events ${names(kept)} reached the picture, focus $keptFocus")
         assertTrue("the notification shade stayed closed", keptFocus)
+        // The system taking the drag shows as a CANCEL after the DOWN (or no UP); how many moves `input swipe` makes in
+        // its 250 ms depends on the emulator's speed (one on API 33 in a busy run, 2026-12-01), so one is enough.
         assertTrue(
             "the whole drag reached the picture: ${names(kept)}",
             kept.firstOrNull() == MotionEvent.ACTION_DOWN && kept.lastOrNull() == MotionEvent.ACTION_UP &&
-                MotionEvent.ACTION_CANCEL !in kept && kept.count { it == MotionEvent.ACTION_MOVE } >= 3,
+                MotionEvent.ACTION_CANCEL !in kept && MotionEvent.ACTION_MOVE in kept,
         )
 
         // The earlier way: the bars shown and left so, the session's keeper of hidden bars ([SessionBars.keepHidden])
