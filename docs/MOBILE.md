@@ -214,6 +214,21 @@ Status (this file records what is done as it lands):
   come and what to do about it, its speakers muted and the like) appears whole over the top of the picture for 10 s or
   until tapped; the app showed none before (the core passed them on as {"notice"}). First for the PC's security
   software refusing Queqiao the recording of its sound (PARITY.md, Sound).
+- 2026-12-01: the put-away rail's tab moves (a user asked to drag it anywhere), in all three apps: dragged past the
+  system's touch slop, the magpie tab follows the finger; let go, it slides to the nearest edge of the screen (left,
+  right, top or bottom), keeping its place along that edge, half past it as before and clear of what the rail was
+  clear of (cutouts, the keyboard; on HarmonyOS the display's cutouts, now read from the window). Its place (an edge
+  and a share of it) is kept for portrait and landscape each, as the hidden rail is; it starts where the tab always
+  was (the right edge's middle in landscape, the bottom's middle in portrait) and stays whole on the screen after the
+  phone turns or the window changes size. A tap still brings the rail back, where it always is. A finger that starts
+  on the tab stays with it: a tap or a drag of it moves or clicks nothing on the PC (Android also keeps the tab's
+  area from the system's back swipe; iOS no longer counts a finger on the tab, or on a button over the picture, as a
+  second finger while another is on the picture; Android still does, as for every button over it). The rules
+  are one small piece of each app (RailTab.kt, RailTab.swift, RailTab.ets) with the same cases tested on each (JVM
+  unit tests; `mobile/ios/tests` and `mobile/harmony/tests` run with Swift and with Node.js). The Android emulator
+  test puts the rail away, drags the tab to the left side, then to the top, checks the place kept and the tab there
+  again after the rail came back, and that neither the session view nor the PC got anything (the gesture record's
+  12th part).
 - 2026-11-29: Super Screen from the Android app: the
   Display page's switch asks first (the PC's own monitors go dark), then the PC shows a virtual screen of the phone's
   own resolution as it is now, held on its side (long x short side; 2340 x 1080 on a
