@@ -73,6 +73,8 @@
 
 ### 延迟
 
+<img src="docs/images/relay-server-locations.png" width="900" alt="8 台中转服务器分布在 6 座城市。北京、上海、广州、成都及香港一号的峰值带宽均为 200 Mbps。香港二号和洛杉矶的两台服务器均使用中国优化线路，每台带宽为 200 Mbps。">
+
 <img src="docs/images/latency-zh-CN.png" width="720" alt="同一局域网：7 ms。局域网与 4G/5G 手机移动热点之间：50 ms。国内局域网与美国 AT&amp;T 网络之间：160 ms。">
 
 ---
