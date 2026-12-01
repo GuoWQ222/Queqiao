@@ -82,6 +82,14 @@ struct SessionView: View {
     @AppStorage("turning") private var turning = Turning.auto
     /// The rail put away to a small tab, kept for the next session.
     @AppStorage("railHidden") private var railHidden = false
+    /// Where the tab sits upright and on its side (`TabPlace.saved`; empty: the rail's own edge's middle), kept.
+    @AppStorage("railTabPortrait") private var tabPortrait = ""
+    @AppStorage("railTabLandscape") private var tabLandscape = ""
+    /// How far a finger has dragged the tab (nil when none does); a drag the system cancels puts it back, sliding.
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.2)))
+    private var tabDrag: CGSize? = nil
+    /// When a drag of the tab last moved or ended: the button's tap that may come with the drag's end is no tap.
+    @State private var tabMovedAt = Date.distantPast
     /// The figures shown in the picture's corner (the Network page's switch).
     @AppStorage("figuresOverlay") private var figuresOverlay = false
     @AppStorage("gestureGuideSeen") private var guideSeen = false
@@ -379,11 +387,21 @@ struct SessionView: View {
         .accessibilityIdentifier("rail_hide")
     }
 
-    /// The put-away rail: a small magpie tab at the middle of the same edge, half past the safe area's edge (at most
-    /// 12 points past the screen's own edge where there is no inset, so most of it stays to be tapped).
+    /// The put-away rail: a small magpie tab half past the safe area's edge (at most 12 points past the screen's own
+    /// edge where there is no inset, so most of it stays to be tapped), at the middle of the rail's own edge until it
+    /// is dragged elsewhere. A tap brings the rail back where it always is. A drag (past 10 points, the picture's own
+    /// slop) moves the tab with the finger; let go, it slides to the nearest edge and keeps its place along it
+    /// (`TabRoom.snap`), upright and on its side each. Its touches stay with it: the picture below never gets them.
     private func showTab(_ space: GeometryProxy) -> some View {
-        let outward = min(20, (wide ? space.safeAreaInsets.trailing : space.safeAreaInsets.bottom) + 12)
+        let insets = space.safeAreaInsets
+        let room = TabRoom(size: space.size, left: insets.leading, top: insets.top, right: insets.trailing,
+                           bottom: insets.bottom)
+        let place = TabPlace(saved: wide ? tabLandscape : tabPortrait) ?? TabPlace.standard(wide: wide)
+        let rest = room.center(place)
+        let at = tabDrag.map { room.clamp(CGPoint(x: rest.x + $0.width, y: rest.y + $0.height)) } ?? rest
         return Button {
+            // The end of a drag is no tap (the drag's end may come just before this or just after).
+            guard tabDrag == nil, Date().timeIntervalSince(tabMovedAt) > 0.3 else { return }
             withAnimation(.easeOut(duration: 0.2)) { railHidden = false }
         } label: {
             Image("Magpie").renderingMode(.original).resizable().scaledToFit().frame(width: 24, height: 24)
@@ -395,7 +413,21 @@ struct SessionView: View {
         .buttonStyle(PlainButtonStyle())
         .accessibilityLabel(Text("Controls"))
         .accessibilityIdentifier("rail_show")
-        .offset(x: wide ? outward : 0, y: wide ? 0 : outward)
+        // Beside the button's own tap, which it keeps; in the screen's coordinates, which do not move with the tab.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                .updating($tabDrag) { drag, held, _ in held = drag.translation }
+                .onChanged { _ in tabMovedAt = Date() }
+                .onEnded { drag in
+                    tabMovedAt = Date()
+                    let moved = drag.translation
+                    let end = room.clamp(CGPoint(x: rest.x + moved.width, y: rest.y + moved.height))
+                    let saved = room.snap(end).saved
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        if wide { tabLandscape = saved } else { tabPortrait = saved }
+                    }
+                })
+        .position(at)
     }
 
     /// The control center: beside the rail, the screen's height less a margin, on the phone's side; a sheet above the

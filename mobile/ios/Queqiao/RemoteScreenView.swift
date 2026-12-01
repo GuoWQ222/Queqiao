@@ -109,8 +109,12 @@ final class RemoteScreenView: UIView, UIKeyInput {
     private var longPress: DispatchWorkItem?
     private let slop: CGFloat = 10
 
+    /// The fingers on the picture now. The event lists every finger on the screen: one on the rail's tab or a button
+    /// over the picture is none of them, so it never counts as a second finger here (a scroll or a zoom on the PC).
     private func active(_ event: UIEvent?) -> [UITouch] {
-        (event?.allTouches ?? []).filter { $0.phase != .ended && $0.phase != .cancelled }
+        (event?.allTouches ?? []).filter {
+            $0.phase != .ended && $0.phase != .cancelled && $0.view?.isDescendant(of: self) == true
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
