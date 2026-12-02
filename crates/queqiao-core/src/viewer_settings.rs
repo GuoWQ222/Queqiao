@@ -2,6 +2,7 @@
 //! window's keys ([`crate::hotkeys::Keys`]) and how its sessions reach the other PC ([`RelayChoice`]). Each part is
 //! changed on its own: the rest of the file stays as it was, fields of a later version too.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -79,7 +80,8 @@ impl MacKeyboard {
 /// The session window's choices, kept for the next sessions (the user, 2026-12-02: "Saved settings instead of reset.
 /// Queqiao should retain the values the user selected next time when they connect"). Only what is a setting of the
 /// window or the picture: not what a session does once (darkening that PC's screen, the microphone, full screen, that
-/// PC's screen or resolution, Super Screen). Each is none until the person chose it once: the defaults then.
+/// PC's screen or resolution). Super Screen is kept too, by device ([`SuperScreenChoice`]). Each is none until the
+/// person chose it once: the defaults then.
 /// Sessions a person starts (the main window, a help link) read and keep them; tests run by hand do neither.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionChoices {
@@ -237,6 +239,57 @@ impl SessionChoices {
     }
 }
 
+/// Super Screen as the person last left it with one of the account's PCs (the user, 2026-12-02: "I turned super-screen
+/// on, close the remote window and reopen it. It's not super-screen?"), asked for again when the next session with
+/// that PC opens from the main window. Kept by device (its id), not for all: Super Screen turns that PC's own screens
+/// off, which another PC's session never asked for. Written on its own as the person chooses, so sessions with two PCs
+/// at once keep each.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuperScreenChoice {
+    /// Its size as "1920x1080" ([`SuperScreenChoice::size`]); empty: off.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub size: String,
+    /// Its scale in percent; 0: automatic.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub scale: u16,
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
+impl SuperScreenChoice {
+    /// As kept for `device` (off and automatic, if nothing is).
+    pub fn load(device: &str) -> SuperScreenChoice {
+        load().super_screens.remove(device).unwrap_or_default()
+    }
+
+    /// Kept for `device`; off with the automatic scale is not written (none kept).
+    pub fn save(&self, device: &str) -> Result<(), String> {
+        change(|stored| {
+            if *self == SuperScreenChoice::default() {
+                stored.super_screens.remove(device);
+            } else {
+                stored
+                    .super_screens
+                    .insert(device.to_string(), self.clone());
+            }
+        })
+    }
+
+    /// The size to ask for; None when it is off, or not a size a Super Screen can have.
+    pub fn size(&self) -> Option<(u16, u16)> {
+        let (width, height) = self.size.split_once('x')?;
+        let size: (u16, u16) = (width.parse().ok()?, height.parse().ok()?);
+        ((640..=7680).contains(&size.0) && (480..=4320).contains(&size.1)).then_some(size)
+    }
+
+    /// On at `size`, or off (None).
+    pub fn set_size(&mut self, size: Option<(u16, u16)>) {
+        self.size = size.map_or_else(String::new, |(width, height)| format!("{width}x{height}"));
+    }
+}
+
 /// The file's parts. What this version does not know is kept as it was (a later version's settings).
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Stored {
@@ -250,6 +303,9 @@ pub(crate) struct Stored {
     /// The session window's choices (written once one was made).
     #[serde(default, skip_serializing_if = "is_none_chosen")]
     pub(crate) session: SessionChoices,
+    /// Super Screen by device id (written once one was turned on).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) super_screens: BTreeMap<String, SuperScreenChoice>,
     #[serde(flatten)]
     others: serde_json::Map<String, serde_json::Value>,
 }
@@ -352,6 +408,51 @@ mod tests {
         let kept = SessionChoices::merged(&kept, &start, &start);
         assert_eq!(kept.sound, Some(true));
         assert_eq!((kept.fps, kept.volume), (None, None));
+    }
+
+    /// Super Screen: kept by device beside the other parts, read back as the size to ask for; off with the automatic
+    /// scale is none kept; anything else in the file asks for nothing.
+    #[test]
+    fn super_screen_is_kept_by_device() {
+        let earlier: Stored =
+            serde_json::from_str(r#"{"keys":{"boss_key":"Ctrl+Alt+H"},"session":{"fps":30}}"#)
+                .unwrap();
+        assert!(earlier.super_screens.is_empty());
+        assert!(
+            !serde_json::to_string(&earlier)
+                .unwrap()
+                .contains("super_screens")
+        );
+        let mut stored = earlier;
+        let mut choice = SuperScreenChoice::default();
+        choice.set_size(Some((2560, 1440)));
+        choice.scale = 150;
+        stored
+            .super_screens
+            .insert("device-a".into(), choice.clone());
+        let text = serde_json::to_string(&stored).unwrap();
+        let again: Stored = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.super_screens.get("device-a"), Some(&choice));
+        assert_eq!(again.super_screens["device-a"].size(), Some((2560, 1440)));
+        assert_eq!(again.super_screens.get("device-b"), None);
+        assert_eq!(
+            (again.session.fps, again.keys.boss_key.as_str()),
+            (Some(30), "Ctrl+Alt+H")
+        );
+        // Off with a scale chosen: the scale stays, nothing is asked for.
+        choice.set_size(None);
+        assert_eq!((choice.size(), choice.scale), (None, 150));
+        assert!(!serde_json::to_string(&choice).unwrap().contains("size"));
+        // Off and automatic: as never chosen.
+        choice.scale = 0;
+        assert_eq!(choice, SuperScreenChoice::default());
+        for odd in ["", "x", "1920", "0x0", "99999x1080", "1920x1080x2", "wide"] {
+            let choice = SuperScreenChoice {
+                size: odd.into(),
+                scale: 0,
+            };
+            assert_eq!(choice.size(), None, "{odd}");
+        }
     }
 
     /// A file from before the relay choice (keys only) reads as automatic; each part is written with the other kept,

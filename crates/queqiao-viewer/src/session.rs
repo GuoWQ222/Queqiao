@@ -17,7 +17,7 @@ use queqiao_core::protocol::{
     Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality,
 };
 use queqiao_core::text::{tr, trf};
-use queqiao_core::viewer_settings::{RelayChoice, SessionChoices};
+use queqiao_core::viewer_settings::{RelayChoice, SessionChoices, SuperScreenChoice};
 use queqiao_display::{Presenter, Window, WindowEvent, ask_text, fit, popup_menu, show_error};
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -628,6 +628,16 @@ pub(crate) fn run_session(
     } else {
         SessionChoices::default()
     };
+    // Super Screen as the person last left it with this PC (viewer_settings::SuperScreenChoice; the user, 2026-12-02:
+    // "I turned super-screen on, close the remote window and reopen it. It's not super-screen?"), in sessions opened
+    // from the main window with one of the account's PCs (someone helping from another account cannot have it). It is
+    // asked for again once that PC told its screens, unless the session is for files or a command line only. What the
+    // person chooses is kept at once; what that PC did with it is not (a refusal leaves the choice for the next time).
+    let super_device = options.device.clone().filter(|_| options.opened);
+    let mut super_kept = super_device
+        .as_deref()
+        .map(SuperScreenChoice::load)
+        .unwrap_or_default();
     // The codec to ask for, and what this PC can decode.
     let mut codec_choice = options.codec.or(saved.codec()).unwrap_or_default();
     // AV1 at all (asked for by hand), and on the GPU (what "Automatic" needs: the CPU is too slow for a big screen).
@@ -998,8 +1008,24 @@ pub(crate) fn run_session(
     }
     // That PC's resolution as it last told it (the control center offers its sizes).
     let mut that_resolution: Option<crate::control::ThatResolution> = None;
-    // Super Screen as that PC last told it.
-    let mut super_state = crate::control::SuperScreen::default();
+    // Super Screen as that PC last told it; the scale last chosen with this PC, for the Super Screen asked for again and
+    // the menu's marks.
+    let mut super_state = crate::control::SuperScreen {
+        scale: Some(super_kept.scale).filter(|scale| crate::control::SUPER_SCALES.contains(scale)),
+        ..Default::default()
+    };
+    // The kept Super Screen asked for (once, when that PC first told its screens).
+    let mut super_kept_asked = false;
+    // The person's Super Screen choice kept for this PC.
+    macro_rules! keep_super {
+        () => {
+            if let Some(device) = super_device.as_deref()
+                && let Err(error) = super_kept.save(device)
+            {
+                lines.push(format!("super screen: not kept: {error}"));
+            }
+        };
+    }
     // Tests (--super-screen-test): 0 nothing asked, 1 asked, 2 on (since then), 3 off asked, 4 done.
     let mut super_test: (u8, Instant) = (0, Instant::now());
     // Tests (--display-mode-test): 0 nothing asked yet, 1 the size asked for, 2 its own asked for again, 3 done.
@@ -1640,17 +1666,25 @@ pub(crate) fn run_session(
                         current_screen = index;
                         Some(Command::Screen(index))
                     }
-                    MENU_SUPER_OFF => Some(Command::SuperScreen { width: 0, height: 0, refresh: 0, scale: 0 }),
+                    MENU_SUPER_OFF => {
+                        super_kept.set_size(None);
+                        keep_super!();
+                        Some(Command::SuperScreen { width: 0, height: 0, refresh: 0, scale: 0 })
+                    }
                     MENU_SUPER_FIT => {
                         // The window's own size (even numbers, as encoders want), at least 1024 x 600.
                         let (width, height) = window.client_size();
                         let (width, height) = ((width & !1).clamp(1024, 7680) as u16, (height & !1).clamp(600, 4320) as u16);
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
+                        super_kept.set_size(Some((width, height)));
+                        keep_super!();
                         Some(Command::SuperScreen { width, height, refresh: 60, scale })
                     }
                     id if (MENU_SUPER_SIZES..MENU_SUPER_SIZES + 16 * crate::control::SUPER_SIZES.len() as u16).contains(&id) => {
                         let (width, height) = crate::control::SUPER_SIZES[usize::from((id - MENU_SUPER_SIZES) / 16)];
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
+                        super_kept.set_size(Some((width, height)));
+                        keep_super!();
                         Some(Command::SuperScreen { width, height, refresh: 60, scale })
                     }
                     // The scale: remembered for the next Super Screen, and changed at once on the one that is on (only
@@ -1660,6 +1694,8 @@ pub(crate) fn run_session(
                     {
                         super_state.scale = (id != MENU_SUPER_SCALE_AUTO)
                             .then(|| crate::control::SUPER_SCALES[usize::from((id - MENU_SUPER_SCALES) / 16)]);
+                        super_kept.scale = super_state.scale.unwrap_or(0);
+                        keep_super!();
                         window.check_menu_item(MENU_SUPER_SCALE_AUTO, super_state.scale.is_none());
                         for (index, scale) in crate::control::SUPER_SCALES.iter().enumerate() {
                             window.check_menu_item(MENU_SUPER_SCALES + 16 * index as u16, super_state.scale == Some(*scale));
@@ -2851,6 +2887,27 @@ pub(crate) fn run_session(
                         } else {
                             format!("that PC's resolution cannot change: {note}")
                         });
+                        // The Super Screen last left on with this PC, asked for again once it told its screens.
+                        if !super_kept_asked {
+                            super_kept_asked = true;
+                            if let Some(size) = super_kept.size().filter(|_| !side_only) {
+                                let scale =
+                                    super_state.scale_for(size, window.client_size(), window.dpi());
+                                peer.send_data(
+                                    Message::Command(Command::SuperScreen {
+                                        width: size.0,
+                                        height: size.1,
+                                        refresh: 60,
+                                        scale,
+                                    })
+                                    .encode(),
+                                );
+                                lines.push(format!(
+                                    "super screen: {}x{} at {scale} %, as last left with this PC",
+                                    size.0, size.1
+                                ));
+                            }
+                        }
                         // Tests: Super Screen asked for once that PC told its screens.
                         if let Some((width, height)) = options.super_screen_test
                             && super_test.0 == 0
