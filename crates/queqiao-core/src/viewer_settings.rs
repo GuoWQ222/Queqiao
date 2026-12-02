@@ -82,7 +82,13 @@ impl MacKeyboard {
 /// window or the picture: not what a session does once (darkening that PC's screen, the microphone, full screen, that
 /// PC's screen or resolution). Super Screen is kept too, by device ([`SuperScreenChoice`]). Each is none until the
 /// person chose it once: the defaults then.
-/// Sessions a person starts (the main window, a help link) read and keep them; tests run by hand do neither.
+///
+/// Kept by device (the user, 2026-12-03: "the settings should be device by device", for each controlling and
+/// controlled PC: this file is the controlling PC's): each of the account's PCs has its own, from its first session
+/// on. A PC without its own yet starts from the choices last made on this PC with any other ([`Stored::session`]),
+/// except those that act on that PC ([`SessionChoices::for_another_pc`]); a session helping someone starts from them
+/// too and keeps only those. Sessions a person starts (the main window, a help link) read and keep them; tests run by
+/// hand do neither.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionChoices {
     /// Frames per second at most (0: as many as that screen shows).
@@ -136,12 +142,49 @@ pub struct SessionChoices {
 
 impl SessionChoices {
     /// As kept (none chosen, without a settings file).
-    pub fn load() -> SessionChoices {
-        load().session
+    /// The choices a session starts with ([`Stored::session_for`]), and whether they are that PC's own.
+    pub fn load_for(device: Option<&str>) -> (SessionChoices, bool) {
+        load().session_for(device)
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        change(|stored| stored.session = self.clone())
+    /// Keeps a session's choices ([`Stored::keep_session`]).
+    pub fn keep(
+        device: Option<&str>,
+        own: &SessionChoices,
+        chosen: &SessionChoices,
+    ) -> Result<(), String> {
+        change(|stored| stored.keep_session(device, own, chosen))
+    }
+
+    /// Without the choices that act on the other PC (its speakers muted, locked when the session ends): those never
+    /// go to a PC they were not made for.
+    pub fn for_another_pc(mut self) -> SessionChoices {
+        self.mute_speakers = None;
+        self.lock_after = None;
+        self
+    }
+
+    /// These choices, and `under`'s where these have none.
+    pub fn over(&self, under: &SessionChoices) -> SessionChoices {
+        SessionChoices {
+            fps: self.fps.or(under.fps),
+            quality: self.quality.clone().or_else(|| under.quality.clone()),
+            max_bitrate: self.max_bitrate.or(under.max_bitrate),
+            codec: self.codec.clone().or_else(|| under.codec.clone()),
+            chroma444: self.chroma444.or(under.chroma444),
+            ten_bit: self.ten_bit.or(under.ten_bit),
+            resolution: self.resolution.or(under.resolution),
+            sound: self.sound.or(under.sound),
+            volume: self.volume.or(under.volume),
+            mute_speakers: self.mute_speakers.or(under.mute_speakers),
+            lock_after: self.lock_after.or(under.lock_after),
+            opacity: self.opacity.or(under.opacity),
+            on_top: self.on_top.or(under.on_top),
+            pointer_shape: self.pointer_shape.or(under.pointer_shape),
+            mouse_speed: self.mouse_speed.or(under.mouse_speed),
+            shortcuts: self.shortcuts.or(under.shortcuts),
+            figures: self.figures.or(under.figures),
+        }
     }
 
     /// What to keep after a session: each choice the person made (it differs from what the session started with, or
@@ -300,9 +343,14 @@ pub(crate) struct Stored {
     /// Written only once changed: the file of a Windows or Linux viewer stays as it was.
     #[serde(default, skip_serializing_if = "MacKeyboard::is_default")]
     pub(crate) mac_keyboard: MacKeyboard,
-    /// The session window's choices (written once one was made).
+    /// The session window's choices last made on this PC, with any other (written once one was made): where a PC
+    /// without its own starts, and a session helping someone. Before 2026-12-03 the only ones, for every PC: they are
+    /// where each starts now.
     #[serde(default, skip_serializing_if = "is_none_chosen")]
     pub(crate) session: SessionChoices,
+    /// Each of the account's PCs' own choices, by device id (written from its first session on).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) devices: BTreeMap<String, SessionChoices>,
     /// Super Screen by device id (written once one was turned on).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) super_screens: BTreeMap<String, SuperScreenChoice>,
@@ -312,6 +360,32 @@ pub(crate) struct Stored {
 
 fn is_none_chosen(choices: &SessionChoices) -> bool {
     *choices == SessionChoices::default()
+}
+
+impl Stored {
+    /// The choices a session with `device` (one of the account's PCs; None: helping someone) starts with, and whether
+    /// they are that PC's own: its own once it has some, else those last made on this PC without the ones that act on
+    /// that PC.
+    pub(crate) fn session_for(&self, device: Option<&str>) -> (SessionChoices, bool) {
+        match device.and_then(|device| self.devices.get(device)) {
+            Some(own) => (own.clone(), true),
+            None => (self.session.clone().for_another_pc(), false),
+        }
+    }
+
+    /// Keeps a session's choices: `own` as `device`'s (one of the account's PCs), and `chosen` (those made in this
+    /// session) over the ones last made on this PC, without those that act on that PC.
+    pub(crate) fn keep_session(
+        &mut self,
+        device: Option<&str>,
+        own: &SessionChoices,
+        chosen: &SessionChoices,
+    ) {
+        if let Some(device) = device {
+            self.devices.insert(device.to_string(), own.clone());
+        }
+        self.session = chosen.over(&self.session).for_another_pc();
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -408,6 +482,80 @@ mod tests {
         let kept = SessionChoices::merged(&kept, &start, &start);
         assert_eq!(kept.sound, Some(true));
         assert_eq!((kept.fps, kept.volume), (None, None));
+    }
+
+    /// By device: a PC's own choices once it has them; a PC without starts from those last made with any other, without
+    /// those that act on that PC; choices made with one PC change neither another's own nor what they started with.
+    #[test]
+    fn choices_are_kept_by_device() {
+        // A file from before 2026-12-03: one set for every PC, where each starts now.
+        let mut stored: Stored = serde_json::from_str(
+            r#"{"session":{"quality":"sharp","fps":60,"mute_speakers":true,"lock_after":true}}"#,
+        )
+        .unwrap();
+        let (a, own) = stored.session_for(Some("pc-a"));
+        assert!(!own);
+        assert_eq!((a.quality.as_deref(), a.fps), (Some("sharp"), Some(60)));
+        assert_eq!((a.mute_speakers, a.lock_after), (None, None));
+        // A session with PC A: its own written (what it started with, sound off chosen, lock after chosen); the
+        // choices made there become the last made on this PC, those acting on A left out.
+        let chosen = SessionChoices {
+            sound: Some(false),
+            lock_after: Some(true),
+            ..Default::default()
+        };
+        let a_own = chosen.over(&a);
+        stored.keep_session(Some("pc-a"), &a_own, &chosen);
+        let (a_again, own) = stored.session_for(Some("pc-a"));
+        assert!(own);
+        assert_eq!(a_again, a_own);
+        assert_eq!(
+            (a_again.sound, a_again.lock_after),
+            (Some(false), Some(true))
+        );
+        // PC B, never connected: what was last made here, without A's lock.
+        let (b, own) = stored.session_for(Some("pc-b"));
+        assert!(!own);
+        assert_eq!(
+            (b.quality.as_deref(), b.sound, b.lock_after),
+            (Some("sharp"), Some(false), None)
+        );
+        // Quality smooth chosen with B: A keeps sharp; a third PC starts smooth.
+        let chosen = SessionChoices {
+            quality: Some("smooth".into()),
+            ..Default::default()
+        };
+        stored.keep_session(Some("pc-b"), &chosen.over(&b), &chosen);
+        assert_eq!(
+            stored.session_for(Some("pc-a")).0.quality.as_deref(),
+            Some("sharp")
+        );
+        assert_eq!(
+            stored.session_for(Some("pc-b")).0.quality.as_deref(),
+            Some("smooth")
+        );
+        assert_eq!(
+            stored.session_for(Some("pc-c")).0.quality.as_deref(),
+            Some("smooth")
+        );
+        // Helping someone: starts from the last made, keeps only those, writes no PC's own.
+        let (help, own) = stored.session_for(None);
+        assert!(!own && help.lock_after.is_none());
+        let chosen = SessionChoices {
+            volume: Some(30),
+            mute_speakers: Some(true),
+            ..Default::default()
+        };
+        stored.keep_session(None, &chosen.over(&help), &chosen);
+        assert_eq!(stored.devices.len(), 2);
+        assert_eq!(stored.session.volume, Some(30));
+        assert_eq!(stored.session.mute_speakers, None);
+        assert_eq!(stored.session_for(Some("pc-a")).0.volume, None);
+        // Written and read back with the rest.
+        let text = serde_json::to_string(&stored).unwrap();
+        let again: Stored = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.devices, stored.devices);
+        assert_eq!(again.session, stored.session);
     }
 
     /// Super Screen: kept by device beside the other parts, read back as the size to ask for; off with the automatic

@@ -621,20 +621,22 @@ pub(crate) fn run_session(
     let mut restarter = queqiao_transport::Restarter::new(Role::Viewer);
     // The session window's choices as the person left them (viewer_settings::SessionChoices; the user, 2026-12-02:
     // "Queqiao should retain the values the user selected next time"), for sessions a person starts; a choice given
-    // on the command line goes first. Tests run by hand neither read nor change them.
+    // on the command line goes first. Tests run by hand neither read nor change them. Kept by device (the user,
+    // 2026-12-03: "the settings should be device by device"): a session with one of the account's PCs (from the main
+    // window) starts with that PC's own; one without its own yet, or helping someone, with those last made here.
     let remember = options.opened || options.help_go;
-    let saved = if remember {
-        SessionChoices::load()
+    let own_device = options.device.clone().filter(|_| options.opened);
+    let (saved, saved_own) = if remember {
+        SessionChoices::load_for(own_device.as_deref())
     } else {
-        SessionChoices::default()
+        (SessionChoices::default(), false)
     };
     // Super Screen as the person last left it with this PC (viewer_settings::SuperScreenChoice; the user, 2026-12-02:
     // "I turned super-screen on, close the remote window and reopen it. It's not super-screen?"), in sessions opened
     // from the main window with one of the account's PCs (someone helping from another account cannot have it). It is
     // asked for again once that PC told its screens, unless the session is for files or a command line only. What the
     // person chooses is kept at once; what that PC did with it is not (a refusal leaves the choice for the next time).
-    let super_device = options.device.clone().filter(|_| options.opened);
-    let mut super_kept = super_device
+    let mut super_kept = own_device
         .as_deref()
         .map(SuperScreenChoice::load)
         .unwrap_or_default();
@@ -1008,8 +1010,8 @@ pub(crate) fn run_session(
     }
     // That PC's resolution as it last told it (the control center offers its sizes).
     let mut that_resolution: Option<crate::control::ThatResolution> = None;
-    // Super Screen as that PC last told it; the scale last chosen with this PC, for the Super Screen asked for again and
-    // the menu's marks.
+    // Super Screen as that PC last told it, and the scale last chosen with this PC: for the Super Screen asked for
+    // again, and the menu's marks.
     let mut super_state = crate::control::SuperScreen {
         scale: Some(super_kept.scale).filter(|scale| crate::control::SUPER_SCALES.contains(scale)),
         ..Default::default()
@@ -1019,7 +1021,7 @@ pub(crate) fn run_session(
     // The person's Super Screen choice kept for this PC.
     macro_rules! keep_super {
         () => {
-            if let Some(device) = super_device.as_deref()
+            if let Some(device) = own_device.as_deref()
                 && let Err(error) = super_kept.save(device)
             {
                 lines.push(format!("super screen: not kept: {error}"));
@@ -1304,18 +1306,38 @@ pub(crate) fn run_session(
         }};
     }
     let start_choices = choices_now!();
+    if remember {
+        lines.push(format!(
+            "session choices: {}; at most {} frames per second (0: as many as that screen shows)",
+            if saved_own {
+                "that PC's own"
+            } else {
+                "those last made on this PC"
+            },
+            start_choices.fps.unwrap_or(0)
+        ));
+    }
+    // That PC's own as kept, and the choices made in this session (for those last made here, where a PC without its
+    // own starts).
     let mut kept_choices = saved.clone();
+    let mut chosen_here = SessionChoices::default();
+    // A PC without its own choices gets them at the first keeping (those it started with): from then on, choices made
+    // with other PCs no longer change them.
+    let mut kept_once = saved_own || own_device.is_none();
     let mut choices_checked = Instant::now();
-    // The choices to keep now, saved when they differ from those kept (the value: what is kept then).
+    // The choices to keep now, saved when they differ from those kept (the value: that PC's own and those made in this
+    // session, as kept then).
     macro_rules! keep_choices {
         () => {{
-            let next = SessionChoices::merged(&kept_choices, &start_choices, &choices_now!());
-            if next != kept_choices
-                && let Err(error) = next.save()
+            let now = choices_now!();
+            let next = SessionChoices::merged(&kept_choices, &start_choices, &now);
+            let chosen = SessionChoices::merged(&chosen_here, &start_choices, &now);
+            if (next != kept_choices || chosen != chosen_here || !kept_once)
+                && let Err(error) = SessionChoices::keep(own_device.as_deref(), &next, &chosen)
             {
                 lines.push(format!("session choices: not kept: {error}"));
             }
-            next
+            (next, chosen)
         }};
     }
 
@@ -1323,7 +1345,8 @@ pub(crate) fn run_session(
         watchdog.step("the loop's own work", 0);
         if remember && choices_checked.elapsed() >= Duration::from_secs(1) {
             choices_checked = Instant::now();
-            kept_choices = keep_choices!();
+            (kept_choices, chosen_here) = keep_choices!();
+            kept_once = true;
         }
         if let Some(overlay) = overlay.as_mut() {
             overlay.tick();
