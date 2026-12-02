@@ -669,6 +669,14 @@ pub(crate) fn run_session(
     let width = options.width.unwrap_or(1280);
     let mut window = Window::new(&format!("Queqiao - {agent}"), width, width * 9 / 16)
         .map_err(|e| format!("window: {}", describe(e)))?;
+    // Connect chosen in the main window: the session's window takes the keyboard (it stayed with the main window,
+    // 2026-12-02), unless the person went on to another program while the connection was made.
+    #[cfg(windows)]
+    lines.push(if window.take_keyboard_from_queqiao() {
+        "window: in front, with the keyboard".to_string()
+    } else {
+        "window: shown without the keyboard (another program is in front)".to_string()
+    });
     let mut presenter = Presenter::new(device, context, &window)
         .map_err(|e| format!("presenter: {}", describe(e)))?;
     // Linux and macOS: the picture last shown, kept (moved, not copied) to show again where the window lost it (X11

@@ -498,10 +498,14 @@ pub(crate) fn open_viewer(arguments: &[&str], lines: &mut Vec<String>) {
         .map(|argument| queqiao_core::platform::quote(argument))
         .collect();
     match queqiao_core::platform::start_program(&program, &arguments.join(" ")) {
-        Ok((id, level)) => lines.push(format!(
-            "main window: the viewer started ({id}, {} integrity)",
-            level.map_or("unknown", queqiao_core::platform::integrity_name)
-        )),
+        Ok((id, level)) => {
+            // Its window may come to the front with the keyboard (the person chose this in the main window).
+            queqiao_display::let_come_forward(id);
+            lines.push(format!(
+                "main window: the viewer started ({id}, {} integrity)",
+                level.map_or("unknown", queqiao_core::platform::integrity_name)
+            ));
+        }
         Err(error) => lines.push(format!("main window: the viewer did not start: {error}")),
     }
 }

@@ -108,7 +108,7 @@ pub use model::{
 pub use overlay::SessionOverlay;
 pub use panel::{Mark, PanelIcon, PanelItem};
 #[cfg(windows)]
-pub use presence::{Presence, SessionBanner, show_running_main};
+pub use presence::{Presence, SessionBanner, let_come_forward, show_running_main};
 #[cfg(windows)]
 pub use present::{Presenter, fit};
 #[cfg(windows)]

@@ -997,6 +997,31 @@ pub fn show_running_main() -> bool {
     }
 }
 
+/// Lets a program this one just started (the viewer, for Connect in the main window) come to the front: Windows
+/// gives the right only to the program in front, which this one is while the person uses its window.
+pub fn let_come_forward(process: u32) {
+    let _ = unsafe { AllowSetForegroundWindow(process) };
+}
+
+/// Whether `window` is one of Queqiao's own in this session: the running Queqiao's (its main window, tray menu,
+/// settings and their dialogs) or this program's.
+pub(crate) fn is_queqiao_window(window: HWND) -> bool {
+    let mut owner = 0u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+    if owner == 0 {
+        return false;
+    }
+    if owner == std::process::id() {
+        return true;
+    }
+    let Ok(tray) = (unsafe { FindWindowW(TRAY_CLASS, PCWSTR::null()) }) else {
+        return false;
+    };
+    let mut running = 0u32;
+    unsafe { GetWindowThreadProcessId(tray, Some(&mut running)) };
+    running == owner
+}
+
 /// Explorer restarted (not a control id).
 const TASKBAR_RESTARTED: u16 = 0xFFFD;
 

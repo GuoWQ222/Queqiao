@@ -57,7 +57,7 @@ pub struct Window {
 
 impl Window {
     /// A window whose drawing area is `width` x `height`. It is shown without taking the keyboard focus
-    /// from whatever the user is doing.
+    /// from whatever the user is doing ([`Window::take_keyboard_from_queqiao`] takes it where that is safe).
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
@@ -271,6 +271,20 @@ impl Window {
             if visible {
                 let _ = SetForegroundWindow(self.hwnd);
             }
+        }
+    }
+
+    /// Takes the keyboard (in front and active) when the person is still in Queqiao's own windows: they chose Connect
+    /// there, and the window comes only once the connection is up, seconds later (or when the person helped accepts).
+    /// Never from another program they went on to meanwhile: their keys would go to that PC. True when it is active.
+    pub fn take_keyboard_from_queqiao(&self) -> bool {
+        unsafe {
+            let front = GetForegroundWindow();
+            if !front.is_invalid() && !crate::presence::is_queqiao_window(front) {
+                return false;
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+            GetForegroundWindow() == self.hwnd
         }
     }
 
