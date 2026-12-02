@@ -70,6 +70,8 @@ pub struct Presence {
     banner: Option<Form>,
     /// The person at this PC hid the banner (Hide): not shown again in this session.
     banner_hidden: bool,
+    /// The banner of this session offers Hide (a device of this PC's own account).
+    banner_may_hide: bool,
     /// The help window (help ID and code), while help requests are open.
     help: Option<Form>,
     /// The help window's invitation text and its status line.
@@ -150,6 +152,7 @@ impl Presence {
             tray_shown: false,
             banner: None,
             banner_hidden: false,
+            banner_may_hide: false,
             prompt: None,
             help: None,
             help_invitation: String::new(),
@@ -182,11 +185,14 @@ impl Presence {
     }
 
     /// The banner for a session with `viewer`.
-    pub fn session_started(&mut self, viewer: &str) -> Result<()> {
+    /// `may_hide`: the banner offers Hide (a device of this PC's own account; never for someone helping from another
+    /// account, who controls the mouse and could otherwise click the notice away).
+    pub fn session_started(&mut self, viewer: &str, may_hide: bool) -> Result<()> {
         self.menu.viewer = Some(viewer.to_string());
         self.banner = None;
         self.banner_hidden = false;
-        let form = banner_form(viewer)?;
+        self.banner_may_hide = may_hide;
+        let form = banner_form(viewer, may_hide)?;
         form.show();
         // The drawing on this PC's screen lies below it (annotation.rs).
         crate::annotation::set_banner_window(Some(form.hwnd.0 as usize));
@@ -725,10 +731,12 @@ impl Presence {
                 Some(PresenceEvent::Consent(false))
             }
             ID_END | MENU_END => Some(PresenceEvent::EndSession),
-            ID_HIDE => {
+            // Only where the banner offers it (a posted ID_HIDE elsewhere does nothing).
+            ID_HIDE if self.banner_may_hide => {
                 self.hide_banner();
                 None
             }
+            ID_HIDE => None,
             SHOW_MENU => self.show_menu(),
             SHOW_MAIN => match self.show_main(None) {
                 Ok(()) => Some(PresenceEvent::MainShown),
@@ -997,7 +1005,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// The banner's window: who controls this PC, then Hide and End.
-fn banner_form(viewer: &str) -> Result<Form> {
+fn banner_form(viewer: &str, may_hide: bool) -> Result<Form> {
     let form = Form::create(tr("Queqiao"), BANNER_SIZE.0, BANNER_SIZE.1, Kind::Banner)?;
     form.label(
         &format!(
@@ -1006,7 +1014,9 @@ fn banner_form(viewer: &str) -> Result<Form> {
         ),
         BANNER_TEXT,
     )?;
-    form.button(tr("Hide"), ID_HIDE, false, BANNER_HIDE)?;
+    if may_hide {
+        form.button(tr("Hide"), ID_HIDE, false, BANNER_HIDE)?;
+    }
     form.button(tr("End"), ID_END, false, BANNER_END)?;
     Ok(form)
 }
@@ -1019,23 +1029,16 @@ pub struct SessionBanner {
 }
 
 impl SessionBanner {
+    /// Without Hide: the helper does not know who is controlling (the sign-in, lock and UAC screens are brief).
     pub fn show(viewer: &str) -> Result<SessionBanner> {
-        let form = banner_form(viewer)?;
+        let form = banner_form(viewer, false)?;
         form.show();
         Ok(SessionBanner { form })
     }
 
-    /// Handles window messages for up to `wait_ms`; true once End was pressed. Hide hides it (for this screen's
-    /// time: the helper shows a new one on the next).
+    /// Handles window messages for up to `wait_ms`; true once End was pressed.
     pub fn end_pressed(&self, wait_ms: u32) -> bool {
-        match self.form.next_command(wait_ms) {
-            Some(ID_END) => true,
-            Some(ID_HIDE) => {
-                let _ = unsafe { ShowWindow(self.form.hwnd, SW_HIDE) };
-                false
-            }
-            _ => false,
-        }
+        matches!(self.form.next_command(wait_ms), Some(ID_END))
     }
 
     /// Presses End (for tests: the same path as a click).

@@ -293,9 +293,11 @@ impl Presence {
     }
 
     /// The banner for a session with `viewer`.
-    pub fn session_started(&mut self, viewer: &str) -> Result<()> {
+    /// `may_hide`: the banner offers Hide (a device of this PC's own account; never for someone helping from another
+    /// account, who controls the mouse and could otherwise click the notice away).
+    pub fn session_started(&mut self, viewer: &str, may_hide: bool) -> Result<()> {
         self.menu.viewer = Some(viewer.to_string());
-        self.banner = Some(SessionBanner::show(viewer)?);
+        self.banner = Some(SessionBanner::show_with(viewer, may_hide)?);
         self.end_reported = false;
         self.refresh();
         Ok(())

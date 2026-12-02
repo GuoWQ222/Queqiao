@@ -22,7 +22,8 @@ type Area = queqiao_display::Rect;
 type Area = windows::Win32::Foundation::RECT;
 
 enum Command {
-    SessionStarted(String, Sender<Result<(), String>>),
+    /// The viewer's name, and whether its banner offers Hide.
+    SessionStarted(String, bool, Sender<Result<(), String>>),
     SessionEnded,
     Ask(String, u32, Sender<Result<(), String>>),
     /// For tests: the same path as a click.
@@ -118,7 +119,7 @@ impl Ui {
             .spawn(move || {
                 while let Ok(command) = commands.recv() {
                     match command {
-                        Command::SessionStarted(_, reply) => {
+                        Command::SessionStarted(_, _, reply) => {
                             let _ = reply.send(Ok(()));
                         }
                         Command::Ask(_, _, reply) => {
@@ -170,11 +171,13 @@ impl Ui {
     }
 
     /// Shows the banner for a session with `viewer`; an error if it cannot be shown.
-    pub fn session_started(&self, viewer: &str) -> Result<(), String> {
+    /// `may_hide`: the banner offers Hide (a device of this PC's own account, never someone helping from another).
+    pub fn session_started(&self, viewer: &str, may_hide: bool) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         // The name as the banner shows it: no control or direction characters, at most 40 characters.
         self.send(Command::SessionStarted(
             crate::session::clean_name(viewer),
+            may_hide,
             reply,
         ));
         answer
@@ -336,8 +339,12 @@ fn run(
     loop {
         loop {
             match commands.try_recv() {
-                Ok(Command::SessionStarted(viewer, reply)) => {
-                    let _ = reply.send(presence.session_started(&viewer).map_err(|e| e.message()));
+                Ok(Command::SessionStarted(viewer, may_hide, reply)) => {
+                    let _ = reply.send(
+                        presence
+                            .session_started(&viewer, may_hide)
+                            .map_err(|e| e.message()),
+                    );
                     picture = Some((Instant::now() + Duration::from_millis(400), "banner.bmp"));
                 }
                 // The screen always comes back when a session ends, however it ends.

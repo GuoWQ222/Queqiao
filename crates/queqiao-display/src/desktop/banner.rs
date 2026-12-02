@@ -32,6 +32,8 @@ struct BannerView {
     raised: Option<Instant>,
     /// The window was told to hide (after Hide).
     hidden: bool,
+    /// It offers Hide (a device of this PC's own account).
+    may_hide: bool,
 }
 
 impl View for BannerView {
@@ -103,7 +105,8 @@ impl View for BannerView {
                             state.end_pressed = true;
                         }
                         // Right to left: Hide comes left of End.
-                        if ui.button(tr("Hide")).clicked()
+                        if self.may_hide
+                            && ui.button(tr("Hide")).clicked()
                             && let Ok(mut state) = self.state.lock()
                         {
                             state.hidden = true;
@@ -127,10 +130,17 @@ impl View for BannerView {
 pub struct SessionBanner {
     _opened: Opened,
     state: Arc<Mutex<BannerState>>,
+    may_hide: bool,
 }
 
 impl SessionBanner {
+    /// Without Hide (the service's helper at the sign-in or lock screen: it does not know who is controlling).
     pub fn show(viewer: &str) -> Result<SessionBanner> {
+        Self::show_with(viewer, false)
+    }
+
+    /// `may_hide`: with Hide, for a device of this PC's own account.
+    pub fn show_with(viewer: &str, may_hide: bool) -> Result<SessionBanner> {
         let state = Arc::new(Mutex::new(BannerState::default()));
         let width = crate::platform::screen_width().unwrap_or(1280.0);
         let view = BannerView {
@@ -142,10 +152,12 @@ impl SessionBanner {
             left: ((width - BANNER_SIZE[0]) / 2.0).max(0.0),
             raised: None,
             hidden: false,
+            may_hide,
         };
         Ok(SessionBanner {
             _opened: gui::open(Box::new(view))?,
             state,
+            may_hide,
         })
     }
 
@@ -170,8 +182,11 @@ impl SessionBanner {
         }
     }
 
-    /// Presses Hide (for tests: the same path as a click).
+    /// Presses Hide (for tests: the same path as a click; nothing where it is not offered).
     pub fn press_hide(&self) {
+        if !self.may_hide {
+            return;
+        }
         if let Ok(mut state) = self.state.lock() {
             state.hidden = true;
         }

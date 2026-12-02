@@ -1216,7 +1216,9 @@ fn session_with(
     let _ = gnome_direct;
     // Told once per secure desktop that someone helping cannot operate it.
     let mut secure_refused_told = false;
-    ui.session_started(viewer)
+    // Hide on the banner only for the account's own devices: someone helping from another account controls the mouse
+    // and could click the notice away.
+    ui.session_started(viewer, !helper)
         .map_err(|e| format!("the banner could not be shown, so the session is refused: {e}"))?;
     let _banner = BannerGuard(ui);
     // macOS: the display wakes and the Mac stays awake while the session lasts.
@@ -1870,6 +1872,29 @@ fn session_with(
                 PresenceEvent::SettingsLocked => lines.push(
                     "a setting was chosen while someone of another account controls this PC: refused".into(),
                 ),
+                // The main window's account and device actions, chosen while someone of another account controls the
+                // mouse (the security check of 2026-12-02: queued, they ran once the session ended, as the owner:
+                // connecting to the account's other PCs, taking devices out, renaming them). The settings are
+                // locked meanwhile already; these are refused the same way.
+                PresenceEvent::Connect(_)
+                | PresenceEvent::TakeOver(_)
+                | PresenceEvent::EndControl(_)
+                | PresenceEvent::SendFiles(_)
+                | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::Wake(_)
+                | PresenceEvent::RemoveDevice(_)
+                | PresenceEvent::RenameDevice { .. }
+                | PresenceEvent::ChangePassword { .. }
+                | PresenceEvent::HelpSomeone { .. }
+                | PresenceEvent::LogOut
+                | PresenceEvent::LogIn
+                    if helper =>
+                {
+                    lines.push(
+                        "the main window's account or device action was chosen while someone of another account controls this PC: refused"
+                            .into(),
+                    );
+                }
                 other => deferred.push(other),
             }
         }
