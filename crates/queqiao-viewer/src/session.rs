@@ -17,7 +17,7 @@ use queqiao_core::protocol::{
     Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality,
 };
 use queqiao_core::text::{tr, trf};
-use queqiao_core::viewer_settings::RelayChoice;
+use queqiao_core::viewer_settings::{RelayChoice, SessionChoices};
 use queqiao_display::{Presenter, Window, WindowEvent, ask_text, fit, popup_menu, show_error};
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -180,12 +180,32 @@ pub(crate) const MENU_RESOLUTION: [(u16, u16, &str); 3] = [
 pub(crate) const TEST_DELTAS: [(i16, i16); 4] = [(40, 0), (0, 40), (-40, 0), (0, -40)];
 
 /// Picture settings: frame rate (at most 30, 60, or what that screen shows) and quality.
-pub(crate) const MENU_FPS: [(u16, u8, &str); 3] = [
+/// The frame rates offered (above 60: those this PC's monitor shows, LOCAL_HZ_SLACK; the other PC sends at most what
+/// its own screen shows), and 0: the most both screens show (the user, 2026-12-02: "Support higher frame rates ...
+/// Both computer screens should support the highest fps").
+pub(crate) const MENU_FPS: [(u16, u8, &str); 8] = [
     (0x1100, 30, "30 frames per second"),
     (0x1110, 60, "60 frames per second"),
-    (0x1120, 0, "As many as that screen shows"),
+    (0x1130, 90, "90 frames per second"),
+    (0x1140, 120, "120 frames per second"),
+    (0x1150, 144, "144 frames per second"),
+    (0x1160, 165, "165 frames per second"),
+    (0x1170, 240, "240 frames per second"),
+    (0x1120, 0, "The most both screens show"),
     // (translated where the menu is made)
 ];
+
+/// A monitor at 59.94 or 143.9 Hz reports 59 or 143: a rate this close to it is offered still.
+const LOCAL_HZ_SLACK: u32 = 2;
+
+/// The frame rate asked of the other PC for `choice` (MENU_FPS): "the most both screens show" is this PC's monitor's
+/// rate (the other PC takes at most its own), or 0 (the other PC's own) when this one is not known.
+fn fps_to_ask(choice: u8, local_hz: Option<u32>) -> u8 {
+    match (choice, local_hz) {
+        (0, Some(hz)) => hz.clamp(30, 240) as u8,
+        _ => choice,
+    }
+}
 
 pub(crate) const MENU_QUALITY: [(u16, Quality, &str); 3] = [
     (
@@ -599,8 +619,17 @@ pub(crate) fn run_session(
     // ICE started again inside the session after a network change on either side (queqiao_transport::Restarter): its
     // signaling goes through `signal` (the account's session, or a link to the account's thread).
     let mut restarter = queqiao_transport::Restarter::new(Role::Viewer);
+    // The session window's choices as the person left them (viewer_settings::SessionChoices; the user, 2026-12-02:
+    // "Queqiao should retain the values the user selected next time"), for sessions a person starts; a choice given
+    // on the command line goes first. Tests run by hand neither read nor change them.
+    let remember = options.opened || options.help_go;
+    let saved = if remember {
+        SessionChoices::load()
+    } else {
+        SessionChoices::default()
+    };
     // The codec to ask for, and what this PC can decode.
-    let mut codec_choice = options.codec.unwrap_or_default();
+    let mut codec_choice = options.codec.or(saved.codec()).unwrap_or_default();
     // AV1 at all (asked for by hand), and on the GPU (what "Automatic" needs: the CPU is too slow for a big screen).
     let can_decode_av1 = queqiao_codec::can_decode(queqiao_core::protocol::VideoCodec::Av1);
     let av1_on_gpu = can_decode_av1 && queqiao_codec::av1_decodes_on_gpu(device);
@@ -620,8 +649,9 @@ pub(crate) fn run_session(
     // control center's switch turns it off.
     let chroma444_decodes = hevc_caps & queqiao_core::protocol::hevc::CHROMA444 != 0;
     let (mut chroma444, mut ten_bit) = (
-        options.chroma444 || (chroma444_decodes && !options.chroma420),
-        options.ten_bit,
+        options.chroma444
+            || (chroma444_decodes && !options.chroma420 && saved.chroma444 != Some(false)),
+        options.ten_bit || saved.ten_bit == Some(true),
     );
     // Which codec to send (and whether this PC can decode AV1): first of all, before the window and the decoders are
     // made (the transport keeps it until the control channel opens). The agent's picture waits for it (our hello says
@@ -732,7 +762,7 @@ pub(crate) fn run_session(
     let mut status = TitleStatus::new(agent);
     // The other PC's sound; "Play that PC's sound" in the window menu turns it off there (no data then).
     let player = Player::start(options.sound_device.clone(), options.sound_test);
-    let mut sound_on = !options.mute;
+    let mut sound_on = !options.mute && saved.sound != Some(false);
     // The window's own keys (changed with Hotkeys...).
     let mut keys = hotkeys::Keys::load();
     if options.boss_key_test {
@@ -743,7 +773,7 @@ pub(crate) fn run_session(
         &[("key", &keys.full_screen().text())],
     );
     let game_mouse_label = trf("Game mouse ({key})", &[("key", &keys.game_mouse().text())]);
-    player.set_muted(options.mute);
+    player.set_muted(!sound_on);
     window.add_menu_items(&[
         (MENU_CTRL_ALT_DEL, tr("Send Ctrl+Alt+Del")),
         (MENU_LOCK, tr("Lock that PC")),
@@ -766,9 +796,13 @@ pub(crate) fn run_session(
     ]);
     let mut privacy_on = options.privacy;
     // Windows shortcuts go to that PC while the window is in front (on unless turned off).
-    window.set_send_shortcuts(true);
+    window.set_send_shortcuts(saved.shortcuts != Some(false));
     window.check_menu_item(MENU_SHORTCUTS, window.is_sending_shortcuts());
-    let mut on_top = false;
+    let mut on_top = saved.on_top == Some(true);
+    if on_top {
+        window.set_always_on_top(true);
+    }
+    window.check_menu_item(MENU_ON_TOP, on_top);
     // The boss key: registered with Windows (it works with the window hidden); hidden: the window and its sound.
     let register_boss = |window: &Window, keys: &hotkeys::Keys, lines: &mut Vec<String>| -> bool {
         window.unregister_hotkey(BOSS_HOTKEY);
@@ -810,10 +844,21 @@ pub(crate) fn run_session(
     let mut secure_test: Option<(Instant, u8, u64)> = None;
     // The typing test (Linux sign-in and lock screens): when the first picture came, and the step.
     let mut type_test: Option<(Instant, u8)> = None;
-    let mut speakers_muted = options.mute_speakers;
+    let mut speakers_muted = options.mute_speakers || saved.mute_speakers == Some(true);
     window.check_menu_item(MENU_MUTE_SPEAKERS, speakers_muted);
+    // This PC's monitor: rates above it are not offered (the picture could not show them).
+    let local_hz = window.refresh_hz();
+    lines.push(format!(
+        "this PC's monitor: {}",
+        local_hz.map_or("refresh rate not known".to_string(), |hz| format!(
+            "{hz} Hz"
+        ))
+    ));
     let fps_items: Vec<(u16, &str)> = MENU_FPS
         .iter()
+        .filter(|(_, fps, _)| {
+            *fps <= 60 || local_hz.is_some_and(|hz| u32::from(*fps) <= hz + LOCAL_HZ_SLACK)
+        })
         .map(|(id, _, text)| (*id, tr(text)))
         .collect();
     let quality_items: Vec<(u16, &str)> = MENU_QUALITY
@@ -855,13 +900,13 @@ pub(crate) fn run_session(
         .collect();
     window.add_submenu(tr("Picture codec"), &codec_items);
     for (item, choice, _) in MENU_CODEC {
-        window.check_menu_item(item, choice == options.codec.unwrap_or_default());
+        window.check_menu_item(item, choice == codec_choice);
     }
     window.check_menu_item(MENU_CHROMA444, chroma444);
-    window.check_menu_item(MENU_TEN_BIT, options.ten_bit);
+    window.check_menu_item(MENU_TEN_BIT, ten_bit);
     // That PC's pointer shape as this window's cursor (the last one, to show again when turned back on).
-    let mut pointer_shape_on = true;
-    window.check_menu_item(MENU_POINTER_SHAPE, true);
+    let mut pointer_shape_on = saved.pointer_shape != Some(false);
+    window.check_menu_item(MENU_POINTER_SHAPE, pointer_shape_on);
     let mut last_pointer: Option<queqiao_core::protocol::PointerShape> = None;
     let mut pointer_hidden = false;
     let mut pointer_shapes = 0u32;
@@ -892,7 +937,10 @@ pub(crate) fn run_session(
         };
     }
     // The game mouse's speed in percent, and the part of a count not sent yet (so slow loses nothing).
-    let mut mouse_speed = 100u32;
+    let mut mouse_speed = saved
+        .mouse_speed
+        .filter(|speed| MENU_MOUSE_SPEED.iter().any(|(_, value, _)| value == speed))
+        .unwrap_or(100);
     let mut mouse_rest = (0i32, 0i32);
     let show_speed = |window: &Window, speed: u32| {
         for (id, value, _) in MENU_MOUSE_SPEED {
@@ -905,7 +953,11 @@ pub(crate) fn run_session(
             window.check_menu_item(id, value == percent);
         }
     };
-    let opacity = options.opacity.unwrap_or(100).clamp(20, 100);
+    let opacity = options
+        .opacity
+        .or(saved.opacity)
+        .unwrap_or(100)
+        .clamp(20, 100);
     window.set_opacity(opacity);
     show_opacity(&window, opacity);
     if options.opacity.is_some() {
@@ -914,7 +966,12 @@ pub(crate) fn run_session(
             window.opacity()
         ));
     }
-    let mut resolution = options.resolution.unwrap_or(0);
+    let mut resolution = options
+        .resolution
+        .or(saved
+            .resolution
+            .filter(|short| MENU_RESOLUTION.iter().any(|(_, value, _)| value == short)))
+        .unwrap_or(0);
     let show_resolution = |window: &Window, resolution: u16| {
         for (id, short, _) in MENU_RESOLUTION {
             window.check_menu_item(id, short == resolution);
@@ -927,7 +984,10 @@ pub(crate) fn run_session(
     // The control center (the bar's "Control center"): the groups with Queqiao's choices; built again when
     // that PC's screens or the keys change. Its check marks follow the menu's.
     let mut screen_names: Vec<String> = Vec::new();
-    let mut volume = 100u8;
+    let mut volume = saved.volume.unwrap_or(100);
+    if volume != 100 {
+        player.set_volume(volume);
+    }
     // That PC's resolution as it last told it (the control center offers its sizes).
     let mut that_resolution: Option<crate::control::ThatResolution> = None;
     // Super Screen as that PC last told it.
@@ -1048,9 +1108,17 @@ pub(crate) fn run_session(
     // Tests (--relay-test): the Network group's choices as a person makes them; the last path and when it came.
     let mut relay_test = options.relay_test.then(RelayTest::default);
     let mut last_path: Option<(String, Instant)> = None;
-    let mut lock_after = false;
-    window.check_menu_item(MENU_LOCK_AFTER, false);
-    let (mut fps_cap, mut quality) = options.picture.unwrap_or((60, Quality::Balanced));
+    let mut lock_after = saved.lock_after == Some(true);
+    window.check_menu_item(MENU_LOCK_AFTER, lock_after);
+    let (mut fps_cap, mut quality) = options.picture.unwrap_or((
+        saved
+            .fps
+            .filter(|fps| MENU_FPS.iter().any(|(_, value, _)| value == fps))
+            .unwrap_or(60),
+        saved.quality().unwrap_or(Quality::Balanced),
+    ));
+    // The bitrate's ceiling asked for ("Custom bitrate..."; 0: as the quality says).
+    let mut custom_kbit = options.max_bitrate.or(saved.max_bitrate).unwrap_or(0);
     let show_picture_choice = |window: &Window, fps_cap: u8, quality: Quality| {
         for (id, fps, _) in MENU_FPS {
             window.check_menu_item(id, fps == fps_cap);
@@ -1079,6 +1147,12 @@ pub(crate) fn run_session(
     };
     // What the main window asked for, done once the session is up.
     let mut then = options.then;
+    // Opened for files or a command line only (the device list's Send files and Command line; the user, 2026-12-02:
+    // "open a remote terminal or start a file transfer directly, without opening the remote desktop view"): the window
+    // shows the connecting only. Once that window is open the session's own hides, the other PC makes no pictures and
+    // sends no sound (Pause), and the session ends with the last of those windows (and the last file on its way).
+    let side_only = then.is_some();
+    let mut side_open = false;
     // Queqiao's bar at the top (tucked away when the pointer leaves it): the other PC's name with the delay's dot and
     // the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
@@ -1125,10 +1199,12 @@ pub(crate) fn run_session(
             "off"
         }
     ));
-    // The card of figures (the network's state) shows from the start; the person drags it about or closes it.
+    // The card of figures (the network's state) shows from the start, unless the person turned it off last time; they
+    // drag it about or close it.
     if let Some(overlay) = overlay.as_mut() {
-        overlay.set_card(true);
-        window.check_menu_item(MENU_FIGURES, true);
+        let card = saved.figures != Some(false);
+        overlay.set_card(card);
+        window.check_menu_item(MENU_FIGURES, card);
     }
     if options.figures
         && let Some(overlay) = overlay.as_mut()
@@ -1166,8 +1242,55 @@ pub(crate) fn run_session(
     // The agent's last notice and when it came (shown if the agent ends the session right after it).
     let mut last_notice: Option<(String, Instant)> = None;
 
+    // The choices as they are now (SessionChoices), compared with what the session started with: what the person
+    // changed is kept for the next sessions, once a second at most (and at the end).
+    macro_rules! choices_now {
+        () => {{
+            let mut now = SessionChoices {
+                fps: Some(fps_cap),
+                max_bitrate: Some(custom_kbit),
+                chroma444: Some(chroma444),
+                ten_bit: Some(ten_bit),
+                resolution: Some(resolution),
+                sound: Some(sound_on),
+                volume: Some(volume),
+                mute_speakers: Some(speakers_muted),
+                lock_after: Some(lock_after),
+                opacity: Some(window.opacity()),
+                on_top: Some(on_top),
+                pointer_shape: Some(pointer_shape_on),
+                mouse_speed: Some(mouse_speed),
+                shortcuts: Some(window.is_sending_shortcuts()),
+                figures: overlay.as_ref().map(|overlay| overlay.card_shown()),
+                ..Default::default()
+            };
+            now.set_quality(quality);
+            now.set_codec(codec_choice);
+            now
+        }};
+    }
+    let start_choices = choices_now!();
+    let mut kept_choices = saved.clone();
+    let mut choices_checked = Instant::now();
+    // The choices to keep now, saved when they differ from those kept (the value: what is kept then).
+    macro_rules! keep_choices {
+        () => {{
+            let next = SessionChoices::merged(&kept_choices, &start_choices, &choices_now!());
+            if next != kept_choices
+                && let Err(error) = next.save()
+            {
+                lines.push(format!("session choices: not kept: {error}"));
+            }
+            next
+        }};
+    }
+
     'session: loop {
         watchdog.step("the loop's own work", 0);
+        if remember && choices_checked.elapsed() >= Duration::from_secs(1) {
+            choices_checked = Instant::now();
+            kept_choices = keep_choices!();
+        }
         if let Some(overlay) = overlay.as_mut() {
             overlay.tick();
             if overlay.take_card_closed() {
@@ -1491,7 +1614,7 @@ pub(crate) fn run_session(
                     id if MENU_FPS.iter().any(|(item, _, _)| *item == id) => {
                         fps_cap = MENU_FPS.iter().find(|(item, _, _)| *item == id).map_or(60, |(_, fps, _)| *fps);
                         show_picture_choice(&window, fps_cap, quality);
-                        Some(Command::Picture { fps: fps_cap, quality })
+                        Some(Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality })
                     }
                     id if MENU_QUALITY.iter().any(|(item, _, _)| *item == id) => {
                         quality = MENU_QUALITY
@@ -1499,7 +1622,7 @@ pub(crate) fn run_session(
                             .find(|(item, _, _)| *item == id)
                             .map_or(Quality::Balanced, |(_, level, _)| *level);
                         show_picture_choice(&window, fps_cap, quality);
-                        Some(Command::Picture { fps: fps_cap, quality })
+                        Some(Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality })
                     }
                     id if id >= MENU_SCREENS && id < MENU_SCREENS + 16 * u16::from(screen_count) => {
                         let index = ((id - MENU_SCREENS) / 16) as u8;
@@ -1761,7 +1884,7 @@ pub(crate) fn run_session(
                         // Each key in turn (Cancel keeps it); an empty boss key turns it off.
                         let mut changed = keys.clone();
                         let asks: [(&str, &mut String, bool); 5] = [
-                            (tr("Full screen key (for example Ctrl+Alt+Enter):"), &mut changed.full_screen, false),
+                            (tr("Full screen key (for example Ctrl+Alt+F):"), &mut changed.full_screen, false),
                             (tr("Game mouse key (for example Ctrl+Alt+M):"), &mut changed.game_mouse, false),
                             (tr("Boss key, hides this window at once (for example Ctrl+Alt+H; empty: none):"), &mut changed.boss_key, true),
                             (tr("Previous screen key (for example Ctrl+Alt+Left):"), &mut changed.previous_screen, false),
@@ -1844,6 +1967,9 @@ pub(crate) fn run_session(
                     }
                     _ => None,
                 };
+                if let Some(Command::MaxBitrate(kbit)) = command {
+                    custom_kbit = kbit;
+                }
                 if let Some(command) = command {
                     peer.send_data(Message::Command(command).encode());
                     lines.push(format!("sent command: {command:?}"));
@@ -1873,7 +1999,7 @@ pub(crate) fn run_session(
                 ));
                 continue;
             }
-            // The full-screen key (Ctrl+Alt+Enter unless changed): full screen on or off. Every other key goes to that PC.
+            // The full-screen key (Ctrl+Alt+F unless changed): full screen on or off. Every other key goes to that PC.
             if let WindowEvent::Key {
                 scancode,
                 extended,
@@ -2297,6 +2423,15 @@ pub(crate) fn run_session(
             peer.send_stream(Stream::Clipboard, message);
         }
         terminals.poll(&peer, lines);
+        // Files still on their way keep it until they are there.
+        if side_open
+            && !files_ui.is_open()
+            && !terminals.lines.values().any(|line| line.window.is_some())
+            && !transfers.busy()
+        {
+            closed = Some("the files and command line windows were closed".to_string());
+            break 'session;
+        }
         for message in tunnels.poll(peer.room(Stream::Terminal)) {
             peer.send_stream(Stream::Terminal, message);
         }
@@ -2338,6 +2473,14 @@ pub(crate) fn run_session(
                         Some(Then::Files) => files_ui.open(&mut transfers, lines),
                         None => {}
                     }
+                    if side_only && !side_open {
+                        side_open = true;
+                        window.set_visible(false);
+                        peer.send_data(Message::Command(Command::Pause(true)).encode());
+                        lines.push(
+                            "files or command line only: no desktop view, no pictures".into(),
+                        );
+                    }
                     if !sound_on {
                         peer.send_data(Message::Command(Command::SoundOff).encode());
                     }
@@ -2364,13 +2507,16 @@ pub(crate) fn run_session(
                     if let Some(index) = options.screen {
                         peer.send_data(Message::Command(Command::Screen(index)).encode());
                     }
-                    if let Some(kbit) = options.max_bitrate {
-                        peer.send_data(Message::Command(Command::MaxBitrate(kbit)).encode());
+                    if custom_kbit > 0 {
+                        peer.send_data(Message::Command(Command::MaxBitrate(custom_kbit)).encode());
                     }
-                    if options.picture.is_some() {
+                    if lock_after {
+                        peer.send_data(Message::Command(Command::LockAfter(true)).encode());
+                    }
+                    if options.picture.is_some() || (fps_cap, quality) != (60, Quality::Balanced) {
                         peer.send_data(
                             Message::Command(Command::Picture {
-                                fps: fps_cap,
+                                fps: fps_to_ask(fps_cap, local_hz),
                                 quality,
                             })
                             .encode(),
@@ -2828,7 +2974,8 @@ pub(crate) fn run_session(
                     }
                     Some(Message::Notice(text)) => {
                         lines.push(format!("notice from that PC: {text}"));
-                        status.notice(&text);
+                        // Known ones (protocol.rs) in this person's language.
+                        status.notice(&queqiao_core::text::tr_known(&text));
                         last_notice = Some((text, Instant::now()));
                     }
                     Some(Message::PasswordNeeded { reason, tries_left }) => {
@@ -2980,6 +3127,9 @@ pub(crate) fn run_session(
             }
             event = peer.try_event();
         }
+    }
+    if remember {
+        keep_choices!();
     }
     // Keys still held would stay down on the remote PC.
     for (scancode, extended) in held_keys.drain() {

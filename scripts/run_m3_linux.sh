@@ -227,7 +227,7 @@ for label in $sessions; do
     # The direct session's drawing (--annotate-test, a magenta stroke): the agent's screen pictured twice a second
     # meanwhile, its magenta pixels counted; the most of them pictured (agent_annotation.png); none at the end.
     grabber=''
-    # The flood session: the stroke across the top (through the banner, 440 x 40 at the top in the middle) shows
+    # The flood session: the stroke across the top (through the banner, 520 x 40 at the top in the middle) shows
     # beside the banner, never over it (the security check of 2026-11-28, M-5).
     if [ "$label" = flood ]; then
         python3 - "$out" :91 12 > "$out/banner_cut.txt" 2>&1 << 'EOF' &
@@ -244,8 +244,8 @@ began, over, beside, best = time.time(), 0, 0, None
 while time.time() - began < seconds:
     try:
         screen = ImageGrab.grab(xdisplay=display)
-        left = (screen.width - 440) // 2
-        now_over = magenta(screen.crop((left + 4, 4, left + 436, 36)))
+        left = (screen.width - 520) // 2
+        now_over = magenta(screen.crop((left + 4, 4, left + 516, 36)))
         now_beside = magenta(screen.crop((100, 4, left - 40, 36)))
         over = max(over, now_over)
         if now_beside > beside:

@@ -2,6 +2,13 @@
 //! it gives this PC's Windows password ("verify that it is you; this does not unlock it"), with a few tries. Someone
 //! helping from another account is never asked (the person at the PC unlocks it).
 //!
+//! The account's own devices are no longer asked on Windows and Linux (the user, 2026-12-02: "No Queqiao check"; a
+//! laptop's lock screen showed Queqiao's own password prompt, and its owner did not know which password it wanted, and a
+//! Windows Hello PIN was refused): the gate is open for them ([`LockGate::open_for_account`]), they see the lock and
+//! sign-in screens as they are (through the service's desktop helper) and unlock them there with the PIN or password
+//! Windows (or the Linux greeter) asks for. A Mac's lock screen cannot be pictured, so there the password is still given
+//! to Queqiao, which types it (mac/unlock.rs). Tests that check the gate (test_locked) keep it.
+//!
 //! The password is checked by Windows itself (LogonUserW, for the account signed in here); a few tries per session and
 //! per PC, so that guessing never reaches Windows' own lockout of the account.
 //!
@@ -71,6 +78,12 @@ impl LockGate {
             wrong: 0,
             checked: None,
         }
+    }
+
+    /// Open for this session whatever the lock: the viewer unlocks this PC at its own lock screen (a device of the
+    /// account, Windows and Linux).
+    pub fn open_for_account(&mut self) {
+        self.verified = true;
     }
 
     /// Looks whether this PC is locked (twice a second at most). True when the gate has just closed: the viewer is

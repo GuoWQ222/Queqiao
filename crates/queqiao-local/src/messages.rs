@@ -113,6 +113,9 @@ pub enum ToService {
     /// macOS: put Queqiao's virtual microphone (the driver in the app's own resources) where Core Audio loads it and
     /// restart Core Audio, unless it is there already. Answered with [`FromService::Reply`].
     InstallMicrophone,
+    /// Windows, a laptop: the person's "keep working with the lid closed" (true: closing the lid does nothing while
+    /// on the power adapter; false: Windows' own lid action back). Not answered: the service logs what it did.
+    LidClosed(bool),
 }
 
 /// macOS, "keep this Mac awake": as the system's own setting (pmset) is made.
@@ -534,6 +537,7 @@ impl ToService {
                 out
             }
             ToService::InstallMicrophone => vec![12],
+            ToService::LidClosed(on) => vec![13, u8::from(*on)],
         }
     }
 
@@ -583,6 +587,7 @@ impl ToService {
                 delay: u32::from_le_bytes(delay.try_into().ok()?),
             }),
             [12] => Some(ToService::InstallMicrophone),
+            [13, on @ (0 | 1)] => Some(ToService::LidClosed(*on == 1)),
             _ => None,
         }
     }
@@ -822,6 +827,8 @@ mod tests {
                 delay: 0,
             },
             ToService::InstallMicrophone,
+            ToService::LidClosed(true),
+            ToService::LidClosed(false),
         ] {
             assert_eq!(ToService::decode(&message.encode()), Some(message));
         }

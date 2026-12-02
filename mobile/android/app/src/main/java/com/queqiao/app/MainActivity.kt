@@ -287,8 +287,11 @@ fun DevicesScreen(engine: Engine) {
     val error by engine.error.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Device?>(null) }
+    var renaming by remember { mutableStateOf<Device?>(null) }
     // Connect on a PC another device of the account controls: asked first.
     var takingOver by remember { mutableStateOf<Device?>(null) }
+    // The device to take over is for files only (Files in its menu).
+    var takingOverFiles by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.White)) {
         Header(stringResource(R.string.my_devices)) {
             Box {
@@ -325,15 +328,48 @@ fun DevicesScreen(engine: Engine) {
                 DeviceCard(
                     device,
                     onConnect = {
+                        takingOverFiles = false
                         if (device.controlledBy.isNotEmpty()) takingOver = device else engine.connect(device)
+                    },
+                    onFiles = {
+                        takingOverFiles = true
+                        if (device.controlledBy.isNotEmpty()) {
+                            takingOver = device
+                        } else {
+                            engine.connect(device, filesOnly = true)
+                        }
                     },
                     onWake = { engine.wake(device) },
                     onRemove = { removing = device },
+                    onRename = { renaming = device },
                     onEndControl = { engine.endControl(device) },
                 )
             }
             item { HelpCard(engine) }
         }
+    }
+    renaming?.let { device ->
+        var name by remember(device.id) { mutableStateOf(device.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(R.string.rename_title, device.name)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.rename_hint), color = Q.Secondary, fontSize = 13.sp)
+                    OutlinedTextField(
+                        name, { if (it.length <= 32) name = it }, Modifier.fillMaxWidth().testTag("rename_field"),
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    engine.renameDevice(device, name)
+                    renaming = null
+                }, Modifier.testTag("rename_ok")) { Text(stringResource(R.string.rename)) }
+            },
+            dismissButton = { TextButton({ renaming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
     removing?.let { device ->
         AlertDialog(
@@ -349,7 +385,11 @@ fun DevicesScreen(engine: Engine) {
             dismissButton = { TextButton({ removing = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
-    takingOver?.let { device -> TakeOverDialog(device.controlledBy, { takingOver = null }) { engine.connect(device, true) } }
+    takingOver?.let { device ->
+        TakeOverDialog(device.controlledBy, { takingOver = null }) {
+            engine.connect(device, true, filesOnly = takingOverFiles)
+        }
+    }
 }
 
 /** "Taking control will disconnect {controller}. Do you want to continue?" with Take Control and Cancel. */
@@ -376,6 +416,8 @@ fun DeviceCard(
     onWake: () -> Unit,
     onRemove: () -> Unit,
     onEndControl: () -> Unit,
+    onFiles: () -> Unit = {},
+    onRename: () -> Unit = {},
 ) {
     var more by remember { mutableStateOf(false) }
     Column(
@@ -402,6 +444,17 @@ fun DeviceCard(
                     modifier = Modifier.clickable { more = true }.padding(horizontal = 8.dp),
                 )
                 DropdownMenu(more, { more = false }) {
+                    // Files only, without the desktop (the picture is not shown).
+                    if (device.online && device.controllable) {
+                        DropdownMenuItem({ Text(stringResource(R.string.files_only)) }, {
+                            more = false
+                            onFiles()
+                        }, Modifier.testTag("files_only:${device.name}"))
+                    }
+                    DropdownMenuItem({ Text(stringResource(R.string.rename)) }, {
+                        more = false
+                        onRename()
+                    }, Modifier.testTag("rename:${device.name}"))
                     DropdownMenuItem({ Text(stringResource(R.string.remove_from_account)) }, {
                         more = false
                         onRemove()
@@ -528,6 +581,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     }
     var view by remember { mutableStateOf<SessionView?>(null) }
     val choices = remember { SessionChoices(context) }
+    // Opened for files only (Engine.filesOnly): no picture, the files screen, and leaving it ends the session.
+    val filesOnly = remember { engine.filesOnly }
     var password by remember { mutableStateOf("") }
     val audio = remember { AudioPlayer(engine.handle) }
     val actions = remember { SessionActions(engine, choices, audio, context) { view } }
@@ -539,14 +594,21 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     var page by remember { mutableStateOf(ControlPage.Main) }
     var guide by remember { mutableStateOf(false) }
     // The file transfer screen, over the picture.
-    var files by rememberSaveable { mutableStateOf(false) }
+    var files by rememberSaveable { mutableStateOf(filesOnly) }
     // When the picture first came (for the Network page's time connected).
     var connectedAt by remember { mutableStateOf(0L) }
     androidx.compose.runtime.LaunchedEffect(state.stage) {
         if (state.stage == "picture" && connectedAt == 0L) {
             connectedAt = System.currentTimeMillis()
-            // The gestures, once: the first session with a picture.
-            if (!choices.guideSeen) guide = true
+            if (filesOnly) {
+                // No picture and no sound from the PC while only files are moved.
+                engine.pause(true, false)
+            } else {
+                // The picture's choices kept from the last sessions go to the PC now.
+                actions.sendKept()
+                // The gestures, once: the first session with a picture.
+                if (!choices.guideSeen) guide = true
+            }
         }
     }
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -562,7 +624,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> engine.pause(true, choices.phoneSound)
-                androidx.lifecycle.Lifecycle.Event.ON_START -> engine.pause(false, choices.phoneSound)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> if (!filesOnly) engine.pause(false, choices.phoneSound)
                 else -> {}
             }
         }
@@ -623,7 +685,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     // The small window: its shape follows the picture, and it opens by itself on leaving the app when chosen.
     val small by SmallWindow.shown.collectAsState()
     androidx.compose.runtime.LaunchedEffect(choices.smallWindowAuto, state.stage) {
-        SmallWindow.auto = choices.smallWindowAuto && state.stage == "picture"
+        // Files only: no picture for a small window.
+        SmallWindow.auto = choices.smallWindowAuto && state.stage == "picture" && !filesOnly
         view?.let { v ->
             if (v.pictureWidth > 0 && v.pictureHeight > 0) {
                 SmallWindow.aspect = android.util.Rational(v.pictureWidth, v.pictureHeight)
@@ -700,7 +763,9 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 )
                 // Another device of the account has it: asked whether to take control (Cancel: it keeps it).
                 if (state.stage == "busy" && state.mayTakeOver) {
-                    TakeOverDialog(state.controller, { engine.disconnect() }) { engine.connect(device, true) }
+                    TakeOverDialog(state.controller, { engine.disconnect() }) {
+                        engine.connect(device, true, filesOnly = filesOnly)
+                    }
                 }
                 if (stopped) {
                     // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
@@ -708,7 +773,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                     if (state.stage == "failed" && state.noRelay) {
                         Spacer(Modifier.height(12.dp))
                         GoldButton(stringResource(R.string.connect_direct_once), Modifier.testTag("direct_once")) {
-                            engine.connect(device, directOnce = true)
+                            engine.connect(device, directOnce = true, filesOnly = filesOnly)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -750,6 +815,21 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
             )
         }
+        // Mouse mode: the mouse's buttons and wheel over the picture, at the bottom left (the rail is at the right or
+        // the bottom middle).
+        if (choices.mode == SessionView.Mode.Mouse && choices.mouseButtons && !choices.viewOnly && !small && !panel &&
+            !files && state.stage == "picture"
+        ) {
+            androidx.compose.runtime.key(landscape) {
+                MouseButtons(
+                    engine, choices.viewOnly,
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .navigationBarsPadding()
+                        .padding(start = 12.dp, bottom = if (landscape) 12.dp else 84.dp),
+                )
+            }
+        }
         if (!small) QuickRail(
             landscape = landscape,
             choices = choices,
@@ -768,7 +848,16 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             }
         }
         if (files && !small && state.stage == "picture") {
-            FilesScreen(engine, device) { files = false }
+            FilesScreen(engine, device) {
+                when {
+                    !filesOnly -> files = false
+                    // Leaving would stop them: they go on, and the session with them.
+                    engine.transfers.value.any { !it.finished } -> android.widget.Toast.makeText(
+                        context, R.string.files_still_going, android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    else -> engine.disconnect()
+                }
+            }
         }
     }
     if (highDialog) {

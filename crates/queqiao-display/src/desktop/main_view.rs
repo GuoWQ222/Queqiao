@@ -965,6 +965,10 @@ impl MainView {
                         .inner_margin(6.0)
                         .show(ui, |ui| {
                             theme::light(ui);
+                            if ui.button(tr("Rename...")).clicked() {
+                                self.send(Action::Rename(device.id.clone()));
+                                self.more_open = false;
+                            }
                             if ui.button(tr("Remove from this account...")).clicked() {
                                 self.send(Action::Remove(device.id.clone()));
                                 self.more_open = false;

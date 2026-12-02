@@ -50,8 +50,13 @@ const OPACITY: u32 = 232;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// How long the bar stays after the pointer left it.
 const BAR_STAYS: Duration = Duration::from_millis(1500);
-/// The pointer this near the top of the picture brings the bar out (96-DPI units).
-const BAR_REACH: i32 = 56;
+/// The tucked bar's tab (96-DPI units): its size and how far below the top of the picture it is.
+const TAB_SIZE: (i32, i32) = (64, 10);
+const TAB_TOP: i32 = 4;
+/// The pointer on the tab, or this near it (96-DPI units: beside it, and from the top of the picture), brings the bar
+/// out. The whole top 56 of the picture did before: the bar came out when the pointer went for things at the top of
+/// that PC's screen, before it reached the tab (the user's report, 2026-12-02).
+const TAB_REACH: (i32, i32) = (16, 20);
 
 /// What the bar's window procedure needs: its layout and the session window it serves.
 struct BarState {
@@ -331,7 +336,7 @@ impl SessionOverlay {
         (state(self.bar), state(self.card))
     }
 
-    /// Tests: puts the pointer near the top of the session window, as the person does to bring the bar out.
+    /// Tests: puts the pointer on the tab at the top of the session window, as the person does to bring the bar out.
     pub fn point_at_top_for_test(&mut self) {
         let mut client = RECT::default();
         let mut corner = POINT::default();
@@ -339,8 +344,8 @@ impl SessionOverlay {
             let _ = GetClientRect(self.owner, &mut client);
             let _ = ClientToScreen(self.owner, &mut corner);
             let _ = SetCursorPos(
-                corner.x + client.right / 2 + px(200, self.scale),
-                corner.y + px(20, self.scale),
+                corner.x + client.right / 2,
+                corner.y + px(TAB_TOP + TAB_SIZE.1 / 2, self.scale),
             );
         }
     }
@@ -499,11 +504,16 @@ impl SessionOverlay {
         let (bar_width, bar_height) = self.bar_size();
         let bar_left = area.left + (area.right - area.left - bar_width) / 2;
         let bar_top = area.top + px(8, self.scale);
-        let over_bar = (bar_left..bar_left + bar_width).contains(&cursor.x)
+        // Out: kept out while the pointer is on it. Tucked: only the tab (and a little around it) brings it out.
+        let over_bar = self.bar_out
+            && (bar_left..bar_left + bar_width).contains(&cursor.x)
             && (bar_top..bar_top + bar_height).contains(&cursor.y);
-        let near_top = (area.left..area.right).contains(&cursor.x)
-            && (area.top..area.top + px(BAR_REACH, self.scale)).contains(&cursor.y);
-        if over_bar || near_top {
+        let tab_left = area.left + (area.right - area.left - px(TAB_SIZE.0, self.scale)) / 2;
+        let reach = px(TAB_REACH.0, self.scale);
+        let near_tab = (tab_left - reach..tab_left + px(TAB_SIZE.0, self.scale) + reach)
+            .contains(&cursor.x)
+            && (area.top..area.top + px(TAB_REACH.1, self.scale)).contains(&cursor.y);
+        if over_bar || near_tab {
             self.last_near = Instant::now();
         }
         let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
@@ -587,9 +597,9 @@ impl SessionOverlay {
         let s = self.scale;
         if !self.bar_out {
             // The tab: a small gold-edged pill at the top centre.
-            let (width, height) = (px(64, s), px(10, s));
+            let (width, height) = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
             let left = area.left + (area.right - area.left - width) / 2;
-            let top = area.top + px(4, s);
+            let top = area.top + px(TAB_TOP, s);
             BAR.with_borrow_mut(|state| {
                 if let Some(state) = state {
                     state.places.clear();

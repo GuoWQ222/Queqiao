@@ -16,6 +16,13 @@
 //!
 //! [`Refresh`]: after motion, once the screen has been still for a moment, the last picture is encoded again as a
 //! keyframe: a fresh picture from no blurry reference, instead of sharpening a little with each small frame.
+//!
+//! [`Refine`]: then the still picture a few more times, as changed frames (the user, 2026-12-02: a slide in WPS
+//! Office full of small figures stayed blurry once it was still). A frame gets about its share of the bitrate (a
+//! one-frame buffer, nvenc_session.rs), and a keyframe a few frames' worth: too few bits for a screen full of small
+//! detail, and nothing was encoded after it while the screen did not change, so it stayed so. Each frame of the same
+//! picture again codes what the one before left out; they stop once one is small (nothing left to sharpen) or after
+//! REFINE_FRAMES.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -195,6 +202,54 @@ impl Refresh {
     }
 }
 
+/// The screen unchanged this long (after a change, or after a keyframe, which comes REFRESH_AFTER after motion) before
+/// the still picture is refined.
+const REFINE_AFTER: Duration = Duration::from_millis(400);
+/// Frames of the still picture at most...
+const REFINE_FRAMES: u32 = 12;
+/// ...stopped early once one used under this share of a frame's budget: the picture is as sharp as it gets.
+const REFINE_DONE_SHARE: f64 = 0.1;
+
+/// The still picture encoded again a few times after a change, to sharpen it.
+#[derive(Default)]
+pub(crate) struct Refine {
+    /// Frames of the still picture still to go.
+    left: u32,
+    last_change: Option<Instant>,
+    /// Frames of the still picture sent (for the session's report).
+    pub(crate) count: u32,
+}
+
+impl Refine {
+    /// The screen changed, or a keyframe went out: refined again once still.
+    pub(crate) fn changed(&mut self, now: Instant) {
+        self.left = REFINE_FRAMES;
+        self.last_change = Some(now);
+    }
+
+    /// Whether to encode the still picture once more now (counted when so).
+    pub(crate) fn due(&mut self, now: Instant) -> bool {
+        let still = self
+            .last_change
+            .is_some_and(|at| now.saturating_duration_since(at) >= REFINE_AFTER);
+        if self.left > 0 && still {
+            self.left -= 1;
+            self.count += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A frame of the still picture went out, `bytes` long, a frame's budget being `budget` bytes: a small one ends
+    /// the refining.
+    pub(crate) fn sent(&mut self, bytes: usize, budget: f64) {
+        if (bytes as f64) < REFINE_DONE_SHARE * budget {
+            self.left = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +418,46 @@ mod tests {
         }
         refresh.keyframe();
         assert!(!refresh.due(end + Duration::from_secs(4), true));
+    }
+
+    #[test]
+    fn a_still_picture_is_refined_a_few_times_after_a_change() {
+        let start = Instant::now();
+        let mut refine = Refine::default();
+        assert!(!refine.due(start), "nothing changed yet");
+        refine.changed(start);
+        assert!(
+            !refine.due(start + Duration::from_millis(100)),
+            "not still long enough"
+        );
+        let mut frames = 0;
+        let mut at = start + REFINE_AFTER;
+        while refine.due(at) {
+            // Each frame still a full frame's budget: the picture keeps getting sharper.
+            refine.sent(20_000, 20_000.0);
+            frames += 1;
+            at += Duration::from_millis(17);
+        }
+        assert_eq!(frames, REFINE_FRAMES);
+        assert_eq!(refine.count, REFINE_FRAMES);
+        assert!(!refine.due(at + Duration::from_secs(5)), "once per change");
+    }
+
+    #[test]
+    fn refining_stops_once_a_frame_is_small_and_starts_again_with_a_change() {
+        let start = Instant::now();
+        let mut refine = Refine::default();
+        refine.changed(start);
+        let at = start + REFINE_AFTER;
+        assert!(refine.due(at));
+        refine.sent(15_000, 20_000.0);
+        assert!(refine.due(at));
+        // Nothing left to sharpen: a tiny frame.
+        refine.sent(500, 20_000.0);
+        assert!(!refine.due(at + Duration::from_millis(17)));
+        // A change in the middle of it waits for the screen to be still again.
+        refine.changed(at);
+        assert!(!refine.due(at + Duration::from_millis(17)));
+        assert!(refine.due(at + REFINE_AFTER));
     }
 }

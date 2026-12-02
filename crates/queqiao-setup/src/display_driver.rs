@@ -766,8 +766,38 @@ fn stage(entries: &[Entry]) -> Result<PathBuf, String> {
     Ok(staging)
 }
 
+/// Where the driver's package is kept for the Queqiao service (`Program Files\Queqiao\driver`, which only
+/// administrators may change): it sets the driver up again from there when Super Screen finds it missing or stopped
+/// (the user, 2026-12-02: a PC's Super Screen failed with "not installed or not running", and nothing could mend it
+/// short of another install). The certificate stays trusted, so the package is all the service needs.
+pub const KEPT_FOLDER: &str = "driver";
+
+/// The package (inf, dll, cat) in [`KEPT_FOLDER`], replacing what was there.
+fn keep(entries: &[Entry], lines: &mut Vec<String>) {
+    use std::io::Write;
+    let folder = program_files().join(KEPT_FOLDER);
+    let _ = std::fs::remove_dir_all(&folder);
+    let kept = std::fs::create_dir_all(&folder)
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            FILES[..3].iter().try_for_each(|name| {
+                let bytes = file(entries, name).ok_or_else(|| format!("{name} is missing"))?;
+                std::fs::File::create(folder.join(name))
+                    .and_then(|mut out| out.write_all(bytes))
+                    .map_err(|e| format!("{name}: {e}"))
+            })
+        });
+    if let Err(error) = kept {
+        lines.push(format!(
+            "the package was not kept for the service ({}: {error})",
+            folder.display()
+        ));
+    }
+}
+
 /// As an administrator or SYSTEM: the certificate trusted, the driver installed on Queqiao's device (made if missing)
-/// or updated when its version changed, earlier packages of it deleted, and the device started.
+/// or updated when its version changed, earlier packages of it deleted, and the device started. The package is kept
+/// for the service ([`KEPT_FOLDER`]) once the certificate is trusted.
 pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> {
     if !carried(entries) {
         return Err("this installer carries no display driver".into());
@@ -775,6 +805,7 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     let inf = file(entries, INF).unwrap_or_default();
     let version = inf_version(inf).ok_or("QueqiaoIdd.inf has no DriverVer")?;
     trust(file(entries, CERTIFICATE).unwrap_or_default(), lines)?;
+    keep(entries, lines);
     // No driver running: none needs a retired certificate, which goes now, even if this install fails.
     if !device_state().is_some_and(|state| state.started) {
         retire_reported(lines);
@@ -905,8 +936,9 @@ pub fn remove(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> 
     if let Err(error) = retire(lines) {
         left.push(format!("a retired certificate ({error})"));
     }
-    // What the administrator's step reported when it installed the driver.
+    // What the administrator's step reported when it installed the driver, and the package kept for the service.
     let _ = std::fs::remove_file(program_files().join(LOG));
+    let _ = std::fs::remove_dir_all(program_files().join(KEPT_FOLDER));
     if left.is_empty() {
         lines.push("display driver removed".into());
         Ok(())

@@ -20,6 +20,8 @@ class SuperScreenTest {
         assertEquals(listOf(30, 60, 90), frameRates(90f))
         assertEquals(listOf(30, 60, 90, 120), frameRates(120f))
         assertEquals(listOf(30, 60, 90, 120), frameRates(119.88f))
-        assertEquals(listOf(30, 60, 90, 120), frameRates(144f))
+        assertEquals(listOf(30, 60, 90, 120, 144), frameRates(144f))
+        assertEquals(listOf(30, 60, 90, 120, 144, 165), frameRates(165f))
+        assertEquals(listOf(30, 60, 90, 120, 144, 165), frameRates(240f))
     }
 }

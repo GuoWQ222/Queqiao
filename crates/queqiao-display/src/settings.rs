@@ -10,12 +10,12 @@ use queqiao_core::text::{LanguageChoice, tr, trf};
 
 use crate::model::HelpMode;
 use crate::tray::{
-    MENU_ALLOW, MENU_ASK, MENU_AUTO_UPDATE, MENU_AUTOSTART, MENU_CLIPBOARD, MENU_FILES,
-    MENU_FIXED_CODE, MENU_GNOME_DIRECT, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY,
-    MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
+    MENU_ALLOW, MENU_ASK, MENU_AUTO_UPDATE, MENU_AUTOSTART, MENU_CHANGE_PASSWORD, MENU_CLIPBOARD,
+    MENU_FILES, MENU_FIXED_CODE, MENU_GNOME_DIRECT, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH,
+    MENU_HELP_CODE_ONLY, MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
     MENU_KEY_NEXT_SCREEN, MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN,
-    MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LOCK_AFTER, MENU_PASSWORD, MENU_TERMINAL,
-    MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
+    MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LID_CLOSED, MENU_LOCK_AFTER, MENU_PASSWORD,
+    MENU_RENAME_PC, MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
 };
 #[cfg(any(target_os = "macos", test))]
 use crate::tray::{
@@ -39,6 +39,11 @@ pub(crate) struct Shown {
     pub autostart: bool,
     pub lock_after: bool,
     pub gnome_direct: bool,
+    /// Windows, a laptop: keep working with the lid closed; None: no lid (no card).
+    pub lid_closed: Option<bool>,
+    /// The account's user name and this PC's name in it (empty: not known yet).
+    pub user: String,
+    pub pc_name: String,
     pub auto_update: bool,
     pub password: bool,
     pub fixed_code: bool,
@@ -61,6 +66,8 @@ pub(crate) struct Shown {
 pub(crate) enum Tab {
     #[default]
     General,
+    /// The account: its password, and this PC's name in it.
+    Account,
     Security,
     Sessions,
     Keyboard,
@@ -71,10 +78,17 @@ pub(crate) enum Tab {
 
 impl Tab {
     #[cfg(not(target_os = "macos"))]
-    pub(crate) const ALL: [Tab; 4] = [Tab::General, Tab::Security, Tab::Sessions, Tab::Keyboard];
-    #[cfg(target_os = "macos")]
     pub(crate) const ALL: [Tab; 5] = [
         Tab::General,
+        Tab::Account,
+        Tab::Security,
+        Tab::Sessions,
+        Tab::Keyboard,
+    ];
+    #[cfg(target_os = "macos")]
+    pub(crate) const ALL: [Tab; 6] = [
+        Tab::General,
+        Tab::Account,
         Tab::Security,
         Tab::Sessions,
         Tab::Keyboard,
@@ -84,6 +98,7 @@ impl Tab {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Tab::General => tr("General"),
+            Tab::Account => tr("Account"),
             Tab::Security => tr("Security"),
             Tab::Sessions => tr("When controlled"),
             Tab::Keyboard => tr("Keyboard"),
@@ -144,6 +159,17 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 tr("Queqiao starts with this PC, so your devices can reach it."),
                 switch(MENU_AUTOSTART, shown.autostart),
             ),
+        ]
+        .into_iter()
+        .chain(shown.lid_closed.map(|on| {
+            row(
+                "\u{E7F8}",
+                tr("Keep working with the lid closed"),
+                tr("While this laptop is on its power adapter, closing the lid does not put it to sleep, so your devices can still reach and control it. The Queqiao service sets Windows' lid action, and sets it back when this is turned off."),
+                switch(MENU_LID_CLOSED, on),
+            )
+        }))
+        .chain([
             row(
                 "\u{E895}",
                 tr("Install updates automatically"),
@@ -181,10 +207,40 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 tr("Whether your other devices can wake this PC when it sleeps or is off."),
                 Control::Buttons(vec![(MENU_WOL_CHECK, tr("Check...").to_string())]),
             ),
-        ]
-        .into_iter()
+        ])
         .chain(mac_general_rows(shown))
         .collect(),
+        Tab::Account => vec![
+            row(
+                "\u{E77B}",
+                tr("Password"),
+                &if shown.user.is_empty() {
+                    tr("Log in to change the account's password.").to_string()
+                } else {
+                    trf(
+                        "The password of {user}. Changing it logs out your other devices: they log in again with the new one.",
+                        &[("user", &shown.user)],
+                    )
+                },
+                Control::Buttons(vec![(
+                    MENU_CHANGE_PASSWORD,
+                    tr("Change password...").to_string(),
+                )]),
+            ),
+            row(
+                "\u{E977}",
+                tr("This PC's name"),
+                &if shown.pc_name.is_empty() {
+                    tr("As your devices show it, once this PC is online.").to_string()
+                } else {
+                    trf(
+                        "Your devices show this PC as {name}.",
+                        &[("name", &shown.pc_name)],
+                    )
+                },
+                Control::Buttons(vec![(MENU_RENAME_PC, tr("Rename...").to_string())]),
+            ),
+        ],
         Tab::Security => {
             let mode = |mode: HelpMode| match mode {
                 HelpMode::CodeAndAsk => tr("The code, then I allow it"),
@@ -612,6 +668,7 @@ mod tests {
     fn every_tab_has_cards_and_every_control_an_id() {
         let shown = Shown {
             version: "0.1.0".into(),
+            lid_closed: Some(true),
             ..Shown::default()
         };
         for tab in Tab::ALL {
@@ -644,7 +701,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(full_screen, ["Ctrl", "Alt", "Enter"]);
+        assert_eq!(full_screen, ["Ctrl", "Alt", "F"]);
         let screen_keys: Vec<Vec<String>> = rows
             .iter()
             .filter_map(|row| match &row.control {

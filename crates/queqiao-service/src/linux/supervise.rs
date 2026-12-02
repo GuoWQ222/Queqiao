@@ -631,6 +631,8 @@ fn supervise(logind: &Logind) {
                     *stalled |= !current.to_agent.send(reply.encode());
                 }
                 ToService::RemoveMonitors => {}
+                // Windows' (a laptop's lid action): not answered.
+                ToService::LidClosed(_) => {}
                 // macOS' own (its power, sleep settings and microphone driver): Linux' agents send none.
                 ToService::KeepAwake(_)
                 | ToService::Power { .. }

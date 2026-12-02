@@ -1,6 +1,6 @@
 //! The session window's own keys, which the person can change ("Hotkeys..." in the session menu): full screen, game
 //! mouse, and the boss key (hides the session window and its sound at once, from anywhere; again to bring it back).
-//! A key is Ctrl and/or Alt (Shift may be added) with one other key, written as "Ctrl+Alt+Enter"; it is never sent to
+//! A key is Ctrl and/or Alt (Shift may be added) with one other key, written as "Ctrl+Alt+F"; it is never sent to
 //! the other PC. Kept in `%APPDATA%\Queqiao\viewer_settings.json` (Linux: `~/.config/queqiao`); the session window reads
 //! them as it opens, the main window's Settings (Keyboard) shows and changes them.
 
@@ -166,10 +166,20 @@ pub struct Keys {
     pub previous_screen: String,
     #[serde(default = "default_next_screen")]
     pub next_screen: String,
+    /// Which defaults the keys were kept with: none (0) before full screen became Ctrl+Alt+F (the user, 2026-12-02:
+    /// "Ctrl+Alt+F should toggle fullscreen on/off"); [`Keys::migrate`] moves such a file on.
+    #[serde(default)]
+    pub version: u8,
 }
 
+/// [`Keys::version`] of this program's defaults.
+pub const KEYS_VERSION: u8 = 1;
+
+/// Full screen's key before [`KEYS_VERSION`] 1, kept in every file a viewer wrote since (the file keeps all keys).
+const OLD_FULL_SCREEN: &str = "Ctrl+Alt+Enter";
+
 fn default_full_screen() -> String {
-    "Ctrl+Alt+Enter".into()
+    "Ctrl+Alt+F".into()
 }
 
 fn default_game_mouse() -> String {
@@ -192,11 +202,21 @@ impl Default for Keys {
             boss_key: String::new(),
             previous_screen: default_previous_screen(),
             next_screen: default_next_screen(),
+            version: KEYS_VERSION,
         }
     }
 }
 
 impl Keys {
+    /// Keys kept before full screen became Ctrl+Alt+F: the old default goes over to the new one (a key the person
+    /// chose stays theirs). Then marked as of this version, so a Ctrl+Alt+Enter chosen later stays too.
+    pub fn migrate(&mut self) {
+        if self.version < 1 && self.full_screen == OLD_FULL_SCREEN {
+            self.full_screen = default_full_screen();
+        }
+        self.version = self.version.max(KEYS_VERSION);
+    }
+
     pub fn load() -> Keys {
         crate::viewer_settings::load().keys
     }
@@ -294,7 +314,8 @@ mod tests {
 
     #[test]
     fn missing_or_broken_settings_fall_back() {
-        let keys: Keys = serde_json::from_str("{}").unwrap();
+        let mut keys: Keys = serde_json::from_str("{}").unwrap();
+        keys.migrate();
         assert_eq!(keys, Keys::default());
         let broken = Keys {
             full_screen: "nonsense".into(),
@@ -302,8 +323,9 @@ mod tests {
             boss_key: "also nonsense".into(),
             previous_screen: "Left".into(),
             next_screen: String::new(),
+            version: KEYS_VERSION,
         };
-        assert_eq!(broken.full_screen().text(), "Ctrl+Alt+Enter");
+        assert_eq!(broken.full_screen().text(), "Ctrl+Alt+F");
         assert_eq!(broken.game_mouse().text(), "Ctrl+Alt+M");
         assert_eq!(broken.boss_key(), None);
         assert_eq!(broken.previous_screen().text(), "Ctrl+Alt+Left");
@@ -316,6 +338,33 @@ mod tests {
         assert_eq!(older.full_screen().text(), "Ctrl+Alt+F");
         assert_eq!(older.previous_screen().text(), "Ctrl+Alt+Left");
         assert_eq!(older.next_screen().text(), "Ctrl+Alt+Right");
+    }
+
+    /// A file kept with the old full-screen default (Ctrl+Alt+Enter) gets Ctrl+Alt+F; a key the person chose, or a
+    /// Ctrl+Alt+Enter chosen once the file is of this version, stays.
+    #[test]
+    fn the_old_full_screen_default_becomes_ctrl_alt_f() {
+        let mut old: Keys = serde_json::from_str(
+            r#"{"full_screen":"Ctrl+Alt+Enter","game_mouse":"Ctrl+Alt+M","boss_key":""}"#,
+        )
+        .unwrap();
+        assert_eq!(old.version, 0);
+        old.migrate();
+        assert_eq!(old.full_screen().text(), "Ctrl+Alt+F");
+        assert_eq!(old.version, KEYS_VERSION);
+        let mut chosen: Keys = serde_json::from_str(r#"{"full_screen":"Ctrl+Shift+F12"}"#).unwrap();
+        chosen.migrate();
+        assert_eq!(chosen.full_screen().text(), "Ctrl+Shift+F12");
+        let mut kept: Keys = serde_json::from_str(&format!(
+            r#"{{"full_screen":"Ctrl+Alt+Enter","version":{KEYS_VERSION}}}"#
+        ))
+        .unwrap();
+        kept.migrate();
+        assert_eq!(kept.full_screen().text(), "Ctrl+Alt+Enter");
+        // No file: this version's defaults.
+        assert_eq!(Keys::default().full_screen().text(), "Ctrl+Alt+F");
+        let fresh: Keys = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh.version, 0);
     }
 
     /// The screen keys are the arrow keys (extended), not the number pad's 4 and 6 with Num Lock off.

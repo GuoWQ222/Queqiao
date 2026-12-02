@@ -101,6 +101,13 @@ impl ServiceLink {
         self.writer.write(&message.encode())
     }
 
+    /// The person's "keep working with the lid closed" for the service, which sets Windows' lid action (not
+    /// answered: the service logs what it did).
+    #[cfg(windows)]
+    pub fn lid_closed(&mut self, on: bool) -> Result<(), String> {
+        self.writer.write(&ToService::LidClosed(on).encode())
+    }
+
     /// Ctrl+Alt+Del on this PC's screen; the service's answer.
     pub fn send_sas(&mut self) -> String {
         while self.replies.try_recv().is_ok() {}
@@ -156,7 +163,8 @@ impl ServiceLink {
             height_mm: size_mm.1,
         };
         self.writer.write(&message.encode())?;
-        match self.replies.recv_timeout(Duration::from_secs(20)) {
+        // The service may set the display driver up again first (service.rs, repair_driver: up to about 40 s).
+        match self.replies.recv_timeout(Duration::from_secs(60)) {
             Ok(FromService::Monitor {
                 luid_low,
                 luid_high,

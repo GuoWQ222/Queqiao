@@ -526,6 +526,36 @@ impl Window {
             .then_some(info.rcMonitor)
     }
 
+    /// The refresh rate of the monitor the window is (mostly) on, in Hz (None: not known).
+    pub fn refresh_hz(&self) -> Option<u32> {
+        use windows::Win32::Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS, EnumDisplaySettingsExW,
+            MONITORINFOEXW,
+        };
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() {
+            return None;
+        }
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        unsafe {
+            EnumDisplaySettingsExW(
+                PCWSTR(info.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+                ENUM_DISPLAY_SETTINGS_FLAGS(0),
+            )
+        }
+        .as_bool()
+        // 0 and 1 mean the hardware's default rate.
+        .then_some(mode.dmDisplayFrequency)
+        .filter(|hz| *hz > 1)
+    }
+
     pub fn set_title(&self, title: &str) {
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let _ = unsafe { SetWindowTextW(self.hwnd, PCWSTR(title.as_ptr())) };

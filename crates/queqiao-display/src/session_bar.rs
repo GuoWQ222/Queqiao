@@ -31,8 +31,13 @@ const FAIR: u32 = 0x00E8_B04A;
 const POOR: u32 = 0x00E8_6A5A;
 /// How long the bar stays after the pointer left it.
 const BAR_STAYS: Duration = Duration::from_millis(1500);
-/// The pointer this near the top of the picture brings the bar out (pixels).
-const BAR_REACH: i32 = 56;
+/// The tucked bar's tab (pixels): its size and how far below the top of the picture it is.
+const TAB_SIZE: (i32, i32) = (64, 10);
+const TAB_TOP: i32 = 4;
+/// The pointer on the tab, or this near it (pixels: beside it, and from the top of the picture), brings the bar out.
+/// The whole top 56 of the picture did before: the bar came out when the pointer went for things at the top of that
+/// PC's screen, before it reached the tab (the user's report, 2026-12-02).
+const TAB_REACH: (i32, i32) = (16, 20);
 /// egui's font, then the system's for Chinese and Japanese (as the GUI thread finds them), loaded once.
 fn fonts() -> &'static [FontArc] {
     static FONTS: OnceLock<Vec<FontArc>> = OnceLock::new();
@@ -558,9 +563,9 @@ impl Bar {
         self.card_release(pieces, x, y);
     }
 
-    /// Tests: the pointer near the top of the session window, as the person puts it to bring the bar out.
+    /// Tests: the pointer on the tab at the top of the session window, as the person puts it to bring the bar out.
     pub(crate) fn point_at_top_for_test(&mut self) {
-        self.pointer = Some((self.area.0 / 2 + 200, 20));
+        self.pointer = Some((self.area.0 / 2, TAB_TOP + TAB_SIZE.1 / 2));
     }
 
     /// Tests: keeps the bar out whatever the pointer does (for a picture of it).
@@ -614,10 +619,15 @@ impl Bar {
         let (bar_width, bar_height) = (self.width_at(self.level), 36);
         let bar_left = (self.area.0 - bar_width) / 2;
         if let Some((x, y)) = self.pointer {
-            let over_bar =
-                (bar_left..bar_left + bar_width).contains(&x) && (8..8 + bar_height).contains(&y);
-            let near_top = (0..self.area.0).contains(&x) && (0..BAR_REACH).contains(&y);
-            if over_bar || near_top {
+            // Out: kept out while the pointer is on it. Tucked: only the tab (and a little around it) brings it out.
+            let over_bar = self.bar_out
+                && (bar_left..bar_left + bar_width).contains(&x)
+                && (8..8 + bar_height).contains(&y);
+            let tab_left = (self.area.0 - TAB_SIZE.0) / 2;
+            let near_tab = (tab_left - TAB_REACH.0..tab_left + TAB_SIZE.0 + TAB_REACH.0)
+                .contains(&x)
+                && (0..TAB_REACH.1).contains(&y);
+            if over_bar || near_tab {
                 self.last_near = Instant::now();
             }
         }
@@ -654,7 +664,7 @@ impl Bar {
     fn draw_bar(&mut self, pieces: &mut dyn Pieces) {
         if !self.bar_out {
             // The tab: a small gold-edged pill at the top centre.
-            let (width, height) = (64, 10);
+            let (width, height) = TAB_SIZE;
             let mut tab = Canvas::new(width, height, INK);
             tab.fill(16, height / 2 - 1, width - 32, 2, GOLD);
             self.places.clear();
@@ -663,7 +673,7 @@ impl Bar {
                 pieces,
                 Which::Bar,
                 (self.area.0 - width) / 2,
-                4,
+                TAB_TOP,
                 tab,
                 height / 2,
             );
@@ -1003,6 +1013,50 @@ mod tests {
         bar.close_card_for_test(&mut pieces);
         assert!(!bar.card_shown() && bar.take_card_closed());
         assert_eq!(pieces.hidden.last(), Some(&Which::Card));
+    }
+
+    /// Tucked away, the bar comes out only for the pointer on its tab (or just beside it): not for the pointer
+    /// anywhere else along the top of the picture (the user's report, 2026-12-02).
+    #[test]
+    fn only_the_tab_brings_the_bar_out() {
+        let (mut bar, mut pieces) = (bar(), Recorded::default());
+        let long_ago = |bar: &mut Bar| {
+            if let Some(at) = Instant::now().checked_sub(BAR_STAYS * 2) {
+                bar.last_near = at;
+            }
+        };
+        long_ago(&mut bar);
+        bar.pointer = Some((800, 500));
+        bar.tick(&mut pieces);
+        assert!(!bar.bar_out());
+        for (x, y) in [
+            (10, 2),
+            (800 + 200, 20),
+            (800 - 60, 4),
+            (800, 30),
+            (1590, 0),
+        ] {
+            bar.pointer = Some((x, y));
+            bar.tick(&mut pieces);
+            assert!(!bar.bar_out(), "came out at {x},{y}");
+        }
+        bar.point_at_top_for_test();
+        bar.tick(&mut pieces);
+        assert!(bar.bar_out());
+        // Out, it stays while the pointer is on it, wherever on the bar.
+        let (_, (x, y, width, _)) = bar.piece(Which::Bar);
+        long_ago(&mut bar);
+        bar.pointer = Some((x + width - 4, y + 20));
+        bar.tick(&mut pieces);
+        assert!(bar.bar_out());
+        // Just beside the tab counts too.
+        long_ago(&mut bar);
+        bar.pointer = Some((800, 500));
+        bar.tick(&mut pieces);
+        assert!(!bar.bar_out());
+        bar.pointer = Some((800 + TAB_SIZE.0 / 2 + TAB_REACH.0 - 1, TAB_REACH.1 - 1));
+        bar.tick(&mut pieces);
+        assert!(bar.bar_out());
     }
 
     #[test]

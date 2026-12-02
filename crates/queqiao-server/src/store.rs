@@ -87,6 +87,12 @@ impl Store {
                 "platform",
                 "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT ''",
             ),
+            // The name the account gave the device (`RenameDevice`; empty: its own, as its logins say). Logins keep
+            // `name` up to date and leave this alone.
+            (
+                "custom_name",
+                "ALTER TABLE devices ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''",
+            ),
         ] {
             let present: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = ?1")
@@ -746,7 +752,7 @@ impl Store {
         }
         self.db
             .query_row(
-                "SELECT id, user_id, name, public_key FROM devices WHERE help_id = ?1",
+                "SELECT id, user_id, CASE WHEN custom_name != '' THEN custom_name ELSE name END, public_key FROM devices WHERE help_id = ?1",
                 [help_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -778,7 +784,7 @@ impl Store {
     pub fn wake_info(&self, device_id: &str) -> Result<Option<WakeInfo>, String> {
         self.db
             .query_row(
-                "SELECT user_id, name, macs, last_address FROM devices WHERE id = ?1",
+                "SELECT user_id, CASE WHEN custom_name != '' THEN custom_name ELSE name END, macs, last_address FROM devices WHERE id = ?1",
                 [device_id],
                 |row| {
                     let macs: String = row.get(2)?;
@@ -808,12 +814,50 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    /// The name the account gives a device of `user_id` (the user, 2026-12-02: "Let users rename devices"): kept by the
+    /// server, shown everywhere instead of the device's own, and left alone by its logins. Its own name, or an empty
+    /// one, gives it its own back. False if the user has no such device.
+    pub fn rename_device(&self, user_id: i64, device_id: &str, name: &str) -> Result<bool, String> {
+        self.db
+            .execute(
+                "UPDATE devices SET custom_name = CASE WHEN name = ?3 THEN '' ELSE ?3 END WHERE id = ?1 AND user_id = ?2",
+                params![device_id, user_id, name],
+            )
+            .map(|changed| changed > 0)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The name the account gave the device, if it gave one.
+    pub fn custom_name(&self, device_id: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT custom_name FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map(|name| name.filter(|name| !name.is_empty()))
+            .map_err(|e| e.to_string())
+    }
+
+    /// The device's name as others see it: the account's, else its own.
+    pub fn shown_name(&self, device_id: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT CASE WHEN custom_name != '' THEN custom_name ELSE name END FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
     /// The user's devices: id, name, public key and platform, oldest first.
     pub fn devices(&self, user_id: i64) -> Result<Vec<StoredDevice>, String> {
         let mut query = self
             .db
             .prepare(
-                "SELECT id, name, public_key, platform FROM devices WHERE user_id = ?1 ORDER BY created",
+                "SELECT id, CASE WHEN custom_name != '' THEN custom_name ELSE name END, public_key, platform FROM devices WHERE user_id = ?1 ORDER BY created",
             )
             .map_err(|e| e.to_string())?;
         let rows = query
@@ -973,6 +1017,61 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_device_keeps_the_accounts_name_through_its_logins() {
+        let dir = std::env::temp_dir().join(format!("queqiao-store-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).unwrap();
+        store.add_user("alice", "a long password").unwrap();
+        store.add_user("bob", "another password").unwrap();
+        let alice = store.password_record("alice").unwrap().id;
+        let bob = store.password_record("bob").unwrap().id;
+        let key = "ab".repeat(32);
+        store
+            .register_device(alice, "device-0001", "DESKTOP-7Q2", &key, true)
+            .unwrap();
+        assert!(
+            store
+                .rename_device(alice, "device-0001", "Study PC")
+                .unwrap()
+        );
+        // Another account cannot rename it.
+        assert!(!store.rename_device(bob, "device-0001", "Mine now").unwrap());
+        let shown = || store.devices(alice).unwrap()[0].1.clone();
+        assert_eq!(shown(), "Study PC");
+        assert_eq!(
+            store.shown_name("device-0001").unwrap().as_deref(),
+            Some("Study PC")
+        );
+        // Its logins keep its own name up to date and leave the account's alone.
+        store
+            .register_device(alice, "device-0001", "DESKTOP-8R3", &key, false)
+            .unwrap();
+        assert_eq!(shown(), "Study PC");
+        assert_eq!(
+            store.custom_name("device-0001").unwrap().as_deref(),
+            Some("Study PC")
+        );
+        // Its own name (or none) gives it its own back.
+        assert!(
+            store
+                .rename_device(alice, "device-0001", "DESKTOP-8R3")
+                .unwrap()
+        );
+        assert_eq!(store.custom_name("device-0001").unwrap(), None);
+        assert!(
+            store
+                .rename_device(alice, "device-0001", "Study PC")
+                .unwrap()
+        );
+        assert!(store.rename_device(alice, "device-0001", "").unwrap());
+        assert_eq!(shown(), "DESKTOP-8R3");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn punch_settings_and_anonymous_path_counts() {

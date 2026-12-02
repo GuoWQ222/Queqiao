@@ -575,6 +575,39 @@ impl Window {
         let _ = self.connection.flush();
     }
 
+    /// The refresh rate of the monitor the window is on (RandR: its CRTC's mode), in Hz (None: not known).
+    pub fn refresh_hz(&self) -> Option<u32> {
+        let monitor = self.monitor_rect()?;
+        let resources = self
+            .connection
+            .randr_get_screen_resources_current(self.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        resources
+            .crtcs
+            .iter()
+            .filter_map(|crtc| {
+                self.connection
+                    .randr_get_crtc_info(*crtc, resources.config_timestamp)
+                    .ok()?
+                    .reply()
+                    .ok()
+            })
+            .filter(|crtc| {
+                crtc.mode != 0
+                    && i32::from(crtc.x) == monitor.left
+                    && i32::from(crtc.y) == monitor.top
+            })
+            .filter_map(|crtc| resources.modes.iter().find(|mode| mode.id == crtc.mode))
+            .filter_map(|mode| {
+                let dots = u64::from(mode.htotal) * u64::from(mode.vtotal);
+                (dots > 0).then(|| (f64::from(mode.dot_clock) / dots as f64).round() as u32)
+            })
+            .max()
+            .filter(|hz| *hz > 1)
+    }
+
     /// The monitor the window is on (RandR), or the whole screen.
     pub fn monitor_rect(&self) -> Option<Rect> {
         let place = self

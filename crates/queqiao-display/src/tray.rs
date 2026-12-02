@@ -30,6 +30,11 @@ pub(crate) const MENU_HELP_ASK_ONLY: u16 = 226;
 pub(crate) const MENU_HELP_FILES: u16 = 227;
 /// Linux, GNOME on Wayland: the account's devices control this PC through GNOME's own interfaces, without its question.
 pub(crate) const MENU_GNOME_DIRECT: u16 = 228;
+/// Windows, a laptop: keep working with the lid closed (the Queqiao service sets Windows' lid action).
+pub(crate) const MENU_LID_CLOSED: u16 = 229;
+/// Settings > Account: change the account's password; rename this PC (the server keeps the name).
+pub(crate) const MENU_CHANGE_PASSWORD: u16 = 242;
+pub(crate) const MENU_RENAME_PC: u16 = 243;
 // Settings kept by this PC's Queqiao for this person alone (no event for the agent): the display language and the
 // session window's keys.
 pub(crate) const MENU_LANGUAGE_SYSTEM: u16 = 230;
@@ -127,7 +132,7 @@ pub(crate) fn choose_local(item: u16, dialogs: &dyn Dialogs) -> Local {
         }
         MENU_KEY_FULL_SCREEN => (
             &mut keys.full_screen,
-            tr("Full screen key (for example Ctrl+Alt+Enter):"),
+            tr("Full screen key (for example Ctrl+Alt+F):"),
             false,
         ),
         MENU_KEY_GAME_MOUSE => (
@@ -250,6 +255,7 @@ pub(crate) fn is_checkable(id: u16) -> bool {
             | MENU_AUTOSTART
             | MENU_LOCK_AFTER
             | MENU_GNOME_DIRECT
+            | MENU_LID_CLOSED
             | MENU_AUTO_UPDATE
     )
 }
@@ -282,6 +288,11 @@ pub(crate) struct Tray {
     pub(crate) help_mode: HelpMode,
     pub(crate) help_files: bool,
     pub(crate) gnome_direct: bool,
+    /// Windows: keep working with the lid closed; None: this PC has no lid (not shown).
+    pub(crate) lid_closed: Option<bool>,
+    /// The account's user name and this PC's name in it (Settings > Account; empty: not known yet).
+    pub(crate) user: String,
+    pub(crate) pc_name: String,
     /// macOS: keep this Mac awake, as the agent's settings keep it ("never", "always", "power"; empty: never).
     #[cfg(target_os = "macos")]
     pub(crate) keep_awake: String,
@@ -314,6 +325,9 @@ impl Tray {
             help_mode: HelpMode::default(),
             help_files: false,
             gnome_direct: false,
+            lid_closed: None,
+            user: String::new(),
+            pc_name: String::new(),
             #[cfg(target_os = "macos")]
             keep_awake: String::new(),
         }
@@ -411,6 +425,14 @@ impl Tray {
                 true,
             ));
         }
+        if let Some(on) = self.lid_closed {
+            entries.push(item(
+                MENU_LID_CLOSED,
+                tr("Keep working with the lid closed"),
+                on,
+                true,
+            ));
+        }
         entries.push(item(
             MENU_PASSWORD,
             if self.password_check.is_some() {
@@ -458,6 +480,9 @@ impl Tray {
                 | MENU_AUTOSTART
                 | MENU_LOCK_AFTER
                 | MENU_GNOME_DIRECT
+                | MENU_LID_CLOSED
+                | MENU_CHANGE_PASSWORD
+                | MENU_RENAME_PC
                 | MENU_AUTO_UPDATE
                 | MENU_QUIT
                 | MENU_HELP_BOTH
@@ -547,6 +572,37 @@ impl Tray {
                 self.gnome_direct = !self.gnome_direct;
                 Some(PresenceEvent::SetGnomeDirect(self.gnome_direct))
             }
+            MENU_LID_CLOSED => {
+                let on = !self.lid_closed.unwrap_or(false);
+                self.lid_closed = Some(on);
+                Some(PresenceEvent::SetLidClosed(on))
+            }
+            // The user, 2026-12-02: "Add a way to change the password of the user ... a section in the 'settings' in
+            // the main window, named 'account'". The server checks the current one; the agent saves the new login.
+            MENU_CHANGE_PASSWORD => {
+                let title = tr("Change the password");
+                let old = dialogs.ask_secret(title, tr("The account's current password:"))?;
+                let new = dialogs.ask_secret(title, tr("New password (8 to 128 characters):"))?;
+                let again = dialogs.ask_secret(title, tr("The new password again:"))?;
+                match new_password_problem(&self.user, &old, &new, &again) {
+                    Some(problem) => {
+                        dialogs.show_error(title, problem);
+                        None
+                    }
+                    None => Some(PresenceEvent::ChangePassword { old, new }),
+                }
+            }
+            MENU_RENAME_PC => {
+                let name = dialogs.ask_text(
+                    tr("Rename this PC"),
+                    tr("A name for this PC (empty: its own):"),
+                    &self.pc_name,
+                )?;
+                Some(PresenceEvent::RenameDevice {
+                    device_id: String::new(),
+                    name: name.trim().to_string(),
+                })
+            }
             MENU_AUTO_UPDATE => {
                 self.auto_update = !self.auto_update;
                 Some(PresenceEvent::SetAutoUpdate(self.auto_update))
@@ -577,6 +633,28 @@ impl Tray {
             }
             _ => None,
         }
+    }
+}
+
+/// What is wrong with a new password before it goes to the server (which checks the same), or None.
+pub(crate) fn new_password_problem(
+    user: &str,
+    old: &str,
+    new: &str,
+    again: &str,
+) -> Option<&'static str> {
+    if new != again {
+        Some(tr("The two new passwords are not the same."))
+    } else if !(8..=128).contains(&new.chars().count())
+        || (!user.is_empty() && new.eq_ignore_ascii_case(user))
+    {
+        Some(tr(
+            "A password has 8 to 128 characters and is not the user name.",
+        ))
+    } else if new == old {
+        Some(tr("The new password is the same as the current one."))
+    } else {
+        None
     }
 }
 
@@ -668,6 +746,54 @@ mod tests {
         assert_eq!(
             tray.choose(MENU_PASSWORD, &right),
             Some(PresenceEvent::SetPassword(None))
+        );
+    }
+
+    #[test]
+    fn a_new_password_is_typed_twice_and_checked_first() {
+        let mut tray = tray();
+        tray.user = "alice".into();
+        let typed = |answers: [&str; 3]| Answers {
+            typed: RefCell::new(answers.iter().map(|a| Some(a.to_string())).collect()),
+            ..Default::default()
+        };
+        let mismatch = typed(["old password", "new password 1", "new password 2"]);
+        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &mismatch), None);
+        assert_eq!(mismatch.errors.borrow().len(), 1);
+        let short = typed(["old password", "short", "short"]);
+        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &short), None);
+        let the_name = typed(["old password", "ALICE", "ALICE"]);
+        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &the_name), None);
+        let fine = typed(["old password", "a new password", "a new password"]);
+        assert_eq!(
+            tray.choose(MENU_CHANGE_PASSWORD, &fine),
+            Some(PresenceEvent::ChangePassword {
+                old: "old password".into(),
+                new: "a new password".into()
+            })
+        );
+        // Closing a form changes nothing.
+        let closed = Answers {
+            typed: RefCell::new(vec![Some("old password".into()), None]),
+            ..Default::default()
+        };
+        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &closed), None);
+    }
+
+    #[test]
+    fn renaming_this_pc_starts_from_its_name() {
+        let mut tray = tray();
+        tray.pc_name = "Desk".into();
+        let typed = Answers {
+            typed: RefCell::new(vec![Some("  Study PC ".into())]),
+            ..Default::default()
+        };
+        assert_eq!(
+            tray.choose(MENU_RENAME_PC, &typed),
+            Some(PresenceEvent::RenameDevice {
+                device_id: String::new(),
+                name: "Study PC".into()
+            })
         );
     }
 

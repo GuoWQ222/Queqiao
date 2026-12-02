@@ -647,6 +647,15 @@ impl Account {
         });
     }
 
+    /// Gives `device` (this one or another of the account) a name the server keeps for the account; empty: its own
+    /// name back. The device list update follows, or an `AccountEvent::Error`.
+    pub fn rename_device(&self, device: &str, name: &str) {
+        self.send(ClientMessage::RenameDevice {
+            device_id: device.to_string(),
+            name: name.to_string(),
+        });
+    }
+
     /// Changes the account's password; returns this device's new refresh token (save it: every saved login
     /// of the account, this one's included, was revoked, and the account's other connections were closed).
     pub fn change_password(

@@ -324,6 +324,8 @@ fn run(
     presence.set_gnome_direct(settings.gnome_direct);
     #[cfg(target_os = "macos")]
     presence.set_keep_awake(&settings.keep_awake);
+    #[cfg(windows)]
+    presence.set_lid_closed(crate::power::lid_present().then_some(settings.lid_closed));
     presence.set_fixed_code(!settings.fixed_help_code.is_empty());
     presence.set_help_settings(settings.help_mode(), settings.help_files);
     let _ = ready.send(Ok(presence.tray_shown()));
@@ -494,6 +496,10 @@ pub struct Settings {
     /// its question (someone helping from another account is asked all the same). Off unless the person turns it on.
     #[serde(default)]
     pub gnome_direct: bool,
+    /// Windows, a laptop: keep working with the lid closed (on by default): the Queqiao service makes closing the lid
+    /// do nothing while on the power adapter, and sets Windows' own action back when this goes off (its lid.rs).
+    #[serde(default = "yes")]
+    pub lid_closed: bool,
     /// macOS, "keep this Mac awake": "never" (the Mac's own sleep settings), "always", or "power" (on the power
     /// adapter); the Queqiao service makes it the system's (mac/keep_awake.rs). Empty: never asked.
     #[serde(default)]
@@ -591,6 +597,7 @@ impl Default for Settings {
             help_mode: help_mode_both(),
             help_files: false,
             gnome_direct: false,
+            lid_closed: true,
             keep_awake: String::new(),
         }
     }

@@ -18,6 +18,8 @@ mod install;
 #[cfg(windows)]
 mod launch;
 #[cfg(windows)]
+mod lid;
+#[cfg(windows)]
 mod log;
 #[cfg(windows)]
 mod logon;

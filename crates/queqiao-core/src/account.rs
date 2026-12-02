@@ -274,6 +274,10 @@ pub enum ClientMessage {
     PathReport { report: PathReport },
     /// Remove a device of this account: its saved logins end and it is disconnected.
     RemoveDevice { device_id: String },
+    /// Give a device of this account a name of the account's (kept by the server, shown instead of the device's
+    /// own; an empty one gives it its own back). Every device list of the account follows (`Devices`); a server
+    /// from before it answers with an `Error`.
+    RenameDevice { device_id: String, name: String },
     /// Change the account's password: every saved login of the account ends and the account's other
     /// connections are closed; this connection gets a new refresh token (`PasswordChanged`).
     ChangePassword {

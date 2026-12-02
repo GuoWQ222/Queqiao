@@ -1,6 +1,7 @@
 //! The banner during a session and the consent prompt on Linux and macOS (Windows: presence.rs), drawn by the GUI.
 //! Nothing happens unseen: the banner stays above other windows during every session, names who controls the PC, and
-//! its End button ends the session. The prompt denies unless Allow is pressed: Enter, Esc, closing it and the
+//! its End button ends the session. Its Hide button lets the person at the PC hide it for the rest of the session (it
+//! covered what they were doing: the user, 2026-12-02); they chose to, and the tray icon still shows the session. The prompt denies unless Allow is pressed: Enter, Esc, closing it and the
 //! countdown all deny, as on Windows.
 
 use std::sync::{Arc, Mutex};
@@ -13,12 +14,14 @@ use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
 
-/// The banner's look: a dark bar, 440 x 40 as on Windows, at the top in the middle.
-const BANNER_SIZE: [f32; 2] = [440.0, 40.0];
+/// The banner's look: a dark bar, 520 x 40 as on Windows, at the top in the middle.
+const BANNER_SIZE: [f32; 2] = [520.0, 40.0];
 
 #[derive(Default)]
 struct BannerState {
     end_pressed: bool,
+    /// Hide was pressed: not shown again in this session.
+    hidden: bool,
 }
 
 struct BannerView {
@@ -27,6 +30,8 @@ struct BannerView {
     left: f32,
     /// When it was last put above other windows.
     raised: Option<Instant>,
+    /// The window was told to hide (after Hide).
+    hidden: bool,
 }
 
 impl View for BannerView {
@@ -42,6 +47,15 @@ impl View for BannerView {
     }
 
     fn draw(&mut self, ctx: &egui::Context) -> bool {
+        // Hidden by the person at this PC (Hide): neither drawn nor raised again in this session.
+        if self.state.lock().is_ok_and(|state| state.hidden) {
+            if !self.hidden {
+                self.hidden = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                crate::annotation::set_banner_rect(None);
+            }
+            return true;
+        }
         // Where it is on the screen, in pixels: the drawing over the screen leaves that out (annotation.rs).
         let (outer, scale) = ctx.input(|input| {
             let viewport = input.viewport();
@@ -88,6 +102,13 @@ impl View for BannerView {
                         {
                             state.end_pressed = true;
                         }
+                        // Right to left: Hide comes left of End.
+                        if ui.button(tr("Hide")).clicked()
+                            && let Ok(mut state) = self.state.lock()
+                        {
+                            state.hidden = true;
+                            ctx.request_repaint();
+                        }
                     });
                 });
             });
@@ -120,6 +141,7 @@ impl SessionBanner {
             state: state.clone(),
             left: ((width - BANNER_SIZE[0]) / 2.0).max(0.0),
             raised: None,
+            hidden: false,
         };
         Ok(SessionBanner {
             _opened: gui::open(Box::new(view))?,
@@ -146,6 +168,18 @@ impl SessionBanner {
         if let Ok(mut state) = self.state.lock() {
             state.end_pressed = true;
         }
+    }
+
+    /// Presses Hide (for tests: the same path as a click).
+    pub fn press_hide(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.hidden = true;
+        }
+    }
+
+    /// The person at this PC hid it (Hide).
+    pub fn hidden(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.hidden)
     }
 }
 

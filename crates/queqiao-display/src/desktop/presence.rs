@@ -86,6 +86,7 @@ pub(super) enum Action {
     Terminal(String),
     Wake(String),
     Remove(String),
+    Rename(String),
     HelpSomeone {
         help_id: String,
         code: String,
@@ -270,6 +271,9 @@ impl Presence {
                 autostart: m.autostart,
                 lock_after: m.lock_after,
                 gnome_direct: m.gnome_direct,
+                lid_closed: m.lid_closed,
+                user: m.user.clone(),
+                pc_name: m.pc_name.clone(),
                 auto_update: m.auto_update,
                 password: m.password_check.is_some(),
                 fixed_code: m.fixed_code,
@@ -323,12 +327,24 @@ impl Presence {
         }
     }
 
+    /// Presses Hide on the banner (for tests: the same path as a click).
+    pub fn press_hide(&self) {
+        if let Some(banner) = &self.banner {
+            banner.press_hide();
+        }
+    }
+
+    /// The person at this PC hid the banner for the rest of the session (Hide).
+    pub fn banner_hidden(&self) -> bool {
+        self.banner.as_ref().is_some_and(SessionBanner::hidden)
+    }
+
     /// The banner keeps itself above other windows (the GUI thread raises it).
     pub fn raise_banner(&self) {}
 
-    /// The banner stays in sight (it raises itself every 2 s); true while one is shown.
+    /// The banner stays in sight (it raises itself every 2 s) unless the person hid it; true while one is shown.
     pub fn keep_banner_shown(&self) -> bool {
-        self.banner.is_some()
+        self.banner.as_ref().is_some_and(|banner| !banner.hidden())
     }
 
     /// Whether the banner is above `other` (the privacy screen, which Linux does not have yet).
@@ -483,12 +499,22 @@ impl Presence {
         if let Ok(mut shown) = self.shown.lock() {
             shown.user = user.to_string();
         }
-        gui::repaint();
+        self.menu.user = user.to_string();
+        self.refresh();
     }
 
     pub fn set_devices(&mut self, devices: Vec<MainDevice>) {
+        let pc_name = devices
+            .iter()
+            .find(|device| device.this_pc)
+            .map(|device| device.name.clone())
+            .unwrap_or_default();
         if let Ok(mut shown) = self.shown.lock() {
             shown.devices = devices;
+        }
+        if pc_name != self.menu.pc_name {
+            self.menu.pc_name = pc_name;
+            self.refresh();
         }
         gui::repaint();
     }
@@ -632,6 +658,26 @@ impl Presence {
             Action::Files(id) => Some(PresenceEvent::SendFiles(id)),
             Action::Terminal(id) => Some(PresenceEvent::OpenCommandLine(id)),
             Action::Wake(id) => Some(PresenceEvent::Wake(id)),
+            Action::Rename(id) => {
+                let name = self
+                    .shown
+                    .lock()
+                    .ok()
+                    .and_then(|shown| shown.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()))
+                    .unwrap_or_else(|| id.clone());
+                dialogs::ask_text(
+                    tr("Rename"),
+                    &trf(
+                        "A new name for {name} (empty: its own):",
+                        &[("name", &name)],
+                    ),
+                    &name,
+                )
+                .map(|typed| PresenceEvent::RenameDevice {
+                    device_id: id,
+                    name: typed.trim().to_string(),
+                })
+            }
             Action::Remove(id) => {
                 let name = self
                     .shown

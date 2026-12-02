@@ -1456,8 +1456,11 @@ impl Hub {
             identity.role,
         );
         let changed = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            if new_password.len() < 8 {
-                return Err("the new password needs at least 8 characters".into());
+            // As for a new account (check_new_account).
+            if !(8..=128).contains(&new_password.chars().count())
+                || new_password.eq_ignore_ascii_case(&user)
+            {
+                return Err("a password has 8 to 128 characters and is not the user name".into());
             }
             // Argon2 (the old password checked, the new one hashed) without the store's lock.
             let record = hub
@@ -1703,6 +1706,10 @@ impl Hub {
                 // The same PC reinstalled under a new device id: its earlier device goes (with its saved logins), so
                 // the list holds each PC once.
                 let replaced = store.same_machine(row.id, &device_id, &device_name, &machine)?;
+                // The name the account gave the earlier device goes to the new one.
+                let given_name = replaced
+                    .iter()
+                    .find_map(|old| store.custom_name(old).ok().flatten());
                 for old in &replaced {
                     store.remove_device(row.id, old)?;
                 }
@@ -1711,6 +1718,9 @@ impl Hub {
                 let earlier_key = store.public_key(&device_id).unwrap_or_default();
                 let new_device =
                     store.register_device(row.id, &device_id, &device_name, &public_key, true)?;
+                if let Some(name) = given_name {
+                    store.rename_device(row.id, &device_id, &name)?;
+                }
                 if !machine.is_empty() {
                     store.set_machine(&device_id, &machine)?;
                 }
@@ -1730,6 +1740,8 @@ impl Hub {
                     DeviceNews::Known
                 };
                 let token = store.issue_refresh_token(row.id, &device_id, role_name(role))?;
+                // Others see the name the account gave it, if any (banners, prompts, waking).
+                let device_name = store.shown_name(&device_id)?.unwrap_or(device_name);
                 drop(store);
                 for old in &replaced {
                     for role in [Role::Agent, Role::Viewer] {
@@ -1781,6 +1793,7 @@ impl Hub {
                 if !platform.is_empty() {
                     store.set_platform(&device_id, platform)?;
                 }
+                let device_name = store.shown_name(&device_id)?.unwrap_or(device_name);
                 let identity = Identity {
                     user_id: row.id,
                     user: row.name,
@@ -2046,6 +2059,40 @@ impl Hub {
                 }
             }
             ClientMessage::ChangePassword { .. } => {}
+            // A device of the account renamed (any of them; an empty name gives it its own back): every device list
+            // of the account shows it, and its connections go by it for now (their next login takes it too).
+            ClientMessage::RenameDevice { device_id, name } => {
+                let name = name.trim().to_string();
+                let checked = if name.is_empty() {
+                    Ok(())
+                } else {
+                    check_device_fields(&device_id, &name).map_err(|_| {
+                        "a device name has 1 to 100 bytes, with no control characters".to_string()
+                    })
+                };
+                let renamed = checked.and_then(|()| {
+                    let store = self.store.lock().map_err(|e| e.to_string())?;
+                    if !store.rename_device(identity.user_id, &device_id, &name)? {
+                        return Err(format!("{device_id} is not a device of this account"));
+                    }
+                    Ok(store.shown_name(&device_id)?.unwrap_or(name))
+                });
+                match renamed {
+                    Ok(shown) => {
+                        if let Ok(mut online) = self.online.lock() {
+                            for ((device, _), connection) in online.iter_mut() {
+                                if *device == device_id && connection.user_id == identity.user_id {
+                                    connection.device_name = shown.clone();
+                                }
+                            }
+                        }
+                        self.push_devices(identity.user_id);
+                    }
+                    Err(message) => {
+                        let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
+                    }
+                }
+            }
             ClientMessage::OpenHelp { code } => {
                 let code = code.trim();
                 let fits = (6..=32).contains(&code.len())

@@ -172,6 +172,18 @@ pub fn tr(english: &'static str) -> &'static str {
     translate(english, language())
 }
 
+/// `text` in the person's language when it is one of the table's sentences (one made elsewhere, as a note from the
+/// Queqiao service), else as it is.
+pub fn tr_known(text: &str) -> String {
+    match language() {
+        Language::English => text.to_string(),
+        Language::Chinese => CHINESE
+            .iter()
+            .find(|(source, _)| *source == text)
+            .map_or_else(|| text.to_string(), |(_, chinese)| (*chinese).to_string()),
+    }
+}
+
 /// [`tr`] with each `{name}` replaced by its value.
 pub fn trf(english: &'static str, values: &[(&str, &str)]) -> String {
     fill(tr(english), values)
@@ -315,6 +327,7 @@ const CHINESE: &[(&str, &str)] = &[
         "{viewer} 正在控制这台电脑",
     ),
     ("End", "结束"),
+    ("Hide", "隐藏"),
     ("Queqiao - allow remote control?", "鹊桥 - 允许远程控制？"),
     (
         "{viewer}, a device of your account, wants to control this PC.",
@@ -442,8 +455,8 @@ const CHINESE: &[(&str, &str)] = &[
     ("Game mouse ({key})", "游戏鼠标（{key}）"),
     ("Hotkeys...", "快捷键……"),
     (
-        "Full screen key (for example Ctrl+Alt+Enter):",
-        "全屏快捷键（例如 Ctrl+Alt+Enter）：",
+        "Full screen key (for example Ctrl+Alt+F):",
+        "全屏快捷键（例如 Ctrl+Alt+F）：",
     ),
     (
         "Game mouse key (for example Ctrl+Alt+M):",
@@ -693,6 +706,84 @@ const CHINESE: &[(&str, &str)] = &[
         "在那台电脑上建立这个大小的虚拟屏幕，程序按此分辨率绘制，画面更清晰；期间它自己的屏幕会熄灭。",
     ),
     ("Not changed", "未更改"),
+    ("Account", "账号"),
+    ("Change the password", "修改密码"),
+    ("The account's current password:", "账号的当前密码："),
+    (
+        "New password (8 to 128 characters):",
+        "新密码（8 到 128 个字符）：",
+    ),
+    ("The new password again:", "再输入一次新密码："),
+    (
+        "The two new passwords are not the same.",
+        "两次输入的新密码不一致。",
+    ),
+    (
+        "The new password is the same as the current one.",
+        "新密码与当前密码相同。",
+    ),
+    ("Rename this PC", "重命名这台电脑"),
+    (
+        "A name for this PC (empty: its own):",
+        "这台电脑的名称（留空：使用它自己的名称）：",
+    ),
+    (
+        "A new name for {name} (empty: its own):",
+        "{name} 的新名称（留空：使用它自己的名称）：",
+    ),
+    (
+        "Log in to change the account's password.",
+        "登录后可修改账号密码。",
+    ),
+    (
+        "The password of {user}. Changing it logs out your other devices: they log in again with the new one.",
+        "账号 {user} 的密码。修改后你的其他设备会退出登录，需用新密码重新登录。",
+    ),
+    ("Change password...", "修改密码……"),
+    ("This PC's name", "这台电脑的名称"),
+    (
+        "As your devices show it, once this PC is online.",
+        "这台电脑上线后，这里会显示你的设备看到的名称。",
+    ),
+    (
+        "Your devices show this PC as {name}.",
+        "你的设备将这台电脑显示为 {name}。",
+    ),
+    (
+        "The account's password was changed. Your other devices log in again with it.",
+        "账号密码已修改。你的其他设备需用新密码重新登录。",
+    ),
+    (
+        "The password was not changed: {error}",
+        "密码未修改：{error}",
+    ),
+    ("Log in first.", "请先登录。"),
+    ("The name was not changed: {error}", "名称未修改：{error}"),
+    (
+        "the account server cannot rename devices yet",
+        "账号服务器还不支持重命名设备",
+    ),
+    ("Keep working with the lid closed", "合上盖子后继续工作"),
+    (
+        "While this laptop is on its power adapter, closing the lid does not put it to sleep, so your devices can still reach and control it. The Queqiao service sets Windows' lid action, and sets it back when this is turned off.",
+        "这台笔记本电脑接通电源时，合上盖子不会让它睡眠，你的设备仍能连接并控制它。鹊桥服务会设置 Windows 的合盖操作，关闭此项时恢复原来的设置。",
+    ),
+    (
+        crate::protocol::NO_SCREEN_STAND_IN,
+        "那台电脑没有亮着的屏幕（笔记本电脑合上了盖子，或没有接显示器）：本次会话期间鹊桥用一个虚拟屏幕代替。",
+    ),
+    (
+        crate::protocol::SUPER_DRIVER_MISSING,
+        "超级屏幕需要鹊桥的显示驱动，但那台电脑上没有：请在那台电脑上重新安装鹊桥，并安装鹊桥服务（Windows 会请求管理员同意）。",
+    ),
+    (
+        crate::protocol::SUPER_DRIVER_NOT_STARTED,
+        "鹊桥的显示驱动未能在那台电脑上启动：请重启那台电脑后再试；如果仍然不行，请在那台电脑上重新安装鹊桥。",
+    ),
+    (
+        crate::protocol::SUPER_DRIVER_RESTART,
+        "鹊桥的显示驱动已在那台电脑上重新安装：请重启那台电脑一次后再试。",
+    ),
     (
         "Super Screen is not available on X11: a virtual screen there needs the X server's dummy driver or a kernel module.",
         "X11 下没有超级屏幕：在那里建立虚拟屏幕需要 X 服务器的 dummy 驱动或内核模块。",
@@ -741,7 +832,12 @@ const CHINESE: &[(&str, &str)] = &[
     ("As that screen", "与那台电脑的屏幕一致"),
     ("30 frames per second", "每秒 30 帧"),
     ("60 frames per second", "每秒 60 帧"),
-    ("As many as that screen shows", "跟随那台电脑屏幕的刷新率"),
+    ("90 frames per second", "每秒 90 帧"),
+    ("120 frames per second", "每秒 120 帧"),
+    ("144 frames per second", "每秒 144 帧"),
+    ("165 frames per second", "每秒 165 帧"),
+    ("240 frames per second", "每秒 240 帧"),
+    ("The most both screens show", "两台电脑屏幕都支持的最高帧率"),
     (
         "Smooth (fewer bits, slow networks)",
         "流畅（码率低，适合慢速网络）",

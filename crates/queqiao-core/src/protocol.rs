@@ -448,6 +448,19 @@ impl Quality {
     }
 }
 
+/// Super Screen's notes about Queqiao's display driver on Windows (the user, 2026-12-02: a phone was told "Queqiao's
+/// display driver is not installed or not running (找不到元素。 (0x80070490))", and nobody knew what to do): what to do,
+/// in the person's language (text.rs; the Android app has them too). The Queqiao service sets the driver up again from
+/// the package the install kept before it says one of them; Windows' own error goes to its log.
+pub const SUPER_DRIVER_MISSING: &str = "Super Screen needs Queqiao's display driver, which is not on that PC: install Queqiao on it again, with the Queqiao service (Windows asks for an administrator's approval).";
+pub const SUPER_DRIVER_NOT_STARTED: &str = "Queqiao's display driver did not start on that PC: restart that PC and try again; if it still fails, install Queqiao on it again.";
+pub const SUPER_DRIVER_RESTART: &str =
+    "Queqiao's display driver was set up again on that PC: restart that PC once, then try again.";
+
+/// The notice a viewer gets when the PC it controls has no screen on (a laptop's lid closed with no monitor plugged
+/// in, or a PC with none): the agent shows a virtual screen of Queqiao's display driver instead for the session.
+pub const NO_SCREEN_STAND_IN: &str = "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): Queqiao shows a virtual screen instead during this session.";
+
 /// Clipboard text larger than this (UTF-8 bytes) is not sent in one message.
 pub const MAX_CLIPBOARD_TEXT: usize = 256 * 1024;
 /// Typed text longer than this (UTF-8 bytes) is not sent in one message.

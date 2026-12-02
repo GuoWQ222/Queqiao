@@ -117,6 +117,9 @@ pub(crate) fn run_account(
     type Attempt = std::thread::JoinHandle<(Result<Account, String>, SavedLogin)>;
     let mut attempt: Option<Attempt> = None;
     let mut deferred: Vec<PresenceEvent> = Vec::new();
+    // When a device was last renamed: the server's error soon after is about it, and shown to the person (other
+    // errors only go to the log).
+    let mut renamed_at: Option<Instant> = None;
     // This PC's network cards, so another device of the account can wake it later.
     let macs = wake::macs();
     // Help for someone of another account: the code while help requests are open (a fixed one keeps them open), and
@@ -146,6 +149,16 @@ pub(crate) fn run_account(
             lines,
         )?;
         offer_logon = keeps_login;
+    }
+    // A laptop: the person's "keep working with the lid closed" made Windows' by the service, as at every start (the
+    // power plan may have changed meanwhile). Not the sign-in screen's agent: it has no setting of its own.
+    #[cfg(windows)]
+    if handed.is_none()
+        && crate::power::lid_present()
+        && let Some(service) = links.service.as_mut()
+        && let Err(error) = service.lid_closed(settings.lid_closed)
+    {
+        lines.push(format!("keep working with the lid closed: {error}"));
     }
     // Tests: the main window, each page saved as a picture a few seconds on (once help is open, with --help-code).
     let mut main_pictures_at = options.test_main_window.then(|| {
@@ -244,6 +257,19 @@ pub(crate) fn run_account(
                     });
                     settings.keep_awake = word;
                     let _ = settings.save();
+                }
+                PresenceEvent::SetLidClosed(on) => {
+                    settings.lid_closed = on;
+                    let _ = settings.save();
+                    #[cfg(windows)]
+                    if let Some(service) = links.service.as_mut()
+                        && let Err(error) = service.lid_closed(on)
+                    {
+                        lines.push(format!("keep working with the lid closed: {error}"));
+                    }
+                    lines.push(format!(
+                        "the person at this PC set: keep working with the lid closed: {on}"
+                    ));
                 }
                 PresenceEvent::SetTerminal(on) => {
                     settings.allow_terminal = on;
@@ -433,6 +459,55 @@ pub(crate) fn run_account(
                         lines.push(format!("main window: {device} taken out of the account"));
                     }
                 }
+                // The server keeps the name; the device list it sends next shows it (an error comes back as a
+                // notice, from a server that cannot rename yet too).
+                PresenceEvent::RenameDevice { device_id, name } => match account.as_ref() {
+                    Some(online) => {
+                        let device = if device_id.is_empty() {
+                            online.device_id.clone()
+                        } else {
+                            device_id
+                        };
+                        online.rename_device(&device, &name);
+                        renamed_at = Some(Instant::now());
+                        lines.push(format!("main window: {device} renamed"));
+                    }
+                    None => ui.notify(tr("Log in first.")),
+                },
+                // Every saved login of the account ends with the old password: this PC's agent keeps its own with the
+                // new token, and its viewer (Connect in the main window) logs in again with the new password.
+                PresenceEvent::ChangePassword { old, new } => match account.as_mut() {
+                    Some(online) => match online.change_password(&old, &new) {
+                        Ok(token) => {
+                            login.refresh_token = Some(token);
+                            let _ = login.save(AccountRole::Agent);
+                            let (user, identity) = (online.user.clone(), identity.clone());
+                            let mut viewer = login.clone();
+                            viewer.refresh_token = None;
+                            std::thread::spawn(move || {
+                                if Account::connect(
+                                    &mut viewer,
+                                    &identity,
+                                    AccountRole::Viewer,
+                                    Some((&user, &new)),
+                                )
+                                .is_ok()
+                                {
+                                    let _ = viewer.save(AccountRole::Viewer);
+                                }
+                            });
+                            ui.notify(tr(
+                                "The account's password was changed. Your other devices log in again with it.",
+                            ));
+                            lines.push("settings: the account's password was changed".into());
+                        }
+                        Err(error) => {
+                            ui.notify(&trf("The password was not changed: {error}", &[("error", &error.0)]));
+                            lines.push(format!("settings: the password was not changed: {}", error.0));
+                        }
+                    },
+                    None => ui.notify(tr("Log in first.")),
+                },
                 PresenceEvent::LogOut => {
                     // Logged out only: the PC stays on the account's devices, shown offline (the user, 2026-11-27).
                     // Another account logs in on it with a new device (tray_log_in).
@@ -861,7 +936,24 @@ pub(crate) fn run_account(
                 state = AccountState::Offline;
                 ui.set_account_state(state);
             }
-            Some(AccountEvent::Error(message)) => lines.push(format!("server: {message}")),
+            Some(AccountEvent::Error(message)) => {
+                if renamed_at
+                    .take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                {
+                    // A server from before renaming answers "bad message: unknown variant ...".
+                    let error = if message.contains("unknown variant") {
+                        tr("the account server cannot rename devices yet")
+                    } else {
+                        &message
+                    };
+                    ui.notify(&trf(
+                        "The name was not changed: {error}",
+                        &[("error", error)],
+                    ));
+                }
+                lines.push(format!("server: {message}"));
+            }
             Some(AccountEvent::Update {
                 name,
                 manifest,

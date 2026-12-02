@@ -405,6 +405,11 @@ enum Request {
     Clipboard(String),
     Text(String),
     RemoveDevice(String),
+    /// A device of the account gets a name the server keeps (empty: its own back).
+    RenameDevice {
+        id: String,
+        name: String,
+    },
     /// Help the device with this help ID (another account's), with its code (empty: the person there decides).
     Help {
         id: String,
@@ -511,6 +516,7 @@ impl Core {
     /// {"button": {"button": "left"|"right"|"middle"|"x1"|"x2", "down": bool}}, {"wheel": {"delta", "horizontal"}},
     /// {"key": {"scancode", "extended", "down"}}, {"command": "ctrl_alt_del"|"lock"|...}, {"password": text},
     /// {"clipboard": text}, {"text": typed text, as characters on the PC}, {"remove_device": id},
+    /// {"rename_device": {"id", "name"}} (the server keeps it; "" gives the device its own name back),
     /// {"help": {"id", "code"}}, {"wake": id}, {"picture": {"fps", "quality": "smooth"|"balanced"|"sharp"}},
     /// {"resolution": short side or 0}, {"super_screen": {"width", "height", "refresh", "scale"}} (0 x 0: off), {"screen":
     /// n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
@@ -673,6 +679,10 @@ fn parse(json: &str) -> Option<Request> {
         "clipboard" => Request::Clipboard(body.as_str()?.to_string()),
         "text" => Request::Text(body.as_str()?.to_string()),
         "remove_device" => Request::RemoveDevice(body.as_str()?.to_string()),
+        "rename_device" => Request::RenameDevice {
+            id: text("id"),
+            name: text("name").trim().to_string(),
+        },
         "help" => Request::Help {
             id: text("id"),
             code: text("code"),
@@ -1151,6 +1161,12 @@ impl Engine {
                     account.remove_device(&device);
                 }
             }
+            // The device list the server sends next shows it; an error comes back as a notice.
+            Request::RenameDevice { id, name } => {
+                if let Some(account) = &self.account {
+                    account.rename_device(&id, &name);
+                }
+            }
             Request::Wake(device) => {
                 if let Some(account) = &self.account {
                     account.send(ClientMessage::Wake { device_id: device });
@@ -1456,6 +1472,14 @@ impl Engine {
     fn connect(&mut self, device: &str, take_over: bool, direct_once: bool) {
         self.end_session("another session");
         if !self.logged_in_for("connect") {
+            // Said as the session's failure, or the app waits for a session that never comes (the user, 2026-12-02:
+            // after the phone was idle, Connect "has no effect and gets stuck": the server's connection was lost
+            // meanwhile, logging in again failed while the network came back, and nothing told the session screen).
+            self.emit(json!({"session": {
+                "state": "failed",
+                "device": device,
+                "message": "no connection to the server yet (it is tried again by itself): connect again in a moment",
+            }}));
             return;
         }
         self.emit(json!({"session": {"state": "connecting", "device": device}}));
@@ -1761,12 +1785,20 @@ impl Engine {
     fn end_session(&mut self, why: &str) {
         if let Some(session) = self.session.take() {
             let seconds = session.started.elapsed().as_secs();
-            // Tell the PC at once (as the desktop viewer does), unless it ended the session itself.
-            if why != PC_LEFT {
-                session.peer.send_data(Message::Leave.encode());
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            drop(session.peer);
+            // Tell the PC at once (as the desktop viewer does), unless it ended the session itself. The network closes
+            // on a thread of its own: the app's next request (a Connect) does not wait for it, however long its
+            // sockets take after the phone was asleep (2026-12-02).
+            let peer = session.peer;
+            let leave = why != PC_LEFT;
+            let _ = std::thread::Builder::new()
+                .name("queqiao-session-end".into())
+                .spawn(move || {
+                    if leave {
+                        peer.send_data(Message::Leave.encode());
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    drop(peer);
+                });
             self.frames.clear();
             // Files still on their way are cut off (what arrived of them is removed); the app's list empties.
             let files_cut_off = session.files.busy();

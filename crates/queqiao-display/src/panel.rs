@@ -85,7 +85,7 @@ pub enum PanelItem {
         label: String,
         /// A line or two under the label, in small grey text (what it does).
         detail: String,
-        /// A key that does the same ("Ctrl+Alt+Enter"), at the right.
+        /// A key that does the same ("Ctrl+Alt+F"), at the right.
         shortcut: String,
         mark: Mark,
         /// Ends something (End session): in red.
@@ -264,7 +264,7 @@ mod tests {
             ),
             PanelItem::action(0x1040, "Full screen")
                 .icon(PanelIcon::FullScreen)
-                .shortcut("Ctrl+Alt+Enter")
+                .shortcut("Ctrl+Alt+F")
                 .disabled(),
             PanelItem::heading("Keyboard"),
         ];

@@ -418,6 +418,11 @@ pub fn uninstall() -> Result<(), String> {
     };
     stop(&service)?;
     let restored = restore_sas()?;
+    // Windows' own lid action back, if the service had set it.
+    match crate::lid::restore() {
+        Ok(done) => println!("lid action: {done}"),
+        Err(error) => println!("lid action: not restored: {error}"),
+    }
     // The device kept for the sign-in screen goes with the service.
     crate::logon::forget();
     unsafe { DeleteService(service.0) }.map_err(|e| format!("DeleteService: {}", e.message()))?;

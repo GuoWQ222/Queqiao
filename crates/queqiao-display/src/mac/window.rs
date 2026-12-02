@@ -1045,6 +1045,20 @@ impl Window {
         .flatten()
     }
 
+    /// The refresh rate of the screen the window is on, in Hz (None: not known).
+    pub fn refresh_hz(&self) -> Option<u32> {
+        let native = self.native.clone();
+        on_main_sync(move |mtm| {
+            let window = &native.get(mtm).window;
+            let screen = window.screen()?;
+            u32::try_from(screen.maximumFramesPerSecond())
+                .ok()
+                .filter(|hz| *hz > 1)
+        })
+        .ok()
+        .flatten()
+    }
+
     pub fn set_title(&self, title: &str) {
         let title = title.to_string();
         self.with_window(move |window, _| window.setTitle(&NSString::from_str(&title)));

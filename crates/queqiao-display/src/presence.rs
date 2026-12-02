@@ -1,7 +1,9 @@
 //! What the person at the controlled PC sees and can do (security point 2: nothing happens unseen):
 //! - a tray icon whenever the agent runs, with a menu: end the session, let this account's devices control
 //!   the PC, ask before each session, quit;
-//! - a banner at the top of the screen during every session, with an End button;
+//! - a banner at the top of the screen during every session, with Hide (the person at the PC hides it for the rest of
+//!   the session: it covered what they were doing, 2026-12-02; the tray icon still shows the session and ends it) and
+//!   End;
 //! - a prompt (Allow / Deny, denied after a countdown) before a session when the PC asks first.
 //!
 //! All on one thread (the agent's UI thread), polled with [`Presence::next`].
@@ -31,6 +33,12 @@ const TRAY_CALLBACK: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 // The window's own ids (the menu's are in tray.rs).
 const ID_END: u16 = 210;
+const ID_HIDE: u16 = 221;
+/// The banner: its size, and where its text and buttons go (Hide left of End).
+const BANNER_SIZE: (i32, i32) = (520, 40);
+const BANNER_TEXT: [i32; 4] = [14, 11, 316, 20];
+const BANNER_HIDE: [i32; 4] = [340, 6, 84, 28];
+const BANNER_END: [i32; 4] = [430, 6, 84, 28];
 pub(crate) const ID_NEW_CODE: u16 = 213;
 pub(crate) const ID_HELP_CLOSE: u16 = 214;
 const ID_COPY_INVITATION: u16 = 218;
@@ -60,6 +68,8 @@ pub struct Presence {
     tray: HWND,
     tray_shown: bool,
     banner: Option<Form>,
+    /// The person at this PC hid the banner (Hide): not shown again in this session.
+    banner_hidden: bool,
     /// The help window (help ID and code), while help requests are open.
     help: Option<Form>,
     /// The help window's invitation text and its status line.
@@ -139,6 +149,7 @@ impl Presence {
             tray,
             tray_shown: false,
             banner: None,
+            banner_hidden: false,
             prompt: None,
             help: None,
             help_invitation: String::new(),
@@ -174,15 +185,8 @@ impl Presence {
     pub fn session_started(&mut self, viewer: &str) -> Result<()> {
         self.menu.viewer = Some(viewer.to_string());
         self.banner = None;
-        let form = Form::create(tr("Queqiao"), 440, 40, Kind::Banner)?;
-        form.label(
-            &format!(
-                "\u{25CF}  {}",
-                trf("{viewer} is controlling this PC", &[("viewer", viewer)])
-            ),
-            [14, 11, 320, 20],
-        )?;
-        form.button(tr("End"), ID_END, false, [346, 6, 84, 28])?;
+        self.banner_hidden = false;
+        let form = banner_form(viewer)?;
         form.show();
         // The drawing on this PC's screen lies below it (annotation.rs).
         crate::annotation::set_banner_window(Some(form.hwnd.0 as usize));
@@ -194,6 +198,7 @@ impl Presence {
     pub fn session_ended(&mut self) {
         self.menu.viewer = None;
         self.banner = None;
+        self.banner_hidden = false;
         crate::annotation::set_banner_window(None);
         self.update_tray();
     }
@@ -236,10 +241,34 @@ impl Presence {
         }
     }
 
+    /// Presses Hide on the banner (for tests: the same path as a click).
+    pub fn press_hide(&self) {
+        if let Some(banner) = &self.banner {
+            banner.post(ID_HIDE);
+        }
+    }
+
+    /// The person at this PC hid the banner for the rest of the session (Hide).
+    pub fn banner_hidden(&self) -> bool {
+        self.banner_hidden
+    }
+
+    fn hide_banner(&mut self) {
+        if let Some(banner) = self.banner_window() {
+            let _ = unsafe { ShowWindow(banner, SW_HIDE) };
+        }
+        self.banner_hidden = true;
+        // Nothing of the screen is left out of the drawing on it any more (annotation.rs).
+        crate::annotation::set_banner_window(None);
+    }
+
     /// The banner's and the prompt's windows, for pictures and checks.
     /// Puts the session banner above other always-on-top windows (the privacy screen), so the person at
     /// this PC can always see the session and end it.
     pub fn raise_banner(&self) {
+        if self.banner_hidden {
+            return;
+        }
         if let Some(banner) = self.banner_window() {
             let _ = unsafe {
                 SetWindowPos(
@@ -259,6 +288,10 @@ impl Presence {
     /// security review of 2026-11-22: a program of the person could hide it; at High integrity their ordinary programs
     /// cannot reach it, elevated ones still could). True if it had to.
     pub fn keep_banner_shown(&self) -> bool {
+        // Hidden by the person at this PC: theirs to decide (the tray icon still shows the session).
+        if self.banner_hidden {
+            return false;
+        }
         let Some(banner) = self.banner_window() else {
             return false;
         };
@@ -446,9 +479,8 @@ impl Presence {
     /// The account's name, as the main window shows it.
     pub fn set_user(&mut self, user: &str) {
         self.user = user.to_string();
-        if let Some(main) = self.main.as_mut() {
-            main.set_account(&self.user, self.menu.account);
-        }
+        self.menu.user = user.to_string();
+        self.refresh_main();
     }
 
     /// The account's devices, as the main window shows them.
@@ -456,7 +488,12 @@ impl Presence {
         if let Some(main) = self.main.as_mut() {
             main.set_devices(devices.clone());
         }
+        let pc_name = this_pc_name(&devices);
         self.devices = devices;
+        if pc_name != self.menu.pc_name {
+            self.menu.pc_name = pc_name;
+            self.refresh_main();
+        }
     }
 
     /// The files sent and received, newest first, as the main window shows them.
@@ -494,6 +531,9 @@ impl Presence {
             autostart: self.menu.autostart,
             lock_after: self.menu.lock_after,
             gnome_direct: false,
+            lid_closed: self.menu.lid_closed,
+            user: self.menu.user.clone(),
+            pc_name: self.menu.pc_name.clone(),
             auto_update: self.menu.auto_update,
             password: self.menu.password_check.is_some(),
             fixed_code: self.menu.fixed_code,
@@ -535,8 +575,25 @@ impl Presence {
                     .map_or(id.clone(), |device| device.name.clone());
                 let chosen = crate::forms::popup_menu(
                     owner,
-                    &[(1, tr("Remove from this account..."), false)],
+                    &[
+                        (2, tr("Rename..."), false),
+                        (1, tr("Remove from this account..."), false),
+                    ],
                 )?;
+                if chosen == 2 {
+                    return crate::forms::ask_text(
+                        tr("Rename"),
+                        &trf(
+                            "A new name for {name} (empty: its own):",
+                            &[("name", &name)],
+                        ),
+                        &name,
+                    )
+                    .map(|typed| PresenceEvent::RenameDevice {
+                        device_id: id,
+                        name: typed.trim().to_string(),
+                    });
+                }
                 let question = trf(
                     "Take {name} out of your account? It can no longer control your devices or be controlled until it logs in again.",
                     &[("name", &name)],
@@ -668,6 +725,10 @@ impl Presence {
                 Some(PresenceEvent::Consent(false))
             }
             ID_END | MENU_END => Some(PresenceEvent::EndSession),
+            ID_HIDE => {
+                self.hide_banner();
+                None
+            }
             SHOW_MENU => self.show_menu(),
             SHOW_MAIN => match self.show_main(None) {
                 Ok(()) => Some(PresenceEvent::MainShown),
@@ -758,6 +819,12 @@ impl Presence {
         self.refresh_main();
     }
 
+    /// Keep working with the lid closed as the person set it; None: this PC has no lid (no card, no menu item).
+    pub fn set_lid_closed(&mut self, on: Option<bool>) {
+        self.menu.lid_closed = on;
+        self.refresh_main();
+    }
+
     /// How this PC stands with the account server (shown in the menu; "Log in..." while not online).
     pub fn set_account_state(&mut self, state: AccountState) {
         self.menu.account = state;
@@ -798,6 +865,15 @@ impl Presence {
 
 /// The tray model's forms, Windows' own.
 struct WindowsDialogs;
+
+/// This PC's name in the account's device list (empty: not in it yet).
+pub(crate) fn this_pc_name(devices: &[MainDevice]) -> String {
+    devices
+        .iter()
+        .find(|device| device.this_pc)
+        .map(|device| device.name.clone())
+        .unwrap_or_default()
+}
 
 impl Dialogs for WindowsDialogs {
     fn ask_secret(&self, title: &str, prompt: &str) -> Option<String> {
@@ -920,6 +996,21 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+/// The banner's window: who controls this PC, then Hide and End.
+fn banner_form(viewer: &str) -> Result<Form> {
+    let form = Form::create(tr("Queqiao"), BANNER_SIZE.0, BANNER_SIZE.1, Kind::Banner)?;
+    form.label(
+        &format!(
+            "\u{25CF}  {}",
+            trf("{viewer} is controlling this PC", &[("viewer", viewer)])
+        ),
+        BANNER_TEXT,
+    )?;
+    form.button(tr("Hide"), ID_HIDE, false, BANNER_HIDE)?;
+    form.button(tr("End"), ID_END, false, BANNER_END)?;
+    Ok(form)
+}
+
 /// The session banner on its own, for the service's desktop helper: on the sign-in, lock and UAC screens there is
 /// no tray, and the person's own banner is on their desktop, out of sight. The same look, with End. Made and
 /// pumped on one thread, which must be on the desktop it is to appear on.
@@ -929,22 +1020,22 @@ pub struct SessionBanner {
 
 impl SessionBanner {
     pub fn show(viewer: &str) -> Result<SessionBanner> {
-        let form = Form::create(tr("Queqiao"), 440, 40, Kind::Banner)?;
-        form.label(
-            &format!(
-                "\u{25CF}  {}",
-                trf("{viewer} is controlling this PC", &[("viewer", viewer)])
-            ),
-            [14, 11, 320, 20],
-        )?;
-        form.button(tr("End"), ID_END, false, [346, 6, 84, 28])?;
+        let form = banner_form(viewer)?;
         form.show();
         Ok(SessionBanner { form })
     }
 
-    /// Handles window messages for up to `wait_ms`; true once End was pressed.
+    /// Handles window messages for up to `wait_ms`; true once End was pressed. Hide hides it (for this screen's
+    /// time: the helper shows a new one on the next).
     pub fn end_pressed(&self, wait_ms: u32) -> bool {
-        matches!(self.form.next_command(wait_ms), Some(ID_END))
+        match self.form.next_command(wait_ms) {
+            Some(ID_END) => true,
+            Some(ID_HIDE) => {
+                let _ = unsafe { ShowWindow(self.form.hwnd, SW_HIDE) };
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Presses End (for tests: the same path as a click).

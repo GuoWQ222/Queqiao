@@ -76,6 +76,167 @@ impl MacKeyboard {
     }
 }
 
+/// The session window's choices, kept for the next sessions (the user, 2026-12-02: "Saved settings instead of reset.
+/// Queqiao should retain the values the user selected next time when they connect"). Only what is a setting of the
+/// window or the picture: not what a session does once (darkening that PC's screen, the microphone, full screen, that
+/// PC's screen or resolution, Super Screen). Each is none until the person chose it once: the defaults then.
+/// Sessions a person starts (the main window, a help link) read and keep them; tests run by hand do neither.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionChoices {
+    /// Frames per second at most (0: as many as that screen shows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u8>,
+    /// "smooth", "balanced" or "sharp" ([`SessionChoices::quality`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    /// The bitrate's ceiling in kbit/s ("Custom bitrate..."; 0: as the quality says).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bitrate: Option<u32>,
+    /// "auto", "h264", "av1" or "h265" ([`SessionChoices::codec`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chroma444: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ten_bit: Option<bool>,
+    /// The picture's short side at most this (0: the screen's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<u16>,
+    /// That PC's sound played here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<bool>,
+    /// Its volume here, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute_speakers: Option<bool>,
+    /// Lock that PC when the session ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_after: Option<bool>,
+    /// The window's opacity in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_top: Option<bool>,
+    /// That PC's pointer shape as this window's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_shape: Option<bool>,
+    /// The game mouse's speed in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse_speed: Option<u32>,
+    /// The system's shortcuts sent to that PC while the window is in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<bool>,
+    /// The card of figures shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figures: Option<bool>,
+}
+
+impl SessionChoices {
+    /// As kept (none chosen, without a settings file).
+    pub fn load() -> SessionChoices {
+        load().session
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        change(|stored| stored.session = self.clone())
+    }
+
+    /// What to keep after a session: each choice the person made (it differs from what the session started with, or
+    /// was kept already) at its value `now`; the others stay unchosen, so a later version's defaults still reach them.
+    /// `kept`: what was kept so far, `start`: the choices the session started with, `now`: as they are.
+    pub fn merged(
+        kept: &SessionChoices,
+        start: &SessionChoices,
+        now: &SessionChoices,
+    ) -> SessionChoices {
+        fn pick<T: PartialEq + Clone>(
+            kept: &Option<T>,
+            start: &Option<T>,
+            now: &Option<T>,
+        ) -> Option<T> {
+            if kept.is_some() || now != start {
+                now.clone()
+            } else {
+                None
+            }
+        }
+        SessionChoices {
+            fps: pick(&kept.fps, &start.fps, &now.fps),
+            quality: pick(&kept.quality, &start.quality, &now.quality),
+            max_bitrate: pick(&kept.max_bitrate, &start.max_bitrate, &now.max_bitrate),
+            codec: pick(&kept.codec, &start.codec, &now.codec),
+            chroma444: pick(&kept.chroma444, &start.chroma444, &now.chroma444),
+            ten_bit: pick(&kept.ten_bit, &start.ten_bit, &now.ten_bit),
+            resolution: pick(&kept.resolution, &start.resolution, &now.resolution),
+            sound: pick(&kept.sound, &start.sound, &now.sound),
+            volume: pick(&kept.volume, &start.volume, &now.volume),
+            mute_speakers: pick(
+                &kept.mute_speakers,
+                &start.mute_speakers,
+                &now.mute_speakers,
+            ),
+            lock_after: pick(&kept.lock_after, &start.lock_after, &now.lock_after),
+            opacity: pick(&kept.opacity, &start.opacity, &now.opacity),
+            on_top: pick(&kept.on_top, &start.on_top, &now.on_top),
+            pointer_shape: pick(
+                &kept.pointer_shape,
+                &start.pointer_shape,
+                &now.pointer_shape,
+            ),
+            mouse_speed: pick(&kept.mouse_speed, &start.mouse_speed, &now.mouse_speed),
+            shortcuts: pick(&kept.shortcuts, &start.shortcuts, &now.shortcuts),
+            figures: pick(&kept.figures, &start.figures, &now.figures),
+        }
+    }
+
+    pub fn quality(&self) -> Option<crate::protocol::Quality> {
+        use crate::protocol::Quality;
+        match self.quality.as_deref()? {
+            "smooth" => Some(Quality::Smooth),
+            "balanced" => Some(Quality::Balanced),
+            "sharp" => Some(Quality::Sharp),
+            _ => None,
+        }
+    }
+
+    pub fn set_quality(&mut self, quality: crate::protocol::Quality) {
+        use crate::protocol::Quality;
+        self.quality = Some(
+            match quality {
+                Quality::Smooth => "smooth",
+                Quality::Balanced => "balanced",
+                Quality::Sharp => "sharp",
+            }
+            .into(),
+        );
+    }
+
+    pub fn codec(&self) -> Option<crate::protocol::CodecPreference> {
+        use crate::protocol::CodecPreference;
+        match self.codec.as_deref()? {
+            "auto" => Some(CodecPreference::Automatic),
+            "h264" => Some(CodecPreference::H264),
+            "av1" => Some(CodecPreference::Av1),
+            "h265" => Some(CodecPreference::H265),
+            _ => None,
+        }
+    }
+
+    pub fn set_codec(&mut self, codec: crate::protocol::CodecPreference) {
+        use crate::protocol::CodecPreference;
+        self.codec = Some(
+            match codec {
+                CodecPreference::Automatic => "auto",
+                CodecPreference::H264 => "h264",
+                CodecPreference::Av1 => "av1",
+                CodecPreference::H265 => "h265",
+            }
+            .into(),
+        );
+    }
+}
+
 /// The file's parts. What this version does not know is kept as it was (a later version's settings).
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Stored {
@@ -86,8 +247,15 @@ pub(crate) struct Stored {
     /// Written only once changed: the file of a Windows or Linux viewer stays as it was.
     #[serde(default, skip_serializing_if = "MacKeyboard::is_default")]
     pub(crate) mac_keyboard: MacKeyboard,
+    /// The session window's choices (written once one was made).
+    #[serde(default, skip_serializing_if = "is_none_chosen")]
+    pub(crate) session: SessionChoices,
     #[serde(flatten)]
     others: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_none_chosen(choices: &SessionChoices) -> bool {
+    *choices == SessionChoices::default()
 }
 
 fn file() -> Option<PathBuf> {
@@ -98,10 +266,12 @@ fn file() -> Option<PathBuf> {
 
 /// The settings as kept; the defaults where there is no file or it cannot be read.
 pub(crate) fn load() -> Stored {
-    file()
+    let mut stored: Stored = file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    stored.keys.migrate();
+    stored
 }
 
 /// Changes one part (`change`) and writes the file again with the others as they were.
@@ -116,6 +286,73 @@ pub(crate) fn change(change: impl FnOnce(&mut Stored)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The session's choices: none in a file from before them, written beside the other parts and read back, names
+    /// this version does not know read as none.
+    #[test]
+    fn session_choices_are_kept_beside_the_rest() {
+        use crate::protocol::{CodecPreference, Quality};
+        let earlier: Stored =
+            serde_json::from_str(r#"{"keys":{"boss_key":"Ctrl+Alt+H"}}"#).unwrap();
+        assert_eq!(earlier.session, SessionChoices::default());
+        assert!(!serde_json::to_string(&earlier).unwrap().contains("session"));
+        let mut stored = earlier;
+        let mut choices = SessionChoices {
+            fps: Some(0),
+            sound: Some(false),
+            volume: Some(40),
+            figures: Some(false),
+            ..Default::default()
+        };
+        choices.set_quality(Quality::Sharp);
+        choices.set_codec(CodecPreference::Av1);
+        stored.session = choices.clone();
+        let text = serde_json::to_string(&stored).unwrap();
+        let again: Stored = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.session, choices);
+        assert_eq!(again.session.quality(), Some(Quality::Sharp));
+        assert_eq!(again.session.codec(), Some(CodecPreference::Av1));
+        assert_eq!(again.keys.boss_key, "Ctrl+Alt+H");
+        // Not chosen: not written.
+        assert!(!text.contains("ten_bit"), "{text}");
+        let later: SessionChoices =
+            serde_json::from_str(r#"{"quality":"crisp","codec":"vp9","fps":30}"#).unwrap();
+        assert_eq!(
+            (later.quality(), later.codec(), later.fps),
+            (None, None, Some(30))
+        );
+    }
+
+    /// Only what the person changed is kept; a choice kept once follows them, even back to the default.
+    #[test]
+    fn only_choices_made_are_kept() {
+        let start = SessionChoices {
+            fps: Some(60),
+            sound: Some(true),
+            volume: Some(100),
+            ..Default::default()
+        };
+        let none = SessionChoices::default();
+        // Nothing changed: nothing kept.
+        assert_eq!(SessionChoices::merged(&none, &start, &start), none);
+        // Sound turned off: only that.
+        let now = SessionChoices {
+            sound: Some(false),
+            ..start.clone()
+        };
+        let kept = SessionChoices::merged(&none, &start, &now);
+        assert_eq!(
+            kept,
+            SessionChoices {
+                sound: Some(false),
+                ..Default::default()
+            }
+        );
+        // Then back on in the same session: kept as on (chosen), the others still not.
+        let kept = SessionChoices::merged(&kept, &start, &start);
+        assert_eq!(kept.sound, Some(true));
+        assert_eq!((kept.fps, kept.volume), (None, None));
+    }
 
     /// A file from before the relay choice (keys only) reads as automatic; each part is written with the other kept,
     /// and a later version's fields survive.

@@ -32,6 +32,8 @@ pub enum PresenceEvent {
     SetLockAfter(bool),
     /// Linux, GNOME on Wayland: the account's devices control this PC without GNOME's question (true) or not.
     SetGnomeDirect(bool),
+    /// Windows, a laptop: keep working with the lid closed (the Queqiao service sets Windows' lid action) or not.
+    SetLidClosed(bool),
     /// macOS, keep this Mac awake: "never" (its own sleep settings), "always" or "power" (on the power adapter), the
     /// word the agent's settings keep.
     #[cfg(target_os = "macos")]
@@ -74,6 +76,12 @@ pub enum PresenceEvent {
     Wake(String),
     /// The main window: take this device out of the account (after the person confirmed it).
     RemoveDevice(String),
+    /// A device of the account gets a name the server keeps (the device list's More menu, or Settings > Account for
+    /// this PC: `device_id` empty); an empty name gives it its own back.
+    RenameDevice { device_id: String, name: String },
+    /// Settings > Account: the account's password changes (both checked here first: typed twice, 8 to 128
+    /// characters).
+    ChangePassword { old: String, new: String },
     /// The main window: help someone of another account with their help ID and code.
     HelpSomeone { help_id: String, code: String },
     /// The main window: log this PC's Queqiao out of the account.

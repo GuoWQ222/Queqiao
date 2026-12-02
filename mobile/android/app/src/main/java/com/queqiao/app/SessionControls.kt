@@ -104,23 +104,42 @@ enum class ControlPage {
 class SessionChoices(context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
-    var mode by mutableStateOf(SessionView.Mode.Touch)
+    /** Touch or mouse, kept for the next session (as the picture's choices below: the user, 2026-12-02). */
+    var mode by mutableStateOf(
+        if (prefs.getString(MODE, null) == "mouse") SessionView.Mode.Mouse else SessionView.Mode.Touch,
+    )
     var turning by mutableStateOf(Turning.load(context))
     var keyboard by mutableStateOf(false)
     /** Nothing goes to the PC: the picture only (zoom and pan still work). */
     var viewOnly by mutableStateOf(false)
-    /** The PC's sound plays on the phone. */
-    var phoneSound by mutableStateOf(true)
-    /** The PC's own speakers are muted for the session. */
-    var pcMuted by mutableStateOf(false)
+    /** The PC's sound plays on the phone (kept). */
+    var phoneSound by mutableStateOf(prefs.getBoolean(PHONE_SOUND, true))
+    /** The PC's own speakers are muted for the session (kept: muted again in the next one). */
+    var pcMuted by mutableStateOf(prefs.getBoolean(PC_MUTED, false))
     /** The PC's monitors are dark for anyone there. */
     var privacy by mutableStateOf(false)
-    var quality by mutableStateOf("balanced")
-    var fps by mutableStateOf(60)
+    // The picture's choices, kept for the next sessions (the user, 2026-12-02: "Queqiao should retain the values the
+    // user selected next time when they connect"); sent to the PC with the first picture ([SessionActions.sendKept]).
+    var quality by mutableStateOf(prefs.getString(QUALITY, null) ?: "balanced")
+    var fps by mutableStateOf(prefs.getInt(FPS, 60))
     /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
-    var resolution by mutableStateOf(0)
+    var resolution by mutableStateOf(prefs.getInt(RESOLUTION, 0))
     /** The highest bitrate, kbit/s, instead of the quality's; 0: the quality's. */
-    var maxBitrate by mutableStateOf(0)
+    var maxBitrate by mutableStateOf(prefs.getInt(MAX_BITRATE, 0))
+
+    /** The kept choices written as they are now. */
+    fun keep() {
+        prefs.edit()
+            .putString(MODE, if (mode == SessionView.Mode.Mouse) "mouse" else "touch")
+            .putBoolean(PHONE_SOUND, phoneSound)
+            .putBoolean(PC_MUTED, pcMuted)
+            .putString(QUALITY, quality)
+            .putInt(FPS, fps)
+            .putInt(RESOLUTION, resolution)
+            .putInt(MAX_BITRATE, maxBitrate)
+            .apply()
+    }
+
     /** The small window (picture in picture) by itself when the app is left during a session (kept; off by default). */
     var smallWindowAuto by mutableStateOf(prefs.getBoolean(SMALL_WINDOW_AUTO, false))
         private set
@@ -135,6 +154,14 @@ class SessionChoices(context: Context) {
     /** Moves go as movement while that PC hides its pointer (kept for the next session; on by default). */
     var gameMouse by mutableStateOf(prefs.getBoolean(GAME_MOUSE, true))
         private set
+    /** The mouse's buttons and wheel on the screen in mouse mode ([MouseButtons]; kept, on by default). */
+    var mouseButtons by mutableStateOf(prefs.getBoolean(MOUSE_BUTTONS, true))
+        private set
+
+    fun mouseButtons(on: Boolean) {
+        mouseButtons = on
+        prefs.edit().putBoolean(MOUSE_BUTTONS, on).apply()
+    }
     /** Mouse counts per dp, times this, while moves go as movement (kept; one of [SENSITIVITIES]). */
     var sensitivity by mutableStateOf(prefs.getFloat(SENSITIVITY, 1f))
         private set
@@ -185,6 +212,14 @@ class SessionChoices(context: Context) {
         private const val GAME_MOUSE = "game_mouse"
         private const val SMALL_WINDOW_AUTO = "small_window_auto"
         private const val SENSITIVITY = "sensitivity"
+        private const val MODE = "mode"
+        private const val MOUSE_BUTTONS = "mouse_buttons"
+        private const val PHONE_SOUND = "phone_sound"
+        private const val PC_MUTED = "pc_muted"
+        private const val QUALITY = "quality"
+        private const val FPS = "fps"
+        private const val RESOLUTION = "resolution"
+        private const val MAX_BITRATE = "max_bitrate"
 
         /** The sensitivities offered while moves go as movement. */
         val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
@@ -230,11 +265,31 @@ class SessionActions(
     fun phoneSound() {
         choices.phoneSound = !choices.phoneSound
         audio.muted = !choices.phoneSound
+        choices.keep()
     }
 
     fun mutePc(mute: Boolean = !choices.pcMuted) {
         choices.pcMuted = mute
         engine.muteSpeakers(mute)
+        choices.keep()
+    }
+
+    /** The input mode (touch or mouse), kept. */
+    fun mode(mode: SessionView.Mode) {
+        choices.mode = mode
+        choices.keep()
+    }
+
+    /**
+     * The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
+     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on).
+     */
+    fun sendKept() {
+        audio.muted = !choices.phoneSound
+        if (choices.fps != 60 || choices.quality != "balanced") engine.picture(choices.fps, choices.quality)
+        if (choices.resolution != 0) engine.resolution(choices.resolution)
+        if (choices.maxBitrate != 0) engine.command(org.json.JSONObject().put("max_bitrate", choices.maxBitrate))
+        if (choices.pcMuted) engine.muteSpeakers(true)
     }
 
     fun privacy(on: Boolean) {
@@ -260,6 +315,7 @@ class SessionActions(
         val fpsChanged = fps != choices.fps
         choices.fps = fps
         choices.quality = quality
+        choices.keep()
         engine.picture(fps, quality)
         // A Super Screen on refreshes at the session's frame rate: changed with it.
         val now = engine.superScreen.value
@@ -271,6 +327,7 @@ class SessionActions(
     /** The highest bitrate in kbit/s (0: the quality's). */
     fun maxBitrate(kbit: Int) {
         choices.maxBitrate = kbit
+        choices.keep()
         engine.command(org.json.JSONObject().put("max_bitrate", kbit))
     }
 
@@ -281,6 +338,7 @@ class SessionActions(
 
     fun resolution(shortSide: Int) {
         choices.resolution = shortSide
+        choices.keep()
         engine.resolution(shortSide)
     }
 
@@ -604,6 +662,9 @@ fun ControlCenter(
             .padding(bottom = BAR)
             .heightIn(max = (screenHeight * TOOLS_MAX_SHARE).dp)
     }
+    // Each page opens at its top (the user, 2026-12-02: Image Quality opened at its bottom: one scroll state for all
+    // pages kept the offset of the page before, scrolled down to reach the row that opened it).
+    val scroll = androidx.compose.runtime.key(page) { rememberScrollState() }
     Column(
         frame
             .testTag("tools")
@@ -612,7 +673,7 @@ fun ControlCenter(
             // Taps on the panel stay on it (the scrim behind closes it, the picture never gets them). A gesture
             // handler, not a clickable: a clickable would merge the panel's texts into one node for TalkBack.
             .pointerInput(Unit) { detectTapGestures {} }
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -704,7 +765,7 @@ private fun MainPage(
             Triple(stringResource(R.string.mode_touch), "mode_touch", choices.mode == SessionView.Mode.Touch),
             Triple(stringResource(R.string.mode_mouse), "mode_mouse", choices.mode == SessionView.Mode.Mouse),
         ),
-    ) { index -> choices.mode = if (index == 0) SessionView.Mode.Touch else SessionView.Mode.Mouse }
+    ) { index -> actions.mode(if (index == 0) SessionView.Mode.Touch else SessionView.Mode.Mouse) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             stringResource(if (choices.mode == SessionView.Mode.Touch) R.string.caption_touch else R.string.caption_mouse),
@@ -718,6 +779,13 @@ private fun MainPage(
                 .testTag("guide_open")
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         )
+    }
+    // Mouse mode: its buttons and wheel on the screen.
+    if (choices.mode == SessionView.Mode.Mouse) {
+        SwitchRow(
+            stringResource(R.string.mouse_buttons), stringResource(R.string.caption_mouse_buttons), choices.mouseButtons,
+            "mouse_buttons_switch",
+        ) { choices.mouseButtons(it) }
     }
     // While that PC hides its pointer (games): movement instead of positions, and how much.
     SwitchRow(
@@ -1001,14 +1069,32 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
     }
 }
 
+/**
+ * A note of the PC's about Super Screen, in the phone's language when it is one of the display driver's (the core's
+ * protocol.rs SUPER_DRIVER_*, sent in English by a PC set to English); others as the PC said them.
+ */
+@Composable
+fun superNote(note: String): String = when (note) {
+    "Super Screen needs Queqiao's display driver, which is not on that PC: install Queqiao on it again, with the " +
+        "Queqiao service (Windows asks for an administrator's approval)." -> stringResource(R.string.super_driver_missing)
+    "Queqiao's display driver did not start on that PC: restart that PC and try again; if it still fails, install " +
+        "Queqiao on it again." -> stringResource(R.string.super_driver_not_started)
+    "Queqiao's display driver was set up again on that PC: restart that PC once, then try again." ->
+        stringResource(R.string.super_driver_restart)
+    else -> note
+}
+
 /** The scales offered for a Super Screen. */
 val SUPER_SCALES = listOf(100, 125, 150, 200)
 
 /** The bitrate caps offered, kbit/s (0: the quality's own). */
 val BITRATE_CAPS = listOf(0, 5_000, 10_000, 20_000, 40_000)
 
-/** The frame rates offered on a phone whose screen refreshes at most [maxHz]: 30 and 60, and 90 and 120 if it shows them. */
-fun frameRates(maxHz: Float): List<Int> = listOf(30, 60) + listOf(90, 120).filter { maxHz >= it - 1 }
+/**
+ * The frame rates offered on a phone whose screen refreshes at most [maxHz]: 30 and 60, and those above it shows (90 to
+ * 165, gaming phones; the user, 2026-12-02: "Support higher frame rates"). The PC sends at most what its own screen shows.
+ */
+fun frameRates(maxHz: Float): List<Int> = listOf(30, 60) + listOf(90, 120, 144, 165).filter { maxHz >= it - 1 }
 
 /** The phone screen's highest refresh rate (60 when it cannot be read). */
 fun phoneMaxRefresh(context: Context): Float = try {
@@ -1044,7 +1130,7 @@ private fun SuperScreenSection(engine: Engine, choices: SessionChoices, actions:
         }
     }
     if (state.note.isNotEmpty()) {
-        Text(state.note, color = Q.Gold, fontSize = 12.sp, modifier = Modifier.testTag("super_note"))
+        Text(superNote(state.note), color = Q.Gold, fontSize = 12.sp, modifier = Modifier.testTag("super_note"))
     }
     if (asking) {
         androidx.compose.material3.AlertDialog(

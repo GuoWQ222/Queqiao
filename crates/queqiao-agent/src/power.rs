@@ -13,6 +13,13 @@ use windows::Win32::System::Shutdown::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, w};
 
+/// Whether this PC has a lid (a laptop): Windows' power capabilities.
+pub fn lid_present() -> bool {
+    let mut capabilities = windows::Win32::System::Power::SYSTEM_POWER_CAPABILITIES::default();
+    let known = unsafe { windows::Win32::System::Power::GetPwrCapabilities(&mut capabilities) };
+    known && capabilities.LidPresent
+}
+
 /// Seconds Windows shows its restart notice before restarting.
 pub const RESTART_DELAY: u32 = 10;
 

@@ -247,7 +247,24 @@ class Engine private constructor(context: Context) {
      * A session with [device]; [takeOver]: from the device of the account controlling it (the person confirmed);
      * [directOnce]: this once without "always through a relay server" (the person's click after no relay could carry it).
      */
-    fun connect(device: Device, takeOver: Boolean = false, directOnce: Boolean = false) {
+    /**
+     * The session is for files only (the device list's Files; the user, 2026-12-02: "start a file transfer directly,
+     * without opening the remote desktop view"): the files screen from the start, no picture (paused), and leaving it
+     * ends the session.
+     */
+    var filesOnly = false
+        private set
+
+    /**
+     * A connect asked for whose first word ("connecting", or why not) has not come yet: an "ended" before it is the
+     * session before's (a Back and then Connect, or the core ending it for this one), and must not send this new one
+     * back to the device list (the user, 2026-12-02: Connect "has no effect and gets stuck" after a phone was idle).
+     */
+    private var connectPending = false
+
+    fun connect(device: Device, takeOver: Boolean = false, directOnce: Boolean = false, filesOnly: Boolean = false) {
+        this.filesOnly = filesOnly
+        connectPending = true
         _transfers.value = emptyList()
         _listing.value = null
         _pcNotice.value = null
@@ -276,6 +293,11 @@ class Engine private constructor(context: Context) {
 
     fun removeDevice(device: Device) {
         command(JSONObject().put("remove_device", device.id))
+    }
+
+    /** [device] gets a name the account server keeps for all the account's devices; blank: its own name back. */
+    fun renameDevice(device: Device, name: String) {
+        command(JSONObject().put("rename_device", JSONObject().put("id", device.id).put("name", name.trim())))
     }
 
     // Input: the picture's 0..1 coordinates, buttons, the wheel, keys by scancode.
@@ -546,7 +568,10 @@ class Engine private constructor(context: Context) {
             event.has("session") -> {
                 val s = event.getJSONObject("session")
                 val state = _session.value
-                _session.value = when (s.optString("state")) {
+                val stage = s.optString("state")
+                if (stage == "ended" && connectPending) return
+                if (stage == "connecting" || stage == "failed" || stage == "busy") connectPending = false
+                _session.value = when (stage) {
                     "path" -> state.copy(
                         relayed = s.optBoolean("relayed"),
                         path = s.optString("path"),
@@ -633,7 +658,12 @@ class Engine private constructor(context: Context) {
             }
             // A notice from the PC or the server: over the picture during a session, a short message elsewhere.
             event.has("notice") -> {
-                val text = event.optString("notice")
+                val text = when (val said = event.optString("notice")) {
+                    // The core's protocol.rs NO_SCREEN_STAND_IN, in the phone's language.
+                    "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): Queqiao " +
+                        "shows a virtual screen instead during this session." -> app.getString(R.string.no_screen_stand_in)
+                    else -> said
+                }
                 if (text.isNotEmpty()) {
                     if (_screen.value is Screen.Session) _pcNotice.value = Note(text) else _note.value = Note(text)
                 }

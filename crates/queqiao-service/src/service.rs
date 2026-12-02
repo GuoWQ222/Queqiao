@@ -466,6 +466,74 @@ fn start_pair(
     })
 }
 
+/// When the display driver was last set up again here (at most once in REPAIR_GAP: a driver that does not start is
+/// not reinstalled at every Super Screen asked for).
+static LAST_REPAIR: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+const REPAIR_GAP: Duration = Duration::from_secs(10 * 60);
+/// How long a driver set up again has to start (its interface there).
+const REPAIR_START: Duration = Duration::from_secs(20);
+
+/// Super Screen found Queqiao's display driver missing or stopped (no device interface: 0x80070490, ERROR_NOT_FOUND,
+/// as a user's PC had it on 2026-12-02): set up again from the package the install kept for this service
+/// (`Program Files\Queqiao\driver`, queqiao-setup's display_driver::KEPT_FOLDER; only administrators may change it),
+/// on the device it makes if missing, then waited for. Errors are the notes the viewer is shown
+/// (`SUPER_DRIVER_*`); Windows' own go to this log.
+fn repair_driver() -> Result<(), String> {
+    use queqiao_core::protocol::{
+        SUPER_DRIVER_MISSING, SUPER_DRIVER_NOT_STARTED, SUPER_DRIVER_RESTART,
+    };
+    let inf = queqiao_core::platform::program_files()
+        .join("Queqiao")
+        .join("driver")
+        .join("QueqiaoIdd.inf");
+    if !inf.is_file() {
+        log::line(&format!(
+            "Super Screen: no display driver package kept at {}",
+            inf.display()
+        ));
+        return Err(SUPER_DRIVER_MISSING.into());
+    }
+    {
+        let mut last = LAST_REPAIR
+            .lock()
+            .map_err(|_| SUPER_DRIVER_NOT_STARTED.to_string())?;
+        if last.is_some_and(|at| at.elapsed() < REPAIR_GAP) {
+            log::line("Super Screen: the display driver was set up again lately: not again yet");
+            return Err(SUPER_DRIVER_NOT_STARTED.into());
+        }
+        *last = Some(Instant::now());
+    }
+    let started = Instant::now();
+    match queqiao_vdisplay::install::ensure_installed(&inf) {
+        Ok(true) => {
+            log::line(
+                "Super Screen: the display driver was set up again; Windows asks for a restart",
+            );
+            return Err(SUPER_DRIVER_RESTART.into());
+        }
+        Ok(false) => {}
+        Err(error) => {
+            log::line(&format!(
+                "Super Screen: setting the display driver up again failed: {}",
+                error.message()
+            ));
+            return Err(SUPER_DRIVER_NOT_STARTED.into());
+        }
+    }
+    while !matches!(queqiao_vdisplay::interface_path(), Ok(Some(_))) {
+        if started.elapsed() >= REPAIR_START {
+            log::line("Super Screen: the display driver was set up again but did not start");
+            return Err(SUPER_DRIVER_NOT_STARTED.into());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    log::line(&format!(
+        "Super Screen: the display driver was set up again and started in {:.1} s",
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
 /// Super Screen: monitor `id` at `mode` (width, height, Hz), `size_mm` (0: 96 DPI) on the driver opened for the agent
 /// (opened now when it is not yet); an earlier monitor of that id is replaced.
 fn add_monitor(
@@ -476,9 +544,22 @@ fn add_monitor(
 ) -> Result<queqiao_vdisplay::MonitorInfo, String> {
     use queqiao_vdisplay::{Mode, MonitorConfig, VirtualDisplay};
     if driver.is_none() {
-        *driver = Some(VirtualDisplay::open().map_err(|e| {
-            format!("Queqiao's display driver is not installed or not running ({e})")
-        })?);
+        let opened = match VirtualDisplay::open() {
+            Ok(opened) => opened,
+            Err(error) => {
+                log::line(&format!(
+                    "Super Screen: the display driver cannot be opened ({error}): setting it up again"
+                ));
+                repair_driver()?;
+                VirtualDisplay::open().map_err(|error| {
+                    log::line(&format!(
+                        "Super Screen: the display driver still cannot be opened ({error})"
+                    ));
+                    queqiao_core::protocol::SUPER_DRIVER_NOT_STARTED.to_string()
+                })?
+            }
+        };
+        *driver = Some(opened);
     }
     let Some(driver) = driver.as_ref() else {
         return Err("no display driver".into());
@@ -649,6 +730,20 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
                         },
                     };
                     stalled |= !current.to_agent.send(reply.encode());
+                }
+                // The sign-in screen's agent has no person's setting to bring.
+                ToService::LidClosed(_) if current.logon => {}
+                ToService::LidClosed(on) => {
+                    let done = if on {
+                        crate::lid::keep_working()
+                    } else {
+                        crate::lid::restore()
+                    };
+                    log::line(&format!(
+                        "session {}: keep working with the lid closed: {on}: {}",
+                        current.session,
+                        done.unwrap_or_else(|error| format!("not done: {error}"))
+                    ));
                 }
                 ToService::RemoveMonitors => {
                     if current.virtual_display.take().is_some() {

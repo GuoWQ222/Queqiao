@@ -69,7 +69,9 @@ pub(crate) fn adapted_bitrate(estimate: u64, max: u32) -> u32 {
 /// stays near what is sent, followed it down to 0.5 Mbit/s: a picture too blurred to read over a link that carried 4
 /// and more (0 lost, round trip steady; with the encoder made for 40 fps the same drag kept 2 to 5 Mbit/s). The target
 /// given to the encoder is raised by the rate it was made for over the frames it really encoded in the last second (at
-/// most RATE_FIT_MOST times), so what it sends is what the estimate allows.
+/// most RATE_FIT_MOST times), so what it sends is what the estimate allows. More frames than it was made for (a 144 Hz
+/// screen sending all it shows, the encoder made for 60) lower it as well (at least RATE_FIT_LEAST): each frame got its
+/// 60-fps share, 2.4 times the estimate's allowance in all (2026-12-02).
 pub(crate) struct RateFit {
     frames: VecDeque<Instant>,
     factor: f64,
@@ -78,6 +80,8 @@ pub(crate) struct RateFit {
 }
 
 const RATE_FIT_MOST: f64 = 3.0;
+/// 240 frames a second from an encoder made for 60.
+const RATE_FIT_LEAST: f64 = 0.25;
 const RATE_FIT_WINDOW: Duration = Duration::from_secs(1);
 
 impl RateFit {
@@ -111,7 +115,7 @@ impl RateFit {
         self.factor = if count <= 2.0 {
             1.0
         } else {
-            (f64::from(fps.max(1)) / count).clamp(1.0, RATE_FIT_MOST)
+            (f64::from(fps.max(1)) / count).clamp(RATE_FIT_LEAST, RATE_FIT_MOST)
         };
         self.highest = self.highest.max(self.factor);
         self.factor
@@ -1015,6 +1019,42 @@ fn enter_super_screen(
     on
 }
 
+/// The virtual screen that stands in when this PC has no screen on (the user, 2026-12-02: a laptop with its lid closed
+/// could not be controlled; with "keep working with the lid closed" it runs on, its screen off): this size, at 100%.
+#[cfg(windows)]
+const STAND_IN_MODE: (u32, u32, u32) = (1920, 1080, 60);
+
+/// Whether Windows shows the desktop on no screen at all (none attached to it).
+#[cfg(windows)]
+fn no_screen_on() -> bool {
+    queqiao_capture::screens().is_ok_and(|screens| screens.is_empty())
+}
+
+/// No screen on (the lid closed and no monitor plugged in, or a PC with none): a virtual screen of Queqiao's display
+/// driver stands in, as Super Screen's (the same monitor: Super Screen at the viewer's size replaces it, and it comes
+/// back when Super Screen goes off), until the session ends; the viewer is told. Its index among the screens.
+#[cfg(windows)]
+fn stand_in_screen(
+    links: &mut Links,
+    peer: Option<&queqiao_transport::Peer>,
+    lines: &mut Vec<String>,
+) -> Result<usize, String> {
+    let index = enter_super_screen(links, STAND_IN_MODE, 100, lines).map_err(|error| {
+        lines.push(format!(
+            "no screen is on here, and no virtual one stands in: {error}"
+        ));
+        error
+    })?;
+    lines.push(format!(
+        "no screen is on here: a virtual one stands in ({}x{} at {} Hz)",
+        STAND_IN_MODE.0, STAND_IN_MODE.1, STAND_IN_MODE.2
+    ));
+    if let Some(peer) = peer {
+        peer.send_data(Message::Notice(queqiao_core::protocol::NO_SCREEN_STAND_IN.into()).encode());
+    }
+    Ok(index)
+}
+
 /// The virtual monitor (just added) made the only screen and kept so, its scale set; its index among the screens the
 /// capture counts.
 #[cfg(windows)]
@@ -1213,6 +1253,24 @@ fn session_with(
             .desktop
             .as_ref()
             .is_some_and(|link| !link.closed && !link.on_own_desktop());
+    // No screen on here (a laptop's lid closed with no monitor plugged in, or a PC with none): a virtual one stands
+    // in for this account's devices (not for someone helping from another account; not at the sign-in screen, whose
+    // agent runs in session 0 and sees no screens anyway). When it was last tried, so a failure is not tried again at
+    // every turn of the loop.
+    #[cfg(windows)]
+    let may_stand_in = !options.logon && !helper && links.service.is_some();
+    #[cfg(windows)]
+    let mut stand_in_tried: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut stand_in = false;
+    #[cfg(windows)]
+    if may_stand_in && no_screen_on() {
+        stand_in_tried = Some(Instant::now());
+        stand_in = stand_in_screen(links, None, lines).is_ok();
+    }
+    // The viewer is told once its channel is open.
+    #[cfg(windows)]
+    let mut stand_in_untold = stand_in;
     let own = if off_own_desktop {
         Err("another screen takes input".to_string())
     } else {
@@ -1435,6 +1493,9 @@ fn session_with(
     // screen is still, and a keyframe of the still screen after motion.
     let mut hold = crate::hold::Hold::new(Instant::now());
     let mut refresh = crate::hold::Refresh::default();
+    let mut refine = crate::hold::Refine::default();
+    // The frame being encoded is the still picture once more (Refine).
+    let mut refining = false;
     let mut motion = crate::hold::Motion::default();
     // A link narrower than the picture (narrow.rs): frames held back while the send queue is full, the last keyframe
     // on its way; the first picture waits for the viewer's codec choice (when its hello promised it and this PC may
@@ -1601,6 +1662,16 @@ fn session_with(
     } else {
         lock_gate::LockGate::new(options.test_locked)
     };
+    // A device of the account unlocks this PC at its own lock or sign-in screen (lock_gate.rs: no Queqiao password);
+    // someone helping from another account waits for the person here, and a Mac's lock screen cannot be pictured.
+    if !helper && !options.test_locked && !cfg!(target_os = "macos") {
+        gate.open_for_account();
+        if gate.locked() || lock_gate::locked_now() {
+            lines.push(
+                "lock: this PC is locked: the viewer unlocks it at its own lock screen".into(),
+            );
+        }
+    }
     // Whether command lines, files, port mapping, the clipboard and sound are held for the gate (synced each pass).
     let mut held_by_gate = false;
     // Passes of the loop that took long: a note names the slowest stage (at most 8 notes).
@@ -2172,7 +2243,7 @@ fn session_with(
                             match super_screen.take() {
                                 Some(before) => {
                                     #[cfg(windows)]
-                                    {
+                                    let before = {
                                         leave_super_screen(links);
                                         // Windows takes a moment to remove the virtual screen and bring this PC's own
                                         // back: the capture opens again once the screen there is no longer the
@@ -2187,12 +2258,21 @@ fn session_with(
                                                         .map(|screen| (screen.width, screen.height))
                                                 },
                                             );
-                                            if now.is_some_and(|size| size != virtual_size) {
+                                            if now.is_some_and(|size| size != virtual_size)
+                                                || (stand_in && no_screen_on())
+                                            {
                                                 break;
                                             }
                                             std::thread::sleep(Duration::from_millis(200));
                                         }
-                                    }
+                                        // Still no screen of this PC's own on: the virtual one that stood in before
+                                        // Super Screen comes back.
+                                        if stand_in && no_screen_on() {
+                                            stand_in_screen(links, None, lines).unwrap_or(before)
+                                        } else {
+                                            before
+                                        }
+                                    };
                                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                                     crate::super_screen::leave(lines);
                                     Ok(Some((
@@ -2246,7 +2326,8 @@ fn session_with(
                             Ok(None) => String::new(),
                             Err(error) => {
                                 lines.push(format!("Super Screen not changed: {error}"));
-                                error
+                                // The service's notes in this PC's language, as the agent's own are.
+                                queqiao_core::text::tr_known(&error)
                             }
                         };
                         let size = if super_screen.is_some() {
@@ -2862,6 +2943,13 @@ fn session_with(
                 }
                 PeerEvent::ChannelOpen => {
                     channel_open_at = Some(Instant::now());
+                    #[cfg(windows)]
+                    if std::mem::take(&mut stand_in_untold) {
+                        peer.send_data(
+                            Message::Notice(queqiao_core::protocol::NO_SCREEN_STAND_IN.into())
+                                .encode(),
+                        );
+                    }
                     // The viewer can offer the other screens in its menu.
                     if let Ok(list) = queqiao_capture::screens() {
                         let sizes = list
@@ -3153,6 +3241,15 @@ fn session_with(
                 if let Some(line) = crate::super_screen::kept_only() {
                     lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
                 }
+                // The lid closed meanwhile (no monitor plugged in): a virtual screen stands in.
+                #[cfg(windows)]
+                if may_stand_in && super_screen.is_none() && no_screen_on() {
+                    stand_in_tried = Some(Instant::now());
+                    if let Ok(index) = stand_in_screen(links, Some(&peer), lines) {
+                        screen_index = index;
+                        stand_in = true;
+                    }
+                }
                 match open_screen(
                     screen_index,
                     fps,
@@ -3203,6 +3300,21 @@ fn session_with(
             }
             Some(Err(error)) => return Err(describe(error)),
             None => {
+                // No screen came on since (the lid closed as the display changed): a virtual one stands in, tried at
+                // most once a minute; the capture opens on it just below.
+                #[cfg(windows)]
+                if may_stand_in
+                    && super_screen.is_none()
+                    && last_own_try.elapsed() >= Duration::from_secs(3)
+                    && stand_in_tried.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+                    && no_screen_on()
+                {
+                    stand_in_tried = Some(Instant::now());
+                    if let Ok(index) = stand_in_screen(links, Some(&peer), lines) {
+                        screen_index = index;
+                        stand_in = true;
+                    }
+                }
                 // Pictures from the desktop helper until this PC's own desktop takes input again.
                 let Some(link) = links.desktop.as_mut() else {
                     return Err("nothing captures this PC's screen".into());
@@ -3338,6 +3450,16 @@ fn session_with(
         {
             force_keyframe = true;
             waiting = Some((0, qpc_now()));
+        } else if connected_after.is_some()
+            && waiting.is_none()
+            && !gate.closed()
+            && !paused
+            && !link_full
+            && refine.due(Instant::now())
+        {
+            // Then the still picture a few more times, sharper each time (hold.rs).
+            refining = true;
+            waiting = Some((0, qpc_now()));
         }
         // The link full (narrow.rs): while a frame made now would wait longer than SEND_BACKLOG_LIMIT behind the ones
         // before it, none is made. The newest picture stays in `latest`, so the next frame shows it: on a link
@@ -3385,9 +3507,21 @@ fn session_with(
             // animation's; hold.rs): after a pause, the estimate starts again from what the link carried if it sank
             // meanwhile, and once the motion stops the still screen goes once more as a keyframe.
             let bytes: usize = frames.iter().map(|frame| frame.data.len()).sum();
-            let changed = screen_time != 0 && !frames.iter().any(|frame| frame.keyframe);
+            let keyframe_sent = frames.iter().any(|frame| frame.keyframe);
+            let changed = screen_time != 0 && !keyframe_sent;
             if changed {
                 motion.record(Instant::now(), bytes);
+            }
+            // A change or a keyframe is refined once the screen is still (hold.rs); a frame of the still picture says
+            // whether there is more to sharpen.
+            let was_refining = std::mem::take(&mut refining);
+            if changed || keyframe_sent {
+                refine.changed(Instant::now());
+            } else if was_refining {
+                refine.sent(
+                    bytes,
+                    f64::from(budget_bitrate) / 8.0 / f64::from(encoder.config().fps.max(1)),
+                );
             }
             if changed && motion.moving(Instant::now(), budget_bitrate) {
                 refresh.changed(Instant::now());
@@ -3612,13 +3746,14 @@ fn session_with(
         last_desired as f64 / 1e6
     ));
     lines.push(format!(
-        "sharp pictures: the estimate started again from what the link carried {} times (held {} at the end); {} keyframes of the still screen after motion (each only once the link carried it within 250 ms)",
+        "sharp pictures: the estimate started again from what the link carried {} times (held {} at the end); {} keyframes of the still screen after motion (each only once the link carried it within 250 ms); {} frames of the still picture again to sharpen it",
         hold.resets,
         hold.carried().map_or("nothing".to_string(), |carried| format!(
             "{:.1} Mbit/s",
             carried as f64 / 1e6
         )),
-        refresh.count
+        refresh.count,
+        refine.count
     ));
     lines.push(format!(
         "narrow link: {} frames held back while the send queue was full (one made then would have waited over {} ms); {} keyframe requests answered by the keyframe still on its way",
@@ -3906,6 +4041,21 @@ mod tests {
         // The frames age out: still again.
         assert_eq!(fit.update(now + Duration::from_secs(2), 60), 1.0);
         assert_eq!(fit.highest, 2.0);
+        // A 144 Hz screen sending all it shows to an encoder made for 60: each frame a smaller share, so the whole is
+        // still what the estimate allows.
+        let mut fast = RateFit::new();
+        for n in 0..144u64 {
+            fast.frame(start + Duration::from_micros(n * 6_944));
+        }
+        let factor = fast.update(start + Duration::from_millis(999), 60);
+        assert!((factor - 60.0 / 144.0).abs() < 1e-9, "{factor}");
+        let target = fast.target(4_000_000, 20_000_000);
+        let sent = f64::from(target) / 60.0 * 144.0;
+        let allowed = f64::from(adapted_bitrate(4_000_000, 20_000_000));
+        assert!(
+            (sent - allowed).abs() / allowed < 0.01,
+            "{sent} for {allowed}"
+        );
     }
 
     #[test]

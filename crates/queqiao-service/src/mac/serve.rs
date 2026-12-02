@@ -390,6 +390,8 @@ fn handle(
             error: "on macOS the agent makes Super Screen's virtual screen itself".into(),
         }),
         ToService::RemoveMonitors => true,
+        // Windows' (a laptop's lid action): not answered.
+        ToService::LidClosed(_) => true,
         ToService::Power { .. } | ToService::KeepAwake(_) if !at_screen => {
             to_agent.reply("refused: only the agent of the person at the Mac's screen may do that")
         }
