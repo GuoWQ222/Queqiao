@@ -218,7 +218,7 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                     tr("Log in to change the account's password.").to_string()
                 } else {
                     trf(
-                        "The password of {user}. Changing it logs out your other devices: they log in again with the new one.",
+                        "The password of {user}. Changing it logs out your other devices at once: log in on them with the new one.",
                         &[("user", &shown.user)],
                     )
                 },

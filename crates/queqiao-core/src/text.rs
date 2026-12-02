@@ -736,8 +736,8 @@ const CHINESE: &[(&str, &str)] = &[
         "登录后可修改账号密码。",
     ),
     (
-        "The password of {user}. Changing it logs out your other devices: they log in again with the new one.",
-        "账号 {user} 的密码。修改后你的其他设备会退出登录，需用新密码重新登录。",
+        "The password of {user}. Changing it logs out your other devices at once: log in on them with the new one.",
+        "账号 {user} 的密码。修改后你的其他设备会立即退出登录，需用新密码重新登录。",
     ),
     ("Change password...", "修改密码……"),
     ("This PC's name", "这台电脑的名称"),
@@ -750,12 +750,31 @@ const CHINESE: &[(&str, &str)] = &[
         "你的设备将这台电脑显示为 {name}。",
     ),
     (
-        "The account's password was changed. Your other devices log in again with it.",
-        "账号密码已修改。你的其他设备需用新密码重新登录。",
+        "The account's password was changed. Your other devices were logged out: log in on them with the new password.",
+        "账号密码已修改。你的其他设备已退出登录，请在这些设备上用新密码登录。",
+    ),
+    (
+        "The account's password was changed on another device, so this PC was logged out. Log in again with the new password.",
+        "账号密码已在另一台设备上修改，这台电脑已退出登录。请用新密码重新登录。",
     ),
     (
         "The password was not changed: {error}",
         "密码未修改：{error}",
+    ),
+    // The account server's reasons for refusing a password change (read with tr_known; one with a number in
+    // password_problem).
+    ("the current password is wrong", "当前密码不正确"),
+    (
+        "a password has 8 to 128 characters and is not the user name",
+        "密码为 8 到 128 个字符，且不能与用户名相同",
+    ),
+    (
+        "the server did not answer the password change",
+        "服务器没有回应密码修改",
+    ),
+    (
+        "too many wrong passwords: try again in {minutes} minutes",
+        "密码错误次数过多：请在 {minutes} 分钟后再试",
     ),
     ("Log in first.", "请先登录。"),
     ("The name was not changed: {error}", "名称未修改：{error}"),

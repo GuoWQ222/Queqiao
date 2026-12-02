@@ -472,10 +472,13 @@ pub(crate) fn run_account(
                         renamed_at = Some(Instant::now());
                         lines.push(format!("main window: {device} renamed"));
                     }
-                    None => ui.notify(tr("Log in first.")),
+                    None => notify(true, tr("Log in first.").to_string()),
                 },
                 // Every saved login of the account ends with the old password: this PC's agent keeps its own with the
-                // new token, and its viewer (Connect in the main window) logs in again with the new password.
+                // new token, and its viewer (Connect in the main window) logs in again with the new password; the
+                // account's other devices are logged out at once (the server closes their connections). The outcome is
+                // a message box, not a notification: Windows' notifications may be off, and a wrong current password
+                // then looked accepted (the user, 2026-12-03: "I deliberately typed a wrong one and it accepted it?").
                 PresenceEvent::ChangePassword { old, new } => match account.as_mut() {
                     Some(online) => match online.change_password(&old, &new) {
                         Ok(token) => {
@@ -496,17 +499,25 @@ pub(crate) fn run_account(
                                     let _ = viewer.save(AccountRole::Viewer);
                                 }
                             });
-                            ui.notify(tr(
-                                "The account's password was changed. Your other devices log in again with it.",
-                            ));
+                            notify(
+                                false,
+                                tr("The account's password was changed. Your other devices were logged out: log in on them with the new password.")
+                                    .to_string(),
+                            );
                             lines.push("settings: the account's password was changed".into());
                         }
                         Err(error) => {
-                            ui.notify(&trf("The password was not changed: {error}", &[("error", &error.0)]));
+                            notify(
+                                true,
+                                trf(
+                                    "The password was not changed: {error}",
+                                    &[("error", &password_problem(&error.0))],
+                                ),
+                            );
                             lines.push(format!("settings: the password was not changed: {}", error.0));
                         }
                     },
-                    None => ui.notify(tr("Log in first.")),
+                    None => notify(true, tr("Log in first.").to_string()),
                 },
                 PresenceEvent::LogOut => {
                     // Logged out only: the PC stays on the account's devices, shown offline (the user, 2026-11-27).
@@ -947,10 +958,20 @@ pub(crate) fn run_account(
                     } else {
                         &message
                     };
-                    ui.notify(&trf(
-                        "The name was not changed: {error}",
-                        &[("error", error)],
-                    ));
+                    notify(
+                        true,
+                        trf("The name was not changed: {error}", &[("error", error)]),
+                    );
+                }
+                // The password was changed on another device: this one's login ends (the connection closes next, its
+                // saved login is refused, and it shows logged out); the person here is told why (by the person's own
+                // agent, not the one at the sign-in screen).
+                if tolerant && message.contains("password was changed") {
+                    notify(
+                        true,
+                        tr("The account's password was changed on another device, so this PC was logged out. Log in again with the new password.")
+                            .to_string(),
+                    );
                 }
                 lines.push(format!("server: {message}"));
             }
@@ -1090,6 +1111,20 @@ pub(crate) fn run_account(
     }
     lines.push(format!("{sessions} sessions"));
     Ok(passed && options.sessions.is_none_or(|n| sessions >= n))
+}
+
+/// The account server's reason for refusing a password change, in the person's language where known.
+fn password_problem(error: &str) -> String {
+    match error
+        .strip_prefix("too many wrong passwords: try again in ")
+        .and_then(|rest| rest.strip_suffix(" minutes"))
+    {
+        Some(minutes) => trf(
+            "too many wrong passwords: try again in {minutes} minutes",
+            &[("minutes", minutes)],
+        ),
+        None => queqiao_core::text::tr_known(error),
+    }
 }
 
 /// A message for the person at this PC, on a thread of its own (the agent goes on meanwhile).
