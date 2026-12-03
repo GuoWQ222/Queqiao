@@ -453,8 +453,13 @@ impl SessionOverlay {
         if self.card_on {
             self.draw_card();
         }
-        // The bar's clock and delay dot.
-        if self.bar_out && self.level < 2 && self.placed.0.right > self.placed.0.left {
+        // The bar's clock and delay dot (not while the window has its title bar: drawing the bar shows it, and `tick`
+        // hid it again, so it flickered once a second, 2026-12-03).
+        if self.bar_out
+            && !self.bar_hidden()
+            && self.level < 2
+            && self.placed.0.right > self.placed.0.left
+        {
             self.draw_bar(self.placed.0);
         }
     }
@@ -511,14 +516,14 @@ impl SessionOverlay {
         let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
         let hover = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.hover));
         let moved = self.placed.0 != area;
-        // The bar in full screen only (the user, 2026-12-03): in a window, its title bar has the other PC's name, its
-        // screens and the control center.
-        if crate::title_bar::height(self.owner) > 0 {
+        if self.bar_hidden() {
             for window in [self.bar, self.tip] {
                 if unsafe { IsWindowVisible(window) }.as_bool() {
                     let _ = unsafe { ShowWindow(window, SW_HIDE) };
                 }
             }
+            // Tucked: nothing draws it again until full screen (then `tick` does, as ever).
+            self.bar_out = false;
             self.placed.1 = false;
         } else if moved
             || relaid
@@ -551,6 +556,12 @@ impl SessionOverlay {
             self.placed.2 = false;
         }
         self.placed.0 = area;
+    }
+
+    /// The bar in full screen only (the user, 2026-12-03): in a window, its title bar has the other PC's name, its
+    /// screens and the control center.
+    fn bar_hidden(&self) -> bool {
+        crate::title_bar::height(self.owner) > 0
     }
 
     /// The name's width and the buttons', with their labels and without, measured once.
