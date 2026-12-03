@@ -159,6 +159,23 @@ viewer decodes AV1; AV1 chosen by name takes it too. examples/linux_av1_probe ca
 way and writes an IVF file a decoder can check: 2560x1440 at 60 frames took 9.5 ms a frame to encode (median; 95th
 percentile 17.6 ms) plus 5.2 ms to convert and split, and every frame decoded (dav1d).
 
+Intel and AMD encoders through VA-API (2026-12-03; written without such a GPU, not yet tried on one): after NVENC and
+before the CPU encoders, the agent opens libva (loaded at run time, as CUDA is) on each render node but NVIDIA's
+(`QUEQIAO_VAAPI_DEVICE` names one for tests; `QUEQIAO_FORCE=encode:vaapi` skips NVENC) and makes H.264 (High, else
+Main, else Constrained Baseline) or H.265 Main or Main 10 (va_encode.rs). The driver's best: the low-power entry point
+(the fixed-function encoder) before the other, VBR with peaks of 1.5x the target (as oneVPL on Windows), else CBR, else
+a fixed QP 26; the buffer is 4 frames at the target; speed preset the fastest for H.264 and the middle for H.265; H.265's
+block sizes and tools (AMP, SAO, temporal motion vectors) as the driver says, and P pictures as B pictures with both
+lists alike where the driver wants that (Intel's low-power H.265). Each picture is predicted from the one before, IDR
+pictures come when asked for, and the bitrate changes between pictures (a rate-control reset, no keyframe). The
+parameter sets and slice headers are written by Queqiao where the driver takes them (va_bits.rs: BT.709 limited range,
+timing, no reordering; the parameter sets with each IDR picture). Input: the CPU converter's NV12 or P010 copied into
+the driver's surface (mapped where it can be, else through an image of the driver's); pictures captured on the GPU are
+read back into memory first for now. Checked without the hardware: the structures' sizes and offsets against libva
+2.22's headers as a C compiler lays them out; OpenH264 decodes a stream of these H.264 headers with plain slice data
+(I_PCM and skipped macroblocks, cropped size); FFmpeg's trace_headers reads the H.264 and H.265 parameter sets and slice
+headers back field by field. Decoding through VA-API comes next.
+
 GNOME through its own interfaces (2026-11-28 as an opt-in; the way every session goes on GNOME since 2026-12-02):
 sessions open GNOME's own interfaces instead of the portal, org.gnome.Mutter.RemoteDesktop (the keyboard and pointer)
 and a linked org.gnome.Mutter.ScreenCast session, whose PipeWire nodes are read through the person's own PipeWire
@@ -360,7 +377,8 @@ the Linux build machine's NVIDIA driver has nvidia-drm's modeset off, so it expo
 it does), GDM or LightDM on X11 (the banner there), several screens at the sign-in screen (the pointer's range covers all
 of them).
 
-Not yet on Linux: VA-API, the privacy screen and input block.
+Not yet on Linux: VA-API decoding (encoding is in, untried on Intel or AMD hardware), the privacy screen and input
+block.
 
 ## Order of the work
 

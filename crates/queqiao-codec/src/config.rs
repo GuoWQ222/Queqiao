@@ -80,18 +80,21 @@ pub enum EncoderChoice {
     Vpl,
     /// AMD's encoder driven directly (AMF, the graphics driver's runtime).
     Amf,
+    /// Intel's or AMD's encoder through VA-API (Linux).
+    Vaapi,
     Software,
 }
 
 impl EncoderChoice {
     /// `Auto`, unless the test switch `QUEQIAO_FORCE` says `encode:hardware` (or `encode:mf`),
-    /// `encode:nvenc` or `encode:software`.
+    /// `encode:nvenc`, `encode:vpl`, `encode:amf`, `encode:vaapi` or `encode:software`.
     pub fn from_env() -> Self {
         match queqiao_core::forced("encode").as_deref() {
             Some("hardware" | "mf") => Self::Hardware,
             Some("nvenc") => Self::Nvenc,
             Some("vpl") => Self::Vpl,
             Some("amf") => Self::Amf,
+            Some("vaapi") => Self::Vaapi,
             Some("software") => Self::Software,
             _ => Self::Auto,
         }

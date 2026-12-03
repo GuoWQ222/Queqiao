@@ -22,6 +22,8 @@ follow.
   licence below. AMD's notice regarding standards: AMD does not provide a license or sublicense to any Intellectual
   Property Rights relating to any standards, including but not limited to any audio and/or video codec technologies
   such as MPEG-2, MPEG-4; AVC/H.264; HEVC/H.265; AAC decode/FFMPEG; AAC encode/FFMPEG; VC-1; and MP3.
+- va_sys_linux.rs: from Intel's libva 2.22.0 (va/va.h with the headers it includes, and va/va_drmcommon.h): Copyright
+  (c) 2007-2021 Intel Corporation (each header with its own years), MIT licence below.
 
 The MIT licence, as each of these headers carries it (with its own copyright line, above):
 
