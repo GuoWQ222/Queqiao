@@ -234,6 +234,8 @@ struct Sending {
 pub struct Peer {
     commands: Sender<Command>,
     events: Receiver<PeerEvent>,
+    /// How many of the picture's frames (`PeerEvent::Video`) are in `events`, not taken yet.
+    videos_waiting: Arc<AtomicUsize>,
     wake: Wake,
     thread: Option<JoinHandle<()>>,
     notes: Vec<String>,
@@ -568,6 +570,7 @@ impl Peer {
                 .spawn(move || receive_extra(socket, local, wake, arrivals, stop))?;
         }
         let in_flight: Arc<[InFlight; STREAMS]> = Arc::new(Default::default());
+        let videos_waiting = Arc::new(AtomicUsize::new(0));
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
         let sending = Arc::new(Sending::default());
@@ -606,6 +609,7 @@ impl Peer {
             audio_mid,
             channel,
             events: event_sender,
+            videos_waiting: videos_waiting.clone(),
             commands: command_receiver,
             last_keyframe_request: Vec::new(),
             turn,
@@ -686,6 +690,7 @@ impl Peer {
             role,
             commands: command_sender,
             events: event_receiver,
+            videos_waiting,
             wake,
             thread: Some(thread),
             notes,
@@ -914,12 +919,25 @@ impl Peer {
     }
 
     pub fn try_event(&self) -> Option<PeerEvent> {
-        self.events.try_recv().ok()
+        self.taken(self.events.try_recv().ok())
     }
 
     /// The next event, waiting at most `timeout`.
     pub fn wait_event(&self, timeout: Duration) -> Option<PeerEvent> {
-        self.events.recv_timeout(timeout).ok()
+        self.taken(self.events.recv_timeout(timeout).ok())
+    }
+
+    fn taken(&self, event: Option<PeerEvent>) -> Option<PeerEvent> {
+        if let Some(PeerEvent::Video { .. }) = &event {
+            self.videos_waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+        event
+    }
+
+    /// How many frames of the picture (`PeerEvent::Video`) came in after the ones taken and wait to be taken: a
+    /// viewer behind shows only the newest of them (it decodes them all).
+    pub fn videos_waiting(&self) -> usize {
+        self.videos_waiting.load(Ordering::Relaxed)
     }
 
     /// A handle another thread can send sound with (sound is captured on its own thread, and waiting for
@@ -1587,6 +1605,8 @@ struct Network {
     control_unacked: Option<(Instant, bool)>,
     stream_pending: [VecDeque<Vec<u8>>; STREAMS],
     events: Sender<PeerEvent>,
+    /// The picture's frames sent in `events` and not taken yet (counted up before each is sent).
+    videos_waiting: Arc<AtomicUsize>,
     commands: Receiver<Command>,
     /// When a keyframe was last asked for on each video track.
     last_keyframe_request: Vec<(Mid, Instant)>,
@@ -2235,6 +2255,9 @@ impl Network {
             _ => None,
         };
         if let Some(event) = forward {
+            if matches!(event, PeerEvent::Video { .. }) {
+                self.videos_waiting.fetch_add(1, Ordering::Relaxed);
+            }
             let _ = self.events.send(event);
         }
         true

@@ -148,7 +148,13 @@ the CPU draws). Measured 2026-12-03 on an RTX 5090 (examples/linux_present_probe
 compares the window's picture with yuv.rs': at most 1 apart a channel): a 2560x1440 picture shown in 0.3 ms from NVDEC's
 memory in every format, 1.7 ms uploaded as NV12, 3.0 ms as 8-bit 4:4:4, 5.1 ms as 10-bit 4:4:4; the CPU 7.6-10 ms. In a
 session from a Windows PC sending H.265 4:4:4 at 240 frames a second through a relay: decode 1.5 ms (6.2 ms with the
-copy into memory before), 236-240 pictures shown a second, 1.9 ms from a frame's arrival to its picture shown. The agent's NVENC (CUDA, fed from memory)
+copy into memory before), 236-240 pictures shown a second, 1.9 ms from a frame's arrival to its picture shown.
+
+The viewer shows only the newest picture when it is behind: every frame is decoded (the next are made from it), but a
+picture is not shown while newer frames already wait (the transport counts them: Peer::videos_waiting), one at least
+every 100 ms. Before, a viewer showing slower than the frames came fell further behind for the whole session (the CPU
+drawing 2560x1440 4:4:4 at about 125 a second, 240 coming: 11 s behind after a minute); now it stays within a frame or
+two (the same case: 9 ms from a frame's arrival to its picture, about half the pictures not shown). The agent's NVENC (CUDA, fed from memory)
 makes H.265 at 8 and 10 bits: 4:2:0 10-bit from the CPU converter's P010 (BT.709 limited range in 10 bits, 64-940 /
 64-960, the same bilinear scaling as NV12), 4:4:4 10-bit from the screen's pixels widened to R10G10B10A2 (v << 2 | v >> 6,
 red in the lowest bits: NVENC's ABGR10), which NVENC turns into YUV itself, as at 8 bits (with the pictures on the

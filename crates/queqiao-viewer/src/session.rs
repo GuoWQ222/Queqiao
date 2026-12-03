@@ -302,6 +302,8 @@ pub(crate) struct Stats {
     pub(crate) waiting_for_keyframe: u32,
     pub(crate) decoded: u32,
     pub(crate) shown: u32,
+    /// Pictures decoded but not shown: newer frames were waiting already (the viewer was behind).
+    pub(crate) passed_over: u32,
     pub(crate) bytes: usize,
     pub(crate) decode_ms: Vec<f64>,
     /// Arrival of the frame -> on screen, per frame time.
@@ -1550,6 +1552,8 @@ pub(crate) fn run_session(
     let mut course_at = (Instant::now(), 0usize, 0u32, 0u32);
     // After a loss: the last good picture kept until a keyframe comes.
     let mut held_after_loss = false;
+    // When a picture was last shown (one is shown at least every 100 ms while the viewer is behind).
+    let mut last_presented = Instant::now();
     // Tests (--frame-times): a line for each picture shown, its time stamp and when (µs since 1970).
     let mut frame_times = options
         .frame_times
@@ -3311,6 +3315,18 @@ pub(crate) fn run_session(
                                     super_test.0 = 4;
                                 }
                             }
+                            // Behind (newer frames came in already): decoded, as the next ones are made from it, but
+                            // not shown; the newest is. A viewer that shows slower than the frames come stays a
+                            // moment behind instead of falling further back (2026-12-03: 11 s behind after a minute of
+                            // 240 frames a second it showed at 90). Still one shown every 100 ms, should frames
+                            // never stop coming.
+                            if peer.videos_waiting() > 0
+                                && last_presented.elapsed() < Duration::from_millis(100)
+                            {
+                                stats.passed_over += 1;
+                                continue;
+                            }
+                            last_presented = Instant::now();
                             let show_start = Instant::now();
                             watchdog.step("show the picture", 0);
                             presenter
@@ -3920,6 +3936,10 @@ pub(crate) fn run_session(
     lines.push(format!(
         "after a loss: the last good picture kept {} times, {} frames held back until a keyframe",
         stats.holds, stats.held_back
+    ));
+    lines.push(format!(
+        "pictures decoded but not shown, newer frames waiting already: {}",
+        stats.passed_over
     ));
     lines.push(format!("decode, ms: {}", summary(&mut stats.decode_ms)));
     // In order, one every half second: how the round trip went while files or clipboard images were moving.
