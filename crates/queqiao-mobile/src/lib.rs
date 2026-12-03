@@ -823,6 +823,13 @@ struct Session {
     app_short_side: u16,
     sent_short_side: Option<u16>,
     screen: (u32, u32),
+    /// That PC's screens (from `Message::Screens`), the one shown, and the one shown before the app's last switch.
+    /// The app's choice is shown at once (as the desktop viewer marks the tab it clicked): a Queqiao on that PC from
+    /// before 2026-12-03 tells its screens once, as the session begins, and after a switch only says so in a notice
+    /// ([`screen_notice`]), so the phone's list kept screen 1 marked whatever was shown.
+    screens: Vec<(u16, u16)>,
+    shown_screen: u8,
+    screen_before: u8,
     fps: u8,
     limits: DecodeLimits,
     /// The figures: the agent's time per frame over the second going on (sum, count), bytes since the start.
@@ -1133,6 +1140,16 @@ impl Engine {
                     (command, _) => command,
                 };
                 self.send(Message::Command(command));
+                // Another screen asked for: marked shown at once (the PC's answer, or its notice, corrects it).
+                if let RemoteCommand::Screen(index) = command
+                    && let Some(session) = self.session.as_mut()
+                    && usize::from(index) < session.screens.len()
+                    && session.channel_open
+                {
+                    session.screen_before = session.shown_screen;
+                    session.shown_screen = index;
+                    self.screens_changed();
+                }
                 // A new frame rate: the decoder's limit is for it.
                 if let RemoteCommand::Picture { fps, .. } = command
                     && let Some(session) = self.session.as_mut()
@@ -1249,6 +1266,21 @@ impl Engine {
         for message in messages {
             self.send(message);
         }
+    }
+
+    /// That PC's screens told to the app ({"screens": {"current", "sizes": [[w, h], ...]}}), and the picture's size
+    /// asked for again for the screen shown now (its size decides what the phone's decoder takes).
+    fn screens_changed(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if let Some(&(width, height)) = session.screens.get(usize::from(session.shown_screen)) {
+            session.screen = (u32::from(width), u32::from(height));
+        }
+        let current = session.shown_screen;
+        let sizes: Vec<Value> = session.screens.iter().map(|(w, h)| json!([w, h])).collect();
+        self.emit(json!({"screens": {"current": current, "sizes": sizes}}));
+        self.apply_short_side();
     }
 
     /// Asks the PC for the picture size the app chose and the phone's decoder takes, when that changed (the shown
@@ -1550,6 +1582,9 @@ impl Engine {
                     app_short_side: 0,
                     sent_short_side: None,
                     screen: (0, 0),
+                    screens: Vec::new(),
+                    shown_screen: 0,
+                    screen_before: 0,
                     fps: 60,
                     limits: self.limits,
                     second_agent_ms: (0.0, 0),
@@ -1709,7 +1744,27 @@ impl Engine {
                     session.rtt_ms = Some(now.saturating_sub(sent_us) as f64 / 1000.0);
                 }
                 Some(Message::ClipboardText(text)) => self.emit(json!({"clipboard": text})),
-                Some(Message::Notice(text)) => self.emit(json!({"notice": text})),
+                // A switch of screens as that PC tells it in words: which one it shows now (from an older Queqiao
+                // there, the only word of it). "Screen 2 (...) shown" says what the list says, so it is not shown
+                // over the picture; a refusal or a failure is.
+                Some(Message::Notice(text)) => {
+                    let shown = match screen_notice(&text) {
+                        Some(ScreenNotice::Shown(index)) => Some(index),
+                        Some(ScreenNotice::Failed { back }) => Some(back),
+                        Some(ScreenNotice::NotNow) => Some(session.screen_before),
+                        None => None,
+                    };
+                    if let Some(index) =
+                        shown.filter(|index| usize::from(*index) < session.screens.len())
+                    {
+                        session.shown_screen = index;
+                        session.screen_before = index;
+                        self.screens_changed();
+                    }
+                    if !matches!(screen_notice(&text), Some(ScreenNotice::Shown(_))) {
+                        self.emit(json!({"notice": text}));
+                    }
+                }
                 Some(Message::PasswordNeeded { reason, tries_left }) => {
                     self.emit(json!({"password_needed": {"reason": format!("{reason:?}"), "tries_left": tries_left}}));
                 }
@@ -1721,12 +1776,10 @@ impl Engine {
                     self.emit(json!({"super_screen": {"on": on, "width": size.0, "height": size.1, "note": note}}));
                 }
                 Some(Message::Screens { current, sizes }) => {
-                    if let Some(&(width, height)) = sizes.get(usize::from(current)) {
-                        session.screen = (u32::from(width), u32::from(height));
-                    }
-                    let sizes: Vec<Value> = sizes.iter().map(|(w, h)| json!([w, h])).collect();
-                    self.emit(json!({"screens": {"current": current, "sizes": sizes}}));
-                    self.apply_short_side();
+                    session.shown_screen = current.min(sizes.len().saturating_sub(1) as u8);
+                    session.screen_before = session.shown_screen;
+                    session.screens = sizes;
+                    self.screens_changed();
                 }
                 Some(Message::FrameInfo { agent_ms, .. }) => {
                     session.second_agent_ms.0 += f64::from(agent_ms);
@@ -1824,6 +1877,46 @@ impl Engine {
 /// restarts): to logcat on Android (tag QueqiaoNet, which Firebase Test Lab keeps), to standard error elsewhere (the
 /// probes' output). The phone kept none before: a relay switch that froze phone sessions (2026-12-02) could be read
 /// only from the PC's side.
+/// What a PC's notice says about a switch of screens (`Command::Screen`), counted from 0 as `Message::Screens`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenNotice {
+    /// "screen 2 (2560x1440), picture 1920x1080": that screen is shown now.
+    Shown(u8),
+    /// "screen 2 cannot be shown; screen 1 again": the one asked for failed, the one before (`back`) is shown.
+    Failed { back: u8 },
+    /// Not now (another desktop takes input there: sign-in, lock, UAC); the screen shown stays.
+    NotNow,
+}
+
+/// The agent's words for a switch of screens (its session.rs, the same since 2026-11-28), read back: an agent from
+/// before 2026-12-03 sends no `Message::Screens` after a switch, only these.
+fn screen_notice(text: &str) -> Option<ScreenNotice> {
+    if text == "the screen can be changed once this PC's own desktop takes input again" {
+        return Some(ScreenNotice::NotNow);
+    }
+    let rest = text.strip_prefix("screen ")?;
+    let number = |digits: &str| -> Option<u8> {
+        let n: u16 = digits.parse().ok()?;
+        u8::try_from(n.checked_sub(1)?).ok()
+    };
+    if let Some((asked, back)) = rest.split_once(" cannot be shown; screen ") {
+        number(asked)?;
+        let back = number(back.strip_suffix(" again")?)?;
+        return Some(ScreenNotice::Failed { back });
+    }
+    let (shown, size) = rest.split_once(" (")?;
+    let (screen, picture) = size.split_once("), picture ")?;
+    let is_size = |text: &str| {
+        text.split_once('x').is_some_and(|(w, h)| {
+            !w.is_empty()
+                && !h.is_empty()
+                && (w.bytes().chain(h.bytes())).all(|b| b.is_ascii_digit())
+        })
+    };
+    (is_size(screen) && is_size(picture)).then_some(())?;
+    Some(ScreenNotice::Shown(number(shown)?))
+}
+
 fn trace(line: &str) {
     #[cfg(target_os = "android")]
     android::log(line);
@@ -2264,6 +2357,36 @@ mod tests {
         for (problem, code) in all {
             assert_eq!(problem.code(), code);
             assert!(problem.message().ends_with('.'));
+        }
+    }
+
+    /// A switch of screens read back from the agent's words (an agent before 2026-12-03 says nothing else of it).
+    #[test]
+    fn screen_switches_are_read_from_the_pcs_words() {
+        use super::{ScreenNotice, screen_notice};
+        assert_eq!(
+            screen_notice("screen 2 (2560x1440), picture 1920x1080"),
+            Some(ScreenNotice::Shown(1))
+        );
+        assert_eq!(
+            screen_notice("screen 3 cannot be shown; screen 1 again"),
+            Some(ScreenNotice::Failed { back: 0 })
+        );
+        assert_eq!(
+            screen_notice("the screen can be changed once this PC's own desktop takes input again"),
+            Some(ScreenNotice::NotNow)
+        );
+        // Other notices, and nonsense, are not switches.
+        for other in [
+            "screen 0 (1x1), picture 1x1",
+            "screen 2 (wide), picture 1920x1080",
+            "screen 2 (2560x1440)",
+            "screen 300 (2560x1440), picture 1920x1080",
+            "screens of that PC: Screen 1 (1920x1080)",
+            "that PC's speakers are muted for this session",
+            "",
+        ] {
+            assert_eq!(screen_notice(other), None, "{other}");
         }
     }
 }

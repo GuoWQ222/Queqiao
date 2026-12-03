@@ -94,7 +94,7 @@ import kotlinx.coroutines.launch
 
 /** The control center's pages. */
 enum class ControlPage {
-    Main, SuperScreen, Display, Security, More, Shortcuts, Network;
+    Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network;
 
     /** The page a back goes to: More for the network status (it opens from there), else the main page. */
     val parent: ControlPage get() = if (this == Network) More else Main
@@ -683,6 +683,7 @@ fun ControlCenter(
         when (page) {
             ControlPage.Main -> MainPage(engine, choices, actions, onPage, onGuide, onFiles)
             ControlPage.SuperScreen -> SuperScreenSection(engine, choices, actions)
+            ControlPage.Screens -> ScreensPage(engine, actions)
             ControlPage.Display -> DisplayPage(engine, choices, actions)
             ControlPage.Security -> SecurityPage(engine, choices, actions)
             ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
@@ -710,6 +711,7 @@ private fun PageBar(page: ControlPage, onBack: () -> Unit) {
             stringResource(
                 when (page) {
                     ControlPage.SuperScreen -> R.string.super_screen
+                    ControlPage.Screens -> R.string.screens_label
                     ControlPage.Display -> R.string.page_display
                     ControlPage.Security -> R.string.page_security
                     ControlPage.More -> R.string.page_more
@@ -820,6 +822,14 @@ private fun MainPage(
             if (superScreen.on) "${superScreen.width}×${superScreen.height}" else stringResource(R.string.summary_off),
             "page_super",
         ) { onPage(ControlPage.SuperScreen) }
+        // That PC's screens, the one shown said here (a PC with one screen has no row).
+        val screens by engine.screens.collectAsState()
+        if (screens.count > 1) {
+            PageRow(
+                QIcons.Screens, stringResource(R.string.screens_label),
+                stringResource(R.string.screen_of, screens.current + 1, screens.count), "page_screens",
+            ) { onPage(ControlPage.Screens) }
+        }
         PageRow(
             QIcons.Picture, stringResource(R.string.page_display),
             stringResource(R.string.summary_picture, qualityName, choices.fps), "page_display",
@@ -990,7 +1000,6 @@ private fun ActionRow(icon: ImageVector, title: String, tag: String, onClick: ()
 @Composable
 private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: SessionActions) {
     val figures by engine.figures.collectAsState()
-    val screens by engine.screens.collectAsState()
     SectionTitle(stringResource(R.string.section_frame))
     Text(stringResource(R.string.fps_label), color = Q.NightText, fontSize = 13.sp)
     // 90 and 120 where the phone's screen shows them; the PC sends at most what its own
@@ -1034,39 +1043,52 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
             modifier = Modifier.testTag("decoder_limit"),
         )
     }
-    SectionTitle(stringResource(R.string.screens_label))
-    Text(stringResource(R.string.resolution_label), color = Q.NightText, fontSize = 13.sp)
+    SectionTitle(stringResource(R.string.resolution_label))
     val sizes = listOf(0 to stringResource(R.string.res_own), 1080 to "1080p", 720 to "720p")
     Segmented(
         sizes.map { (short, label) -> Triple(label, if (short == 0) "res_own" else "res_$short", choices.resolution == short) },
     ) { index -> actions.resolution(sizes[index].first) }
-    if (screens.count > 1) {
-        Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-            for (n in 0 until screens.count) {
-                Row(
+}
+
+/**
+ * That PC's screens, each with its size, the one shown marked: a tap shows another. The mark moves at once (the core
+ * marks the one asked for, as the desktop viewer marks the tab clicked) and follows what that PC then says.
+ */
+@Composable
+private fun ScreensPage(engine: Engine, actions: SessionActions) {
+    val screens by engine.screens.collectAsState()
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        for (n in 0 until screens.count) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { actions.screen(n) }
+                    .testTag("screen_${n + 1}")
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val chosen = screens.current == n
+                Box(
                     Modifier
-                        .fillMaxWidth()
-                        .clickable { actions.screen(n) }
-                        .testTag("screen_${n + 1}")
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val chosen = screens.current == n
-                    Box(
-                        Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .border(2.dp, if (chosen) Q.Gold else Q.NightMuted, CircleShape)
-                            .padding(4.dp)
-                            .clip(CircleShape)
-                            .background(if (chosen) Q.Gold else Color.Transparent),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(stringResource(R.string.screen_n, n + 1), color = Q.NightText, fontSize = 15.sp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .border(2.dp, if (chosen) Q.Gold else Q.NightMuted, CircleShape)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(if (chosen) Q.Gold else Color.Transparent),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    stringResource(R.string.screen_n, n + 1), color = if (chosen) Q.Gold else Q.NightText,
+                    fontSize = 15.sp, modifier = Modifier.weight(1f),
+                )
+                screens.sizes.getOrNull(n)?.takeIf { it.first > 0 }?.let { (w, h) ->
+                    Text("$w×$h", color = Q.NightMuted, fontSize = 12.sp)
                 }
             }
         }
     }
+    Text(stringResource(R.string.caption_screens), color = Q.NightMuted, fontSize = 12.sp)
 }
 
 /**

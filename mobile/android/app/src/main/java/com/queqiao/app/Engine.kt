@@ -92,8 +92,10 @@ data class Note(val text: String, val at: Long = System.nanoTime())
 /** That PC's pointer as it last showed it: its picture and the point in it that points (null bitmap: none yet). */
 data class RemotePointer(val bitmap: Bitmap? = null, val hotX: Int = 0, val hotY: Int = 0)
 
-/** The PC's screens: how many and which one is shown. */
-data class Screens(val count: Int = 1, val current: Int = 0)
+/** The PC's screens: their sizes (width, height) and which one is shown (counted from 0). */
+data class Screens(val sizes: List<Pair<Int, Int>> = emptyList(), val current: Int = 0) {
+    val count: Int get() = sizes.size.coerceAtLeast(1)
+}
 
 /** Super Screen as the PC last told it: on (a virtual screen of that size) or off; `note`: why it did not change. */
 data class SuperScreen(val on: Boolean = false, val width: Int = 0, val height: Int = 0, val note: String = "")
@@ -271,6 +273,7 @@ class Engine private constructor(context: Context) {
         _session.value = SessionState()
         _figures.value = Figures()
         _superScreen.value = SuperScreen()
+        _screens.value = Screens()
         _pointer.value = RemotePointer()
         _pointerVisible.value = true
         _decoderLimit.value = 0
@@ -645,7 +648,14 @@ class Engine private constructor(context: Context) {
             event.has("decoder_limit") -> _decoderLimit.value = event.optInt("decoder_limit")
             event.has("screens") -> {
                 val s = event.getJSONObject("screens")
-                _screens.value = Screens(s.optJSONArray("sizes")?.length() ?: 1, s.optInt("current"))
+                val sizes = s.optJSONArray("sizes") ?: JSONArray()
+                _screens.value = Screens(
+                    (0 until sizes.length()).map { i ->
+                        val size = sizes.optJSONArray(i)
+                        (size?.optInt(0) ?: 0) to (size?.optInt(1) ?: 0)
+                    },
+                    s.optInt("current"),
+                )
             }
             event.has("transfers") -> {
                 val jobs = TransferJob.listOf(event.getJSONArray("transfers"))
@@ -675,10 +685,18 @@ class Engine private constructor(context: Context) {
             }
             // A notice from the PC or the server: over the picture during a session, a short message elsewhere.
             event.has("notice") -> {
-                val text = when (val said = event.optString("notice")) {
+                val said = event.optString("notice")
+                val failed = SCREEN_FAILED.matchEntire(said)
+                val text = when {
                     // The core's protocol.rs NO_SCREEN_STAND_IN, in the phone's language.
-                    "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): Queqiao " +
-                        "shows a virtual screen instead during this session." -> app.getString(R.string.no_screen_stand_in)
+                    said == "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): " +
+                        "Queqiao shows a virtual screen instead during this session." ->
+                        app.getString(R.string.no_screen_stand_in)
+                    // A switch of screens refused or failed there (the agent's words, which the core reads too).
+                    said == SCREEN_NOT_NOW -> app.getString(R.string.screen_not_now)
+                    failed != null -> app.getString(
+                        R.string.screen_failed, failed.groupValues[1].toInt(), failed.groupValues[2].toInt(),
+                    )
                     else -> said
                 }
                 if (text.isNotEmpty()) {
@@ -709,6 +727,9 @@ class Engine private constructor(context: Context) {
     companion object {
         @Volatile private var instance: Engine? = null
         private const val SYNC_CLIPBOARD = "sync_clipboard"
+        /** The agent's words when another screen cannot be shown now, and when the one asked for failed. */
+        private const val SCREEN_NOT_NOW = "the screen can be changed once this PC's own desktop takes input again"
+        private val SCREEN_FAILED = Regex("screen (\\d{1,3}) cannot be shown; screen (\\d{1,3}) again")
         private const val RELAY_ALWAYS = "relay_always"
         private const val RELAY_SERVER = "relay_server"
         /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13+), by its value so older SDK levels compile the same. */

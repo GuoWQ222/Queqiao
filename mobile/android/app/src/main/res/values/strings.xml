@@ -242,4 +242,8 @@
         <item quantity="one">%1$d file on its way</item>
         <item quantity="other">%1$d files on their way</item>
     </plurals>
+    <string name="screen_of">Screen %1$d of %2$d</string>
+    <string name="caption_screens">The screen shown on this phone. The mark moves as soon as you tap; if that PC cannot show it, the one before comes back and the PC says why.</string>
+    <string name="screen_not_now">The screen can be changed once that PC shows its own desktop again (not while its sign-in, lock or administrator screen is up).</string>
+    <string name="screen_failed">That screen (%1$d) cannot be shown: the one before (%2$d) is shown again.</string>
 </resources>

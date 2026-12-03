@@ -239,4 +239,8 @@
     <plurals name="files_notification_text">
         <item quantity="other">%1$d 个文件正在传输</item>
     </plurals>
+    <string name="screen_of">屏幕 %1$d / %2$d</string>
+    <string name="caption_screens">手机上显示的那块屏幕。轻点后标记立即移动；如果那台电脑无法显示它，会回到之前的屏幕，并说明原因。</string>
+    <string name="screen_not_now">要等那台电脑重新显示自己的桌面后才能切换屏幕（登录、锁屏或管理员确认界面显示时不行）。</string>
+    <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>
 </resources>

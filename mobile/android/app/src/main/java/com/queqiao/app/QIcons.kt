@@ -60,6 +60,20 @@ object QIcons {
         lineTo(16f, 19.5f)
     }
 
+    /** Two screens side by side (that PC's screens). */
+    val Screens = icon("screens") {
+        box(2f, 5f, 13f, 13.5f, 1.5f)
+        box(11f, 9f, 22f, 17.5f, 1.5f)
+        moveTo(7.5f, 13.5f)
+        lineTo(7.5f, 17f)
+        moveTo(5f, 17f)
+        lineTo(9f, 17f)
+        moveTo(16.5f, 17.5f)
+        lineTo(16.5f, 20.5f)
+        moveTo(14f, 20.5f)
+        lineTo(19f, 20.5f)
+    }
+
     val Windows = icon("windows") {
         box(3f, 7.5f, 15.5f, 19f, 1.8f)
         moveTo(7.5f, 7.5f)
