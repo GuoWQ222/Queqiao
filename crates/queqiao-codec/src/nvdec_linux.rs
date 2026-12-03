@@ -1,8 +1,8 @@
 //! NVIDIA's decoder on Linux (docs/LINUX.md; Windows: nvdec.rs, which hands its pictures to D3D11): NVDEC through the
 //! driver's libnvcuvid.so.1 on a CUDA context of its own (cuda.rs): H.264 and AV1 4:2:0, H.265 4:2:0 and 4:4:4, 8 and
-//! 10 bits, as the GPU decodes them (`caps`). Each picture is copied from NVDEC's surface into memory, its planes as
-//! NVDEC lays them out (NV12, P016, or three planes for 4:4:4: `PictureFormat`), and the presenter converts it on the
-//! CPU (yuv.rs, as Windows does when its GPU cannot). Nothing of NVIDIA's is shipped: the types are FFmpeg's
+//! 10 bits, as the GPU decodes them (`caps`). Each picture is copied from NVDEC's surface into GPU memory of its own
+//! (gpu_picture.rs), its planes as NVDEC lays them out (NV12, P016, or three planes for 4:4:4: `PictureFormat`); the
+//! presenter fills its OpenGL textures from it, or copies it into memory where it cannot. Nothing of NVIDIA's is shipped: the types are FFmpeg's
 //! nv-codec-headers (MIT, nvdec_sys.rs, shared with Windows: `unsigned long` is `c_ulong` there, so the layout follows
 //! the system), the functions come from the driver at run time.
 
@@ -10,11 +10,13 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::null_mut;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use queqiao_core::protocol::VideoCodec;
 
 use crate::cuda::{Cuda, Library};
+use crate::gpu_picture::Pool;
 use crate::linux_decode::{DecodedFrame, Picture, PictureFormat};
 use crate::nvdec_sys as sys;
 
@@ -254,7 +256,9 @@ pub(crate) struct NvdecDecoder {
     shared: Box<Shared>,
     codec: VideoCodec,
     pub(crate) name: String,
-    cuda: Cuda,
+    /// The pictures' GPU memory (it keeps the CUDA context while pictures live).
+    pool: Rc<Pool>,
+    cuda: Rc<Cuda>,
 }
 
 impl NvdecDecoder {
@@ -271,7 +275,7 @@ impl NvdecDecoder {
                 codec_name(codec)
             ));
         }
-        let cuda = Cuda::open(0)?;
+        let cuda = Rc::new(Cuda::open(0)?);
         let api = Box::new(Api::open()?);
         let mut shared = Box::new(Shared {
             api: &*api,
@@ -303,6 +307,7 @@ impl NvdecDecoder {
             parser,
             shared,
             codec,
+            pool: Pool::new(cuda.clone()),
             cuda,
         })
     }
@@ -328,7 +333,7 @@ impl NvdecDecoder {
         out: &mut Vec<DecodedFrame>,
     ) -> Result<(), String> {
         let (api, parser, shared) = (&self.api, self.parser, &mut self.shared);
-        let cuda = &self.cuda;
+        let (cuda, pool) = (&self.cuda, &self.pool);
         cuda.current(|| {
             let mut packet: sys::CUVIDSOURCEDATAPACKET = unsafe { zeroed() };
             packet.flags = (sys::CUVID_PKT_ENDOFPICTURE | sys::CUVID_PKT_TIMESTAMP) as _;
@@ -343,17 +348,18 @@ impl NvdecDecoder {
                 return Err(format!("NVDEC parse: CUDA error {parsed}"));
             }
             while let Some(index) = shared.shown.pop_front() {
-                out.push(show(api, cuda, shared, index, time)?);
+                out.push(show(api, pool, shared, index, time)?);
             }
             Ok(())
         })
     }
 }
 
-/// NVDEC's surface `index` copied into memory: its planes one after another, as the picture's format says.
+/// NVDEC's surface `index` copied into GPU memory of its own: its planes one below the other, as the picture's format
+/// says.
 fn show(
     api: &Api,
-    cuda: &Cuda,
+    pool: &Rc<Pool>,
     shared: &Shared,
     index: i32,
     time: i64,
@@ -380,28 +386,35 @@ fn show(
     } else {
         vec![(0, height), (aligned, height / 2)]
     };
-    let mut data = vec![0u8; row * planes.iter().map(|(_, rows)| rows).sum::<usize>()];
-    let mut copied = Ok(());
-    let mut rest = data.as_mut_slice();
-    for (first, rows) in planes {
-        let (target, after) = rest.split_at_mut(row * rows);
-        rest = after;
-        copied = copied.and_then(|()| {
-            cuda.download(
+    // In the picture's memory the planes follow one another, each `rows` rows.
+    let mut below = 0;
+    let layout: Vec<(usize, usize, usize)> = planes
+        .iter()
+        .map(|&(_, rows)| {
+            below += rows;
+            (below - rows, row, rows)
+        })
+        .collect();
+    let copied = pool.picture(row, below, layout).and_then(|picture| {
+        for (index, &(first, rows)) in planes.iter().enumerate() {
+            let (target, target_pitch) = picture.plane_at(index);
+            pool.cuda.copy_on_gpu(
                 frame + (first * pitch as usize) as u64,
                 pitch as usize,
                 target,
-                row,
+                target_pitch,
                 row,
                 rows,
-            )
-        });
-    }
+            )?;
+        }
+        Ok(picture)
+    });
     unsafe { (api.unmap_frame)(shared.decoder, frame) };
-    copied?;
+    let picture = copied?;
     Ok(DecodedFrame {
         texture: Picture {
-            data,
+            data: Vec::new(),
+            gpu: Some(picture),
             pitch: row,
             rows: height,
             format: match (shape.chroma444, shape.depth > 0) {

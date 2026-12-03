@@ -1,8 +1,8 @@
 //! The viewer's decoder on Linux (docs/LINUX.md), with the API of Windows' `H264Decoder`: NVIDIA's NVDEC on CUDA
 //! (nvdec_linux.rs: H.264, H.265, AV1) where there is one, else Intel's or AMD's decoder through VA-API (va_decode.rs:
 //! H.264, H.265 at 8 and 10 bits), else OpenH264 on the CPU for H.264 (as Windows uses when no GPU decoder works).
-//! Either way the pictures are in memory (NV12, P016 for 10 bits, planes for NVDEC's 4:4:4), which the presenter
-//! draws.
+//! NVDEC's pictures stay on the GPU (gpu_picture.rs), the others are in memory (NV12, P016 for 10 bits); the presenter
+//! draws either (NVDEC's planes: NV12, P016, or three planes for 4:4:4).
 
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig};
@@ -31,10 +31,26 @@ pub enum PictureFormat {
 
 /// A decoded picture in memory (Windows: a texture).
 pub struct Picture {
+    /// The planes in memory; empty where the picture is on the GPU only (`gpu`: `bytes` copies it out then).
     pub data: Vec<u8>,
     pub pitch: usize,
     pub rows: usize,
     pub format: PictureFormat,
+    /// NVDEC's pictures: on the GPU, as `pitch` and `rows` say once copied out (gpu_picture.rs).
+    pub gpu: Option<crate::gpu_picture::GpuPicture>,
+}
+
+impl Picture {
+    /// The planes in memory, as `pitch` and `rows` say: `data`, or the GPU's picture copied into `scratch`.
+    pub fn bytes<'a>(&'a self, scratch: &'a mut Vec<u8>) -> std::result::Result<&'a [u8], String> {
+        match &self.gpu {
+            Some(gpu) => {
+                gpu.download(scratch)?;
+                Ok(scratch)
+            }
+            None => Ok(&self.data),
+        }
+    }
 }
 
 /// One decoded picture.
@@ -203,6 +219,7 @@ impl H264Decoder {
                 pitch: width,
                 rows: height,
                 format: PictureFormat::Nv12,
+                gpu: None,
             },
             width: width as u32,
             height: height as u32,

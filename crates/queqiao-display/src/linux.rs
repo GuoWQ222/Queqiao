@@ -11,6 +11,7 @@
 pub(crate) mod annotation;
 mod cursor;
 mod forms;
+mod gl;
 mod overlay;
 mod present;
 mod status_icon;

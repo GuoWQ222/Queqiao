@@ -72,6 +72,8 @@ mod nvenc_sys;
 mod nvenc_sys12;
 mod format;
 #[cfg(target_os = "linux")]
+mod gpu_picture;
+#[cfg(target_os = "linux")]
 mod linux_decode;
 #[cfg(target_os = "linux")]
 mod linux_screen;
@@ -144,6 +146,8 @@ pub use encoder::H264Encoder;
 #[cfg(target_os = "macos")]
 pub use error::{Error, Result};
 pub use format::{Codec, EncodeFormat};
+#[cfg(target_os = "linux")]
+pub use gpu_picture::{GlTargets, GpuPicture, copy_to_gpu};
 #[cfg(target_os = "linux")]
 pub use linux_decode::{
     DecodedFrame, H264Decoder, Picture, PictureFormat, RING, av1_decodes_on_gpu, can_decode,

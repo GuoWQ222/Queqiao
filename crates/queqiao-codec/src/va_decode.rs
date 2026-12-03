@@ -469,6 +469,7 @@ fn copy(va: &Va, image: &sys::VAImage, shape: &Shape) -> Result<(Picture, u32, u
             pitch: row,
             rows: height,
             format,
+            gpu: None,
         },
         width as u32,
         height as u32,

@@ -39,7 +39,7 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
 | Colour conversion | D3D11 video processor | NVENC takes RGB itself; VA-API's video processor (VPP); a Vulkan compute shader; CPU fallback |
 | Encode | Media Foundation, NVENC, oneVPL, AMF, OpenH264 | NVENC on CUDA (same API as on Windows, CUDA device instead of D3D11), VA-API (Intel and AMD: H.264, H.265, AV1 where the GPU has them), OpenH264 |
 | Decode | MF, NVDEC, oneVPL, AMF | NVDEC on CUDA, VA-API, OpenH264 (H.264), dav1d (AV1, software); H.265 in software is left out (patents: hardware only, as on Windows) |
-| Showing pictures | D3D11 swap chain, video processor, NVDEC shader | Now: the CPU's BT.709 conversion and scaling (yuv.rs, as Windows' CPU path) into an MIT-SHM image. Next: the GPU (OpenGL or Vulkan) drawing the YUV planes with our shader; DMA-BUF imported without a copy where the driver can |
+| Showing pictures | D3D11 swap chain, video processor, NVDEC shader | The GPU: OpenGL 3.3 through EGL (loaded at run time) drawing the YUV planes with our shader into a child window over the picture; NVDEC's pictures fill its textures on the GPU (CUDA's OpenGL interop), the others are uploaded. Else (no EGL, a software renderer, QUEQIAO_PRESENTER=cpu) the CPU's BT.709 conversion and scaling (yuv.rs, as Windows' CPU path) into an MIT-SHM image. Next: VA-API's pictures imported as DMA-BUFs without a copy |
 | Windows, forms, main window | Win32 and GDI | The session window: X11 through x11rb, a connection and window per session thread as on Windows (winit allows one event loop per process, which would not let sessions run on threads of their own); on Wayland through XWayland. Forms, the main window, prompts, the banner and the session bar: egui (eframe, OpenGL) on one GUI thread, as the agent's UI thread on Windows (same pages and texts as on Windows). Its loop is ended before the agent or the viewer exits (queqiao_display::end_windows): exiting while it drew crashed NVIDIA's EGL for Wayland (2026-12-03, GNOME 46 on an RTX 5090) |
 | Tray | Shell notify icon | StatusNotifierItem (KDE, Ubuntu's GNOME with its AppIndicator extension); without one, the main window stays open instead |
 | Notices | Toasts of Queqiao's own (its app ID, name and logo, a bold heading; an account notice has "Change password" and "It was me" buttons; a click opens the main window), the tray balloon when they fail | org.freedesktop.Notifications through notify-send: Queqiao's icon and name, the heading as the summary, an account notice critical |
@@ -133,8 +133,22 @@ Konsole, Xfce's, xterm) running the viewer's helper over a Unix socket in the pr
 with a one-time token); --terminal-test passes in run_m3_linux.sh.
 
 The viewer decodes on NVIDIA GPUs with NVDEC (CUDA): H.264, and H.265 4:2:0 and 4:4:4 at 8 and 10 bits as the GPU
-decodes them, each picture copied into memory as NVDEC lays it out (NV12, P016, three planes for 4:4:4) and drawn by
-the CPU converter Windows uses when its GPU cannot (yuv.rs); else OpenH264. The agent's NVENC (CUDA, fed from memory)
+decodes them, each picture copied on the GPU into memory of its own as NVDEC lays it out (NV12, P016, three planes for
+4:4:4); else OpenH264. The session window draws them with OpenGL 3.3 through EGL (linux/gl.rs): CUDA fills its textures
+from NVDEC's pictures (registered with CUDA's OpenGL interop), the others are uploaded from memory, and one shader turns
+the planes into RGB (BT.709 limited range, bilinear, the aspect kept: as yuv.rs and macOS' Metal shader). It draws in a
+child window of the session window, under its bar and overlays, that takes no input (the session window gets it as
+before), and does not wait for the screen's refresh. Without EGL and OpenGL 3.3, with a software renderer (llvmpipe:
+slower than yuv.rs), with OpenGL on another GPU than CUDA's (then only the upload), or with QUEQIAO_PRESENTER=cpu, the
+CPU converter Windows uses when its GPU cannot (yuv.rs) draws instead; NVDEC's pictures are copied into memory for it.
+NVIDIA's EGL works on X11 (Xorg or XWayland) only with its X11 platform library (egl-x11: libnvidia-egl-xcb.so.1 and
+libnvidia-egl-xlib.so.1 with their 20_nvidia_*.json in /usr/share/egl/egl_external_platform.d), which NVIDIA's drivers
+560 and newer install; a container given the driver's libraries may lack it (then EGL falls back to Mesa's llvmpipe and
+the CPU draws). Measured 2026-12-03 on an RTX 5090 (examples/linux_present_probe on a test GNOME's XWayland, which
+compares the window's picture with yuv.rs': at most 1 apart a channel): a 2560x1440 picture shown in 0.3 ms from NVDEC's
+memory in every format, 1.7 ms uploaded as NV12, 3.0 ms as 8-bit 4:4:4, 5.1 ms as 10-bit 4:4:4; the CPU 7.6-10 ms. In a
+session from a Windows PC sending H.265 4:4:4 at 240 frames a second through a relay: decode 1.5 ms (6.2 ms with the
+copy into memory before), 236-240 pictures shown a second, 1.9 ms from a frame's arrival to its picture shown. The agent's NVENC (CUDA, fed from memory)
 makes H.265 at 8 and 10 bits: 4:2:0 10-bit from the CPU converter's P010 (BT.709 limited range in 10 bits, 64-940 /
 64-960, the same bilinear scaling as NV12), 4:4:4 10-bit from the screen's pixels widened to R10G10B10A2 (v << 2 | v >> 6,
 red in the lowest bits: NVENC's ABGR10), which NVENC turns into YUV itself, as at 8 bits (with the pictures on the

@@ -162,6 +162,8 @@ pub struct Window {
     hidden: Cell<bool>,
     /// Part of the picture lost since the viewer last asked (uncovered, or the window resized).
     repaint: Cell<bool>,
+    /// The GPU's window over the picture (gl.rs), whose exposures ask for a repaint too; 0 without one.
+    picture_window: Cell<u32>,
     closed: Cell<bool>,
     full_screen: bool,
     on_top: Cell<bool>,
@@ -370,6 +372,7 @@ impl Window {
             visible: Cell::new(shown || !detached),
             hidden: Cell::new(false),
             repaint: Cell::new(false),
+            picture_window: Cell::new(0),
             closed: Cell::new(false),
             full_screen: false,
             on_top: Cell::new(false),
@@ -1120,6 +1123,17 @@ impl Window {
 
     /// Whether the window lost part of its picture since the last call (uncovered, resized): the viewer shows its
     /// last picture again, as a still remote screen sends no new one.
+    /// Exposures of `child` (the GPU's window over the picture, present.rs) ask for the last picture again, as the
+    /// session window's own do.
+    pub(super) fn watch_exposure(&self, child: u32) {
+        self.picture_window.set(child);
+        let _ = self.connection.change_window_attributes(
+            child,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::EXPOSURE),
+        );
+        let _ = self.connection.flush();
+    }
+
     pub fn needs_repaint(&self) -> bool {
         self.repaint.replace(false)
     }
@@ -1519,7 +1533,10 @@ impl Window {
                 self.states_changed();
             }
             // A part uncovered (the session bar tucked away, a window moved off): the X server keeps no picture of it.
-            Event::Expose(expose) if expose.window == self.window && expose.count == 0 => {
+            Event::Expose(expose)
+                if (expose.window == self.window || expose.window == self.picture_window.get())
+                    && expose.count == 0 =>
+            {
                 self.repaint.set(true);
             }
             Event::MapNotify(map) if map.window == self.window => {

@@ -1,7 +1,9 @@
-//! Puts decoded pictures into the session window on X11 (Windows: present.rs): converted and scaled on the CPU
-//! (yuv.rs: BT.709 limited range in, the aspect ratio kept, black bars around) into an image the X server shares with
-//! this process (MIT-SHM), else sent in the request (a display over the network). Works without a GPU (Xvfb, virtual
-//! machines); drawing on the GPU comes with the GUI step.
+//! Puts decoded pictures into the session window on X11 (Windows: present.rs):
+//! - the GPU where OpenGL 3.3 through EGL is there and is not a software renderer (gl.rs);
+//! - else the CPU, or with QUEQIAO_PRESENTER=cpu: converted and scaled (yuv.rs: BT.709 limited range in, the aspect
+//!   ratio kept, black bars around) into an image the X server shares with this process (MIT-SHM), else sent in the
+//!   request (a display over the network). Works without a GPU (Xvfb, virtual machines). Also where the GPU fails
+//!   during the session: its window goes and the CPU draws from then on.
 
 use queqiao_capture::{Context, Device};
 use queqiao_codec::{Picture, PictureFormat};
@@ -10,8 +12,9 @@ use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
+use super::gl::GlPresenter;
 use super::window::Window;
-use super::{Result, x11_error};
+use super::{Error, Result, x11_error};
 use crate::yuv::{Layout, picture_to_bgra};
 
 /// A System V shared memory segment attached here and to the X server.
@@ -67,6 +70,10 @@ pub struct Presenter {
     shm: bool,
     /// The image when it goes in the request.
     image: Vec<u8>,
+    /// The GPU's drawing, while it works.
+    gpu: Option<GlPresenter>,
+    /// A picture on the GPU copied into memory, for the CPU.
+    scratch: Vec<u8>,
 }
 
 impl Presenter {
@@ -81,6 +88,21 @@ impl Presenter {
             .ok()
             .and_then(|cookie| cookie.reply().ok())
             .is_some();
+        let asked = std::env::var("QUEQIAO_PRESENTER").unwrap_or_default();
+        let gpu = if asked == "cpu" {
+            Err(Error::from("the CPU was asked for (QUEQIAO_PRESENTER=cpu)"))
+        } else {
+            GlPresenter::new(window, asked == "gpu")
+        };
+        let gpu = match gpu {
+            Ok(gpu) => Some(gpu),
+            Err(why) => {
+                if asked != "cpu" {
+                    eprintln!("Queqiao: OpenGL: {}; drawing on the CPU", why.message());
+                }
+                None
+            }
+        };
         Ok(Presenter {
             connection,
             window: window.window,
@@ -89,10 +111,15 @@ impl Presenter {
             shared: None,
             shm,
             image: Vec::new(),
+            gpu,
+            scratch: Vec::new(),
         })
     }
 
     pub fn description(&self) -> String {
+        if let Some(gpu) = &self.gpu {
+            return gpu.description();
+        }
         format!(
             "CPU (BT.709, bilinear, aspect kept) into {}",
             if self.shm {
@@ -106,6 +133,34 @@ impl Presenter {
     /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area (below its title
     /// bar).
     pub fn show(&mut self, picture: &Picture, size: (u32, u32), window: &Window) -> Result<()> {
+        if let Some(gpu) = self.gpu.as_mut() {
+            match gpu.show(picture, size, window) {
+                Ok(()) => return Ok(()),
+                // The CPU from now on (the GPU's window goes with it, the session window shows again).
+                Err(why) => {
+                    eprintln!(
+                        "Queqiao: OpenGL: {}; drawing on the CPU from now on",
+                        why.message()
+                    );
+                    self.gpu = None;
+                }
+            }
+        }
+        // A picture on the GPU is copied into memory first.
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let shown = self.show_cpu(picture, size, window, &mut scratch);
+        self.scratch = scratch;
+        shown
+    }
+
+    fn show_cpu(
+        &mut self,
+        picture: &Picture,
+        size: (u32, u32),
+        window: &Window,
+        scratch: &mut Vec<u8>,
+    ) -> Result<()> {
+        let data = picture.bytes(scratch)?;
         let (width, height) = window.client_size();
         let top = window.picture_top();
         let bytes = width as usize * height as usize * 4;
@@ -116,10 +171,10 @@ impl Presenter {
             PictureFormat::Yuv444P16 => Layout::Yuv444P16,
         };
         let need = layout.bytes(picture.pitch, picture.rows);
-        if picture.data.len() < need || size.0 as usize > picture.pitch {
+        if data.len() < need || size.0 as usize > picture.pitch {
             return Err(format!(
                 "a picture of {} bytes for {}x{} (pitch {})",
-                picture.data.len(),
+                data.len(),
                 size.0,
                 size.1,
                 picture.pitch
@@ -143,7 +198,7 @@ impl Presenter {
             }
             if let Some((segment, _)) = self.shared.as_mut() {
                 picture_to_bgra(
-                    &picture.data,
+                    data,
                     picture.pitch,
                     picture.rows,
                     layout,
@@ -181,7 +236,7 @@ impl Presenter {
         }
         self.image.resize(bytes, 0);
         picture_to_bgra(
-            &picture.data,
+            data,
             picture.pitch,
             picture.rows,
             layout,
