@@ -49,6 +49,10 @@ const AGENT_NOT_LOGGED_IN: u32 = 3;
 /// No session at the screen (WTSGetActiveConsoleSessionId while it changes).
 const NO_SESSION: u32 = u32::MAX;
 
+/// How long an agent whose desktop helper ended may take to leave by itself: it lets its helper go as it leaves, so
+/// the helper can end first.
+const AGENT_LEAVING: Duration = Duration::from_secs(5);
+
 struct Shared {
     status: SERVICE_STATUS_HANDLE,
     stop: Owned,
@@ -806,7 +810,12 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
             } else if current.logon && launch::user_token(console).is_ok() {
                 // The person's own agent takes over.
                 verdict = Some(("someone signed in".into(), false));
-            } else if let Some(code) = current.agent.exit_code() {
+            } else if let Some(code) = current.agent.exit_code().or_else(|| {
+                // The helper ended: the agent's own exit code decides if it is leaving too (a Quit from the tray was
+                // otherwise taken for the helper failing, and Queqiao started again).
+                current.helper.exit_code()?;
+                current.agent.exit_within(AGENT_LEAVING)
+            }) {
                 let finished = code == AGENT_QUIT || code == AGENT_NOT_LOGGED_IN;
                 verdict = Some((format!("the agent left with code {code}"), !finished));
                 if finished || !Settings::read().restart_agent {

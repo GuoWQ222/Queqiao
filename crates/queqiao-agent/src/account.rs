@@ -595,8 +595,11 @@ pub(crate) fn run_account(
             }
         }
         if quit {
+            // The person's choice: the exit code says so (0: the service does not start Queqiao again until the next
+            // sign-in), whatever sessions failed before.
             lines.push("quit from the tray icon".into());
-            break;
+            lines.push(format!("{sessions} sessions"));
+            return Ok(true);
         }
         // An update found: installed between sessions, by itself if the person lets it, or when they asked and agree.
         if let Some(found) = updater.as_ref().and_then(update::Updater::try_result) {

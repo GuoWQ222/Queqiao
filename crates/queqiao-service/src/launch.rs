@@ -7,6 +7,7 @@
 //! either, so no other program of that person can copy its handles (the channel to the helper) or write into it.
 
 use std::path::Path;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -336,7 +337,13 @@ pub struct Child {
 impl Child {
     /// The exit code once it has ended.
     pub fn exit_code(&self) -> Option<u32> {
-        match unsafe { WaitForSingleObject(self.process.0, 0) } {
+        self.exit_within(Duration::ZERO)
+    }
+
+    /// The exit code if it ends within `time`.
+    pub fn exit_within(&self, time: Duration) -> Option<u32> {
+        let milliseconds = u32::try_from(time.as_millis()).unwrap_or(u32::MAX - 1);
+        match unsafe { WaitForSingleObject(self.process.0, milliseconds) } {
             WAIT_OBJECT_0 => {
                 let mut code = 0u32;
                 unsafe { GetExitCodeProcess(self.process.0, &mut code) }
@@ -503,7 +510,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     fn own_token() -> Owned {
         let mut token = HANDLE::default();

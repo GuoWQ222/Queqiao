@@ -43,6 +43,18 @@ impl Child {
         )
     }
 
+    /// Its exit code if it ends within `time`.
+    pub fn exit_within(&mut self, time: Duration) -> Option<i32> {
+        let until = Instant::now() + time;
+        loop {
+            let code = self.exit_code();
+            if code.is_some() || Instant::now() >= until {
+                return code;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Ends it and everything in its process group: asked first (SIGTERM), made to after 3 s (SIGKILL).
     pub fn end(mut self) {
         let group = -(self.pid as libc::pid_t);

@@ -25,6 +25,9 @@ use super::{RUNTIME, log, logon};
 /// The agent's exit codes that mean "do not start me again until the next session on the screen".
 const AGENT_QUIT: i32 = 0;
 const AGENT_NOT_LOGGED_IN: i32 = 3;
+/// How long an agent whose desktop helper ended may take to leave by itself: it lets its helper go as it leaves, so
+/// the helper can end first.
+const AGENT_LEAVING: Duration = Duration::from_secs(5);
 /// Replies waiting unread before the pair is ended (as on Windows).
 const MAX_REPLIES: usize = 64;
 /// Requests from the agents waiting for the service.
@@ -666,7 +669,12 @@ fn supervise(logind: &Logind) {
             let mut verdict: Option<(String, bool)> = None;
             if active.as_ref().is_none_or(|s| s.id != current.session.id) {
                 verdict = Some(("the session on the screen changed".into(), false));
-            } else if let Some(code) = current.agent.exit_code() {
+            } else if let Some(code) = current.agent.exit_code().or_else(|| {
+                // The helper ended: the agent's own exit code decides if it is leaving too (a Quit from the tray is
+                // otherwise taken for the helper failing, and Queqiao started again).
+                current.helper.exit_code()?;
+                current.agent.exit_within(AGENT_LEAVING)
+            }) {
                 let finished = code == AGENT_QUIT || code == AGENT_NOT_LOGGED_IN;
                 verdict = Some((format!("the agent left with code {code}"), !finished));
                 if finished || !Settings::read().restart_agent {
