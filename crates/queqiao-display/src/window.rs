@@ -1016,15 +1016,6 @@ fn title_bar_click(hwnd: HWND, part: Part) {
         }
         Some(Part::Add) => push(WindowEvent::Screen(ScreenAction::Add)),
         Some(Part::Merge) => push(WindowEvent::Screen(ScreenAction::Merge)),
-        Some(Part::ControlCenter) => {
-            if crate::control_center::is_open() {
-                crate::control_center::close(false);
-            } else if let Some(corner) = title_bar::part_corner(hwnd, Part::ControlCenter) {
-                let items = PANEL.with_borrow(Clone::clone);
-                let checks = CHECKS.with_borrow(Clone::clone);
-                crate::control_center::open(hwnd, corner, items, checks, &[]);
-            }
-        }
         _ => {}
     }
 }

@@ -1,21 +1,20 @@
 //! The session window's own title bar on Linux (X11; Windows draws the same bar, title_bar.rs; the user asked for it on
 //! Linux too, 2026-12-03): the other PC's name, a tab for each of its screens (the one shown marked; a virtual screen
-//! added beside its own has a close button that takes it away again), "+" that adds one, the control center, and the
-//! window's buttons. The window manager's own title bar and frame go (_MOTIF_WM_HINTS), so the window has one title
-//! bar, as on Windows.
+//! added beside its own has a close button that takes it away again), "+" that adds one, and the window's buttons. The
+//! window manager's own title bar and frame go (_MOTIF_WM_HINTS), so the window has one title bar, as on Windows. The
+//! control center is on Queqiao's floating bar, which shows below this bar (the user, 2026-12-03: no control center
+//! button in the title bar).
 //!
 //! This is the bar's state, layout and picture, drawn on the CPU as the floating bar is (session_bar.rs); the window
 //! (window.rs) shows it in a child window at its top, above the picture, and passes it the pointer. Where the bar shows
 //! nothing the window is dragged (the window manager moves it, _NET_WM_MOVERESIZE) and a double click maximises it. In
-//! full screen there is no bar, and Queqiao's floating bar shows instead (only then).
+//! full screen there is no bar: the floating bar is at the top of the picture, as in a window.
 //!
 //! A tab dragged off the bar (up or down, or out at a side) becomes a window of its own showing that screen, which goes
 //! on following the pointer until the button is let go (`tear_off`; the session makes the window). Such a window's bar
-//! (`TitleBar::new(true)`) has its one tab, which drags the window, and no "+" or control center; at the top right,
+//! (`TitleBar::new(true)`) has its one tab, which drags the window, and no "+"; at the top right,
 //! where the close button is, a button that puts the screen back into the session window as a tab (closing the window
 //! does the same). Dragged onto the session window's bar it goes back too: the bar shows where (`set_drop_hint`).
-
-use queqiao_core::text::tr;
 
 use crate::model::{ScreenTab, TabKind};
 use crate::session_bar::{Canvas, text_width};
@@ -49,7 +48,6 @@ pub(super) enum Part {
     /// The close button of an added screen's tab.
     CloseTab(usize),
     Add,
-    ControlCenter,
     Minimize,
     Maximize,
     Close,
@@ -116,15 +114,13 @@ fn place(width: i32, name: &str, tabs: &[ScreenTab], can_add: bool, detached: bo
         parts.push((part, Place::new(right - BUTTON, 0, right, h)));
     }
     let buttons_left = width - BUTTON * 3;
-    // The control center: its gear and name (none in a screen's own window).
-    let center = if detached {
-        Place::new(buttons_left, 4, buttons_left, h - 4)
-    } else {
-        let center_width = 12 + 16 + 6 + 12 + text_width(tr("Control center"), TEXT_SIZE);
-        let center = Place::new(buttons_left - 6 - center_width, 4, buttons_left - 6, h - 4);
-        parts.push((Part::ControlCenter, center));
-        center
-    };
+    // The tabs end before the window's buttons.
+    let center = Place::new(
+        buttons_left - if detached { 0 } else { 6 },
+        4,
+        buttons_left,
+        h - 4,
+    );
     // The icon and the other PC's name.
     let icon = Place::new(12, (h - 16) / 2, 28, (h - 16) / 2 + 16);
     let name_left = icon.right + 8;
@@ -599,31 +595,6 @@ impl TitleBar {
                     canvas.line((x - 6.0, y), (x + 6.0, y), 1.2, colour);
                     canvas.line((x, y - 6.0), (x, y + 6.0), 1.2, colour);
                 }
-                Part::ControlCenter => {
-                    if let Some(pressed) = hot(*part) {
-                        canvas.fill_round(
-                            place.left,
-                            place.top,
-                            place.width(),
-                            place.bottom - place.top,
-                            6,
-                            if pressed { PRESSED } else { HOVER },
-                        );
-                    }
-                    let colour = if hot(*part).is_some() || active {
-                        TEXT
-                    } else {
-                        MUTED
-                    };
-                    canvas.icon("\u{E713}", place.left + 12, cy - 8, colour);
-                    canvas.text(
-                        tr("Control center"),
-                        place.left + 12 + 16 + 6,
-                        cy,
-                        TEXT_SIZE,
-                        colour,
-                    );
-                }
                 Part::Minimize | Part::Maximize | Part::Close | Part::Merge => {
                     let red = *part == Part::Close;
                     if let Some(pressed) = hot(*part) {
@@ -812,8 +783,7 @@ mod tests {
         assert!(first.right < second.left);
         let add = bar.part_place(Part::Add).expect("+");
         assert!(add.left > second.right);
-        let center = bar.part_place(Part::ControlCenter).expect("control center");
-        assert!(center.left > add.right && center.right < minimize.left);
+        assert!(add.right < minimize.left);
         // The added screen's tab has its close button, which is found first.
         let close_tab = bar.part_place(Part::CloseTab(1)).expect("close of tab 1");
         let (x, y) = close_tab.middle();
@@ -866,7 +836,6 @@ mod tests {
         );
         assert_eq!(own.part_place(Part::Close), None);
         assert_eq!(own.part_place(Part::Add), None);
-        assert_eq!(own.part_place(Part::ControlCenter), None);
     }
 
     #[test]
@@ -878,8 +847,7 @@ mod tests {
             .rev()
             .find_map(|index| bar.part_place(Part::Tab(index)))
         {
-            let center = bar.part_place(Part::ControlCenter).expect("control center");
-            assert!(last.right <= center.left - 8);
+            assert!(last.right <= minimize.left - 8);
         }
         let picture = bar.paint();
         assert_eq!((picture.width, picture.height), (520, HEIGHT));

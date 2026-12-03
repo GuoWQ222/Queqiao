@@ -397,9 +397,6 @@ pub(crate) struct Bar {
     level: usize,
     /// What the bar was drawn with last.
     drawn: Option<Drawn>,
-    /// The bar is not shown at all (Linux: the session window has its own title bar, outside full screen); the card
-    /// still is.
-    bar_hidden: bool,
 }
 
 impl Bar {
@@ -443,14 +440,7 @@ impl Bar {
             button_widths,
             level: 0,
             drawn: None,
-            bar_hidden: false,
         }
-    }
-
-    /// The bar not shown at all (the session window shows its own title bar: the bar is for full screen only, as
-    /// the user wants it, 2026-12-03), or shown again.
-    pub(crate) fn set_bar_hidden(&mut self, hidden: bool) {
-        self.bar_hidden = hidden;
     }
 
     /// Whether `which` shows, and where.
@@ -650,13 +640,7 @@ impl Bar {
             }
         }
         self.bar_out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
-        let state = (
-            self.bar_out && !self.bar_hidden,
-            self.level,
-            self.hover,
-            self.area,
-            self.bar_hidden,
-        );
+        let state = (self.bar_out, self.level, self.hover, self.area);
         if self.drawn != Some(state) {
             self.drawn = Some(state);
             self.draw_bar(pieces);
@@ -686,13 +670,6 @@ impl Bar {
     }
 
     fn draw_bar(&mut self, pieces: &mut dyn Pieces) {
-        if self.bar_hidden {
-            self.places.clear();
-            self.hover = None;
-            self.hide(pieces, Which::Bar);
-            self.hide(pieces, Which::Tip);
-            return;
-        }
         if !self.bar_out {
             // The tab: a small gold-edged pill at the top centre.
             let (width, height) = TAB_SIZE;
@@ -960,7 +937,7 @@ impl Bar {
 }
 
 /// What the bar is drawn with: out or tucked, its level, the button under the pointer, the window's size.
-type Drawn = (bool, usize, Option<usize>, (i32, i32), bool);
+type Drawn = (bool, usize, Option<usize>, (i32, i32));
 
 #[cfg(test)]
 mod tests {

@@ -35,6 +35,8 @@ struct XPieces {
     windows: [u32; 3],
     pictures: [Option<Canvas>; 3],
     mapped: [bool; 3],
+    /// The session window's own title bar's height (0 in full screen): the pieces go below it.
+    top: i32,
 }
 
 fn index(which: Which) -> usize {
@@ -75,7 +77,7 @@ impl Pieces for XPieces {
             self.windows[at],
             &ConfigureWindowAux::new()
                 .x(x)
-                .y(y)
+                .y(y + self.top)
                 .width(width.max(1) as u32)
                 .height(height.max(1) as u32)
                 .stack_mode(StackMode::ABOVE),
@@ -130,7 +132,7 @@ impl Pieces for XPieces {
     fn move_to(&mut self, which: Which, x: i32, y: i32) {
         let _ = self.connection.configure_window(
             self.windows[index(which)],
-            &ConfigureWindowAux::new().x(x).y(y),
+            &ConfigureWindowAux::new().x(x).y(y + self.top),
         );
     }
 
@@ -147,6 +149,8 @@ impl Pieces for XPieces {
 pub struct SessionOverlay {
     bar: Bar,
     x: XPieces,
+    /// The session window's size, its title bar included.
+    size: (i32, i32),
 }
 
 impl SessionOverlay {
@@ -269,7 +273,9 @@ impl SessionOverlay {
                 windows: [bar, card, tip],
                 pictures: [None, None, None],
                 mapped: [false; 3],
+                top: 0,
             },
+            size: area,
         };
         overlay.tick();
         Ok(overlay)
@@ -360,7 +366,7 @@ impl SessionOverlay {
 
     /// Where the bar's button `id` ends (its bottom right, in the session window), while it shows.
     pub fn anchor_of(&self, id: u16) -> Option<(i32, i32)> {
-        self.bar.anchor_of(id)
+        self.bar.anchor_of(id).map(|(x, y)| (x, y + self.x.top))
     }
 
     /// Follows the pointer and the session window's size, brings the bar out or tucks it away. Called often (the
@@ -369,10 +375,13 @@ impl SessionOverlay {
         while let Ok(Some(event)) = self.x.connection.poll_for_event() {
             self.handle(event);
         }
-        // The bar in full screen only (the user, 2026-12-03): in a window, its own title bar has the other PC's name,
-        // its screens and the control center.
-        self.bar
-            .set_bar_hidden(super::window::bar_height_of(self.x.owner) > 0);
+        // Below the session window's own title bar (none in full screen): the bar shows in a window too, with the
+        // control center on it (the user, 2026-12-03: no control center button in the title bar).
+        let top = super::window::bar_height_of(self.x.owner);
+        if top != self.x.top {
+            self.x.top = top;
+            self.bar.resized(self.size.0, self.size.1 - top);
+        }
         self.bar.tick(&mut self.x);
         let _ = self.x.connection.flush();
     }
@@ -389,12 +398,15 @@ impl SessionOverlay {
                 }
             }
             Event::ConfigureNotify(configure) if configure.window == owner => {
-                self.bar
-                    .resized(i32::from(configure.width), i32::from(configure.height));
+                self.size = (i32::from(configure.width), i32::from(configure.height));
+                self.bar.resized(self.size.0, self.size.1 - self.x.top);
             }
+            // In the pieces' coordinates (from the title bar's bottom).
             Event::MotionNotify(motion) if motion.event == owner => {
-                self.bar
-                    .pointer_at(Some((i32::from(motion.event_x), i32::from(motion.event_y))));
+                self.bar.pointer_at(Some((
+                    i32::from(motion.event_x),
+                    i32::from(motion.event_y) - self.x.top,
+                )));
             }
             Event::MotionNotify(motion) if motion.event == bar => {
                 self.bar

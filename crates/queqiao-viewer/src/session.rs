@@ -108,7 +108,6 @@ pub(crate) const MENU_PORT_MAPPING: u16 = 0x1770;
 /// That PC's resolution (the control center's Screen group): back to its own, the size fitting this window, and its
 /// sizes (MENU_DISPLAY_MODES + 16 * index, at most 24).
 pub(crate) const MENU_DISPLAY_OWN: u16 = 0x1780;
-pub(crate) const MENU_DISPLAY_FIT: u16 = 0x1790;
 pub(crate) const MENU_DISPLAY_MODES: u16 = 0x1800;
 pub(crate) const MAX_DISPLAY_MODES: u16 = 24;
 
@@ -1483,8 +1482,8 @@ pub(crate) fn run_session(
     if side_only {
         lines.push("files or command line only: no desktop view, no pictures".into());
     }
-    // Queqiao's bar at the top (tucked away when the pointer leaves it; on Windows in full screen only, where a window
-    // has its own title bar with the screens' tabs and the control center): the other PC's name with the delay's dot
+    // Queqiao's bar at the top (tucked away when the pointer leaves it; in a window as in full screen, below the
+    // window's title bar with the screens' tabs): the other PC's name with the delay's dot
     // and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
     use queqiao_display::{BAR_END, BAR_MORE, BarButton, Figures, SessionOverlay};
@@ -2115,15 +2114,6 @@ pub(crate) fn run_session(
                     MENU_DISPLAY_OWN => {
                         display_wanted = Some(DisplayChoice::Own);
                         Some(Command::DisplayMode { width: 0, height: 0 })
-                    }
-                    MENU_DISPLAY_FIT => {
-                        display_wanted = Some(DisplayChoice::Fit);
-                        that_resolution.as_ref().and_then(|display| {
-                            let (width, height) = window.client_size();
-                            let fit = display_fit(&display.sizes, (width, height))?;
-                            lines.push(format!("that PC's resolution to fit this window ({width}x{height}): {}x{}", fit.0, fit.1));
-                            Some(Command::DisplayMode { width: fit.0, height: fit.1 })
-                        })
                     }
                     id if (MENU_DISPLAY_MODES..MENU_DISPLAY_MODES + 16 * MAX_DISPLAY_MODES).contains(&id) => that_resolution
                         .as_ref()
@@ -3570,9 +3560,6 @@ pub(crate) fn run_session(
                                 {
                                     None
                                 }
-                                Some(DisplayChoice::Fit) => {
-                                    display_fit(&sizes, window.client_size())
-                                }
                                 Some(DisplayChoice::Size(width, height)) => {
                                     if !sizes.contains(&(width, height)) {
                                         lines.push(format!(
@@ -3581,7 +3568,9 @@ pub(crate) fn run_session(
                                     }
                                     sizes.contains(&(width, height)).then_some((width, height))
                                 }
-                                Some(DisplayChoice::Own) | None => None,
+                                // "Fit this window" (kept by an earlier version): no longer offered, Super Screen's
+                                // does it.
+                                Some(DisplayChoice::Own | DisplayChoice::Fit) | None => None,
                             };
                             if let Some((width, height)) = wanted.filter(|size| *size != current) {
                                 peer.send_data(
@@ -4606,15 +4595,6 @@ fn super_fit(window: (u32, u32)) -> (u16, u16) {
     )
 }
 
-/// That PC's resolution nearest to a window's drawing area of `window` pixels, of the `sizes` it offers.
-fn display_fit(sizes: &[(u16, u16)], window: (u32, u32)) -> Option<(u16, u16)> {
-    let sizes: Vec<(u32, u32)> = sizes
-        .iter()
-        .map(|(w, h)| (u32::from(*w), u32::from(*h)))
-        .collect();
-    crate::control::fitting(&sizes, window).map(|(w, h)| (w as u16, h as u16))
-}
-
 /// `value` mouse counts at `percent` speed; what is left of a count is kept in `rest` (hundredths) for the next.
 /// That PC's screens named for the menus and the title bar's tabs, as their kinds (ScreenKinds) say: its own "Screen
 /// n", virtual ones added beside them "Virtual screen n", the virtual screen standing in for them "Super Screen" while
@@ -4876,7 +4856,7 @@ mod tests {
         ids.extend(crate::annotate::menu_ids());
         // The control center's own (no system-menu item): that PC's resolutions, Super Screen, the Network group with
         // as many relay servers as there are ids for.
-        ids.extend([MENU_DISPLAY_OWN, MENU_DISPLAY_FIT]);
+        ids.push(MENU_DISPLAY_OWN);
         ids.extend((0..MAX_DISPLAY_MODES).map(|index| MENU_DISPLAY_MODES + 16 * index));
         ids.extend([MENU_SUPER_OFF, MENU_SUPER_FIT, MENU_SUPER_SCALE_AUTO]);
         ids.extend(

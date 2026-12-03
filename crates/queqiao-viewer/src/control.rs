@@ -10,15 +10,15 @@ use queqiao_display::{PanelIcon, PanelItem};
 
 use crate::session::{
     MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_ADD_SCREEN, MENU_CHROMA444,
-    MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_FIT,
-    MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS,
-    MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE,
-    MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY,
-    MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS,
-    MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART,
-    MENU_RESTART_QUEQIAO, MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND,
-    MENU_SUPER_FIT, MENU_SUPER_OFF, MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES,
-    MENU_TEN_BIT, MENU_TERMINAL, MENU_VOLUME,
+    MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_MODES,
+    MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS, MENU_FULL_SCREEN,
+    MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MOUSE_SPEED,
+    MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE,
+    MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO,
+    MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO,
+    MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
+    MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
+    MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
@@ -36,16 +36,6 @@ pub(crate) struct ThatResolution {
     pub(crate) own: (u16, u16),
     pub(crate) sizes: Vec<(u16, u16)>,
     pub(crate) note: String,
-}
-
-/// The size of `sizes` nearest to `wanted` that fits in it (this window); else the smallest.
-pub(crate) fn fitting(sizes: &[(u32, u32)], wanted: (u32, u32)) -> Option<(u32, u32)> {
-    sizes
-        .iter()
-        .copied()
-        .filter(|(w, h)| *w <= wanted.0 && *h <= wanted.1)
-        .max_by_key(|(w, h)| (w * h, *w))
-        .or_else(|| sizes.iter().copied().min_by_key(|(w, h)| w * h))
 }
 
 /// Super Screen as that PC last told it: on (and the virtual screen's size), or why it did not change; and the scale
@@ -226,12 +216,8 @@ pub(crate) fn screen_items(
         ),
         Some(display) => {
             let own = format!("{} ({}x{})", tr("Its own"), display.own.0, display.own.1);
+            // No "Fit this window" here: Super Screen's does it (the user, 2026-12-03).
             items.push(PanelItem::radio(MENU_DISPLAY_OWN, &own));
-            items.push(
-                PanelItem::action(MENU_DISPLAY_FIT, tr("Fit this window")).detail(tr(
-                    "The size of that PC's screen nearest to this window's, for a sharp picture.",
-                )),
-            );
             // Its sizes in a menu of their own (the user, 2026-11-28: the Screen menu was too long with them).
             items.push(PanelItem::group(
                 PanelIcon::Screen,
@@ -496,15 +482,6 @@ mod tests {
         assert_eq!(automatic_scale((1920, 1080), (3840, 2160), 96), 100);
         // The narrower side decides (the picture keeps its shape).
         assert_eq!(automatic_scale((1920, 1080), (1920, 720), 96), 150);
-    }
-
-    #[test]
-    fn the_size_fitting_this_window_is_the_largest_inside_it() {
-        let sizes = [(2560, 1440), (1920, 1080), (1600, 900), (1280, 1024)];
-        assert_eq!(super::fitting(&sizes, (1920, 1050)), Some((1600, 900)));
-        assert_eq!(super::fitting(&sizes, (3840, 2160)), Some((2560, 1440)));
-        assert_eq!(super::fitting(&sizes, (1000, 700)), Some((1280, 1024)));
-        assert_eq!(super::fitting(&[], (1000, 700)), None);
     }
 
     #[test]

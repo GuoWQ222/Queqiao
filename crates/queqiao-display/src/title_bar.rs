@@ -1,7 +1,8 @@
 //! The session window's own title bar on Windows (2026-12-03, for a user's request: the screens of the controlled PC as
 //! tabs in the window's title bar; the user chose the title bar over Queqiao's floating bar): the other PC's name, a
 //! tab for each of its screens (the one shown marked; a virtual screen added beside its own has a close button that
-//! takes it away again), "+" that adds one, the control center, and the window's buttons.
+//! takes it away again), "+" that adds one, and the window's buttons. The control center is on Queqiao's floating bar,
+//! which shows in a window as in full screen (the user, 2026-12-03: no control center button in the title bar).
 //!
 //! Windows' frame stays on the other three sides (resizing, the shadow, snapping): only the top of it goes
 //! (WM_NCCALCSIZE), and the top of the client area is this bar, drawn here with GDI. Where it shows nothing Windows is
@@ -9,20 +10,19 @@
 //! window menu with a right click there as before; over the maximise button it is told that button, for Windows 11's
 //! snap layouts. The picture is a child window below the bar (the swap chain's), which the mouse passes through to the
 //! session window: its mouse messages come as before, counted from the picture's top.
-//! In full screen there is no bar: the picture fills the window, and Queqiao's floating bar shows instead (only
-//! then). The window's title is the other PC's name; a notice of the session's shows in the bar's free room for a few
+//! In full screen there is no bar: the picture fills the window, with Queqiao's floating bar at its top as in a window.
+//! The window's title is the other PC's name; a notice of the session's shows in the bar's free room for a few
 //! seconds.
 //!
 //! A tab dragged off the bar (up or down, or out at a side) becomes a window of its own showing that screen, which
 //! goes on following the pointer until the button is let go (the session makes it; `tear_off`). Such a window's bar
-//! (`begin(true)`) has its one tab, which drags it as the caption does, and no "+" or control center; at the top
+//! (`begin(true)`) has its one tab, which drags it as the caption does, and no "+"; at the top
 //! right, where the close button was, a button that puts the screen back into the session window as a tab again
 //! (closing the window does the same). Dragged onto the session window's bar it goes back too: the bar shows where
 //! (`set_drop_hint`).
 
 use std::cell::RefCell;
 
-use queqiao_core::text::tr;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BS_SOLID, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen,
@@ -72,7 +72,6 @@ pub(crate) enum Part {
     /// The close button of an added screen's tab.
     CloseTab(usize),
     Add,
-    ControlCenter,
     Minimize,
     Maximize,
     Close,
@@ -242,7 +241,7 @@ pub(crate) fn set_tabs(hwnd: HWND, name: &str, tabs: &[ScreenTab], current: usiz
     }
 }
 
-/// A notice shown in the bar's free room, between the tabs and the control center (None: none).
+/// A notice shown in the bar's free room, between the tabs and the window's buttons (None: none).
 pub(crate) fn set_notice(hwnd: HWND, text: Option<&str>) {
     let changed = with_bar(hwnd, |bar| {
         let changed = bar.notice.as_deref() != text;
@@ -599,26 +598,14 @@ fn place(
             },
         ));
     }
+    // The tabs end before the window's buttons (the control center is on the floating bar, which shows in a window
+    // too: the user, 2026-12-03).
     let buttons_left = width - button * 3;
-    // The control center: its glyph and name (none in a screen's own window).
-    let center = if detached {
-        RECT {
-            left: buttons_left,
-            top: px(4, s),
-            right: buttons_left,
-            bottom: h - px(4, s),
-        }
-    } else {
-        let center_width =
-            px(12 + 16 + 6 + 12, s) + text_width(dc, fonts.text, tr("Control center"));
-        let center = RECT {
-            left: buttons_left - px(6, s) - center_width,
-            top: px(4, s),
-            right: buttons_left - px(6, s),
-            bottom: h - px(4, s),
-        };
-        parts.push((Part::ControlCenter, center));
-        center
+    let center = RECT {
+        left: buttons_left - if detached { 0 } else { px(6, s) },
+        top: px(4, s),
+        right: buttons_left,
+        bottom: h - px(4, s),
     };
     // The icon and the other PC's name.
     let icon_size = px(16, s);
@@ -951,27 +938,6 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
                     let colour = if hot(*part).is_some() { TEXT } else { MUTED };
                     text(dc, fonts.glyphs, "\u{E710}", *place, colour, DT_CENTER);
                 }
-                Part::ControlCenter => {
-                    if let Some(pressed) = hot(*part) {
-                        round_fill(dc, *place, if pressed { PRESSED } else { HOVER }, s);
-                    }
-                    let colour = if hot(*part).is_some() || active {
-                        TEXT
-                    } else {
-                        MUTED
-                    };
-                    let glyph = RECT {
-                        left: place.left + px(12, s),
-                        right: place.left + px(12 + 16, s),
-                        ..*place
-                    };
-                    text(dc, fonts.glyphs, "\u{E713}", glyph, colour, DT_CENTER);
-                    let label = RECT {
-                        left: glyph.right + px(6, s),
-                        ..*place
-                    };
-                    text(dc, fonts.text, tr("Control center"), label, colour, DT_LEFT);
-                }
                 Part::Minimize | Part::Maximize | Part::Close | Part::Merge => {
                     let red = *part == Part::Close;
                     if let Some(pressed) = hot(*part) {
@@ -1251,7 +1217,7 @@ pub(crate) fn click(hwnd: HWND, part: Part) -> Option<Part> {
     None
 }
 
-/// A part's bottom right on the screen (the control center opens under its button).
+/// A part's bottom right on the screen (tests click there).
 pub(crate) fn part_corner(hwnd: HWND, part: Part) -> Option<POINT> {
     let place = layout(hwnd)?
         .into_iter()

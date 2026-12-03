@@ -104,8 +104,7 @@ fn set_bar_height(window: u32, height: Option<i32>) {
     }
 }
 
-/// Tests: a part of the title bar by name ("tab N", "close N", "add", "merge", "center", "minimize", "maximize",
-/// "close").
+/// Tests: a part of the title bar by name ("tab N", "close N", "add", "merge", "minimize", "maximize", "close").
 fn test_part(name: &str) -> Option<Part> {
     match name.split_once(' ') {
         Some(("tab", n)) => n.parse().ok().map(Part::Tab),
@@ -113,7 +112,6 @@ fn test_part(name: &str) -> Option<Part> {
         _ => match name {
             "add" => Some(Part::Add),
             "merge" => Some(Part::Merge),
-            "center" => Some(Part::ControlCenter),
             "minimize" => Some(Part::Minimize),
             "maximize" => Some(Part::Maximize),
             "close" => Some(Part::Close),
@@ -440,7 +438,8 @@ impl Window {
         );
     }
 
-    /// The control center's items (the bar's "Control center" opens it); its check marks follow `check_menu_item`.
+    /// The control center's items (the floating bar's "Control center" opens it); its check marks follow
+    /// `check_menu_item`.
     pub fn set_panel(&self, items: Vec<PanelItem>) {
         *self.panel.borrow_mut() = items;
     }
@@ -457,21 +456,13 @@ impl Window {
             *self.center.borrow_mut() = None;
             return;
         }
-        // Under the bar's "Control center" (in full screen: at the top right, under the floating bar).
-        let button = self
-            .bar
-            .borrow_mut()
-            .part_place(Part::ControlCenter)
-            .filter(|_| self.bar_shown.get());
-        let position = self.screen_origin().map(|(x, y)| match button {
-            Some(button) => [
-                (x + button.right - 610).max(x) as f32,
-                (y + HEIGHT + 4) as f32,
-            ],
-            None => [
+        // At the top right, under the floating bar (which is below the title bar, in a window).
+        let top = if self.bar_shown.get() { HEIGHT } else { 0 };
+        let position = self.screen_origin().map(|(x, y)| {
+            [
                 (x + self.size.0 as i32 - 610).max(x) as f32,
-                (y + 52) as f32,
-            ],
+                (y + top + 52) as f32,
+            ]
         });
         let center = crate::desktop::control_center::ControlCenter::open(
             self.panel.borrow().clone(),
@@ -606,15 +597,12 @@ impl Window {
     }
 
     /// Tests: where a part of the title bar is on the screen (its middle): as `click_title_bar_for_test` names them,
-    /// and "center", "minimize", "maximize", "close", or "room" (the free room the window is dragged by).
+    /// and "minimize", "maximize", "close", or "room" (the free room the window is dragged by).
     pub fn title_bar_point_for_test(&self, part: &str) -> Option<(i32, i32)> {
         let (left, top) = self.screen_origin()?;
         let mut bar = self.bar.borrow_mut();
         if part == "room" {
-            let right = bar
-                .part_place(Part::ControlCenter)
-                .or_else(|| bar.part_place(Part::Minimize))?
-                .left;
+            let right = bar.part_place(Part::Minimize)?.left;
             return Some((left + right - 30, top + HEIGHT / 2));
         }
         let place = bar.part_place(test_part(part)?)?;
@@ -833,10 +821,6 @@ impl Window {
                 .map(|tab| WindowEvent::Screen(ScreenAction::Remove(tab.screen))),
             Part::Add => Some(WindowEvent::Screen(ScreenAction::Add)),
             Part::Merge => Some(WindowEvent::Screen(ScreenAction::Merge)),
-            Part::ControlCenter => {
-                self.open_panel((0, 0), &[]);
-                None
-            }
             Part::Minimize => {
                 self.set_minimized(true);
                 None

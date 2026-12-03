@@ -172,7 +172,8 @@ pub struct WindowChoice {
     pub size: (u32, u32),
 }
 
-/// That PC's resolution as chosen: its own, the size nearest to this window's, or a size.
+/// That PC's resolution as chosen: its own, the size nearest to this window's (kept by earlier versions: the viewer
+/// no longer offers it, Super Screen's "Fit this window" does that), or a size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayChoice {
     Own,
