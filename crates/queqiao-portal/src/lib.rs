@@ -68,6 +68,8 @@ pub struct StreamInfo {
     pub pointer_node: Option<u32>,
     /// The pictures recorded as the monitor's area of the stage (GNOME's own screen cast; see mutter.rs).
     pub area: bool,
+    /// The screen's refresh rate where it is known: a monitor's (GNOME's own screen cast), Super Screen's virtual one.
+    pub refresh: Option<u32>,
 }
 
 impl StreamInfo {
@@ -83,6 +85,7 @@ impl StreamInfo {
             path: recorded.path.clone(),
             pointer_node: recorded.pointer_node,
             area: recorded.area,
+            refresh: recorded.refresh,
         }
     }
 }
@@ -378,6 +381,7 @@ impl PortalSession {
                     path: String::new(),
                     pointer_node: None,
                     area: false,
+                    refresh: None,
                 }),
                 pipewire: Mutex::new(Some(pipewire)),
                 asked,
@@ -407,17 +411,21 @@ impl PortalSession {
             return Err("the session has no stream".into());
         };
         // By its connector; mutter's own primary ("") where the layout cannot be read.
-        let connector = display_config::screens()
-            .ok()
-            .and_then(|screens| {
-                screens
-                    .get(index)
-                    .or_else(|| screens.iter().find(|screen| screen.primary))
-                    .map(|screen| screen.connector.clone())
-            })
+        let screen = display_config::screens().ok().and_then(|screens| {
+            screens
+                .get(index)
+                .or_else(|| screens.iter().find(|screen| screen.primary))
+                .cloned()
+        });
+        let connector = screen
+            .as_ref()
+            .map(|screen| screen.connector.clone())
             .unwrap_or_default();
         session
-            .record(&mutter::Source::Monitor(connector))
+            .record(
+                &mutter::Source::Monitor(connector),
+                screen.map(|screen| screen.refresh),
+            )
             .map(|recorded| StreamInfo::of(&recorded))
     }
 

@@ -26,7 +26,9 @@
 //! buffering off). An area's follow-up records the area as it is, without a redraw. In shared memory both draw the
 //! picture for the recording (the stage painted into the buffer), so the area costs the same; into a DMA-BUF, a
 //! monitor's picture is copied from the monitor's own and an area's is drawn. Where the area cannot be recorded, the
-//! monitor's own recording takes the pictures.
+//! monitor's own recording takes the pictures. So it does for a monitor that shows more than AREA_FPS frames a second:
+//! mutter (46) records an area at most 60 times a second whatever the monitors show (its area recording's frame rate),
+//! a monitor at its own refresh rate.
 //!
 //! Super Screen opens a session of its own recording a virtual monitor (RecordVirtual: mutter makes it at the size the
 //! PipeWire stream agrees on, and removes it when the stream or the session ends), pictures and pointer on the one
@@ -95,7 +97,12 @@ pub(crate) struct Recorded {
     pub(crate) pointer_node: Option<u32>,
     /// The pictures recorded as the monitor's area of the stage (see the top of this file).
     pub(crate) area: bool,
+    /// The screen's refresh rate where it is known.
+    pub(crate) refresh: Option<u32>,
 }
+
+/// The most frames a second mutter records an area in (see the top of this file).
+const AREA_FPS: u32 = 60;
 
 /// A stream recorded, not started yet: its object path, and its node once it comes.
 struct Adding {
@@ -205,8 +212,9 @@ impl MutterSession {
 
     /// The stream of `source`: the one recorded already, else recorded now and started (the first starts the
     /// session; a later one is started on the running session by itself), once its PipeWire node is there. A monitor's
-    /// pointer apart comes on a recording of its own, started with it (see the top of this file).
-    pub(crate) fn record(&self, source: &Source) -> Result<Recorded, String> {
+    /// pointer apart comes on a recording of its own, started with it (see the top of this file). `refresh`: the
+    /// screen's refresh rate where it is known.
+    pub(crate) fn record(&self, source: &Source, refresh: Option<u32>) -> Result<Recorded, String> {
         let mut streams = self
             .streams
             .lock()
@@ -224,8 +232,11 @@ impl MutterSession {
             // The monitor's own recording carries the pointer, and gives the place and size of the pictures' area.
             let monitor = self.add(&screen, source, Some(CURSOR_METADATA))?;
             let parameters = parameters(&monitor.stream);
+            let area_keeps_up = refresh.is_none_or(|hz| hz <= AREA_FPS);
             let area = match (pair(&parameters, "position"), pair(&parameters, "size")) {
-                (Some(position), Some(size)) => self.add_area(&screen, position, size).ok(),
+                (Some(position), Some(size)) if area_keeps_up => {
+                    self.add_area(&screen, position, size).ok()
+                }
                 _ => None,
             };
             match area {
@@ -278,6 +289,7 @@ impl MutterSession {
             position: pair(&parameters, "position").unwrap_or((0, 0)),
             pointer_node,
             area,
+            refresh,
         };
         streams.push(recorded.clone());
         Ok(recorded)

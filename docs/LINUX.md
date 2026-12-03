@@ -189,7 +189,10 @@ lost), so a window's last change reached the viewer only with the screen's next 
 follow-up records the area as it is, with no redraw waited for. In shared memory mutter draws a monitor's picture for
 the recording just as an area's (the stage painted into the buffer: the same work); into a DMA-BUF (below) a monitor's
 picture is copied from the monitor's own and an area's is drawn, both on the GPU. Where RecordArea fails, the monitor's
-own recording without the pointer takes the pictures as before.
+own recording without the pointer takes the pictures as before, and so it does for a monitor faster than 60 Hz: mutter
+(46) records an area at most 60 times a second (its area recording's frame rate, whatever the monitors show), a monitor
+at the monitor's refresh rate. The screen's refresh rate comes from GNOME's display settings (the monitor's current
+mode), so a session there offers up to that rate (at most 240 frames a second); the portal's screens count as 60 Hz.
 
 Pictures on the GPU (2026-12-03): where NVIDIA's encoder is there (libnvidia-encode, software encoding not forced) and
 EGL has NVIDIA's device with DMA-BUF import, each pictures' stream offers BGRx and BGRA as DMA-BUFs in the layouts the

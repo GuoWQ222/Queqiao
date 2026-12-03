@@ -95,7 +95,7 @@ pub fn start(width: u32, height: u32, refresh: u32, scale: f64) -> Result<(), St
         }
     };
     let session = mutter::MutterSession::open()?;
-    let recorded = session.record(&mutter::Source::Virtual(width, height))?;
+    let recorded = session.record(&mutter::Source::Virtual(width, height), Some(refresh))?;
     note(format!(
         "Super Screen: GNOME's ScreenCast (API {}) records a virtual monitor of {width}x{height} at {refresh} Hz \
          (RecordVirtual{}); this PC's layout before: {}",

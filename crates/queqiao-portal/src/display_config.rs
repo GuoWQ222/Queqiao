@@ -213,7 +213,8 @@ impl Layout {
 }
 
 /// One of the screens GNOME shows (a logical monitor): its monitor's connector (a mirrored screen's first), its place
-/// and size in the desktop's coordinates, and whether it is the primary one.
+/// and size in the desktop's coordinates, whether it is the primary one, and its monitor's refresh rate (rounded: a
+/// 59.94 Hz mode is 60).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Screen {
     pub connector: String,
@@ -222,6 +223,7 @@ pub struct Screen {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    pub refresh: u32,
 }
 
 /// The screens GNOME shows, in order of place (left to right, then top to bottom): the order a session counts them in,
@@ -263,6 +265,7 @@ pub(crate) fn screens_of(state: &State) -> Vec<Screen> {
                 width: width.round().max(1.0) as u32,
                 height: height.round().max(1.0) as u32,
                 primary: *primary,
+                refresh: mode.3.round().max(1.0) as u32,
             })
         })
         .collect();
@@ -519,6 +522,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     primary: true,
+                    refresh: 60,
                 },
                 Screen {
                     connector: "Meta-1".into(),
@@ -527,9 +531,13 @@ mod tests {
                     width: 2560,
                     height: 1440,
                     primary: false,
+                    refresh: 60,
                 },
             ]
         );
+        // A 239.96 Hz mode counts as 240.
+        state.1[1].1[0].3 = 239.96;
+        assert_eq!(screens_of(&state)[1].refresh, 240);
         // The logical layout mode at scale 2, and the second screen turned a quarter.
         state
             .3

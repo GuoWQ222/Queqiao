@@ -120,7 +120,7 @@ impl PortalDuplicator {
                 output: format!("{}{pointer_failed}", portal.describe()),
                 width: shown.size.0,
                 height: shown.size.1,
-                refresh_hz: 60.0,
+                refresh_hz: shown.refresh.map_or(60.0, f64::from),
                 rotation: 0,
                 method: "ScreenCast portal + PipeWire",
                 left: shown.position.0,
