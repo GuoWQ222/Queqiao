@@ -103,6 +103,15 @@ pub(crate) struct Api {
         *mut sys::VAImage,
     ) -> Status,
     pub(crate) destroy_image: unsafe extern "C" fn(Display, sys::VAImageID) -> Status,
+    pub(crate) get_image: unsafe extern "C" fn(
+        Display,
+        sys::VASurfaceID,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        sys::VAImageID,
+    ) -> Status,
     pub(crate) put_image: unsafe extern "C" fn(
         Display,
         sys::VASurfaceID,
@@ -476,6 +485,7 @@ unsafe fn load(library: &Library) -> Result<Api, String> {
             derive_image: library.function(c"vaDeriveImage")?,
             create_image: library.function(c"vaCreateImage")?,
             destroy_image: library.function(c"vaDestroyImage")?,
+            get_image: library.function(c"vaGetImage")?,
             put_image: library.function(c"vaPutImage")?,
         })
     }

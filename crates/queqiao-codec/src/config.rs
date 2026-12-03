@@ -114,10 +114,13 @@ pub enum DecoderChoice {
     Nvdec,
     /// AMD's decoder driven directly (AMF).
     Amf,
+    /// Intel's or AMD's decoder through VA-API (Linux).
+    Vaapi,
 }
 
 impl DecoderChoice {
-    /// `Auto`, unless the test switch `QUEQIAO_FORCE` says `decode:hardware` or `decode:software`.
+    /// `Auto`, unless the test switch `QUEQIAO_FORCE` says `decode:hardware`, `decode:vpl`, `decode:nvdec`,
+    /// `decode:amf`, `decode:vaapi` or `decode:software`.
     pub fn from_env() -> Self {
         match queqiao_core::forced("decode").as_deref() {
             Some("hardware") => Self::Hardware,
@@ -125,6 +128,7 @@ impl DecoderChoice {
             Some("vpl") => Self::Vpl,
             Some("nvdec") => Self::Nvdec,
             Some("amf") => Self::Amf,
+            Some("vaapi") => Self::Vaapi,
             _ => Self::Auto,
         }
     }

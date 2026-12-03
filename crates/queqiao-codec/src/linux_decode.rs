@@ -1,6 +1,8 @@
 //! The viewer's decoder on Linux (docs/LINUX.md), with the API of Windows' `H264Decoder`: NVIDIA's NVDEC on CUDA
-//! (nvdec_linux.rs: H.264, H.265, AV1) where there is one, else OpenH264 on the CPU for H.264 (as Windows uses when no
-//! GPU decoder works). Either way the pictures are NV12 in memory, which the presenter draws. VA-API comes next.
+//! (nvdec_linux.rs: H.264, H.265, AV1) where there is one, else Intel's or AMD's decoder through VA-API (va_decode.rs:
+//! H.264, H.265 at 8 and 10 bits), else OpenH264 on the CPU for H.264 (as Windows uses when no GPU decoder works).
+//! Either way the pictures are in memory (NV12, P016 for 10 bits, planes for NVDEC's 4:4:4), which the presenter
+//! draws.
 
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig};
@@ -48,6 +50,7 @@ pub struct DecodedFrame {
 enum Inner {
     OpenH264(Decoder),
     Nvdec(crate::nvdec_linux::NvdecDecoder),
+    Vaapi(Box<crate::va_decode::VaapiDecoder>),
 }
 
 pub struct H264Decoder {
@@ -61,8 +64,8 @@ impl H264Decoder {
         Self::with_codec(VideoCodec::H264, device, context, choice)
     }
 
-    /// A decoder for `codec`: NVDEC where the GPU has it (Auto, Hardware, Nvdec), else OpenH264 for H.264 (Auto,
-    /// Software). H.265 and AV1 need NVDEC.
+    /// A decoder for `codec`: NVDEC where the GPU has it (Auto, Hardware, Nvdec), else VA-API (Auto, Hardware,
+    /// Vaapi), else OpenH264 for H.264 (Auto, Software). H.265 needs a GPU's decoder, AV1 NVDEC.
     pub fn with_codec(
         codec: VideoCodec,
         _device: &Device,
@@ -82,7 +85,27 @@ impl H264Decoder {
                         skipped,
                     });
                 }
+                Err(error) if choice != DecoderChoice::Nvdec => skipped.push(error),
+                Err(error) => return Err(Error::new(error)),
+            }
+        }
+        if matches!(
+            choice,
+            DecoderChoice::Auto | DecoderChoice::Hardware | DecoderChoice::Vaapi
+        ) {
+            match crate::va_decode::VaapiDecoder::new(codec) {
+                Ok(decoder) => {
+                    return Ok(Self {
+                        name: decoder.name.clone(),
+                        inner: Inner::Vaapi(Box::new(decoder)),
+                        skipped,
+                    });
+                }
                 Err(error) if choice == DecoderChoice::Auto => skipped.push(error),
+                Err(error) if choice == DecoderChoice::Hardware => {
+                    skipped.push(error);
+                    return Err(Error::new(skipped.join("; ")));
+                }
                 Err(error) => return Err(Error::new(error)),
             }
         }
@@ -118,11 +141,12 @@ impl H264Decoder {
         match &self.inner {
             Inner::OpenH264(_) => "H.264 4:2:0".into(),
             Inner::Nvdec(decoder) => decoder.stream(),
+            Inner::Vaapi(decoder) => decoder.stream(),
         }
     }
 
     pub fn is_hardware(&self) -> bool {
-        matches!(self.inner, Inner::Nvdec(_))
+        matches!(self.inner, Inner::Nvdec(_) | Inner::Vaapi(_))
     }
 
     /// Decoders tried before this one, each with the reason it was not used.
@@ -130,10 +154,28 @@ impl H264Decoder {
         &self.skipped
     }
 
-    /// Decodes one frame's data; the picture (if one came out) goes into `out`.
+    /// Decodes one frame's data; the picture (if one came out) goes into `out`. An H.264 keyframe VA-API refuses
+    /// (a stream with something it does not take, or a driver that fails) is decoded by OpenH264, which goes on from
+    /// there.
     pub fn decode(&mut self, data: &[u8], time: i64, out: &mut Vec<DecodedFrame>) -> Result<()> {
         let decoder = match &mut self.inner {
             Inner::Nvdec(decoder) => return decoder.decode(data, time, out).map_err(Error::new),
+            Inner::Vaapi(decoder) => {
+                let h264 = decoder.codec() == VideoCodec::H264;
+                let Err(error) = decoder.decode(data, time, out) else {
+                    return Ok(());
+                };
+                if !h264 || !crate::is_keyframe(VideoCodec::H264, data) {
+                    return Err(Error::new(error));
+                }
+                let software =
+                    Decoder::with_api_config(OpenH264API::from_source(), DecoderConfig::new())
+                        .map_err(|e| Error::new(format!("{error}; OpenH264 decoder: {e}")))?;
+                self.skipped.push(format!("{}: {error}", self.name));
+                self.inner = Inner::OpenH264(software);
+                self.name = "OpenH264 decoder (software)".into();
+                return self.decode(data, time, out);
+            }
             Inner::OpenH264(decoder) => decoder,
         };
         let decoded = decoder
@@ -170,12 +212,15 @@ impl H264Decoder {
     }
 }
 
-/// Whether this PC can decode `codec`: H.264 always (OpenH264 is built in), H.265 and AV1 where NVDEC decodes them.
+/// Whether this PC can decode `codec`: H.264 always (OpenH264 is built in), H.265 where NVDEC or VA-API decodes it,
+/// AV1 where NVDEC does.
 pub fn can_decode(codec: VideoCodec) -> bool {
     let caps = crate::nvdec_linux::caps();
     match codec {
         VideoCodec::H264 => true,
-        VideoCodec::H265 => caps.is_some_and(|caps| caps.hevc != 0),
+        VideoCodec::H265 => {
+            caps.is_some_and(|caps| caps.hevc != 0) || crate::va_decode::caps().1 != 0
+        }
         VideoCodec::Av1 => caps.is_some_and(|caps| caps.av1),
     }
 }
@@ -186,9 +231,13 @@ pub fn av1_decodes_on_gpu(_device: &Device) -> bool {
     can_decode(VideoCodec::Av1)
 }
 
-/// What H.265 this PC decodes (`protocol::hevc` bits): what NVDEC decodes (Main, Main 10, 4:4:4, 4:4:4 10-bit).
+/// What H.265 this PC decodes (`protocol::hevc` bits): what NVDEC decodes (Main, Main 10, 4:4:4, 4:4:4 10-bit), else
+/// what VA-API does (Main, Main 10).
 pub fn hevc_decode_caps(_device: &Device, _context: &Context) -> u8 {
-    crate::nvdec_linux::caps().map_or(0, |caps| caps.hevc)
+    match crate::nvdec_linux::caps() {
+        Some(caps) if caps.hevc != 0 => caps.hevc,
+        _ => crate::va_decode::caps().1,
+    }
 }
 
 #[cfg(test)]

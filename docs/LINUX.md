@@ -174,7 +174,25 @@ the driver's surface (mapped where it can be, else through an image of the drive
 read back into memory first for now. Checked without the hardware: the structures' sizes and offsets against libva
 2.22's headers as a C compiler lays them out; OpenH264 decodes a stream of these H.264 headers with plain slice data
 (I_PCM and skipped macroblocks, cropped size); FFmpeg's trace_headers reads the H.264 and H.265 parameter sets and slice
-headers back field by field. Decoding through VA-API comes next.
+headers back field by field.
+
+Intel and AMD decoders through VA-API (2026-12-03; likewise written without such a GPU): the viewer tries NVDEC, then
+VA-API, then OpenH264 (`QUEQIAO_FORCE=decode:vaapi` asks for it alone). VA-API decodes what its driver says it can,
+H.264 (Constrained Baseline, Main, High: progressive 8-bit 4:2:0, P slices, as every encoder sends) and H.265 Main and
+Main 10, and takes only the headers from Queqiao: libva's drivers decode the slice data but leave the rest to the
+program. va_h264.rs and va_hevc.rs read the parameter sets and slice headers (va_parse.rs: emulation prevention bytes out,
+Exp-Golomb), keep the reference pictures as the standards say (H.264: frame_num and its gaps, the three order count
+types, the sliding window and the marking operations, list 0 built and changed as the slice says; H.265: the order count,
+reference picture sets short- and long-term, both lists with their changes, RASL pictures left out after a CRA it starts
+at) and fill VA-API's picture, matrix and slice parameters; each slice goes to the driver whole (its NAL header on,
+where its data starts given in bits or bytes as the codec wants). The session (config, surfaces for the references plus
+two, context) is made at a keyframe and again only at one whose size, profile or depth changes. The picture comes back
+into memory through an image of our format (NV12, or P010 at 10 bits; the driver's own image where it gives none) and
+is drawn as NVDEC's. Left out, as no encoder sends them: B slices, fields, scaling matrices, 4:4:4, and H.265 pictures
+out of decoding order. An error resets the decoder to wait for the next keyframe; an H.264 keyframe VA-API cannot
+decode moves the session to OpenH264. Checked without the hardware: the readers on the headers our encoder writes
+(300 pictures each: frame_num and POC wraps, the list each P picture gets) and on headers written for the tests
+(weights, list changes, marking operations, predicted reference picture sets, long-term pictures).
 
 GNOME through its own interfaces (2026-11-28 as an opt-in; the way every session goes on GNOME since 2026-12-02):
 sessions open GNOME's own interfaces instead of the portal, org.gnome.Mutter.RemoteDesktop (the keyboard and pointer)
@@ -377,8 +395,8 @@ the Linux build machine's NVIDIA driver has nvidia-drm's modeset off, so it expo
 it does), GDM or LightDM on X11 (the banner there), several screens at the sign-in screen (the pointer's range covers all
 of them).
 
-Not yet on Linux: VA-API decoding (encoding is in, untried on Intel or AMD hardware), the privacy screen and input
-block.
+Not yet on Linux: the privacy screen and input block. VA-API (encoding and decoding) is untried on Intel or AMD
+hardware.
 
 ## Order of the work
 

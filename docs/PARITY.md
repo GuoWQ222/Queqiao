@@ -32,7 +32,7 @@ Status: **done**, **partly**, **planned** (with the milestone), **later** (after
 
 | Feature | Status |
 |---|---|
-| Hardware encode and decode on any GPU, software fallback | done (M1); Linux: NVIDIA's NVENC and NVDEC, Intel's and AMD's encoders through VA-API (2026-12-03: H.264, H.265 at 8 and 10 bits; not yet tried on such a GPU), their decoders to come |
+| Hardware encode and decode on any GPU, software fallback | done (M1); Linux: NVIDIA's NVENC and NVDEC, Intel's and AMD's encoders and decoders through VA-API (2026-12-03: H.264, H.265 at 8 and 10 bits; not yet tried on such a GPU) |
 | Adaptive bitrate from the network's bandwidth estimate, paced sending, retransmission of lost packets | done (M4) |
 | Frame-rate cap (30, 60, or what that screen shows, up to 240) and quality presets (smooth, balanced, sharp = up to twice the size-based bitrate) from the session window menu | done (2026-11-21) |
 | Resolution choice during the session (that screen's own, 1080p, 720p) | done (2026-11-21, session window menu) |
