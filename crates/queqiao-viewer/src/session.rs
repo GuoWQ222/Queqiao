@@ -318,9 +318,10 @@ pub(crate) struct Stats {
     pub(crate) show_ms: Vec<f64>,
 }
 
-/// The session's state in the window title, once a second: delay (round trip), frames shown per second,
-/// data received and whether the session is direct or relayed. A notice from the controlled PC stays there
-/// for a few seconds.
+/// The session's state once a second: delay (round trip), frames shown per second, data received and whether the
+/// session is direct or relayed, for the report (the card of figures shows them; the window's title is the other PC's
+/// name only, the user, 2026-12-03). A notice from the controlled PC shows for a few seconds: in the session window's
+/// own title bar (Windows), else in its title.
 pub(crate) struct TitleStatus {
     pub(crate) agent: String,
     pub(crate) relayed: bool,
@@ -329,6 +330,8 @@ pub(crate) struct TitleStatus {
     /// How this side's packets travel: "UDP", or "TCP" through a relay reached over TCP; empty until a path is known.
     pub(crate) transport: &'static str,
     pub(crate) title: String,
+    /// The window's title as last set.
+    pub(crate) shown: String,
     pub(crate) notice: Option<(String, Instant)>,
     /// Counters at the last update, for the rates.
     pub(crate) last: (Instant, u32, usize),
@@ -344,6 +347,7 @@ impl TitleStatus {
             relay: String::new(),
             transport: "",
             title: String::new(),
+            shown: String::new(),
             notice: None,
             last: (Instant::now(), 0, 0),
         }
@@ -383,27 +387,31 @@ impl TitleStatus {
         } else {
             String::new()
         };
-        let (path, shown_path) = (format!("{path}{place}"), format!("{}{place}", tr(path)));
-        // English for the report (tests read it); the window shows it in the user's language.
-        let line = |name: &str, path: &str| {
-            format!(
-                "{name} - {} | {delay} | {fps:.0} fps | {rate} | {path}",
-                self.agent
-            )
-        };
-        let (mut title, mut shown) = (line("Queqiao", &path), line(tr("Queqiao"), &shown_path));
+        // English for the report (tests read it).
+        let mut title = format!(
+            "Queqiao - {} | {delay} | {fps:.0} fps | {rate} | {path}{place}",
+            self.agent
+        );
+        let mut notice = None;
         if let Some((text, until)) = &self.notice {
             if now < *until {
                 title = format!("{title} | {text}");
-                shown = format!("{shown} | {text}");
+                notice = Some(text.clone());
             } else {
                 self.notice = None;
             }
         }
-        if title != self.title {
-            window.set_title(&shown);
-            self.title = title;
+        let mut shown = format!("{} - {}", tr("Queqiao"), self.agent);
+        if !window.set_bar_notice(notice.as_deref())
+            && let Some(text) = &notice
+        {
+            shown = format!("{shown} | {text}");
         }
+        if shown != self.shown {
+            window.set_title(&shown);
+            self.shown = shown;
+        }
+        self.title = title;
         self.last = (now, stats.shown, stats.bytes);
         Some((fps, rate))
     }
@@ -1334,8 +1342,9 @@ pub(crate) fn run_session(
     if side_only {
         lines.push("files or command line only: no desktop view, no pictures".into());
     }
-    // Queqiao's bar at the top (tucked away when the pointer leaves it): the other PC's name with the delay's dot and
-    // the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
+    // Queqiao's bar at the top (tucked away when the pointer leaves it; on Windows in full screen only, where a window
+    // has its own title bar with the screens' tabs and the control center): the other PC's name with the delay's dot
+    // and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
     use queqiao_display::{BAR_END, BAR_MORE, BarButton, Figures, SessionOverlay};
     let mut overlay = SessionOverlay::new(

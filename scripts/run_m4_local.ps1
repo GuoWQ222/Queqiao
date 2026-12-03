@@ -419,12 +419,17 @@ try {
                 }
             }
             # The window test: the bar and the card in front of the window (above it in the order of windows) in full
-            # screen and after it, from a normal and a maximised window, and restored; both hidden while it is
-            # minimised. "seen" (the window on top of the screen there) only for the report: on the PC the user's
-            # Remote Desktop window covers the screen.
+            # screen, from a normal and a maximised window; after it, and restored, the card only (the bar shows in
+            # full screen only since 2026-12-03: a window has its title bar); both hidden while it is minimised.
+            # "seen" (the window on top of the screen there) only for the report: on the PC the user's Remote Desktop
+            # window covers the screen.
             if ($label -eq 'window' -and $program -eq 'viewer') {
-                foreach ($state in 'in full screen', 'after full screen', 'maximized, in full screen', 'maximized, after full screen', 'restored') {
+                foreach ($state in 'in full screen', 'maximized, in full screen') {
                     $wanted = "^window test: ${state}: bar shown true, in front true, seen \w+; card shown true, in front true "
+                    if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
+                }
+                foreach ($state in 'after full screen', 'maximized, after full screen', 'restored') {
+                    $wanted = "^window test: ${state}: bar shown false, in front \w+, seen \w+; card shown true, in front true "
                     if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
                 }
                 $wanted = '^window test: minimized: bar shown false, in front \w+, seen \w+; card shown false, '

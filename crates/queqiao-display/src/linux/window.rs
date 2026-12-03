@@ -300,6 +300,11 @@ impl Window {
         self.add_submenu(title, items);
     }
 
+    /// A notice of the session's: this window has the system's title bar, so the caller puts it in the title (false).
+    pub fn set_bar_notice(&self, _text: Option<&str>) -> bool {
+        false
+    }
+
     /// Tests: the title bar's tabs (Windows only: none here).
     pub fn screen_tabs(&self) -> (Vec<crate::model::ScreenTab>, usize, bool) {
         (Vec::new(), 0, false)

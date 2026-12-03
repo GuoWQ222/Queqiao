@@ -511,7 +511,21 @@ impl SessionOverlay {
         let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
         let hover = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.hover));
         let moved = self.placed.0 != area;
-        if moved || relaid || out != self.bar_out || !self.placed.1 || hover != self.hover_drawn {
+        // The bar in full screen only (the user, 2026-12-03): in a window, its title bar has the other PC's name, its
+        // screens and the control center.
+        if crate::title_bar::height(self.owner) > 0 {
+            for window in [self.bar, self.tip] {
+                if unsafe { IsWindowVisible(window) }.as_bool() {
+                    let _ = unsafe { ShowWindow(window, SW_HIDE) };
+                }
+            }
+            self.placed.1 = false;
+        } else if moved
+            || relaid
+            || out != self.bar_out
+            || !self.placed.1
+            || hover != self.hover_drawn
+        {
             self.bar_out = out;
             self.hover_drawn = hover;
             self.draw_bar(area);

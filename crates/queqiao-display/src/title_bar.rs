@@ -9,7 +9,9 @@
 //! window menu with a right click there as before; over the maximise button it is told that button, for Windows 11's
 //! snap layouts. The picture is a child window below the bar (the swap chain's), which the mouse passes through to the
 //! session window: its mouse messages come as before, counted from the picture's top.
-//! In full screen there is no bar: the picture fills the window, as before.
+//! In full screen there is no bar: the picture fills the window, and Queqiao's floating bar shows instead (only
+//! then). The window's title is the other PC's name; a notice of the session's shows in the bar's free room for a few
+//! seconds.
 
 use std::cell::RefCell;
 
@@ -88,6 +90,8 @@ struct Bar {
     icon: Option<(i32, HICON)>,
     /// The parts' places for a client area of this width at this DPI (measured again when the tabs change).
     layout: Option<((i32, u32), Parts)>,
+    /// A notice for a few seconds (the session's, as the window title had them), in the bar's free room.
+    notice: Option<String>,
 }
 
 thread_local! {
@@ -124,6 +128,7 @@ pub(crate) fn begin() {
             tracking: false,
             icon: None,
             layout: None,
+            notice: None,
         })
     });
 }
@@ -217,6 +222,19 @@ pub(crate) fn set_tabs(hwnd: HWND, name: &str, tabs: &[ScreenTab], current: usiz
     }
 }
 
+/// A notice shown in the bar's free room, between the tabs and the control center (None: none).
+pub(crate) fn set_notice(hwnd: HWND, text: Option<&str>) {
+    let changed = with_bar(hwnd, |bar| {
+        let changed = bar.notice.as_deref() != text;
+        bar.notice = text.map(str::to_string);
+        changed
+    })
+    .unwrap_or(false);
+    if changed {
+        invalidate(hwnd);
+    }
+}
+
 /// The bar's tabs as shown now (tests).
 pub(crate) fn tabs(hwnd: HWND) -> (Vec<ScreenTab>, usize, bool) {
     with_bar(hwnd, |bar| (bar.tabs.clone(), bar.current, bar.can_add)).unwrap_or_default()
@@ -260,14 +278,20 @@ fn frame(hwnd: HWND) -> i32 {
 
 /// WM_NCCALCSIZE: Windows' frame without its top (the bar is the client area's top). None: Windows' own.
 pub(crate) fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
-    if wparam.0 == 0 || !shown(hwnd) {
+    if !shown(hwnd) {
         return None;
     }
-    let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
-    let top = params.rgrc[0].top;
+    // The window's rectangle in, its client area out: the first of rgrc (wparam TRUE), or a lone RECT (FALSE: what
+    // Windows asks while it makes the window; left to Windows, its caption stayed above the bar, 2026-12-03).
+    let area = if wparam.0 == 0 {
+        unsafe { &mut *(lparam.0 as *mut RECT) }
+    } else {
+        unsafe { &mut (*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] }
+    };
+    let top = area.top;
     unsafe { DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam) };
     // Maximised, the window reaches past the screen by its frame on every side.
-    params.rgrc[0].top = top
+    area.top = top
         + if unsafe { IsZoomed(hwnd) }.as_bool() {
             frame(hwnd)
         } else {
@@ -436,6 +460,8 @@ struct Placed {
     icon: RECT,
     name: RECT,
     divider: Option<RECT>,
+    /// The free room after the tabs and "+" (a notice goes there).
+    free: RECT,
 }
 
 fn place(
@@ -565,12 +591,19 @@ fn place(
                 bottom: top + size,
             },
         ));
+        x += px(4 + 28, s);
     }
     Placed {
         parts,
         icon,
         name: name_place,
         divider,
+        free: RECT {
+            left: x + px(16, s),
+            top: 0,
+            right: center.left - px(16, s),
+            bottom: h,
+        },
     }
 }
 
@@ -579,7 +612,7 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
     if !shown(hwnd) {
         return false;
     }
-    let Some((name, tabs, current, can_add, hover, pressed)) = with_bar(hwnd, |bar| {
+    let Some((name, tabs, current, can_add, hover, pressed, notice)) = with_bar(hwnd, |bar| {
         (
             bar.name.clone(),
             bar.tabs.clone(),
@@ -587,6 +620,7 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
             bar.can_add,
             bar.hover,
             bar.pressed,
+            bar.notice.clone(),
         )
     }) else {
         return false;
@@ -651,6 +685,12 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
         );
         if let Some(divider) = placed.divider {
             fill(dc, divider, DIVIDER);
+        }
+        // A notice in the free room (cut short with "..." where it does not fit).
+        if let Some(notice) = notice.as_deref()
+            && placed.free.right - placed.free.left >= px(60, s)
+        {
+            text(dc, fonts.text, notice, placed.free, GOLD, DT_LEFT);
         }
         let hot = |part: Part| {
             if pressed == Some(part) && hover == Some(part) {

@@ -171,6 +171,18 @@ impl Window {
             }
         };
         title_bar::attach(hwnd, picture);
+        // The frame asked for again now that the window is the bar's (Windows' caption goes).
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
         title_bar::place_picture(hwnd);
         // No input method of this PC in the session window: keys go to that PC as they are, for its own input method
         // to compose (both PCs' candidate windows showed at once, 2026-11-26). The window (and any child) has no
@@ -715,6 +727,13 @@ impl Window {
     /// add one (`can_add`). Clicks come as [`WindowEvent::Screen`].
     pub fn set_screen_tabs(&self, name: &str, tabs: &[ScreenTab], current: usize, can_add: bool) {
         title_bar::set_tabs(self.hwnd, name, tabs, current, can_add);
+    }
+
+    /// A notice of the session's for a few seconds (None: none), shown in the title bar's free room. True: the window
+    /// shows it there (else the caller puts it in the window's title).
+    pub fn set_bar_notice(&self, text: Option<&str>) -> bool {
+        title_bar::set_notice(self.hwnd, text);
+        true
     }
 
     /// Tests: the title bar's tabs as shown, the one shown and whether "+" is offered.
