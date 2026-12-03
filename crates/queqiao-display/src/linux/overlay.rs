@@ -369,6 +369,10 @@ impl SessionOverlay {
         while let Ok(Some(event)) = self.x.connection.poll_for_event() {
             self.handle(event);
         }
+        // The bar in full screen only (the user, 2026-12-03): in a window, its own title bar has the other PC's name,
+        // its screens and the control center.
+        self.bar
+            .set_bar_hidden(super::window::bar_height_of(self.x.owner) > 0);
         self.bar.tick(&mut self.x);
         let _ = self.x.connection.flush();
     }

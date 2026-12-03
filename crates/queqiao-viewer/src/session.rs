@@ -1081,11 +1081,11 @@ pub(crate) fn run_session(
     let mut screen_sizes: Vec<(u16, u16)> = Vec::new();
     let mut screen_kinds: Vec<u8> = Vec::new();
     let mut screens_more = 0u8;
-    // That PC's screens in windows of their own (Windows, detached.rs: a tab dragged off the title bar): how many it
-    // may show at once besides the session window's (Message::ScreenStreams; none from an older Queqiao), and the
-    // windows.
+    // That PC's screens in windows of their own (Windows and Linux, detached.rs: a tab dragged off the title bar): how
+    // many it may show at once besides the session window's (Message::ScreenStreams; none from an older Queqiao), and
+    // the windows.
     let mut stream_tracks = 0u8;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let mut detached: Vec<crate::detached::Detached> = Vec::new();
     // Which of that PC's screens, and its resolution, as the person last chose them with it (SessionChoices::screen
     // and ::display): asked for again once that PC told its screens and their sizes, unless a Super Screen is.
@@ -1245,10 +1245,10 @@ pub(crate) fn run_session(
                 &super_state,
                 &relay_panel,
             );
-            // The tabs: the screens not in windows of their own; dragged off, one more may be (Windows).
-            #[cfg(windows)]
+            // The tabs: the screens not in windows of their own; dragged off, one more may be (Windows and Linux).
+            #[cfg(any(windows, target_os = "linux"))]
             let away: Vec<u8> = detached.iter().map(|one| one.screen).collect();
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let away: Vec<u8> = Vec::new();
             let tabs: Vec<ScreenTab> = labels
                 .into_iter()
@@ -1279,8 +1279,8 @@ pub(crate) fn run_session(
     macro_rules! screen_picked {
         ($index:expr) => {{
             current_screen = $index;
-            // A screen in a window of its own chosen here: back in this window (Windows).
-            #[cfg(windows)]
+            // A screen in a window of its own chosen here: back in this window (Windows and Linux).
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some(at) = detached.iter().position(|one| one.screen == current_screen) {
                 let one = detached.remove(at);
                 peer.send_data(Message::Command(Command::StopStream(one.track)).encode());
@@ -1301,9 +1301,9 @@ pub(crate) fn run_session(
             show_screens!();
         }};
     }
-    // A screen's own window goes back into the session window (Windows): its track stops, its tab comes back; shown
-    // there when the person asked for it back (its button, or dropped on the bar), not when it ended by itself.
-    #[cfg(windows)]
+    // A screen's own window goes back into the session window (Windows and Linux): its track stops, its tab comes back;
+    // shown there when the person asked for it back (its button, or dropped on the bar), not when it ended by itself.
+    #[cfg(any(windows, target_os = "linux"))]
     macro_rules! merge {
         ($at:expr, $why:expr, $show:expr) => {{
             let one = detached.remove($at);
@@ -1327,9 +1327,21 @@ pub(crate) fn run_session(
             }
         }};
     }
-    // A tab dragged off the title bar (Windows): that screen on a track of its own, in a window of its own following
-    // the pointer; the session window shows another of the screens if it showed that one.
-    #[cfg(windows)]
+    // That PC's pointer shape in the screens' own windows too, as the session window shows it (Windows has one pointer
+    // for its whole desktop; the user, 2026-12-03: "a separate window's pointer shape is just the same as the main
+    // screen"); none while the person turned it off.
+    #[cfg(any(windows, target_os = "linux"))]
+    macro_rules! pointer_to_windows {
+        () => {{
+            let shape = last_pointer.as_ref().filter(|_| pointer_shape_on);
+            for one in detached.iter_mut() {
+                one.set_pointer(shape.cloned());
+            }
+        }};
+    }
+    // A tab dragged off the title bar (Windows and Linux): that screen on a track of its own, in a window of its own
+    // following the pointer; the session window shows another of the screens if it showed that one.
+    #[cfg(any(windows, target_os = "linux"))]
     macro_rules! detach {
         ($screen:expr) => {{
             let screen: u8 = $screen;
@@ -1363,6 +1375,7 @@ pub(crate) fn run_session(
                         track,
                         peer.track_sender(),
                     ));
+                    pointer_to_windows!();
                     lines.push(format!(
                         "{} ms: screen {} dragged off the title bar: in a window of its own ({}x{}, track {track})",
                         started.elapsed().as_millis(),
@@ -1982,9 +1995,9 @@ pub(crate) fn run_session(
                 }
                 WindowEvent::Screen(ScreenAction::Add) => WindowEvent::Menu(MENU_ADD_SCREEN),
                 WindowEvent::Screen(ScreenAction::Detach { screen, .. }) => {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     detach!(screen);
-                    #[cfg(not(windows))]
+                    #[cfg(not(any(windows, target_os = "linux")))]
                     let _ = screen;
                     continue;
                 }
@@ -2285,6 +2298,8 @@ pub(crate) fn run_session(
                                 .and_then(queqiao_display::RemoteCursor::from_shape),
                         );
                         window.set_pointer_hidden(pointer_shape_on && pointer_hidden);
+                        #[cfg(any(windows, target_os = "linux"))]
+                        pointer_to_windows!();
                         None
                     }
                     id if MENU_CODEC.iter().any(|(item, _, _)| *item == id) => {
@@ -2562,9 +2577,9 @@ pub(crate) fn run_session(
                 }
             }
         }
-        // The screens' own windows (Windows): dragged over this window's title bar it shows where they would go; let go
-        // there, their button, closed or failed: back in this window.
-        #[cfg(windows)]
+        // The screens' own windows (Windows and Linux): dragged over this window's title bar it shows where they would
+        // go; let go there, their button, closed or failed: back in this window.
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let mut back: Vec<(usize, String, bool)> = Vec::new();
             let mut hint = None;
@@ -3142,7 +3157,7 @@ pub(crate) fn run_session(
                         peer.send_stream(Stream::Files, reply);
                     }
                 }
-                // A screen in a window of its own (Windows): its window decodes and shows it.
+                // A screen in a window of its own (Windows and Linux): its window decodes and shows it.
                 PeerEvent::TrackVideo {
                     track,
                     data,
@@ -3151,11 +3166,11 @@ pub(crate) fn run_session(
                     codec,
                     ..
                 } => {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     if let Some(one) = detached.iter_mut().find(|one| one.track == track) {
                         one.frame(data, time_90khz, contiguous, codec);
                     }
-                    #[cfg(not(windows))]
+                    #[cfg(not(any(windows, target_os = "linux")))]
                     let _ = (track, data, time_90khz, contiguous, codec);
                 }
                 PeerEvent::Video {
@@ -3410,9 +3425,10 @@ pub(crate) fn run_session(
                             lines.push(format!("screens of that PC: {}", english.join(", ")));
                         }
                     }
-                    // How many more of its screens it may show at once, each in a window of its own (Windows here).
+                    // How many more of its screens it may show at once, each in a window of its own (Windows and Linux
+                    // here).
                     Some(Message::ScreenStreams { tracks }) => {
-                        stream_tracks = if cfg!(windows) {
+                        stream_tracks = if cfg!(any(windows, target_os = "linux")) {
                             tracks
                                 .min(queqiao_core::protocol::MAX_SCREEN_STREAMS)
                                 .min(peer.extra_tracks())
@@ -3428,7 +3444,7 @@ pub(crate) fn run_session(
                     // in this window as a tab.
                     Some(Message::StreamEnded { track, reason }) => {
                         lines.push(format!("that PC ended track {track}: {reason}"));
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if let Some(at) = detached.iter().position(|one| one.track == track) {
                             // Its reason when it is one for people (refused, Super Screen), else that it went back.
                             if queqiao_core::text::is_known(&reason) {
@@ -3443,7 +3459,7 @@ pub(crate) fn run_session(
                     }
                     // The screen of a window of its own as that PC counts its screens now.
                     Some(Message::TrackScreen { track, screen }) => {
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "linux"))]
                         if let Some(one) = detached.iter_mut().find(|one| one.track == track)
                             && one.screen != screen
                         {
@@ -3464,7 +3480,7 @@ pub(crate) fn run_session(
                                 show_screens!();
                             }
                         }
-                        #[cfg(not(windows))]
+                        #[cfg(not(any(windows, target_os = "linux")))]
                         let _ = (track, screen);
                     }
                     // Which of them are its own and which are virtual screens added beside them, and how many more
@@ -3793,6 +3809,8 @@ pub(crate) fn run_session(
                             ));
                         }
                         last_pointer = Some(shape);
+                        #[cfg(any(windows, target_os = "linux"))]
+                        pointer_to_windows!();
                     }
                     Some(Message::PointerShapeAgain(fingerprint)) => {
                         match shapes_kept.iter().find(|(kept, _)| *kept == fingerprint) {
@@ -3804,6 +3822,8 @@ pub(crate) fn run_session(
                                     );
                                 }
                                 last_pointer = Some(shape.clone());
+                                #[cfg(any(windows, target_os = "linux"))]
+                                pointer_to_windows!();
                             }
                             None => pointer_unknown += 1,
                         }

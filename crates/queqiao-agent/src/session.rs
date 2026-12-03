@@ -3754,9 +3754,15 @@ fn session_with(
             5
         };
         let fixed = options.fps.is_some();
-        // The pointer: its shape when it changed (the viewer's cursor takes it), and when it hides or shows.
+        // The pointer: its shape when it changed (the viewer's cursor takes it), and when it hides or shows. A screen
+        // shown on a track of its own tells it too while the pointer is there (streams.rs).
         if let Some(own) = duplicator.as_mut() {
-            if let Some(raw) = own.take_pointer_shape() {
+            let changed: Vec<queqiao_capture::PointerShapeRaw> = streams
+                .take_pointer_shape()
+                .into_iter()
+                .chain(own.take_pointer_shape())
+                .collect();
+            for raw in changed {
                 match pointer_shape(&raw) {
                     Some(shape) if last_pointer.as_ref() != Some(&shape) => {
                         let fingerprint = shape.fingerprint();

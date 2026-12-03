@@ -14,6 +14,7 @@ mod forms;
 mod overlay;
 mod present;
 mod status_icon;
+mod title_bar;
 mod window;
 
 pub use crate::desktop::banner::{ConsentPrompt, SessionBanner};

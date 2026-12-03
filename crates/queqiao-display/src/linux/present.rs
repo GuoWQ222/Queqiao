@@ -103,9 +103,11 @@ impl Presenter {
         )
     }
 
-    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area.
+    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area (below its title
+    /// bar).
     pub fn show(&mut self, picture: &Picture, size: (u32, u32), window: &Window) -> Result<()> {
         let (width, height) = window.client_size();
+        let top = window.picture_top();
         let bytes = width as usize * height as usize * 4;
         let layout = match picture.format {
             PictureFormat::Nv12 => Layout::Nv12,
@@ -160,7 +162,7 @@ impl Presenter {
                         width as u16,
                         height as u16,
                         0,
-                        0,
+                        top,
                         self.depth,
                         ImageFormat::Z_PIXMAP.into(),
                         false,
@@ -199,7 +201,7 @@ impl Presenter {
                     width as u16,
                     (rows.len() / row) as u16,
                     0,
-                    (index * band) as i16,
+                    top + (index * band) as i16,
                     0,
                     self.depth,
                     rows,

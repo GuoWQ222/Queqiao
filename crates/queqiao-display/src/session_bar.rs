@@ -71,7 +71,7 @@ fn glyphs(text: &str) -> impl Iterator<Item = (&'static FontArc, ab_glyph::Glyph
     })
 }
 
-fn text_width(text: &str, size: f32) -> i32 {
+pub(crate) fn text_width(text: &str, size: f32) -> i32 {
     glyphs(text)
         .map(|(font, id)| font.as_scaled(PxScale::from(size)).h_advance(id))
         .sum::<f32>()
@@ -86,7 +86,7 @@ pub(crate) struct Canvas {
 }
 
 impl Canvas {
-    fn new(width: i32, height: i32, colour: u32) -> Canvas {
+    pub(crate) fn new(width: i32, height: i32, colour: u32) -> Canvas {
         Canvas {
             width,
             height,
@@ -94,7 +94,7 @@ impl Canvas {
         }
     }
 
-    fn blend(&mut self, x: i32, y: i32, colour: u32, alpha: f32) {
+    pub(crate) fn blend(&mut self, x: i32, y: i32, colour: u32, alpha: f32) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height || alpha <= 0.0 {
             return;
         }
@@ -109,7 +109,7 @@ impl Canvas {
         self.pixels[at] = mix(16) | mix(8) | mix(0);
     }
 
-    fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32) {
+    pub(crate) fn fill(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32) {
         for row in y.max(0)..(y + height).min(self.height) {
             for column in x.max(0)..(x + width).min(self.width) {
                 self.pixels[(row * self.width + column) as usize] = colour;
@@ -118,7 +118,15 @@ impl Canvas {
     }
 
     /// A rectangle with round corners of `radius`, edges smoothed.
-    fn fill_round(&mut self, x: i32, y: i32, width: i32, height: i32, radius: i32, colour: u32) {
+    pub(crate) fn fill_round(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: i32,
+        colour: u32,
+    ) {
         let radius = radius.min(width / 2).min(height / 2) as f32;
         for row in y..y + height {
             for column in x..x + width {
@@ -132,7 +140,7 @@ impl Canvas {
     }
 
     /// A line `thickness` wide from (x0, y0) to (x1, y1), edges smoothed (the icons).
-    fn line(&mut self, from: (f32, f32), to: (f32, f32), thickness: f32, colour: u32) {
+    pub(crate) fn line(&mut self, from: (f32, f32), to: (f32, f32), thickness: f32, colour: u32) {
         let half = thickness / 2.0;
         let (left, right) = (from.0.min(to.0) - half - 1.0, from.0.max(to.0) + half + 1.0);
         let (top, bottom) = (from.1.min(to.1) - half - 1.0, from.1.max(to.1) + half + 1.0);
@@ -150,7 +158,7 @@ impl Canvas {
     }
 
     /// Text in `size` pixels from `x`, centred on the line `middle`; its width.
-    fn text(&mut self, text: &str, x: i32, middle: i32, size: f32, colour: u32) -> i32 {
+    pub(crate) fn text(&mut self, text: &str, x: i32, middle: i32, size: f32, colour: u32) -> i32 {
         let scale = PxScale::from(size);
         let mut pen = x as f32;
         for (font, id) in glyphs(text) {
@@ -180,7 +188,7 @@ impl Canvas {
     }
 
     /// The button's icon (Windows: its Segoe MDL2 glyph) in a 16-pixel square at (x, y).
-    fn icon(&mut self, glyph: &str, x: i32, y: i32, colour: u32) {
+    pub(crate) fn icon(&mut self, glyph: &str, x: i32, y: i32, colour: u32) {
         let (x, y) = (x as f32, y as f32);
         let p = |a: f32, b: f32| (x + a, y + b);
         match glyph {
@@ -389,6 +397,9 @@ pub(crate) struct Bar {
     level: usize,
     /// What the bar was drawn with last.
     drawn: Option<Drawn>,
+    /// The bar is not shown at all (Linux: the session window has its own title bar, outside full screen); the card
+    /// still is.
+    bar_hidden: bool,
 }
 
 impl Bar {
@@ -432,7 +443,14 @@ impl Bar {
             button_widths,
             level: 0,
             drawn: None,
+            bar_hidden: false,
         }
+    }
+
+    /// The bar not shown at all (the session window shows its own title bar: the bar is for full screen only, as
+    /// the user wants it, 2026-12-03), or shown again.
+    pub(crate) fn set_bar_hidden(&mut self, hidden: bool) {
+        self.bar_hidden = hidden;
     }
 
     /// Whether `which` shows, and where.
@@ -632,7 +650,13 @@ impl Bar {
             }
         }
         self.bar_out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
-        let state = (self.bar_out, self.level, self.hover, self.area);
+        let state = (
+            self.bar_out && !self.bar_hidden,
+            self.level,
+            self.hover,
+            self.area,
+            self.bar_hidden,
+        );
         if self.drawn != Some(state) {
             self.drawn = Some(state);
             self.draw_bar(pieces);
@@ -662,6 +686,13 @@ impl Bar {
     }
 
     fn draw_bar(&mut self, pieces: &mut dyn Pieces) {
+        if self.bar_hidden {
+            self.places.clear();
+            self.hover = None;
+            self.hide(pieces, Which::Bar);
+            self.hide(pieces, Which::Tip);
+            return;
+        }
         if !self.bar_out {
             // The tab: a small gold-edged pill at the top centre.
             let (width, height) = TAB_SIZE;
@@ -929,7 +960,7 @@ impl Bar {
 }
 
 /// What the bar is drawn with: out or tucked, its level, the button under the pointer, the window's size.
-type Drawn = (bool, usize, Option<usize>, (i32, i32));
+type Drawn = (bool, usize, Option<usize>, (i32, i32), bool);
 
 #[cfg(test)]
 mod tests {

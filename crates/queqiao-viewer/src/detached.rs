@@ -1,8 +1,10 @@
-//! One of that PC's screens in a window of its own (Windows; 2026-12-03, a screen's tab dragged off the session
-//! window's title bar, the user's request for several windows, step 2).
+//! One of that PC's screens in a window of its own (Windows and Linux; 2026-12-03, a screen's tab dragged off the
+//! session window's title bar, the user's request for several windows, step 2).
 //!
 //! The screen comes on a video track of its own (`Command::StreamScreen`); this window decodes and shows it on a thread
-//! of its own, with its own D3D11 device, so neither window waits for the other. The mouse in it goes to that screen
+//! of its own, with its own device (Windows: D3D11; Linux: its own X connection, drawn on the CPU), so neither window
+//! waits for the other. Its pointer has that PC's pointer shape, as the session window's (`ToWindow::Pointer`: one
+//! shape for that PC's whole desktop). The mouse in it goes to that screen
 //! (`Message::TrackInput`), the keyboard to that PC as the session window's does. Its title bar has the screen's tab and,
 //! at the top right, a button that puts the screen back into the session window (closing the window does the same);
 //! dragged by its tab and let go over the session window's title bar, it goes back as well. The session decides each of
@@ -15,7 +17,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
-use queqiao_core::protocol::{Message, VideoCodec};
+use queqiao_core::protocol::{Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
 use queqiao_display::{Presenter, ScreenAction, ScreenTab, Window, WindowEvent};
 use queqiao_transport::TrackSender;
@@ -37,6 +39,8 @@ pub(crate) enum ToWindow {
     },
     /// The screen counted anew (another was added or taken away): its tab.
     Tab(ScreenTab),
+    /// That PC's pointer shape, as the session window shows it (None: the usual arrow).
+    Pointer(Option<PointerShape>),
     Close,
 }
 
@@ -117,6 +121,11 @@ impl Detached {
     pub(crate) fn set_tab(&mut self, tab: ScreenTab) {
         self.screen = tab.screen;
         let _ = self.to.send(ToWindow::Tab(tab));
+    }
+
+    /// That PC's pointer shape (None: the usual arrow).
+    pub(crate) fn set_pointer(&mut self, shape: Option<PointerShape>) {
+        let _ = self.to.send(ToWindow::Pointer(shape));
     }
 
     /// What the window asked since the last call; a window whose thread ended by itself asks to go back.
@@ -299,6 +308,13 @@ fn show(
                     tab = new;
                     window.set_title(&title(&tab));
                     window.set_screen_tabs(agent, std::slice::from_ref(&tab), 0, false);
+                }
+                ToWindow::Pointer(shape) => {
+                    window.set_remote_cursor(
+                        shape
+                            .as_ref()
+                            .and_then(queqiao_display::RemoteCursor::from_shape),
+                    );
                 }
                 ToWindow::Frame {
                     data,

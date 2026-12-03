@@ -6,6 +6,11 @@
 //! evenly between the picture and these screens (`Streams::share`). A screen whose capture stops (another desktop took
 //! input: sign-in, lock, UAC) waits and goes on once it can be captured again; one that is gone (taken away) ends its
 //! track (`Message::StreamEnded`), and the viewer puts its tab back into the session window.
+//!
+//! The pointer's shape (one for the whole desktop) is told by whichever capture sees it change: the session's own, or
+//! a screen's here while the pointer is on that screen (`Streams::take_pointer_shape`), so the windows on the viewer's
+//! side show the shape it has wherever it is (the user, 2026-12-03: "a separate window's pointer shape is just the
+//! same as the main screen").
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(windows)]
@@ -51,6 +56,8 @@ struct Shared {
     streams: AtomicUsize,
     /// Nothing is captured or sent (this PC locked, waiting for its password: the picture waits too).
     held: AtomicBool,
+    /// The pointer's shape as a screen's capture last saw it change, not taken by the session yet.
+    pointer: Mutex<Option<queqiao_capture::PointerShapeRaw>>,
 }
 
 struct Worker {
@@ -221,6 +228,11 @@ impl Streams {
             worker.injector = Some((rect, Injector::new(rect)));
         }
         worker.injector.as_ref().map(|(_, injector)| injector)
+    }
+
+    /// The pointer's shape, when a screen's capture saw it change since the last call (the newest).
+    pub(crate) fn take_pointer_shape(&self) -> Option<queqiao_capture::PointerShapeRaw> {
+        self.shared.pointer.lock().ok()?.take()
     }
 
     /// The screens shown on tracks (their indices as `Message::Screens` counts them now: found by name).
@@ -425,6 +437,12 @@ fn run(
                 continue;
             }
             Err(error) => return Err(format!("its capture failed: {}", describe(error))),
+        }
+        // The pointer changed its shape on this screen: the session tells it (one shape for every window).
+        if let Some(shape) = screen_now.duplicator.take_pointer_shape()
+            && let Ok(mut kept) = shared.pointer.lock()
+        {
+            *kept = Some(shape);
         }
         // Once still, the picture once more as a keyframe (sharp after motion).
         if !changed && !refreshed && last_change.elapsed() >= STILL_REFRESH && frames > 0 {
