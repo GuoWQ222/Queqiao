@@ -47,12 +47,15 @@ Controlling a PC (both apps):
       another device of the account)
 - [x] The PC's Windows password when it is locked or signed out (as on the desktop)
 - [x] Touch mode (the finger is the pointer: tap = click, long press = right click, drag = drag) and mouse mode (a
-      pointer moved like a touchpad, its buttons on screen); two fingers scroll, pinch zooms the picture, it pans
+      pointer moved like a touchpad, its buttons on screen); two fingers scroll, pinch zooms the picture, it pans.
+      Android (2026-12-03): "Screen touch" with a tablet touch mode (real touch on a Windows PC) and a virtual mouse,
+      "Mouse pointer" with round mouse buttons and a wheel strip
 - [x] The phone's keyboard, typing any language (Unicode text to the PC); a key bar: Esc, Tab, Ctrl, Alt, Shift, Win,
       F1-F12, arrows, Home/End, Delete, Ctrl+Alt+Del, copy/paste/undo, Win+D and the like
 - [ ] Game keys: on-screen buttons and a stick mapped to keys (custom layouts, saved), and a virtual gamepad
-- [ ] Hardware keyboards, mice and gamepads attached to the phone or tablet (done 2026-11-29: keyboards and mice; not
-      yet: gamepads)
+- [ ] Hardware keyboards, mice and gamepads attached to the phone or tablet (done 2026-11-29: keyboards and mice;
+      2026-12-03 on Android: touchpads, keys before the input method, Android's own shortcuts through an optional
+      accessibility service, controllers on Linux PCs; not yet: controllers on Windows and macOS PCs, rumble)
 - [ ] Quality (smooth, balanced, sharp, custom bitrate), frame rate (30, 60, up to what the screen shows), codec
       (H.264, H.265, AV1 where the phone decodes it), resolution
 - [x] Several screens: switch between them
@@ -247,6 +250,36 @@ Status (this file records what is done as it lands):
   (Fujitsu F-01L) and 13 (OPPO CPH2195) before this change; Android 10 (Galaxy S9, Exynos decoder) and 16 (Samsung
   SC-51E, Qualcomm's low-latency decoder) with it. Phones whose Android is 32-bit only (Galaxy A10, Realme C11) cannot
   install the app: it has 64-bit code only.
+- 2026-12-03: a PC's screens on Android. A user switched screens and the list kept "Screen 1" marked: the app marked
+  only what the PC's Screens message said, which a PC's Queqiao before 4b6a165 sends once, as the session begins (after
+  a switch it said so only in an English notice; a switch while the PC showed its sign-in, lock or UAC screen was
+  refused, also only in English). The core now marks the screen asked for at once and reads those notices back
+  (shown, failed: the one before again, not now); the screens have a page of their own ("Screen 2 of 3", each with
+  its size), and the refusal and the failure are said in the phone's language.
+- 2026-12-03: keyboards, mice, touchpads and controllers attached to an Android phone or tablet.
+  - The input method no longer sees a keyboard's keys: the picture is a text field only while the phone's own keyboard
+    is asked for, and a real keyboard's keys are taken before the input method (they composed in a Pinyin keyboard
+    and its candidates covered the picture). They go to the PC as keys; its own layout and input method type.
+  - Android keeps some shortcuts before any app (the Windows key alone, Alt+Tab, Win with some letters or the
+    arrows, Ctrl/Win+Space). Keys typed with the Windows key held go with it (Win+E, Win+Shift+S). "Queqiao keyboard",
+    an accessibility service the person may turn on, sends the rest too: it asks for keys only while a session's
+    picture has the focus, takes only a real keyboard's keys and a mouse's side buttons (power and volume stay the
+    phone's), reads nothing on the screen and keeps nothing. The power key and whatever a phone's maker handles
+    before accessibility services stay the phone's in any case.
+  - Mice and touchpads are told by their source: a touchpad's two-finger swipe scrolls both ways (it came as a finger
+    and clicked or dragged), a pinch is Ctrl+wheel (Android 14+), a tap clicks; buttons follow the button state of
+    every event (no press twice), Back and Forward from a mouse are its side buttons.
+  - Controllers (Bluetooth, USB) are that PC's controllers 1 to 4 where it plays them (Message::InputKinds):
+    virtual Xbox 360 controllers through uinput on Linux, where the signed-in account may write /dev/uinput (Steam's
+    device rules give it). Windows has no way to make a controller without a driver (an Xbox controller's bus, as
+    ViGEmBus makes one, or a signed driver of Queqiao's own), macOS none without a DriverKit extension. Rumble does
+    not come back yet.
+  - The control center has a Peripherals page (Controllers, Keyboards, Mice: what is attached and what it does on
+    that PC, Queqiao keyboard's state and the way to the accessibility settings, the mouse kept in the picture).
+  - "Screen touch" or "Mouse pointer". Screen touch has a tablet touch mode (every finger a finger on the PC's touch
+    screen, Message::Touch; Windows 8 and later, InjectTouchInput) and a virtual mouse (a small touchpad with the
+    three buttons and a wheel, folding into a round button). Mouse pointer shows round left and right buttons at the
+    bottom and a middle button and a wheel strip at the side.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 
