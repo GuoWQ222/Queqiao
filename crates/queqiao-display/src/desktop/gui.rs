@@ -101,6 +101,13 @@ fn start() -> Result<Gui, String> {
             event_loop_builder: Some(Box::new(event_loop_options)),
             // Linux: the loop returns once ended ([`end`]); otherwise eframe would end the process from this thread.
             run_and_return: cfg!(target_os = "linux"),
+            // Linux: a swap never waits for the compositor. Every window is drawn on this one thread, and on Wayland a
+            // swap with vsync waits for the window's frame callback, which GNOME holds back while the window is
+            // hidden: covered whole (the session bar under the main window once that is clicked), minimized, or the
+            // root window under another. All windows then froze, the main window took no clicks and its title bar
+            // could not be dragged (2026-12-03, GNOME 46 with NVIDIA: 7 s). Nothing here draws continuously: the
+            // windows are drawn when something changes or a countdown asks (at most every 250 ms).
+            vsync: !cfg!(target_os = "linux"),
             ..Default::default()
         };
         let result = eframe::run_native(
