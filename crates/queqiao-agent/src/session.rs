@@ -160,7 +160,18 @@ pub(crate) struct Stats {
     /// Each test key check: down or up, how long the state took (or that it never came).
     pub(crate) key_notes: Vec<String>,
     pub(crate) agent_ms: Vec<f64>,
+    /// Where a frame's time goes, for the session's summary: how long `acquire` waited for the change it returned,
+    /// how long the encoder took (conversion, encoding, the output), the time between two frames encoded, and how many
+    /// of the screen's changes each captured frame took in at once (1, 2, 3 or more: more than 1 while the screen
+    /// changes at each refresh says the capture missed some).
+    pub(crate) acquire_ms: Vec<f64>,
+    pub(crate) encode_ms: Vec<f64>,
+    pub(crate) between_ms: Vec<f64>,
+    pub(crate) merged: [u32; 3],
 }
+
+/// The most samples of each of the timings above that a session keeps (about 14 minutes at 240 frames a second).
+const TIMING_SAMPLES: usize = 200_000;
 
 /// What this PC's GPU (its primary screen's) encodes besides H.264, as "Automatic" needs to know it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1699,6 +1710,8 @@ fn session_with(
     let mut paused = false;
     let mut pauses = 0u32;
     let mut last_encode: Option<Instant> = None;
+    // When the last frame's encoding began (the frame clock's `last_encode` is when it was due), for the timings.
+    let mut last_encode_started: Option<Instant> = None;
     let mut closed = None;
 
     // The clipboard both ways, while the person at this PC allows it.
@@ -3823,12 +3836,35 @@ fn session_with(
                 peer.send_data(Message::PointerVisible(visible).encode());
             }
         }
+        let acquire_started = Instant::now();
         let acquired = duplicator.as_mut().map(|own| own.acquire(wait));
         match acquired {
             Some(Ok(Some(frame))) if frame.present_qpc != 0 => {
                 stats.captured += 1;
+                if stats.acquire_ms.len() < TIMING_SAMPLES {
+                    stats
+                        .acquire_ms
+                        .push(acquire_started.elapsed().as_secs_f64() * 1e3);
+                }
+                stats.merged[(frame.accumulated.max(1) as usize - 1).min(2)] += 1;
                 keep_frame(&context, &mut latest, &frame);
+                // The frame goes back to Windows at once (its copy is queued on the GPU before), not at the next
+                // acquire: held through an encoding longer than the screen's refresh it kept the next screen change
+                // from coming. H.265 4:4:4 (3.3 ms to encode at 2560x1440) on a 320 Hz screen (3.1 ms) then sent
+                // 160-200 frames a second of the 240 asked, every second change missed; given back at once, 240
+                // (2026-12-03).
+                #[cfg(windows)]
+                if let Some(own) = duplicator.as_mut() {
+                    let _ = own.release();
+                }
                 waiting = Some((frame.present_qpc, frame.acquired_qpc));
+            }
+            // Only the pointer moved: given back at once as well.
+            #[cfg(windows)]
+            Some(Ok(Some(_))) => {
+                if let Some(own) = duplicator.as_mut() {
+                    let _ = own.release();
+                }
             }
             Some(Ok(_)) => {}
             Some(Err(error)) if needs_restart(&error) => {
@@ -4094,6 +4130,17 @@ fn session_with(
                 .encode(&latest, force_keyframe)
                 .map_err(|e| format!("encode: {}", describe(e)))?;
             force_keyframe = false;
+            if stats.encode_ms.len() < TIMING_SAMPLES {
+                stats
+                    .encode_ms
+                    .push(encode_started.elapsed().as_secs_f64() * 1e3);
+                if let Some(before) = last_encode_started {
+                    stats
+                        .between_ms
+                        .push(encode_started.duration_since(before).as_secs_f64() * 1e3);
+                }
+            }
+            last_encode_started = Some(encode_started);
             // The frame clock keeps its beat: the next frame is due one interval after this one was due, not after
             // its encoding ended (that added the encoding's time to every frame: 16.7 ms + ~7 ms capped 60 fps at
             // about 42 on every network, 2026-11-28). Only a frame started more than an interval late begins a new beat.
@@ -4262,6 +4309,18 @@ fn session_with(
     lines.push(format!(
         "screen change -> sent, ms: {}",
         summary(&mut stats.agent_ms)
+    ));
+    lines.push(format!(
+        "a frame's time, ms: waiting for the screen to change {}; encoding (conversion, encoder, output) {}; between \
+         frames {}",
+        summary(&mut stats.acquire_ms),
+        summary(&mut stats.encode_ms),
+        summary(&mut stats.between_ms)
+    ));
+    lines.push(format!(
+        "screen changes in each captured frame (more than 1: the others were not captured on their own): 1: {}, 2: \
+         {}, 3 or more: {}",
+        stats.merged[0], stats.merged[1], stats.merged[2]
     ));
     // The encoder in use at the end (a codec or size chosen later makes a new one), and its input: on Linux whether
     // the pictures stayed on the GPU.
