@@ -809,7 +809,9 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             }
             MotionEvent.ACTION_SCROLL -> mouseScroll(event)
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
-                if (mouse) mouseAt(event.x, event.y)
+                // A mouse's or a touchpad's (a stylus's buttons are not the PC's mouse buttons).
+                if (!mouse) return super.onGenericMotionEvent(event)
+                mouseAt(event.x, event.y)
                 mouseButtons(event.buttonState)
             }
             else -> return super.onGenericMotionEvent(event)
