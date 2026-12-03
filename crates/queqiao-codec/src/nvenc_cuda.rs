@@ -1,7 +1,8 @@
 //! NVIDIA's encoder (NVENC) on Linux: the shared session (nvenc_core.rs) on a CUDA context, fed from memory through
 //! one pitched CUDA buffer: the CPU converter's NV12 (4:2:0) or P010 (10-bit 4:2:0), or the screen's B, G, R, X
-//! (4:4:4) or those widened to R10G10B10A2 (10-bit 4:4:4), which NVENC turns into YUV itself, as on Windows. `libnvidia-encode.so.1` and `libcuda.so.1` come with NVIDIA's driver and are
-//! loaded at run time.
+//! (4:4:4) or those widened to R10G10B10A2 (10-bit 4:4:4), which NVENC turns into YUV itself, as on Windows; or, for
+//! pictures on the GPU (Wayland's DMA-BUFs), the same drawn there and copied by CUDA (`encode_gpu`).
+//! `libnvidia-encode.so.1` and `libcuda.so.1` come with NVIDIA's driver and are loaded at run time.
 
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
@@ -219,9 +220,9 @@ impl NvencCuda {
         self.core.encode(self.registered, time, keyframe)
     }
 
-    /// Encodes a picture on the GPU now (Linux's DMA-BUF capture): drawn there into the input's layout (NV12 at the
-    /// encode size, or the screen's pixels for 4:4:4), copied by CUDA into the input buffer, encoded; the frame is ready
-    /// when this returns. Only for NV12 and B, G, R, X input, on the GPU CUDA runs on.
+    /// Encodes a picture on the GPU now (Linux's DMA-BUF capture): drawn there into the input's layout (NV12 or P010 at
+    /// the encode size, or the screen's pixels for 4:4:4, widened to R10G10B10A2 for 10 bits), copied by CUDA into the
+    /// input buffer, encoded; the frame is ready when this returns. On the GPU CUDA runs on.
     pub(crate) fn encode_gpu(
         &mut self,
         picture: &GpuImage,
@@ -231,9 +232,8 @@ impl NvencCuda {
         let layout = match self.input {
             Input::Nv12 => PlaneLayout::Nv12,
             Input::Bgrx => PlaneLayout::Bgra,
-            Input::P010 | Input::Rgb10 => {
-                return Err(format!("{:?} input is made on the CPU", self.input));
-            }
+            Input::P010 => PlaneLayout::P010,
+            Input::Rgb10 => PlaneLayout::Rgb10,
         };
         let gpu = picture.gpu();
         if self
@@ -265,7 +265,7 @@ impl NvencCuda {
         let Some(input) = &self.gpu_input else {
             return Err("no input on the GPU".into());
         };
-        // Each plane into the input buffer: NV12's luma rows, then its chroma rows below them.
+        // Each plane into the input buffer: NV12's (P010's) luma rows, then its chroma rows below them.
         let height = self.size.1;
         let targets: Vec<CopyTarget> = input
             .planes

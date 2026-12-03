@@ -3,8 +3,9 @@
 //! of the capture's own ([`GpuImage`], the frame kept for the encoder), as Windows copies a duplicated frame into a
 //! texture of its own. For the encoder it is drawn again, into the encoder's input ([`GpuPlanes`]): NV12 at the encode
 //! size (BT.709 limited range, scaled bilinear: what cpu_convert.rs computes on the CPU, same taps and coefficients),
-//! or the screen's pixels as they are (4:4:4). CUDA copies those to NVENC; the pictures never pass through memory.
-//! Where an encoder on the CPU needs the pixels, and for snapshots, they are read back.
+//! or the screen's pixels as they are (4:4:4); for 10-bit encoding P010 (NV12 in 10 bits) or the pixels widened to
+//! R10G10B10A2 words, drawn as integers with cpu_convert.rs's formulas. CUDA copies those to NVENC; the pictures never
+//! pass through memory. Where an encoder on the CPU needs the pixels, and for snapshots, they are read back.
 //!
 //! The GPU is NVIDIA's EGL device that names its CUDA device (EGL_NV_device_cuda): the encoder opens CUDA on that one,
 //! so the copies stay on one GPU. One context serves the process (an EGL display is one per device, and terminating it
@@ -41,6 +42,14 @@ const GL_R8: i32 = 0x8229;
 const GL_RED: u32 = 0x1903;
 const GL_RG8: i32 = 0x822B;
 const GL_RG: u32 = 0x8227;
+/// Textures of unsigned integers (10-bit input): one 16-bit value, two, one 32-bit word a pixel.
+const GL_R16UI: i32 = 0x8234;
+const GL_RG16UI: i32 = 0x823A;
+const GL_R32UI: i32 = 0x8236;
+const GL_RED_INTEGER: u32 = 0x8D94;
+const GL_RG_INTEGER: u32 = 0x8228;
+const GL_UNSIGNED_SHORT: u32 = 0x1403;
+const GL_UNSIGNED_INT: u32 = 0x1405;
 
 const fn fourcc(code: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*code)
@@ -123,6 +132,21 @@ const LUMA: &str = "varying vec2 uv;\nuniform sampler2D picture;\nvoid main() {\
 /// BT.709 chroma in limited range of the four luma samples a chroma sample covers (half a luma pixel of the encoded
 /// picture away each way), averaged, as cpu_convert.rs's to_chroma: U, V around 128.
 const CHROMA: &str = "varying vec2 uv;\nuniform sampler2D picture;\nuniform vec2 half_pixel;\nvoid main() {\n    vec3 bgr = (texture2D(picture, uv - half_pixel).rgb + texture2D(picture, uv + vec2(half_pixel.x, -half_pixel.y)).rgb\n        + texture2D(picture, uv + vec2(-half_pixel.x, half_pixel.y)).rgb + texture2D(picture, uv + half_pixel).rgb) * 0.25;\n    float u = dot(bgr, vec3(112.0, -86.0, -26.0) / 256.0) + 128.0 / 255.0;\n    float v = dot(bgr, vec3(-10.0, -102.0, 112.0) / 256.0) + 128.0 / 255.0;\n    gl_FragColor = vec4(u, v, 0.0, 1.0);\n}\n";
+
+/// The 10-bit input is drawn as integers, which takes GLSL ES 3.00 (a program's two shaders are of one version): this
+/// vertex shader is kms_egl.rs's VERTEX in it.
+const VERTEX_300: &str = "#version 300 es\nin vec2 position;\nout vec2 uv;\nvoid main() {\n    uv = position * 0.5 + 0.5;\n    gl_Position = vec4(position, 0.0, 1.0);\n}\n";
+/// The start of the 10-bit fragment shaders: `rgb(at)`, the picture's R, G, B there as 0 to 255 (bilinear between
+/// pixels, rounded: cpu_convert.rs's samples are integers too; a high-precision sampler, so the rounding is exact).
+const INTEGER_HEAD: &str = "#version 300 es\nprecision highp float;\nprecision highp int;\nin vec2 uv;\nuniform highp sampler2D picture;\nvec3 rgb(vec2 at) {\n    return floor(texture(picture, at).bgr * 255.0 + 0.5);\n}\n";
+/// The pixels widened to 10 bits a colour as cpu_convert.rs's bgra_to_rgb10 (v << 2 | v >> 6), in one R10G10B10A2 word,
+/// red in the lowest bits (NVENC's ABGR10).
+const RGB10: &str = "layout(location = 0) out highp uint word;\nuint widen(float value) {\n    uint v = uint(value);\n    return v << 2u | v >> 6u;\n}\nvoid main() {\n    vec3 c = rgb(uv);\n    word = widen(c.r) | widen(c.g) << 10u | widen(c.b) << 20u | 3u << 30u;\n}\n";
+/// BT.709 luma in limited range in 10 bits as cpu_convert.rs's to_luma10, in the top 10 bits of 16 (P010).
+const LUMA10: &str = "layout(location = 0) out highp uint luma;\nvoid main() {\n    vec3 c = rgb(uv);\n    luma = uint(floor((187.0 * c.r + 629.0 * c.g + 63.0 * c.b + 128.0) / 256.0) + 64.0) << 6u;\n}\n";
+/// BT.709 chroma in limited range in 10 bits of the four luma samples a chroma sample covers, averaged, as
+/// cpu_convert.rs's to_chroma10, in the top 10 bits of 16 (P010's U, V).
+const CHROMA10: &str = "uniform vec2 half_pixel;\nlayout(location = 0) out highp uvec2 chroma;\nvoid main() {\n    vec3 sum = rgb(uv - half_pixel) + rgb(uv + vec2(half_pixel.x, -half_pixel.y)) + rgb(uv + vec2(-half_pixel.x, half_pixel.y))\n        + rgb(uv + half_pixel);\n    vec3 c = floor((sum + 2.0) / 4.0);\n    float u = clamp(floor((-103.0 * c.r - 347.0 * c.g + 450.0 * c.b + 128.0) / 256.0) + 512.0, 64.0, 960.0);\n    float v = clamp(floor((450.0 * c.r - 409.0 * c.g - 41.0 * c.b + 128.0) / 256.0) + 512.0, 64.0, 960.0);\n    chroma = uvec2(uint(u) << 6u, uint(v) << 6u);\n}\n";
 
 /// A picture as DMA-BUFs: its planes (descriptors of its own), size, DRM format and layout (modifier).
 pub(crate) struct DmaBuf {
@@ -241,6 +265,10 @@ pub enum PlaneLayout {
     Nv12,
     /// The picture as it is: B, G, R, A (four bytes).
     Bgra,
+    /// As NV12 in 16-bit samples, the 10 bits at the top (two bytes; U and V: four).
+    P010,
+    /// The picture widened to 10 bits a colour: R10G10B10A2 words, red in the lowest bits (four bytes).
+    Rgb10,
 }
 
 /// One plane of an encoder's input: a texture of `width` x `height` pixels of `bytes_per_pixel` bytes.
@@ -303,6 +331,10 @@ struct State {
     copy: u32,
     luma: u32,
     chroma: u32,
+    /// The 10-bit input's programs (0: they did not compile; that input is then made on the CPU).
+    rgb10: u32,
+    luma10: u32,
+    chroma10: u32,
     framebuffer: u32,
 }
 
@@ -483,6 +515,9 @@ impl Gpu {
             copy: 0,
             luma: 0,
             chroma: 0,
+            rgb10: 0,
+            luma10: 0,
+            chroma10: 0,
             framebuffer: 0,
         };
         state.import[0] = state.program(&format!(
@@ -497,6 +532,13 @@ impl Gpu {
         state.copy = state.program(&format!("{HIGH}{COPY}"))?;
         state.luma = state.program(&format!("{HIGH}{LUMA}"))?;
         state.chroma = state.program(&format!("{HIGH}{CHROMA}"))?;
+        let integer = |body: &str| {
+            state
+                .link(VERTEX_300, &format!("{INTEGER_HEAD}{body}"))
+                .unwrap_or(0)
+        };
+        let (rgb10, luma10, chroma10) = (integer(RGB10), integer(LUMA10), integer(CHROMA10));
+        (state.rgb10, state.luma10, state.chroma10) = (rgb10, luma10, chroma10);
         unsafe { (state.gl.glGenFramebuffers)(1, &mut state.framebuffer) };
         unsafe {
             (state.egl.eglMakeCurrent)(
@@ -680,6 +722,11 @@ impl Gpu {
                 (GL_RG8, GL_RG, width / 2, height / 2, 2),
             ],
             PlaneLayout::Bgra => &[(GL_RGBA8, GL_RGBA, width, height, 4)],
+            PlaneLayout::P010 => &[
+                (GL_R16UI, GL_RED_INTEGER, width, height, 2),
+                (GL_RG16UI, GL_RG_INTEGER, width / 2, height / 2, 4),
+            ],
+            PlaneLayout::Rgb10 => &[(GL_R32UI, GL_RED_INTEGER, width, height, 4)],
         };
         let mut planes = GpuPlanes {
             gpu: self.clone(),
@@ -687,6 +734,16 @@ impl Gpu {
             planes: Vec::new(),
         };
         self.current(|state| {
+            let drawn = match layout {
+                PlaneLayout::Nv12 | PlaneLayout::Bgra => true,
+                PlaneLayout::P010 => state.luma10 != 0 && state.chroma10 != 0,
+                PlaneLayout::Rgb10 => state.rgb10 != 0,
+            };
+            if !drawn {
+                return Err(format!(
+                    "the GPU cannot draw {layout:?} (its shaders did not compile)"
+                ));
+            }
             for &(internal, format, width, height, bytes_per_pixel) in shapes {
                 let texture = state.texture(internal, format, width, height)?;
                 planes.planes.push(GpuPlane {
@@ -718,6 +775,14 @@ impl Gpu {
                 }
                 (PlaneLayout::Bgra, [picture]) => {
                     state.draw(state.copy, GL_TEXTURE_2D, from.texture, picture, None)?;
+                }
+                (PlaneLayout::P010, [y, uv]) => {
+                    state.draw(state.luma10, GL_TEXTURE_2D, from.texture, y, None)?;
+                    let half = (0.5 / y.width.max(1) as f32, 0.5 / y.height.max(1) as f32);
+                    state.draw(state.chroma10, GL_TEXTURE_2D, from.texture, uv, Some(half))?;
+                }
+                (PlaneLayout::Rgb10, [picture]) => {
+                    state.draw(state.rgb10, GL_TEXTURE_2D, from.texture, picture, None)?;
                 }
                 _ => return Err("the encoder's input has no planes".into()),
             }
@@ -776,6 +841,11 @@ fn nvidia_device(extensions: &EglExtensions) -> Result<(Device, i32, String), St
 
 impl State {
     fn program(&self, fragment: &str) -> Result<u32, String> {
+        self.link(VERTEX, fragment)
+    }
+
+    /// A program of `vertex` and `fragment` (shaders of one GLSL version).
+    fn link(&self, vertex: &str, fragment: &str) -> Result<u32, String> {
         let gl = &self.gl;
         let shader = |kind: u32, source: &str| -> Result<u32, String> {
             let source = CString::new(source).map_err(|_| "shader text")?;
@@ -793,7 +863,7 @@ impl State {
                 Ok(shader)
             }
         };
-        let vertex = shader(GL_VERTEX_SHADER, VERTEX)?;
+        let vertex = shader(GL_VERTEX_SHADER, vertex)?;
         let fragment = shader(GL_FRAGMENT_SHADER, fragment)?;
         unsafe {
             let program = (gl.glCreateProgram)();
@@ -812,9 +882,15 @@ impl State {
         }
     }
 
-    /// A texture of `width` x `height` (`internal` and `format`: its pixels' kind), sampled bilinear at the edges' pixels.
+    /// A texture of `width` x `height` (`internal` and `format`: its pixels' kind), sampled bilinear at the edges' pixels
+    /// (integers: nearest, as they must be).
     fn texture(&self, internal: i32, format: u32, width: u32, height: u32) -> Result<u32, String> {
         let gl = &self.gl;
+        let (kind, filter) = match internal {
+            GL_R16UI | GL_RG16UI => (GL_UNSIGNED_SHORT, GL_NEAREST),
+            GL_R32UI => (GL_UNSIGNED_INT, GL_NEAREST),
+            _ => (GL_UNSIGNED_BYTE, GL_LINEAR),
+        };
         unsafe {
             while (gl.glGetError)() != 0 {}
             let mut texture = 0;
@@ -828,12 +904,12 @@ impl State {
                 height as i32,
                 0,
                 format,
-                GL_UNSIGNED_BYTE,
+                kind,
                 std::ptr::null(),
             );
             for (name, value) in [
-                (GL_TEXTURE_MIN_FILTER, GL_LINEAR),
-                (GL_TEXTURE_MAG_FILTER, GL_LINEAR),
+                (GL_TEXTURE_MIN_FILTER, filter),
+                (GL_TEXTURE_MAG_FILTER, filter),
                 (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE),
                 (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
             ] {

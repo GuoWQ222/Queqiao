@@ -137,7 +137,8 @@ decodes them, each picture copied into memory as NVDEC lays it out (NV12, P016, 
 the CPU converter Windows uses when its GPU cannot (yuv.rs); else OpenH264. The agent's NVENC (CUDA, fed from memory)
 makes H.265 at 8 and 10 bits: 4:2:0 10-bit from the CPU converter's P010 (BT.709 limited range in 10 bits, 64-940 /
 64-960, the same bilinear scaling as NV12), 4:4:4 10-bit from the screen's pixels widened to R10G10B10A2 (v << 2 | v >> 6,
-red in the lowest bits: NVENC's ABGR10), which NVENC turns into YUV itself, as at 8 bits. run_m3_linux.sh's h265,
+red in the lowest bits: NVENC's ABGR10), which NVENC turns into YUV itself, as at 8 bits (with the pictures on the
+GPU, below, both are drawn there instead). run_m3_linux.sh's h265,
 h265_10 and h265_444 sessions have NVENC make each and NVDEC show it, and check colours: five windows (red, green,
 blue, grey, orange) on the agent's screen against the viewer's picture (at most 12 apart a channel; 8-bit 4:2:0 shows
 1, the 10-bit ones 0; red and blue swapped in the 4:4:4 packing fails it with 255). AV1 (docs/DESIGN.md, item 9): the
@@ -203,8 +204,13 @@ one taken until the next is, and gives the others back at once. gpu.rs (one Open
 EGL device and the CUDA device it names) imports the picture as an EGL image and draws it into a texture of its own;
 for NVENC it draws the encoder's input there, NV12 by the same BT.709 limited-range bilinear arithmetic as
 cpu_convert.rs or the pixels as they are for 4:4:4, and CUDA copies that into NVENC's input (OpenGL interop:
-cuGraphicsGLRegisterImage, NVENC opened on that same GPU). Read back into memory for an encoder on the CPU, for 10 bits
-and for snapshots. Where the GPU fails (an import, a draw, a copy), the stream asks for memory again: the formats in
+cuGraphicsGLRegisterImage, NVENC opened on that same GPU). For 10 bits it draws P010 or the R10G10B10A2 words as
+integers (GLSL ES 3.00 into R16UI and RG16UI, or R32UI textures, which CUDA maps; cpu_convert.rs's formulas, the
+samples rounded to 0-255 first as the CPU's are integers). Read back into memory for an encoder on the CPU and for
+snapshots. 10 bits were read back and made on the CPU until 2026-12-03: 18 ms a frame at 2560x1440, so with gears
+turning and 240 frames a second asked, 55 came (a window dragged: 60); drawn on the GPU, 4.0 ms and 176 frames a
+second, the agent's CPU time 9 s against 40 s in 20 s, the viewer's pictures as memory's (mean difference 0.27 of 255,
+4:4:4 and 4:2:0). Where the GPU fails (an import, a draw, a copy), the stream asks for memory again: the formats in
 memory alone, and buffers in memory (PipeWire keeps a param until it is given anew: buffers of DMA-BUFs left asked for
 failed to be made, "error alloc buffers"); no capture of the process tries DMA-BUF again, and the report names why.
 QUEQIAO_FORCE capture:shm keeps the pictures in memory, capture:dmabuf-fails tests the way back. The shaders run at high

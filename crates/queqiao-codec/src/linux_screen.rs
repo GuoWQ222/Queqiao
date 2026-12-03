@@ -436,6 +436,14 @@ impl ScreenEncoder {
                 (Input::Bgrx, true, None) => {
                     "none (the screen's pixels stay on the GPU; the encoder converts them)".into()
                 }
+                (Input::P010, true, None) => {
+                    "the GPU (BT.709 in 10 bits, P010, bilinear; pictures stay on the GPU, CUDA copies them to the encoder)"
+                        .into()
+                }
+                (Input::Rgb10, true, None) => {
+                    "the GPU (the screen's pixels widened to 10 bits a colour; pictures stay on the GPU, the encoder converts them)"
+                        .into()
+                }
                 (_, _, Some(why)) => format!("read back from the GPU into memory ({why}), then the CPU"),
                 _ => "read back from the GPU into memory, then the CPU".into(),
             };
@@ -507,8 +515,8 @@ impl ScreenEncoder {
         }
     }
 
-    /// A picture on the GPU: NVENC takes it there (NV12 or the screen's pixels as input); otherwise, or after that
-    /// failed once, it is read back into memory.
+    /// A picture on the GPU: NVENC takes it there (each input drawn there: NV12, P010, the screen's pixels as they are
+    /// or widened to 10 bits); otherwise, or after that failed once, it is read back into memory.
     fn encode_gpu(&mut self, image: &GpuImage, keyframe: bool) -> Result<Vec<EncodedFrame>> {
         if (image.width(), image.height()) != self.screen {
             return Err(Error::new(format!(
@@ -521,7 +529,6 @@ impl ScreenEncoder {
         }
         if self.gpu_input_failed.is_none()
             && let Backend::Nvenc(encoder) = &mut self.encoder.backend
-            && matches!(encoder.input(), Input::Nv12 | Input::Bgrx)
         {
             let time = i64::from(self.index) * 10_000_000 / i64::from(self.config.fps);
             match encoder.encode_gpu(image, time, keyframe || self.index == 0) {
