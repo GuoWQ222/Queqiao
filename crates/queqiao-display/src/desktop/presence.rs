@@ -20,7 +20,7 @@ use super::gui::{self, Opened, View};
 use super::main_view::MainView;
 use super::{Result, dialogs};
 use crate::model::{
-    AccountState, ConnectionRow, HelpMode, MainDevice, Page, PasswordCheck, PresenceEvent,
+    AccountState, ConnectionRow, HelpMode, MainDevice, Notice, Page, PasswordCheck, PresenceEvent,
     TransferRow,
 };
 use crate::tray::*;
@@ -489,11 +489,11 @@ impl Presence {
         Ok(())
     }
 
-    /// A notification (the desktop's: Linux through notify-send where it is there, macOS the notification
+    /// A notice as the desktop's notification (Linux through notify-send where it is there, macOS the notification
     /// center).
-    pub fn notify(&mut self, text: &str) {
-        if !crate::platform::notify("Queqiao", text) {
-            eprintln!("Queqiao: {text}");
+    pub fn notify(&mut self, notice: &Notice) {
+        if !crate::platform::notify(notice) {
+            eprintln!("Queqiao: {} {}", notice.title, notice.text);
         }
     }
 
@@ -580,6 +580,11 @@ impl Presence {
     }
 
     /// What choosing tray menu item `item` does (also the path tests take).
+    /// Change password, the current one found right by the server: the new one asked for (`Tray::ask_new_password`).
+    pub fn ask_new_password(&mut self, old: String) -> Option<PresenceEvent> {
+        self.menu.ask_new_password(old, &GuiDialogs)
+    }
+
     pub fn choose(&mut self, item: u16) -> Option<PresenceEvent> {
         if item == MENU_OPEN {
             return self.show_main(None).ok().map(|()| PresenceEvent::MainShown);

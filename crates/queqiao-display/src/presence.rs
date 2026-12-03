@@ -23,8 +23,8 @@ use windows::core::{PCWSTR, Result, w};
 use crate::forms::{Form, Kind, set_text};
 use crate::main_window::{MainAction, MainWindow};
 use crate::model::{
-    AccountState, ConnectionRow, HelpMode, MainDevice, Page, PasswordCheck, PresenceEvent,
-    TransferRow,
+    AccountState, ConnectionRow, HelpMode, MainDevice, Notice, NoticeKind, Page, PasswordCheck,
+    PresenceEvent, TransferRow,
 };
 use crate::settings::Shown;
 use crate::tray::*;
@@ -48,6 +48,8 @@ const ID_DENY: u16 = 212;
 const SHOW_MENU: u16 = 0xFFFE;
 /// A left click on the tray icon: the main window (not a control id).
 const SHOW_MAIN: u16 = 0xFFFC;
+/// "Change password" clicked on a notification (not a control id).
+const NOTICE_PASSWORD: u16 = 0xFFFB;
 
 static REGISTER: std::sync::Once = std::sync::Once::new();
 const TRAY_CLASS: PCWSTR = w!("QueqiaoPresence");
@@ -459,24 +461,46 @@ impl Presence {
         }
     }
 
-    /// A notification from the tray icon (Windows shows it as a toast): something the person should know.
-    pub fn notify(&mut self, text: &str) {
+    /// A notice as a Windows notification of Queqiao's own (toast.rs: its name and logo, the heading, buttons for an
+    /// account notice; a click comes back as NOTICE_ACTION). The tray icon's balloon when that cannot be shown.
+    pub fn notify(&mut self, notice: &Notice) {
+        if let Err(error) = crate::toast::show(notice, self.tray) {
+            eprintln!("Queqiao: the notification: {error}");
+            self.balloon(notice);
+        }
+    }
+
+    /// A notification from the tray icon (Windows shows it as a toast too, plainer).
+    fn balloon(&mut self, notice: &Notice) {
+        let title = if notice.title.is_empty() {
+            tr("Queqiao")
+        } else {
+            notice.title.as_str()
+        };
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.tray,
             uID: TRAY_ID,
             uFlags: windows::Win32::UI::Shell::NIF_INFO,
-            dwInfoFlags: windows::Win32::UI::Shell::NIIF_WARNING,
+            dwInfoFlags: if notice.kind == NoticeKind::Plain {
+                windows::Win32::UI::Shell::NIIF_INFO
+            } else {
+                windows::Win32::UI::Shell::NIIF_WARNING
+            },
             ..Default::default()
         };
         for (slot, unit) in data
             .szInfoTitle
             .iter_mut()
-            .zip(tr("Queqiao").encode_utf16().take(63))
+            .zip(title.encode_utf16().take(63))
         {
             *slot = unit;
         }
-        for (slot, unit) in data.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+        for (slot, unit) in data
+            .szInfo
+            .iter_mut()
+            .zip(notice.text.encode_utf16().take(255))
+        {
             *slot = unit;
         }
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
@@ -738,6 +762,8 @@ impl Presence {
             }
             ID_HIDE => None,
             SHOW_MENU => self.show_menu(),
+            // "Change password" on an account notice: as in Settings.
+            NOTICE_PASSWORD => self.choose(MENU_CHANGE_PASSWORD),
             SHOW_MAIN => match self.show_main(None) {
                 Ok(()) => Some(PresenceEvent::MainShown),
                 Err(_) => None,
@@ -845,6 +871,11 @@ impl Presence {
     }
 
     /// What choosing tray menu item `item` does (also the path tests take).
+    /// Change password, the current one found right by the server: the new one asked for (`Tray::ask_new_password`).
+    pub fn ask_new_password(&mut self, old: String) -> Option<PresenceEvent> {
+        self.menu.ask_new_password(old, &WindowsDialogs)
+    }
+
     pub fn choose(&mut self, item: u16) -> Option<PresenceEvent> {
         if item == MENU_OPEN {
             return self.show_main(None).ok().map(|()| PresenceEvent::MainShown);
@@ -966,6 +997,16 @@ extern "system" fn tray_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     if message == TRAY_CALLBACK && mouse == WM_RBUTTONUP {
         crate::forms::push_action(hwnd, SHOW_MENU);
+        return LRESULT(0);
+    }
+    // A click on one of Queqiao's notifications (toast.rs, from this program's own handler).
+    if message == crate::toast::NOTICE_ACTION {
+        let action = if wparam.0 == crate::toast::NOTICE_PASSWORD {
+            NOTICE_PASSWORD
+        } else {
+            SHOW_MAIN
+        };
+        crate::forms::push_action(hwnd, action);
         return LRESULT(0);
     }
     if message != 0 && message == TASKBAR_CREATED.get() {

@@ -262,7 +262,13 @@ fn fill(text: &str, values: &[(&str, &str)]) -> String {
 /// English -> Simplified Chinese.
 const CHINESE: &[(&str, &str)] = &[
     ("Queqiao", "鹊桥"),
-    ("Queqiao security notice", "鹊桥安全提醒"),
+    // Notifications: their headings and buttons.
+    ("New device on your account", "账号有新设备登录"),
+    ("A device's key changed", "设备密钥已更换"),
+    ("This PC was used remotely", "这台电脑曾被远程使用"),
+    ("Change password", "修改密码"),
+    ("It was me", "是我本人"),
+    ("Logged out", "已退出登录"),
     // Logging in and the device list.
     ("Queqiao - log in", "鹊桥 - 登录"),
     ("Server (host:port)", "服务器（主机:端口）"),
@@ -768,6 +774,10 @@ const CHINESE: &[(&str, &str)] = &[
     (
         "a password has 8 to 128 characters and is not the user name",
         "密码为 8 到 128 个字符，且不能与用户名相同",
+    ),
+    (
+        "the server did not answer the password check",
+        "服务器没有回应密码检查",
     ),
     (
         "the server did not answer the password change",

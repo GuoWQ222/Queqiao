@@ -9,7 +9,7 @@ use queqiao_account::{
     Account, AccountEvent, ClientMessage, DeviceIdentity, Role as AccountRole, SavedLogin,
 };
 use queqiao_core::text::{tr, trf};
-use queqiao_display::{AccountState, LoginAction, LoginFields, LoginForm, PresenceEvent};
+use queqiao_display::{AccountState, LoginAction, LoginFields, LoginForm, Notice, PresenceEvent};
 use queqiao_transport::{Signaling, check_hello, hello_body};
 
 use crate::options::*;
@@ -206,11 +206,10 @@ pub(crate) fn run_account(
         // What the person did in the tray (also during the last session).
         deferred.extend(std::iter::from_fn(|| ui.try_event()));
         // What the service handed over by itself (Linux: the sign-in screen was used where no notice could be shown
-        // there): told to the person now, as a security notice (Queqiao's own window: notifications may be held back
-        // by "Do not disturb" or switched off).
+        // there): told to the person now.
         if let Some(service) = links.service.as_mut() {
             for notice in service.notices() {
-                queqiao_display::show_alert(&notice);
+                ui.notice(Notice::security(tr("This PC was used remotely"), &notice));
                 lines.push(format!("notice from the Queqiao service: {notice}"));
             }
         }
@@ -473,6 +472,33 @@ pub(crate) fn run_account(
                         renamed_at = Some(Instant::now());
                         lines.push(format!("main window: {device} renamed"));
                     }
+                    None => notify(true, tr("Log in first.").to_string()),
+                },
+                // Change password, its first step: the current password checked by the server on its own, so a wrong
+                // one is told at once (a message box) and only a right one goes on to the new one (the user,
+                // 2026-12-03: "The error password message should pop up immediately after I typed the wrong
+                // password"). A server from before the check: the new one is asked for, and the change checks it.
+                PresenceEvent::CheckPassword { old } => match account.as_mut() {
+                    Some(online) => match online.check_password(&old) {
+                        Ok(checked) => {
+                            ui.ask_new_password(&old);
+                            lines.push(if checked {
+                                "settings: the current password is right: the new one is asked for".into()
+                            } else {
+                                "settings: the account server cannot check the current password by itself (the change will): the new one is asked for".into()
+                            });
+                        }
+                        Err(error) => {
+                            notify(
+                                true,
+                                trf(
+                                    "The password was not changed: {error}",
+                                    &[("error", &password_problem(&error.0))],
+                                ),
+                            );
+                            lines.push(format!("settings: the password was not changed: {}", error.0));
+                        }
+                    },
                     None => notify(true, tr("Log in first.").to_string()),
                 },
                 // Every saved login of the account ends with the old password: this PC's agent keeps its own with the
@@ -968,8 +994,9 @@ pub(crate) fn run_account(
                 // saved login is refused, and it shows logged out); the person here is told why (by the person's own
                 // agent, not the one at the sign-in screen).
                 if tolerant && message.contains("password was changed") {
-                    queqiao_display::show_alert(tr(
-                        "The account's password was changed on another device, so this PC was logged out. Log in again with the new password.",
+                    ui.notice(Notice::security(
+                        tr("Logged out"),
+                        tr("The account's password was changed on another device, so this PC was logged out. Log in again with the new password."),
                     ));
                 }
                 lines.push(format!("server: {message}"));
@@ -996,23 +1023,22 @@ pub(crate) fn run_account(
                 ui.notify(&message);
             }
             // A device joined the account, or one came back with a new key: the person is told (if it was not them,
-            // they change the password and take the device out), as a security notice (Queqiao's own window, which
-            // "Do not disturb" does not hold back).
+            // they change the password and take the device out); the notification offers the change (Windows).
             Some(AccountEvent::DeviceJoined(name)) => {
                 let text = trf(
                     "A new device, {name}, logged in to your account. If that was not you, change your password and take it out of the account.",
                     &[("name", &clean_name(&name))],
                 );
-                lines.push(format!("security notice: a new device, {name}"));
-                queqiao_display::show_alert(&text);
+                lines.push(format!("notification: a new device, {name}"));
+                ui.notice(Notice::account(tr("New device on your account"), &text));
             }
             Some(AccountEvent::DeviceKeyChanged(name)) => {
                 let text = trf(
                     "{name} logged in again with a new device key. If that was not you, change your password and take it out of the account.",
                     &[("name", &clean_name(&name))],
                 );
-                lines.push(format!("security notice: {name} has a new key"));
-                queqiao_display::show_alert(&text);
+                lines.push(format!("notification: {name} has a new key"));
+                ui.notice(Notice::account(tr("A device's key changed"), &text));
             }
             Some(AccountEvent::HelpOpen(help_id)) => {
                 lines.push(format!("help: open, help ID {help_id}"));
@@ -1099,6 +1125,7 @@ pub(crate) fn run_account(
             Some(
                 AccountEvent::Signal { .. }
                 | AccountEvent::IceServers { .. }
+                | AccountEvent::PasswordChecked
                 | AccountEvent::PasswordChanged(_)
                 | AccountEvent::HelpGranted(_),
             )

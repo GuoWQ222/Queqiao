@@ -8,8 +8,6 @@
 
 /// Drawing on the controlled PC's screen (the viewer's pen strokes over it).
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-#[cfg(windows)]
-mod alert;
 mod annotation;
 #[cfg(windows)]
 mod control_center;
@@ -61,13 +59,13 @@ mod settings;
 mod setup_wizard;
 #[cfg(windows)]
 mod shortcuts;
+#[cfg(windows)]
+mod toast;
 mod tray;
 #[cfg(windows)]
 mod window;
 mod yuv;
 
-#[cfg(windows)]
-pub use alert::show_alert;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use annotation::{BannerPlace, DrawingArea, DrawingOverlay, POINTS_A_SECOND, STROKES_A_SECOND};
 #[cfg(windows)]
@@ -87,8 +85,8 @@ pub use linux::{
     ConsentPrompt, DeviceList, Error, FileWindow, HelpForm, Hwnd, LoginForm, PICK_CLOSED,
     PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
     SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
-    owner_from_raw, pick_files, popup_menu, save_screen_picture, save_window_picture, show_alert,
-    show_error, show_in_folder, show_info, show_running_main,
+    owner_from_raw, pick_files, popup_menu, save_screen_picture, save_window_picture, show_error,
+    show_in_folder, show_info, show_running_main,
 };
 #[cfg(windows)]
 pub use login_window::LoginForm;
@@ -98,15 +96,15 @@ pub use mac::{
     PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
     SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
     on_main, on_main_sync, owner_from_raw, pick_files, popup_menu, run_main_loop,
-    save_screen_picture, save_window_picture, show_alert, show_error, show_in_folder, show_info,
+    save_screen_picture, save_window_picture, show_error, show_in_folder, show_info,
     show_running_main,
 };
 pub use model::{
     AccountState, BAR_END, BAR_MORE, BarButton, ConnectionRow, DeviceRow, Figures, FileItem,
     FileKind, FilePane, FileWindowEvent, HelpAction, HelpMode, JobCommand, JobRow, JobRowState,
-    ListAction, LoginAction, LoginFields, MainDevice, Page, PasswordCheck, PresenceEvent,
-    TransferRow, WindowEvent, controlled_banner, missing_login_field, normalize_code,
-    sign_up_problem, size_text, take_over_question,
+    ListAction, LoginAction, LoginFields, MainDevice, Notice, NoticeKind, Page, PasswordCheck,
+    PresenceEvent, TransferRow, WindowEvent, controlled_banner, missing_login_field,
+    normalize_code, sign_up_problem, size_text, take_over_question,
 };
 #[cfg(windows)]
 pub use overlay::SessionOverlay;
@@ -119,6 +117,8 @@ pub use present::{Presenter, fit};
 pub use privacy::PrivacyScreen;
 #[cfg(windows)]
 pub use setup_wizard::{SetupWizard, WizardAction, WizardPage, WizardSetup};
+#[cfg(windows)]
+pub use toast::show_alone as show_notification;
 pub use tray::{MIN_FIXED_CODE, TEST_MENU_LOGIN, TEST_MENU_TERMINAL, TEST_MENU_UPDATE_CHECK};
 #[cfg(windows)]
 pub use window::Window;

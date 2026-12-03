@@ -79,18 +79,20 @@ pub fn show_in_folder(path: &Path) {
 }
 
 /// A notice in macOS's notification center (Script Editor's notifications: a program outside an app bundle has none
-/// of its own); false when it could not be shown. The texts go as arguments, never as script.
-pub(crate) fn notify(title: &str, text: &str) -> bool {
+/// of its own): Queqiao's name, the heading under it, then the text; false when it could not be shown. The texts go
+/// as arguments, never as script.
+pub(crate) fn notify(notice: &crate::model::Notice) -> bool {
     std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
             "on run argv",
             "-e",
-            "display notification (item 2 of argv) with title (item 1 of argv)",
+            "display notification (item 2 of argv) with title (item 1 of argv) subtitle (item 3 of argv)",
             "-e",
             "end run",
-            title,
-            text,
+            queqiao_core::text::tr("Queqiao"),
+            notice.text.as_str(),
+            notice.title.as_str(),
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

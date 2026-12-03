@@ -278,6 +278,10 @@ pub enum ClientMessage {
     /// own; an empty one gives it its own back). Every device list of the account follows (`Devices`); a server
     /// from before it answers with an `Error`.
     RenameDevice { device_id: String, name: String },
+    /// Check the account's current password, changing nothing: Settings > Change password asks for the new one only
+    /// when it is right. Counts as a login try, as `ChangePassword` does. Answered by `PasswordChecked` or an `Error`;
+    /// a server from before it answers with an `Error` ("bad message").
+    CheckPassword { password: String },
     /// Change the account's password: every saved login of the account ends and the account's other
     /// connections are closed; this connection gets a new refresh token (`PasswordChanged`).
     ChangePassword {
@@ -417,6 +421,8 @@ pub enum ServerMessage {
     DeviceKeyChanged {
         name: String,
     },
+    /// The answer to `CheckPassword`: the password is the account's current one.
+    PasswordChecked,
     /// The password was changed: keep this refresh token (all earlier ones were revoked).
     PasswordChanged {
         refresh_token: String,

@@ -13,9 +13,8 @@ use queqiao_core::text::tr;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLOR_WINDOW, CreateCompatibleBitmap, CreateCompatibleDC,
-    CreateFontIndirectW, DIB_RGB_COLORS, DT_CALCRECT, DT_EXPANDTABS, DT_NOPREFIX, DT_WORDBREAK,
-    DeleteDC, DeleteObject, DrawTextW, GetDC, GetDIBits, GetMonitorInfoW, GetSysColor,
-    GetSysColorBrush, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    CreateFontIndirectW, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+    GetSysColor, GetSysColorBrush, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromWindow, ReleaseDC, SelectObject, SetBkColor,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
@@ -71,8 +70,6 @@ pub(crate) enum Kind {
     Prompt,
     /// No caption, always on top, never takes the keyboard, at the top centre of the screen.
     Banner,
-    /// As a banner, at the bottom right of the screen, above the taskbar's notification area (alert.rs).
-    Corner,
 }
 
 pub(crate) struct Form {
@@ -105,7 +102,20 @@ impl Form {
             };
             RegisterClassExW(&class);
         });
-        let (style, ex_style) = styles(kind);
+        let (style, ex_style) = match kind {
+            Kind::Dialog => (
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                WS_EX_CONTROLPARENT,
+            ),
+            Kind::Prompt => (
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+                WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
+            ),
+            Kind::Banner => (
+                WS_POPUP | WS_BORDER,
+                WS_EX_CONTROLPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            ),
+        };
         let title = wide(title);
         let hwnd = unsafe {
             CreateWindowExW(
@@ -125,6 +135,31 @@ impl Form {
         }?;
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         let scale = f64::from(dpi) / 96.0;
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: (f64::from(width) * scale).round() as i32,
+            bottom: (f64::from(height) * scale).round() as i32,
+        };
+        unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, ex_style, dpi) }?;
+        let (outer_w, outer_h) = (frame.right - frame.left, frame.bottom - frame.top);
+        let mut monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = unsafe {
+            GetMonitorInfoW(
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            )
+        };
+        let work = monitor.rcWork;
+        let x = work.left + ((work.right - work.left) - outer_w).max(0) / 2;
+        let y = match kind {
+            Kind::Banner => work.top + (8.0 * scale).round() as i32,
+            _ => work.top + ((work.bottom - work.top) - outer_h).max(0) / 2,
+        };
+        unsafe { SetWindowPos(hwnd, None, x, y, outer_w, outer_h, SWP_NOZORDER) }?;
 
         // The system's message font (Segoe UI on current Windows) at this window's DPI.
         let mut metrics = NONCLIENTMETRICSW {
@@ -142,116 +177,17 @@ impl Form {
             .map(|()| CreateFontIndirectW(&metrics.lfMessageFont))
             .unwrap_or_default()
         };
-        let form = Form {
+        Ok(Form {
             hwnd,
             font,
             scale,
             kind,
-        };
-        form.resize(width, height)?;
-        Ok(form)
-    }
-
-    /// Sizes the window's drawing area to `width` x `height` at 96 DPI and puts the window where its kind goes on its
-    /// monitor (a corner window comes on top again, without taking the keyboard).
-    pub(crate) fn resize(&self, width: i32, height: i32) -> Result<()> {
-        let (style, ex_style) = styles(self.kind);
-        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
-        let mut frame = RECT {
-            left: 0,
-            top: 0,
-            right: self.pixels(width),
-            bottom: self.pixels(height),
-        };
-        unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, ex_style, dpi) }?;
-        let (outer_w, outer_h) = (frame.right - frame.left, frame.bottom - frame.top);
-        let mut monitor = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let _ = unsafe {
-            GetMonitorInfoW(
-                MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST),
-                &mut monitor,
-            )
-        };
-        let work = monitor.rcWork;
-        let centre_x = work.left + ((work.right - work.left) - outer_w).max(0) / 2;
-        let centre_y = work.top + ((work.bottom - work.top) - outer_h).max(0) / 2;
-        let margin = self.pixels(12);
-        let (x, y) = match self.kind {
-            Kind::Banner => (centre_x, work.top + self.pixels(8)),
-            Kind::Corner => (
-                (work.right - outer_w - margin).max(work.left),
-                (work.bottom - outer_h - margin).max(work.top),
-            ),
-            Kind::Dialog | Kind::Prompt => (centre_x, centre_y),
-        };
-        unsafe {
-            if self.kind == Kind::Corner {
-                SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    x,
-                    y,
-                    outer_w,
-                    outer_h,
-                    SWP_NOACTIVATE,
-                )
-            } else {
-                SetWindowPos(self.hwnd, None, x, y, outer_w, outer_h, SWP_NOZORDER)
-            }
-        }
-    }
-
-    /// 96-DPI units in this window's pixels.
-    fn pixels(&self, units: i32) -> i32 {
-        (f64::from(units) * self.scale).round() as i32
-    }
-
-    /// How tall `text` is, in 96-DPI units, when it wraps at `width` in this form's font (as [`Form::text`] wraps it).
-    pub(crate) fn text_height(&self, text: &str, width: i32) -> i32 {
-        let mut units: Vec<u16> = text.encode_utf16().collect();
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: self.pixels(width),
-            bottom: 0,
-        };
-        unsafe {
-            let dc = GetDC(Some(self.hwnd));
-            let old = SelectObject(dc, HGDIOBJ(self.font.0));
-            DrawTextW(
-                dc,
-                &mut units,
-                &mut rect,
-                DT_CALCRECT | DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX,
-            );
-            SelectObject(dc, old);
-            ReleaseDC(Some(self.hwnd), dc);
-        }
-        (f64::from(rect.bottom) / self.scale).ceil() as i32
-    }
-
-    /// Moves a control of this form to (x, y, w, h) in 96-DPI units.
-    pub(crate) fn set_place(&self, control: HWND, place: [i32; 4]) {
-        let [x, y, width, height] = place.map(|v| self.pixels(v));
-        let _ = unsafe {
-            SetWindowPos(
-                control,
-                None,
-                x,
-                y,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
+        })
     }
 
     pub(crate) fn show(&self) {
         unsafe {
-            if matches!(self.kind, Kind::Banner | Kind::Corner) {
+            if self.kind == Kind::Banner {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             } else {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNORMAL);
@@ -468,24 +404,6 @@ extern "system" fn form_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
-}
-
-/// A form's window styles by its kind.
-fn styles(kind: Kind) -> (WINDOW_STYLE, WINDOW_EX_STYLE) {
-    match kind {
-        Kind::Dialog => (
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-            WS_EX_CONTROLPARENT,
-        ),
-        Kind::Prompt => (
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-            WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
-        ),
-        Kind::Banner | Kind::Corner => (
-            WS_POPUP | WS_BORDER,
-            WS_EX_CONTROLPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        ),
-    }
 }
 
 pub(crate) fn text_of(hwnd: HWND) -> String {

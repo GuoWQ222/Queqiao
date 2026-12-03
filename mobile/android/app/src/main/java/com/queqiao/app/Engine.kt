@@ -656,6 +656,23 @@ class Engine private constructor(context: Context) {
             event.has("files_problem") -> {
                 _note.value = Note(app.getString(R.string.files_problem, event.optString("files_problem")))
             }
+            // A security notice from the account server: the phone's notification (SecurityNotices), and a short
+            // message here.
+            event.has("security") -> {
+                val notice = event.getJSONObject("security")
+                val name = notice.optString("name").filter { !it.isISOControl() }.take(64)
+                val (title, text) = when (notice.optString("kind")) {
+                    "device_joined" -> app.getString(R.string.security_new_device_title) to
+                        app.getString(R.string.security_new_device, name)
+                    "device_key_changed" -> app.getString(R.string.security_new_key_title) to
+                        app.getString(R.string.security_new_key, name)
+                    "password_changed" -> app.getString(R.string.security_logged_out_title) to
+                        app.getString(R.string.security_logged_out)
+                    else -> return
+                }
+                SecurityNotices.show(app, title, text)
+                _note.value = Note(text)
+            }
             // A notice from the PC or the server: over the picture during a session, a short message elsewhere.
             event.has("notice") -> {
                 val text = when (val said = event.optString("notice")) {

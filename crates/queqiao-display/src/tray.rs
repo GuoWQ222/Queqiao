@@ -578,19 +578,16 @@ impl Tray {
                 Some(PresenceEvent::SetLidClosed(on))
             }
             // The user, 2026-12-02: "Add a way to change the password of the user ... a section in the 'settings' in
-            // the main window, named 'account'". The server checks the current one; the agent saves the new login.
+            // the main window, named 'account'". The current password first, alone: the agent has the server check it,
+            // and a wrong one is told at once; only a right one goes on to the new one (ask_new_password; the user,
+            // 2026-12-03: "Only when I typed the right password can go through the next new password phase"). The
+            // server checks it again with the change; the agent saves the new login.
             MENU_CHANGE_PASSWORD => {
-                let title = tr("Change the password");
-                let old = dialogs.ask_secret(title, tr("The account's current password:"))?;
-                let new = dialogs.ask_secret(title, tr("New password (8 to 128 characters):"))?;
-                let again = dialogs.ask_secret(title, tr("The new password again:"))?;
-                match new_password_problem(&self.user, &old, &new, &again) {
-                    Some(problem) => {
-                        dialogs.show_error(title, problem);
-                        None
-                    }
-                    None => Some(PresenceEvent::ChangePassword { old, new }),
-                }
+                let old = dialogs.ask_secret(
+                    tr("Change the password"),
+                    tr("The account's current password:"),
+                )?;
+                Some(PresenceEvent::CheckPassword { old })
             }
             MENU_RENAME_PC => {
                 let name = dialogs.ask_text(
@@ -655,6 +652,26 @@ pub(crate) fn new_password_problem(
         Some(tr("The new password is the same as the current one."))
     } else {
         None
+    }
+}
+
+impl Tray {
+    /// Change password, the current one (`old`) found right by the server: the new one typed twice, asked for again
+    /// after each problem (told at once) until it is one the server takes, or a form is closed.
+    pub(crate) fn ask_new_password(
+        &self,
+        old: String,
+        dialogs: &dyn Dialogs,
+    ) -> Option<PresenceEvent> {
+        let title = tr("Change the password");
+        loop {
+            let new = dialogs.ask_secret(title, tr("New password (8 to 128 characters):"))?;
+            let again = dialogs.ask_secret(title, tr("The new password again:"))?;
+            match new_password_problem(&self.user, &old, &new, &again) {
+                Some(problem) => dialogs.show_error(title, problem),
+                None => return Some(PresenceEvent::ChangePassword { old, new }),
+            }
+        }
     }
 }
 
@@ -750,34 +767,47 @@ mod tests {
     }
 
     #[test]
-    fn a_new_password_is_typed_twice_and_checked_first() {
+    fn the_current_password_goes_first_then_the_new_one_twice() {
         let mut tray = tray();
         tray.user = "alice".into();
-        let typed = |answers: [&str; 3]| Answers {
-            typed: RefCell::new(answers.iter().map(|a| Some(a.to_string())).collect()),
+        let typed = |answers: &[Option<&str>]| Answers {
+            typed: RefCell::new(answers.iter().map(|a| a.map(str::to_string)).collect()),
             ..Default::default()
         };
-        let mismatch = typed(["old password", "new password 1", "new password 2"]);
-        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &mismatch), None);
-        assert_eq!(mismatch.errors.borrow().len(), 1);
-        let short = typed(["old password", "short", "short"]);
-        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &short), None);
-        let the_name = typed(["old password", "ALICE", "ALICE"]);
-        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &the_name), None);
-        let fine = typed(["old password", "a new password", "a new password"]);
+        // The current password alone first, for the server to check.
+        let current = typed(&[Some("old password")]);
         assert_eq!(
-            tray.choose(MENU_CHANGE_PASSWORD, &fine),
+            tray.choose(MENU_CHANGE_PASSWORD, &current),
+            Some(PresenceEvent::CheckPassword {
+                old: "old password".into()
+            })
+        );
+        assert!(current.typed.borrow().is_empty());
+        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &typed(&[None])), None);
+        // It was right: the new one twice, asked for again after each problem until it is fine.
+        let answers = typed(&[
+            Some("new password 1"),
+            Some("new password 2"),
+            Some("short"),
+            Some("short"),
+            Some("ALICE"),
+            Some("ALICE"),
+            Some("old password"),
+            Some("old password"),
+            Some("a new password"),
+            Some("a new password"),
+        ]);
+        assert_eq!(
+            tray.ask_new_password("old password".into(), &answers),
             Some(PresenceEvent::ChangePassword {
                 old: "old password".into(),
                 new: "a new password".into()
             })
         );
+        assert_eq!(answers.errors.borrow().len(), 4);
         // Closing a form changes nothing.
-        let closed = Answers {
-            typed: RefCell::new(vec![Some("old password".into()), None]),
-            ..Default::default()
-        };
-        assert_eq!(tray.choose(MENU_CHANGE_PASSWORD, &closed), None);
+        let closed = typed(&[Some("a new password"), None]);
+        assert_eq!(tray.ask_new_password("old password".into(), &closed), None);
     }
 
     #[test]

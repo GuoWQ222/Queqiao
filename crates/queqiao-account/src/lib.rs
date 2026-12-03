@@ -113,6 +113,8 @@ pub enum AccountEvent {
     Error(String),
     /// Something the person should know (e.g. a new device logged in to the account).
     Notice(String),
+    /// The answer to `CheckPassword`: the password is right.
+    PasswordChecked,
     /// The answer to `ChangePassword`: the new refresh token.
     PasswordChanged(String),
     /// The answer to `GetIceServers`.
@@ -654,6 +656,39 @@ impl Account {
             device_id: device.to_string(),
             name: name.to_string(),
         });
+    }
+
+    /// Checks the account's current password, changing nothing (Settings > Change password asks for the new one only
+    /// when it is right). A wrong one counts as a login try, as in a change. Ok(false): the server is from before this
+    /// check (it answers "bad message"), so only the change itself checks it.
+    pub fn check_password(&mut self, password: &str) -> Result<bool, Error> {
+        self.send(ClientMessage::CheckPassword {
+            password: password.to_string(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut other = Vec::new();
+        let result = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err(Error("the server did not answer the password check".into()));
+            }
+            match self.next_event(left) {
+                Some(AccountEvent::PasswordChecked) => break Ok(true),
+                Some(AccountEvent::Error(message))
+                    if message.starts_with("bad message") && message.contains("check_password") =>
+                {
+                    break Ok(false);
+                }
+                Some(AccountEvent::Error(message)) => break Err(Error(message)),
+                Some(AccountEvent::Closed(reason)) => break Err(Error(reason)),
+                Some(event) => other.push(event),
+                None => {}
+            }
+        };
+        for event in other.into_iter().rev() {
+            self.pending.push_front(event);
+        }
+        result
     }
 
     /// Changes the account's password; returns this device's new refresh token (save it: every saved login

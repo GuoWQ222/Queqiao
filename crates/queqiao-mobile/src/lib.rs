@@ -1428,7 +1428,18 @@ impl Engine {
                 self.emit(json!({"devices": list}));
             }
             AccountEvent::Notice(text) => self.emit(json!({"notice": text})),
+            // A device joined the account, or one came back with a new key, or the password was changed on another
+            // device (this one is logged out next): the app shows the phone's notification, as the desktop does.
+            AccountEvent::DeviceJoined(name) => {
+                self.emit(json!({"security": {"kind": "device_joined", "name": name}}))
+            }
+            AccountEvent::DeviceKeyChanged(name) => {
+                self.emit(json!({"security": {"kind": "device_key_changed", "name": name}}))
+            }
             AccountEvent::Error(text) => {
+                if text.contains("password was changed") {
+                    self.emit(json!({"security": {"kind": "password_changed"}}));
+                }
                 self.emit(json!({"error": {"what": "server", "message": text}}))
             }
             AccountEvent::Closed(reason) => {

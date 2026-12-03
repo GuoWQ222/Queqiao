@@ -233,11 +233,3 @@ pub fn show_error(title: &str, text: &str) {
         eprintln!("{title}: {text}");
     }
 }
-
-/// A security notice (a new device on the account, a device back with a new key, the password changed on another
-/// device, this PC used remotely or reached through for port mapping; Windows: alert.rs): in a window of Queqiao's
-/// own, not a desktop notification, which "Do not disturb" (macOS: Focus) holds back. Returns at once.
-pub fn show_alert(text: &str) {
-    let text = text.to_string();
-    std::thread::spawn(move || show_info(tr("Queqiao security notice"), &text));
-}

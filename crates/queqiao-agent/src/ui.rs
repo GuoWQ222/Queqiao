@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use queqiao_display::{
-    AccountState, ConnectionRow, MainDevice, Page, Presence, PresenceEvent, PrivacyScreen,
+    AccountState, ConnectionRow, MainDevice, Notice, Page, Presence, PresenceEvent, PrivacyScreen,
     TransferRow,
 };
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ enum Command {
     PressEnd,
     /// For tests: a tray menu item chosen, as by a click.
     PressMenu(u16),
+    /// Change password: the current one (this) was right; the new one is asked for.
+    AskNewPassword(String),
     /// Settings locked (someone of another account controls the PC) or not.
     LockSettings(bool),
     /// The settings password's stored form (None: no password).
@@ -58,8 +60,8 @@ enum Command {
     MainPictures(PathBuf, Sender<Result<(), String>>),
     /// Tests: the Settings page's clicks and language (Presence::test_settings).
     TestSettings(Sender<Vec<String>>),
-    /// A notification from the tray icon.
-    Notify(String),
+    /// A notification (Windows: a toast of Queqiao's own).
+    Notify(Notice),
 }
 
 /// The privacy screen over all monitors (`area` None), or for tests a square of `color` (0x00BBGGRR).
@@ -211,6 +213,12 @@ impl Ui {
         self.send(Command::PressMenu(item));
     }
 
+    /// Change password: the current one (`old`) was right; the new one is asked for (answered by
+    /// `PresenceEvent::ChangePassword`, or nothing when the person closes the form).
+    pub fn ask_new_password(&self, old: &str) {
+        self.send(Command::AskNewPassword(old.to_string()));
+    }
+
     pub fn lock_settings(&self, locked: bool) {
         self.send(Command::LockSettings(locked));
     }
@@ -250,9 +258,14 @@ impl Ui {
         self.send(Command::Connections(rows));
     }
 
-    /// A notification from the tray icon (a toast).
+    /// A notification: something the person should know, the text alone.
     pub fn notify(&self, text: &str) {
-        self.send(Command::Notify(text.to_string()));
+        self.notice(Notice::plain(text));
+    }
+
+    /// A notification with a heading (a security notice: `Notice::security`, `Notice::account`).
+    pub fn notice(&self, notice: Notice) {
+        self.send(Command::Notify(notice));
     }
 
     /// Tests: pictures of the main window's pages (main_devices.bmp ...) into `folder`.
@@ -408,6 +421,11 @@ fn run(
                         let _ = events.send(event);
                     }
                 }
+                Ok(Command::AskNewPassword(old)) => {
+                    if let Some(event) = presence.ask_new_password(old) {
+                        let _ = events.send(event);
+                    }
+                }
                 Ok(Command::ShowMain(page)) => {
                     let _ = presence.show_main(page);
                 }
@@ -415,7 +433,7 @@ fn run(
                 Ok(Command::User(user)) => presence.set_user(&user),
                 Ok(Command::Transfers(rows)) => presence.set_transfers(rows),
                 Ok(Command::Connections(rows)) => presence.set_connections(rows),
-                Ok(Command::Notify(text)) => presence.notify(&text),
+                Ok(Command::Notify(notice)) => presence.notify(&notice),
                 Ok(Command::MainPictures(folder, reply)) => {
                     let _ = reply.send(
                         presence

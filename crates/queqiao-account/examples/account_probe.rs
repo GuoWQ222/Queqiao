@@ -793,6 +793,20 @@ fn hardening(probe: &mut Probe, server: &str, pin: &str, users: [(&str, &str); 2
         Ok(account) => account,
         Err(error) => return probe.check("second device of the second user logs in", false, error),
     };
+    // The current password can be checked on its own first (Settings > Change password asks for the new one only
+    // when it is right): a wrong one is refused (and counted as a try), the right one accepted, nothing changed.
+    let checked_wrong = first.check_password("not the password");
+    probe.check(
+        "a wrong current password is refused at once",
+        checked_wrong.is_err(),
+        format!("{checked_wrong:?}"),
+    );
+    let checked = first.check_password(password2);
+    probe.check(
+        "the right current password is accepted, nothing changed",
+        matches!(checked, Ok(true)),
+        format!("{checked:?}"),
+    );
     let wrong = first.change_password("not the password", "a whole new password");
     probe.check(
         "a password change needs the current password",

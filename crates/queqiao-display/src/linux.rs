@@ -17,9 +17,7 @@ mod status_icon;
 mod window;
 
 pub use crate::desktop::banner::{ConsentPrompt, SessionBanner};
-pub use crate::desktop::dialogs::{
-    ask_secret, ask_text, confirm_take_over, show_alert, show_error, show_info,
-};
+pub use crate::desktop::dialogs::{ask_secret, ask_text, confirm_take_over, show_error, show_info};
 pub use crate::desktop::file_window::FileWindow;
 pub use crate::desktop::lists::{
     DeviceList, HelpForm, PICK_CLOSED, PasswordAction, PasswordForm, PickList,
@@ -46,14 +44,41 @@ pub(crate) fn screen_width() -> Option<f32> {
     Some(f32::from(connection.setup().roots[screen].width_in_pixels))
 }
 
-/// A notice from the desktop (org.freedesktop.Notifications, through notify-send where it is there); false when
-/// none could be shown.
-pub(crate) fn notify(title: &str, text: &str) -> bool {
+/// A notice from the desktop (org.freedesktop.Notifications, through notify-send where it is there), with Queqiao's
+/// name and icon and the heading as its summary; an account notice is critical (GNOME keeps it until dismissed and
+/// shows it in Do not disturb too). False when none could be shown.
+pub(crate) fn notify(notice: &crate::model::Notice) -> bool {
+    let summary = if notice.title.is_empty() {
+        queqiao_core::text::tr("Queqiao")
+    } else {
+        notice.title.as_str()
+    };
+    let urgency = if notice.kind == crate::model::NoticeKind::Account {
+        "--urgency=critical"
+    } else {
+        "--urgency=normal"
+    };
     std::process::Command::new("notify-send")
-        .args(["--app-name=Queqiao", title, text])
+        .arg(format!("--app-name={}", queqiao_core::text::tr("Queqiao")))
+        .args([
+            "--icon=queqiao",
+            "--hint=string:desktop-entry:queqiao",
+            urgency,
+            "--",
+        ])
+        .arg(markup_text(summary))
+        .arg(markup_text(&notice.text))
         .stdin(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Text as the notification servers take it: the body may be read as markup, so a device name with `<` or `&` is
+/// shown as typed.
+fn markup_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Opens the file manager at the folder of `path` (a file or folder that arrived, or one sent).

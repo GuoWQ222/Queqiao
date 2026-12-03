@@ -754,6 +754,9 @@ impl Hub {
                         Ok(ClientMessage::ChangePassword { old_password, new_password }) => {
                             self.clone().change_password(&identity, old_password, new_password, &sender, address).await;
                         }
+                        Ok(ClientMessage::CheckPassword { password }) => {
+                            self.clone().check_password(&identity, password, &sender, address).await;
+                        }
                         Ok(message) => self.handle(&identity, message, &sender, address),
                         Err(error) => {
                             let message = format!("bad message: {error}");
@@ -1430,6 +1433,62 @@ impl Hub {
             .forgive(address, account, right);
     }
 
+    /// Whether `password` is the account's current one (Argon2, without the store's lock held while it runs).
+    fn current_password_right(
+        &self,
+        user: &str,
+        user_id: i64,
+        password: &str,
+    ) -> Result<bool, String> {
+        let record = self
+            .store
+            .lock()
+            .map_err(|e| e.to_string())?
+            .password_record(user)?;
+        Ok(record.check(password).is_some_and(|row| row.id == user_id))
+    }
+
+    /// Checks the account's current password and changes nothing: Settings > Change password asks for the new one
+    /// only when it is right (the user, 2026-12-03: "The error password message should pop up immediately after I
+    /// typed the wrong password"). Counted as a try for the account and the address, as a password change is.
+    async fn check_password(
+        self: Arc<Hub>,
+        identity: &Identity,
+        password: String,
+        sender: &Outbox,
+        address: Option<IpAddr>,
+    ) {
+        let account = identity.user.to_lowercase();
+        if let Err(minutes) = self.begin_try(address, Some(&account)) {
+            let message = format!("too many wrong passwords: try again in {minutes} minutes");
+            let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
+            return;
+        }
+        let hub = self.clone();
+        let (user_id, user) = (identity.user_id, identity.user.clone());
+        let checked = tokio::task::spawn_blocking(move || {
+            hub.current_password_right(&user, user_id, &password)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match checked {
+            Ok(true) => {
+                self.forgive(address, Some(&account), true);
+                let _ = sender.send(Outgoing::Message(ServerMessage::PasswordChecked));
+            }
+            Ok(false) => {
+                // As a failed login: slower guessing.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let message = "the current password is wrong".to_string();
+                let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
+            }
+            Err(message) => {
+                self.forgive(address, Some(&account), false);
+                let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
+            }
+        }
+    }
+
     /// Checks the current password, sets the new one, revokes every saved login of the account, gives this
     /// connection a new one and closes the account's other connections.
     /// The current password counts as a try for the account and the address, as a login does (the security review of
@@ -1463,15 +1522,7 @@ impl Hub {
                 return Err("a password has 8 to 128 characters and is not the user name".into());
             }
             // Argon2 (the old password checked, the new one hashed) without the store's lock.
-            let record = hub
-                .store
-                .lock()
-                .map_err(|e| e.to_string())?
-                .password_record(&user)?;
-            if record
-                .check(&old_password)
-                .is_none_or(|row| row.id != user_id)
-            {
+            if !hub.current_password_right(&user, user_id, &old_password)? {
                 return Err("the current password is wrong".into());
             }
             let hash = crate::store::new_password_hash(&new_password)?;
@@ -2058,7 +2109,7 @@ impl Hub {
                     let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
                 }
             }
-            ClientMessage::ChangePassword { .. } => {}
+            ClientMessage::ChangePassword { .. } | ClientMessage::CheckPassword { .. } => {}
             // A device of the account renamed (any of them; an empty name gives it its own back): every device list
             // of the account shows it, and its connections go by it for now (their next login takes it too).
             ClientMessage::RenameDevice { device_id, name } => {

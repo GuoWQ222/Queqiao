@@ -166,7 +166,10 @@ Status (this file records what is done as it lands):
     copied to the cache first and removed from there at once.
   - Shared from another app ("Send to PC" in the share sheet): to the PC of the open session.
   - A foreground service (data sync) keeps transfers going with the app in the background, its notification
-    showing the progress; notifications are asked for with the first transfer (Android 13+).
+    showing the progress. Notifications are asked for once (Android 13+), on the device list after logging in or with
+    the first transfer. Security notices (a new device on the account, a device's new key, logged out by a password
+    change elsewhere) are notifications of their own channel, shown at the top (SecurityNotices.kt) while the app
+    runs.
   - The phone never serves: the PC cannot list, fetch from or name folders on it; and it takes only the files it
     fetched (the PC's clipboard copies of files, which the desktop viewer takes, would fill its storage over mobile data
     too; a PC of another account it helps must not drop files on it). Only content:// documents of other apps are sent

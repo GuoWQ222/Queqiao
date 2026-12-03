@@ -683,6 +683,7 @@ fn device_list(
                         }
                     }
                     AccountEvent::IceServers { .. }
+                    | AccountEvent::PasswordChecked
                     | AccountEvent::PasswordChanged(_)
                     | AccountEvent::HelpOpen(_)
                     | AccountEvent::HelpClosed(_)

@@ -226,6 +226,14 @@
     <string name="files_share_not_file">只能以这种方式向电脑发送文件</string>
     <string name="files_share_none">请先连接一台电脑，再重新分享文件</string>
     <string name="files_share_sending">正在发送到 %1$s</string>
+    <string name="security_channel">安全提醒</string>
+    <string name="security_channel_about">账号有新设备登录、设备密钥更换、因密码修改而退出登录</string>
+    <string name="security_new_device_title">账号有新设备登录</string>
+    <string name="security_new_device">新设备 %1$s 登录了你的账号。如果不是你本人，请修改密码并把它从账号中移除。</string>
+    <string name="security_new_key_title">设备密钥已更换</string>
+    <string name="security_new_key">%1$s 用新的设备密钥重新登录了你的账号。如果不是你本人，请修改密码并把它从账号中移除。</string>
+    <string name="security_logged_out_title">已退出登录</string>
+    <string name="security_logged_out">账号密码已在另一台设备上修改，这部手机已退出登录。请用新密码重新登录。</string>
     <string name="files_channel">文件传输</string>
     <string name="files_notification_title">正在传输文件</string>
     <plurals name="files_notification_text">

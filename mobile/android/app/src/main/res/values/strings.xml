@@ -228,6 +228,14 @@
     <string name="files_share_not_file">Only files can be sent to the PC this way</string>
     <string name="files_share_none">Connect to a PC first, then share the files again</string>
     <string name="files_share_sending">Sending to %1$s</string>
+    <string name="security_channel">Security notices</string>
+    <string name="security_channel_about">A new device on your account, a device\'s new key, logged out by a password change</string>
+    <string name="security_new_device_title">New device on your account</string>
+    <string name="security_new_device">A new device, %1$s, logged in to your account. If that was not you, change your password and take it out of the account.</string>
+    <string name="security_new_key_title">A device\'s key changed</string>
+    <string name="security_new_key">%1$s logged in again with a new device key. If that was not you, change your password and take it out of the account.</string>
+    <string name="security_logged_out_title">Logged out</string>
+    <string name="security_logged_out">The account\'s password was changed on another device, so this phone was logged out. Log in again with the new password.</string>
     <string name="files_channel">File transfers</string>
     <string name="files_notification_title">Transferring files</string>
     <plurals name="files_notification_text">

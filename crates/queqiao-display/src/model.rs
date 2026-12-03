@@ -9,6 +9,55 @@ use std::time::Duration;
 /// Checks a typed settings password.
 pub type PasswordCheck = Box<dyn Fn(&str) -> bool>;
 
+/// A notice for the person at this PC, shown as the system's own notification (the user, 2026-12-03: "security
+/// notices go back to window, linux, android system's notification ... You can redesign the UI for them to make it
+/// more pretty"). Windows: a toast of Queqiao's own (its name and logo, the heading in bold, buttons for an account
+/// notice; a click opens the main window); Linux: the desktop's, with Queqiao's icon; macOS: the notification center.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    /// A short heading (empty: the text alone).
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// Something the person should know (an answer from the account server).
+    Plain,
+    /// About this PC's safety: it was used remotely, or someone reaches through it, or it was logged out.
+    Security,
+    /// About the account's safety (a new device, a device's new key): "Change password" is offered with it (Windows:
+    /// a button; Linux: shown until dismissed, as the desktop does with critical notices).
+    Account,
+}
+
+impl Notice {
+    pub fn plain(text: &str) -> Notice {
+        Notice {
+            kind: NoticeKind::Plain,
+            title: String::new(),
+            text: text.to_string(),
+        }
+    }
+
+    pub fn security(title: &str, text: &str) -> Notice {
+        Notice {
+            kind: NoticeKind::Security,
+            title: title.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    pub fn account(title: &str, text: &str) -> Notice {
+        Notice {
+            kind: NoticeKind::Account,
+            title: title.to_string(),
+            text: text.to_string(),
+        }
+    }
+}
+
 /// What the person did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PresenceEvent {
@@ -79,6 +128,9 @@ pub enum PresenceEvent {
     /// A device of the account gets a name the server keeps (the device list's More menu, or Settings > Account for
     /// this PC: `device_id` empty); an empty name gives it its own back.
     RenameDevice { device_id: String, name: String },
+    /// Settings > Account > Change password: the current password typed, for the server to check before the new one
+    /// is asked for (the agent then has the presence ask it: `ask_new_password`).
+    CheckPassword { old: String },
     /// Settings > Account: the account's password changes (both checked here first: typed twice, 8 to 128
     /// characters).
     ChangePassword { old: String, new: String },

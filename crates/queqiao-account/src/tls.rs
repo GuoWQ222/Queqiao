@@ -251,6 +251,7 @@ pub(crate) fn run(
                     Ok(ServerMessage::DeviceKeyChanged { name }) => {
                         AccountEvent::DeviceKeyChanged(name)
                     }
+                    Ok(ServerMessage::PasswordChecked) => AccountEvent::PasswordChecked,
                     Ok(ServerMessage::PasswordChanged { refresh_token }) => {
                         AccountEvent::PasswordChanged(refresh_token)
                     }
