@@ -20,6 +20,7 @@ mod window;
 pub use crate::desktop::banner::{ConsentPrompt, SessionBanner};
 pub use crate::desktop::dialogs::{ask_secret, ask_text, confirm_take_over, show_error, show_info};
 pub use crate::desktop::file_window::FileWindow;
+pub use crate::desktop::gui::end as end_windows;
 pub use crate::desktop::lists::{
     DeviceList, HelpForm, PICK_CLOSED, PasswordAction, PasswordForm, PickList,
 };

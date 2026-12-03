@@ -75,6 +75,9 @@ pub(crate) fn program() -> ! {
     {
         queqiao_display::show_error(queqiao_core::text::tr("Queqiao"), &error);
     }
+    // Its windows' loop ended first: exiting under it crashes some graphics drivers (queqiao_display::end_windows).
+    #[cfg(target_os = "linux")]
+    queqiao_display::end_windows();
     std::process::exit(if passed { 0 } else { 1 });
 }
 

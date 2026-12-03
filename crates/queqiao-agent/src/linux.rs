@@ -120,6 +120,8 @@ pub(crate) fn main() {
         }
         None => lines.iter().for_each(|line| println!("{line}")),
     }
+    // Its windows' loop ended first: exiting under it crashes some graphics drivers (queqiao_display::end_windows).
+    queqiao_display::end_windows();
     // 4: another agent runs for this user (as on Windows).
     std::process::exit(if passed {
         0

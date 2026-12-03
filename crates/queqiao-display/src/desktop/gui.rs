@@ -2,7 +2,8 @@
 //! OpenGL; Mesa's software renderer where there is no GPU) and draws every form, prompt, banner and main window of the
 //! process, each a window of its own (an egui viewport). The code that opens one (the agent's UI thread, a viewer's
 //! session) holds a handle and polls it, as Windows' forms are polled; the handles and the windows share their state.
-//! The loop starts with the first window and lives as long as the process.
+//! The loop starts with the first window and lives as long as the process; on Linux it is ended just before the process
+//! ends ([`end`]).
 //!
 //! Where it runs: on Linux a thread of its own ("queqiao-gui", winit's any-thread event loop). On macOS AppKit runs
 //! only on the program's first thread, so `main()` hands that thread over (crate::mac::main_loop::run_main_loop) and
@@ -35,6 +36,9 @@ enum Request {
     Close(u64),
     /// A picture of the window, as egui draws it.
     Picture(u64, Sender<Picture>),
+    /// The process ends: the loop ends too (Linux; see [`end`]).
+    #[cfg(target_os = "linux")]
+    End,
 }
 
 /// A window's picture: width, height, and its pixels top row first, 4 bytes each (blue, green, red, unused).
@@ -43,6 +47,9 @@ type Picture = (usize, usize, Vec<u8>);
 struct Gui {
     requests: Sender<Request>,
     context: egui::Context,
+    /// Linux: a message once the loop ended (its windows and OpenGL let go).
+    #[cfg(target_os = "linux")]
+    ended: Mutex<Receiver<()>>,
 }
 
 static GUI: OnceLock<Result<Gui, String>> = OnceLock::new();
@@ -80,6 +87,8 @@ fn start() -> Result<Gui, String> {
     let (requests, incoming) = mpsc::channel();
     let (ready, started) = mpsc::channel::<Result<egui::Context, String>>();
     let ready_on_error = ready.clone();
+    #[cfg(target_os = "linux")]
+    let (ending, ended) = mpsc::channel::<()>();
     let run = move || {
         // macOS: a queqiao: link that launched Queqiao comes as the event loop starts; its handler is there first.
         #[cfg(target_os = "macos")]
@@ -90,7 +99,8 @@ fn start() -> Result<Gui, String> {
             // The root window is not shown: every window is a viewport of its own.
             viewport: root_viewport(),
             event_loop_builder: Some(Box::new(event_loop_options)),
-            run_and_return: false,
+            // Linux: the loop returns once ended ([`end`]); otherwise eframe would end the process from this thread.
+            run_and_return: cfg!(target_os = "linux"),
             ..Default::default()
         };
         let result = eframe::run_native(
@@ -110,6 +120,8 @@ fn start() -> Result<Gui, String> {
         if let Err(error) = result {
             let _ = ready_on_error.send(Err(format!("the GUI did not start: {error}")));
         }
+        #[cfg(target_os = "linux")]
+        let _ = ending.send(());
     };
     #[cfg(target_os = "linux")]
     std::thread::Builder::new()
@@ -122,7 +134,30 @@ fn start() -> Result<Gui, String> {
     let context = started
         .recv_timeout(Duration::from_secs(20))
         .map_err(|_| "the GUI did not start in time".to_string())??;
-    Ok(Gui { requests, context })
+    Ok(Gui {
+        requests,
+        context,
+        #[cfg(target_os = "linux")]
+        ended: Mutex::new(ended),
+    })
+}
+
+/// Ends the GUI loop, where it was started (Linux), before the process ends: its windows close and their OpenGL
+/// contexts go on the GUI thread, which then ends. Otherwise the process's exit unloads the graphics driver's libraries
+/// while that thread still draws: NVIDIA's EGL for Wayland then crashes (a segmentation fault at every agent's exit,
+/// seen on GNOME 46 with an RTX 5090). Waits at most 3 s.
+#[cfg(target_os = "linux")]
+pub fn end() {
+    let Some(Ok(gui)) = GUI.get() else {
+        return;
+    };
+    if gui.requests.send(Request::End).is_err() {
+        return;
+    }
+    gui.context.request_repaint();
+    if let Ok(ended) = gui.ended.lock() {
+        let _ = ended.recv_timeout(Duration::from_secs(3));
+    }
 }
 
 /// The event loop's options: on Linux it runs on a thread of its own.
@@ -222,6 +257,12 @@ impl eframe::App for App {
                 Request::Open(id, view) => self.views.push((id, view)),
                 Request::Close(id) => self.views.retain(|(open, _)| *open != id),
                 Request::Picture(id, sender) => self.pictures.push((id, sender)),
+                #[cfg(target_os = "linux")]
+                Request::End => {
+                    self.views.clear();
+                    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                    return;
+                }
             }
         }
         let pictures = &mut self.pictures;

@@ -86,9 +86,9 @@ pub use icon::app_icon;
 pub use linux::{
     ConsentPrompt, DeviceList, Error, FileWindow, HelpForm, Hwnd, LoginForm, PICK_CLOSED,
     PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
-    SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
-    owner_from_raw, pick_files, popup_menu, save_screen_picture, save_window_picture, show_error,
-    show_in_folder, show_info, show_running_main,
+    SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over,
+    end_windows, fit, owner_from_raw, pick_files, popup_menu, save_screen_picture,
+    save_window_picture, show_error, show_in_folder, show_info, show_running_main,
 };
 #[cfg(windows)]
 pub use login_window::LoginForm;
