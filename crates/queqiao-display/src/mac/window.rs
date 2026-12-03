@@ -595,6 +595,18 @@ impl Window {
         Ok(window)
     }
 
+    /// As [`Window::new`], zoomed to the screen's free area at once.
+    pub fn new_maximized(title: &str, width: i32, height: i32) -> Result<Self> {
+        let window = Self::new(title, width, height)?;
+        window.set_maximized(true);
+        Ok(window)
+    }
+
+    /// Whether the window is maximized: not told on macOS (its zoom is kept as the size it gives).
+    pub fn is_maximized(&self) -> bool {
+        false
+    }
+
     /// A window whose drawing area is `width` x `height` points (the size a person sees on any screen, as X11's
     /// pixels at 100 %); its size in pixels is `client_size`.
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {

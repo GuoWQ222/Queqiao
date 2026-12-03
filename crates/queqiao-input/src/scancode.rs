@@ -304,9 +304,150 @@ pub fn scancode_from_mac_system_key(kind: u8) -> Option<(u16, bool)> {
         .map(|(scancode, extended, _)| (*scancode, *extended))
 }
 
+/// How a character is typed on a keyboard layout: its key (scancode, set 1, and whether it is extended), and whether it
+/// takes Shift or AltGr; letters, whose Shift Caps Lock turns round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyFor {
+    pub scancode: u16,
+    pub extended: bool,
+    pub shift: bool,
+    pub alt_gr: bool,
+    pub letter: bool,
+}
+
+/// Left Shift, left Ctrl and right Alt (AltGr is the two: what a layout's AltGr key sends).
+const SHIFT: (u16, bool) = (0x2A, false);
+const CTRL: (u16, bool) = (0x1D, false);
+const RIGHT_ALT: (u16, bool) = (0x38, true);
+
+/// `text` as the key presses that type it, for screens that take keys only (Windows' sign-in, lock and UAC screens,
+/// through the desktop helper; the user, 2026-12-03: an Android phone's keyboard sends text, and nothing it typed
+/// showed at a locked PC's sign-in screen). `key_for` tells each character's key on that PC's layout (a line break
+/// is Enter, a tab Tab; None: no key types it); with `caps_lock` on, letters take Shift the other way round. Each
+/// character is pressed and let go with its modifiers around it. Also the number of characters left out.
+pub fn text_as_keys(
+    text: &str,
+    caps_lock: bool,
+    key_for: impl Fn(char) -> Option<KeyFor>,
+) -> (Vec<queqiao_core::protocol::InputEvent>, usize) {
+    let mut keys = Vec::new();
+    let mut left_out = 0;
+    let mut press = |(scancode, extended): (u16, bool), down: bool| {
+        keys.push(queqiao_core::protocol::InputEvent::Key {
+            scancode,
+            extended,
+            down,
+        })
+    };
+    for c in text.chars() {
+        if c == '\r' {
+            continue;
+        }
+        let Some(key) = key_for(c) else {
+            left_out += 1;
+            continue;
+        };
+        let shift = key.shift != (caps_lock && key.letter);
+        let mut held = Vec::new();
+        if key.alt_gr {
+            held.extend([CTRL, RIGHT_ALT]);
+        }
+        if shift {
+            held.push(SHIFT);
+        }
+        for modifier in &held {
+            press(*modifier, true);
+        }
+        press((key.scancode, key.extended), true);
+        press((key.scancode, key.extended), false);
+        for modifier in held.iter().rev() {
+            press(*modifier, false);
+        }
+    }
+    (keys, left_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text on a key-only screen: each character its key with Shift or AltGr around it, Caps Lock turning letters'
+    /// Shift round, a carriage return skipped, what no key types counted.
+    #[test]
+    fn text_becomes_keys() {
+        // A little of the US layout, and AltGr+Q for @ as on a German one.
+        let layout = |c: char| -> Option<KeyFor> {
+            let (scancode, shift, alt_gr, letter) = match c {
+                'a' => (0x1E, false, false, true),
+                'A' => (0x1E, true, false, true),
+                '1' => (0x02, false, false, false),
+                '!' => (0x02, true, false, false),
+                '@' => (0x10, false, true, false),
+                '\n' => (0x1C, false, false, false),
+                _ => return None,
+            };
+            Some(KeyFor {
+                scancode,
+                extended: false,
+                shift,
+                alt_gr,
+                letter,
+            })
+        };
+        let key =
+            |scancode: u16, extended: bool, down: bool| queqiao_core::protocol::InputEvent::Key {
+                scancode,
+                extended,
+                down,
+            };
+        let (keys, left_out) = text_as_keys("aA!\r\n中", false, layout);
+        assert_eq!(left_out, 1);
+        assert_eq!(
+            keys,
+            vec![
+                key(0x1E, false, true),
+                key(0x1E, false, false),
+                key(0x2A, false, true),
+                key(0x1E, false, true),
+                key(0x1E, false, false),
+                key(0x2A, false, false),
+                key(0x2A, false, true),
+                key(0x02, false, true),
+                key(0x02, false, false),
+                key(0x2A, false, false),
+                key(0x1C, false, true),
+                key(0x1C, false, false),
+            ]
+        );
+        // Caps Lock on: a and A swap their Shift; ! keeps it.
+        let (keys, _) = text_as_keys("aA!", true, layout);
+        assert_eq!(
+            &keys[..3],
+            &[
+                key(0x2A, false, true),
+                key(0x1E, false, true),
+                key(0x1E, false, false)
+            ]
+        );
+        assert_eq!(
+            &keys[4..6],
+            &[key(0x1E, false, true), key(0x1E, false, false)]
+        );
+        assert_eq!(keys[6], key(0x2A, false, true));
+        // AltGr: Ctrl and right Alt held, let go the other way round.
+        let (keys, _) = text_as_keys("@", false, layout);
+        assert_eq!(
+            keys,
+            vec![
+                key(0x1D, false, true),
+                key(0x38, true, true),
+                key(0x10, false, true),
+                key(0x10, false, false),
+                key(0x38, true, false),
+                key(0x1D, false, false),
+            ]
+        );
+    }
 
     #[test]
     fn common_keys_map_to_themselves() {

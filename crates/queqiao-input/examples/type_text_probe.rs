@@ -3,7 +3,11 @@
 //! whatever the keyboard layout and input method. It types only while its own window is in front, never into another
 //! program; when Windows does not let it come to the front it types nothing and reports TYPE_TEXT_SKIP. Run it in the
 //! desktop session of a test machine (not over SSH: that session has no desktop).
-//! Usage: type_text_probe [report file]. Last line: TYPE_TEXT_PASS, TYPE_TEXT_FAIL <why> or TYPE_TEXT_SKIP <why>.
+//! With --as-keys it types through `Injector::text_as_keys` instead: the keys of this PC's layout (Shift, AltGr, Caps
+//! Lock), as the agent sends a phone's text to the sign-in and lock screens through the desktop helper (2026-12-03), a
+//! text a password might hold; a character no key types (Chinese) must be left out.
+//! Usage: type_text_probe [--as-keys] [report file]. Last line: TYPE_TEXT_PASS, TYPE_TEXT_FAIL <why> or
+//! TYPE_TEXT_SKIP <why>.
 
 #[cfg(not(windows))]
 fn main() {
@@ -13,10 +17,11 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     let mut report = String::new();
-    let verdict = probe::run(&mut report);
+    let as_keys = std::env::args().nth(1).as_deref() == Some("--as-keys");
+    let verdict = probe::run(&mut report, as_keys);
     report.push_str(&verdict);
     report.push('\n');
-    if let Some(path) = std::env::args().nth(1) {
+    if let Some(path) = std::env::args().nth(if as_keys { 2 } else { 1 }) {
         let _ = std::fs::write(path, &report);
     }
     print!("{report}");
@@ -37,19 +42,29 @@ mod probe {
 
     /// A line break, a tab, Chinese, an accented letter and a character outside the BMP (two UTF-16 units).
     const TEXT: &str = "typed 中文 é\n\tend 😀";
+    /// As keys: capitals, digits, the shifted signs of a password and a space; 中 is left out. Typed into a password
+    /// box, as the lock screen's: Windows keeps the input method out of those (a Chinese one took the keys of a plain
+    /// edit box on a test PC, 2026-12-03).
+    const KEYS_TEXT: &str = "Pass word1!@#$%^&*()_+-=[]{};':\",./<>?\\|`~End中";
+    const ES_PASSWORD: u32 = 0x0020;
+    const ES_AUTOHSCROLL: u32 = 0x0080;
     /// The edit control's styles: several lines, scrolled to the caret, Enter makes a new line.
     const ES_MULTILINE: u32 = 0x0004;
     const ES_AUTOVSCROLL: u32 = 0x0040;
     const ES_WANTRETURN: u32 = 0x1000;
 
-    pub fn run(report: &mut String) -> String {
+    pub fn run(report: &mut String, as_keys: bool) -> String {
         let instance = match unsafe { GetModuleHandleW(None) } {
             Ok(instance) => instance,
             Err(error) => return format!("TYPE_TEXT_FAIL module: {error}"),
         };
         let style = WS_OVERLAPPEDWINDOW
             | WS_VISIBLE
-            | WINDOW_STYLE(ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN);
+            | WINDOW_STYLE(if as_keys {
+                ES_PASSWORD | ES_AUTOHSCROLL
+            } else {
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
+            });
         let window = match unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST,
@@ -83,21 +98,42 @@ mod probe {
             return "TYPE_TEXT_SKIP the test window could not come to the front (nothing typed)"
                 .into();
         }
-        let typed = Injector::new(ScreenRect {
+        let injector = Injector::new(ScreenRect {
             left: 0,
             top: 0,
             width: 1,
             height: 1,
-        })
-        .type_text(TEXT);
+        });
+        let (text, expected) = if as_keys {
+            (KEYS_TEXT, KEYS_TEXT.replace('中', ""))
+        } else {
+            (TEXT, TEXT.replace('\n', "\r\n"))
+        };
+        let typed = if as_keys {
+            let (keys, left_out) = Injector::text_as_keys(text);
+            let _ = writeln!(
+                report,
+                "as keys: {} key events, {left_out} left out",
+                keys.len()
+            );
+            if left_out != 1 {
+                let _ = unsafe { DestroyWindow(window) };
+                return format!("TYPE_TEXT_FAIL {left_out} characters left out (1 expected: 中)");
+            }
+            keys.iter().try_for_each(|key| {
+                std::thread::sleep(Duration::from_millis(5));
+                injector.inject(key)
+            })
+        } else {
+            injector.type_text(text)
+        };
         pump(Duration::from_millis(1500));
         let mut buffer = vec![0u16; 1024];
         let length = unsafe { GetWindowTextW(window, &mut buffer) }.max(0) as usize;
         let got = String::from_utf16_lossy(&buffer[..length]);
         let _ = unsafe { DestroyWindow(window) };
         pump(Duration::from_millis(100));
-        let expected = TEXT.replace('\n', "\r\n");
-        let _ = writeln!(report, "typed: {:?}", TEXT);
+        let _ = writeln!(report, "typed: {:?}", text);
         let _ = writeln!(report, "read back: {:?}", got);
         match typed {
             Err(error) => format!("TYPE_TEXT_FAIL type_text: {error}"),

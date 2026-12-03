@@ -17,7 +17,9 @@ use queqiao_core::protocol::{
     Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality,
 };
 use queqiao_core::text::{tr, trf};
-use queqiao_core::viewer_settings::{RelayChoice, SessionChoices, SuperScreenChoice};
+use queqiao_core::viewer_settings::{
+    DisplayChoice, RelayChoice, SessionChoices, SuperScreenChoice,
+};
 use queqiao_display::{Presenter, Window, WindowEvent, ask_text, fit, popup_menu, show_error};
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -690,12 +692,38 @@ pub(crate) fn run_session(
     }
     let width = options.width.unwrap_or(1280);
     let title = format!("Queqiao - {agent}");
+    // The window as it was left with this PC (SessionChoices::window; the user, 2026-12-03: Super Screen fitting the
+    // window came back at 200 % in a window of 1280 pixels after it was left maximized): maximized, or its drawing
+    // area's size, then full screen over it (below). Not given --width.
+    let window_kept = saved
+        .window()
+        .filter(|_| options.width.is_none() && !side_only);
+    let size_kept = window_kept
+        .filter(|kept| !kept.maximized)
+        .map(|kept| kept.size);
+    // The window's own state while not in full screen (maximized, else its drawing area's size): what is kept.
+    let mut window_under = (
+        window_kept.is_some_and(|kept| kept.maximized),
+        size_kept.unwrap_or((width as u32, (width * 9 / 16) as u32)),
+    );
     let mut window = if side_only {
         Window::new_hidden(&title, width, width * 9 / 16)
+    } else if window_under.0 {
+        Window::new_maximized(&title, width, width * 9 / 16)
     } else {
-        Window::new(&title, width, width * 9 / 16)
+        // A Mac's window is made in points: its size in pixels comes just after.
+        match size_kept.filter(|_| !cfg!(target_os = "macos")) {
+            Some((kept_width, kept_height)) => {
+                Window::new(&title, kept_width as i32, kept_height as i32)
+            }
+            None => Window::new(&title, width, width * 9 / 16),
+        }
     }
     .map_err(|e| format!("window: {}", describe(e)))?;
+    // At most the screen's free area.
+    if let Some((kept_width, kept_height)) = size_kept {
+        window.set_client_size(kept_width, kept_height);
+    }
     // Connect chosen in the main window: the session's window takes the keyboard (it stayed with the main window,
     // 2026-12-02), unless the person went on to another program while the connection was made.
     #[cfg(windows)]
@@ -831,7 +859,12 @@ pub(crate) fn run_session(
         (MENU_GAME_MOUSE, game_mouse_label.as_str()),
         (MENU_SHORTCUTS, shortcuts_label()),
     ]);
-    let mut privacy_on = options.privacy;
+    // That PC's screen darkened as last left with it (SessionChoices::privacy), or asked for (--privacy).
+    let mut privacy_on = options.privacy || saved.privacy == Some(true);
+    // This PC's microphone as last left with that PC: sent once the channel opens (not in a session for files or a
+    // command line only), and kept as wanted (not as it went: a microphone that could not be sent stays chosen for the
+    // next time).
+    let mut microphone_wanted = saved.microphone == Some(true);
     // Windows shortcuts go to that PC while the window is in front (on unless turned off).
     window.set_send_shortcuts(saved.shortcuts != Some(false));
     window.check_menu_item(MENU_SHORTCUTS, window.is_sending_shortcuts());
@@ -881,6 +914,8 @@ pub(crate) fn run_session(
     let mut secure_test: Option<(Instant, u8, u64)> = None;
     // The typing test (Linux sign-in and lock screens): when the first picture came, and the step.
     let mut type_test: Option<(Instant, u8)> = None;
+    // Tests: when the first picture came, and whether the text test's text went.
+    let mut text_test: (Option<Instant>, bool) = (None, false);
     let mut speakers_muted = options.mute_speakers || saved.mute_speakers == Some(true);
     window.check_menu_item(MENU_MUTE_SPEAKERS, speakers_muted);
     // This PC's monitor: rates above it are not offered (the picture could not show them).
@@ -956,6 +991,9 @@ pub(crate) fn run_session(
     // (the pen's pointer while drawing, that PC's pointer again after).
     crate::annotate::add_menu(&window);
     let mut drawing = crate::annotate::Drawing::new();
+    if let Some(pen) = saved.pen {
+        drawing.keep_pen(&window, pen);
+    }
     let mut draw_test = options
         .annotate_test
         .then(crate::annotate::DrawTest::default);
@@ -1018,6 +1056,14 @@ pub(crate) fn run_session(
     // That PC's screens, once it has told them (a submenu then).
     let mut screen_count = 0u8;
     let mut current_screen = 0u8;
+    // Which of that PC's screens, and its resolution, as the person last chose them with it (SessionChoices::screen
+    // and ::display): asked for again once that PC told its screens and their sizes, unless a Super Screen is.
+    let mut screen_wanted = saved.screen;
+    let mut display_wanted = saved.display();
+    // The resolution asked for again once (after the next DisplayModes that is that screen's: `display_skip` more
+    // come first, those of the screen shown before the one asked for).
+    let mut display_kept_asked = false;
+    let mut display_skip = 0u8;
     // The control center (the bar's "Control center"): the groups with Queqiao's choices; built again when
     // that PC's screens or the keys change. Its check marks follow the menu's.
     let mut screen_names: Vec<String> = Vec::new();
@@ -1291,7 +1337,7 @@ pub(crate) fn run_session(
     // Tests: the window test's next step.
     let mut window_test_step: u8 = 0;
     window.check_menu_item(MENU_PRIVACY, privacy_on);
-    window.set_full_screen(options.full_screen);
+    window.set_full_screen(options.full_screen || window_kept.is_some_and(|kept| kept.full_screen));
     window.check_menu_item(MENU_SOUND, sound_on);
     let mut closed = None;
     // The agent's last notice and when it came (shown if the agent ends the session right after it).
@@ -1317,10 +1363,37 @@ pub(crate) fn run_session(
                 mouse_speed: Some(mouse_speed),
                 shortcuts: Some(window.is_sending_shortcuts()),
                 figures: overlay.as_ref().map(|overlay| overlay.card_shown()),
+                privacy: Some(privacy_on),
+                microphone: Some(microphone_wanted),
+                screen: screen_wanted,
+                pen: Some(drawing.pen()),
                 ..Default::default()
             };
             now.set_quality(quality);
             now.set_codec(codec_choice);
+            if let Some(display) = display_wanted {
+                now.set_display(display);
+            }
+            // The window: its own state followed while not in full screen (not while minimized: its size then is
+            // none, nor while hidden by the boss key); as kept in a session without one shown.
+            if side_only {
+                now.window = saved.window.clone();
+            } else {
+                let full_screen = window.is_full_screen();
+                if !full_screen && !boss_hidden {
+                    let size = window.client_size();
+                    if window.is_maximized() {
+                        window_under.0 = true;
+                    } else if size.0 >= 320 && size.1 >= 200 {
+                        window_under = (false, size);
+                    }
+                }
+                now.set_window(queqiao_core::viewer_settings::WindowChoice {
+                    full_screen,
+                    maximized: window_under.0,
+                    size: window_under.1,
+                });
+            }
             now
         }};
     }
@@ -1720,6 +1793,8 @@ pub(crate) fn run_session(
                             window.check_menu_item(MENU_SCREENS + 16 * u16::from(other), other == index);
                         }
                         current_screen = index;
+                        // That PC puts the screen left at its own resolution: the one chosen went with it.
+                        (screen_wanted, display_wanted) = (Some(index), None);
                         Some(Command::Screen(index))
                     }
                     MENU_SUPER_OFF => {
@@ -1728,11 +1803,9 @@ pub(crate) fn run_session(
                         Some(Command::SuperScreen { width: 0, height: 0, refresh: 0, scale: 0 })
                     }
                     MENU_SUPER_FIT => {
-                        // The window's own size (even numbers, as encoders want), at least 1024 x 600.
-                        let (width, height) = window.client_size();
-                        let (width, height) = ((width & !1).clamp(1024, 7680) as u16, (height & !1).clamp(600, 4320) as u16);
+                        let (width, height) = super_fit(window.client_size());
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
-                        super_kept.set_size(Some((width, height)));
+                        super_kept.set_fit((width, height));
                         keep_super!();
                         Some(Command::SuperScreen { width, height, refresh: 60, scale })
                     }
@@ -1763,19 +1836,26 @@ pub(crate) fn run_session(
                             scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
                         })
                     }
-                    MENU_DISPLAY_OWN => Some(Command::DisplayMode { width: 0, height: 0 }),
-                    MENU_DISPLAY_FIT => that_resolution.as_ref().and_then(|display| {
-                        let (width, height) = window.client_size();
-                        let sizes: Vec<(u32, u32)> =
-                            display.sizes.iter().map(|(w, h)| (u32::from(*w), u32::from(*h))).collect();
-                        let fit = crate::control::fitting(&sizes, (width, height))?;
-                        lines.push(format!("that PC's resolution to fit this window ({width}x{height}): {}x{}", fit.0, fit.1));
-                        Some(Command::DisplayMode { width: fit.0 as u16, height: fit.1 as u16 })
-                    }),
+                    MENU_DISPLAY_OWN => {
+                        display_wanted = Some(DisplayChoice::Own);
+                        Some(Command::DisplayMode { width: 0, height: 0 })
+                    }
+                    MENU_DISPLAY_FIT => {
+                        display_wanted = Some(DisplayChoice::Fit);
+                        that_resolution.as_ref().and_then(|display| {
+                            let (width, height) = window.client_size();
+                            let fit = display_fit(&display.sizes, (width, height))?;
+                            lines.push(format!("that PC's resolution to fit this window ({width}x{height}): {}x{}", fit.0, fit.1));
+                            Some(Command::DisplayMode { width: fit.0, height: fit.1 })
+                        })
+                    }
                     id if (MENU_DISPLAY_MODES..MENU_DISPLAY_MODES + 16 * MAX_DISPLAY_MODES).contains(&id) => that_resolution
                         .as_ref()
                         .and_then(|display| display.sizes.get(usize::from((id - MENU_DISPLAY_MODES) / 16)).copied())
-                        .map(|(width, height)| Command::DisplayMode { width, height }),
+                        .map(|(width, height)| {
+                            display_wanted = Some(DisplayChoice::Size(width, height));
+                            Command::DisplayMode { width, height }
+                        }),
                     id if MENU_RESOLUTION.iter().any(|(item, _, _)| *item == id) => {
                         resolution = MENU_RESOLUTION.iter().find(|(item, _, _)| *item == id).map_or(0, |(_, short, _)| *short);
                         show_resolution(&window, resolution);
@@ -1888,6 +1968,7 @@ pub(crate) fn run_session(
                     MENU_NEXT_SCREEN | MENU_PREVIOUS_SCREEN if screen_count > 1 => {
                         let step = if id == MENU_NEXT_SCREEN { 1 } else { -1 };
                         current_screen = stepped_screen(current_screen, screen_count, step);
+                        (screen_wanted, display_wanted) = (Some(current_screen), None);
                         for other in 0..screen_count {
                             window.check_menu_item(MENU_SCREENS + 16 * u16::from(other), other == current_screen);
                         }
@@ -1914,9 +1995,11 @@ pub(crate) fn run_session(
                     }
                     MENU_MICROPHONE => {
                         if microphone.take().is_some() {
+                            microphone_wanted = false;
                             window.check_menu_item(MENU_MICROPHONE, false);
                             Some(Command::Microphone(false))
                         } else {
+                            microphone_wanted = true;
                             match peer.audio_sender() {
                                 Ok(sender) => {
                                     microphone = Some(queqiao_audio::Capture::from_source(
@@ -2148,6 +2231,7 @@ pub(crate) fn run_session(
                 if step != 0 {
                     if screen_count > 1 {
                         current_screen = stepped_screen(current_screen, screen_count, step);
+                        (screen_wanted, display_wanted) = (Some(current_screen), None);
                         for other in 0..screen_count {
                             window.check_menu_item(
                                 MENU_SCREENS + 16 * u16::from(other),
@@ -2413,6 +2497,20 @@ pub(crate) fn run_session(
                 }
             }
         }
+        // Test: a text as a phone's keyboard sends it.
+        if let Some(text) = options
+            .text_test
+            .as_ref()
+            .filter(|_| stats.shown > 0 && !text_test.1)
+            && text_test.0.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(3)
+        {
+            peer.send_data(Message::TypeText(text.clone()).encode());
+            lines.push(format!(
+                "text test: sent {} characters as typed text",
+                text.chars().count()
+            ));
+            text_test.1 = true;
+        }
         // Test: Ctrl+Alt+Del, then Escape, then a look at what came back.
         if let Some((began, step, shown_before)) = secure_test {
             let at = began.elapsed();
@@ -2575,8 +2673,30 @@ pub(crate) fn run_session(
                     if !sound_on {
                         peer.send_data(Message::Command(Command::SoundOff).encode());
                     }
-                    if privacy_on {
+                    // That PC's screen darkened (its own keyboard and mouse off): not for files or a command line
+                    // only, unless asked for.
+                    if privacy_on && (!side_only || options.privacy) {
                         peer.send_data(Message::Command(Command::PrivacyOn).encode());
+                    }
+                    // This PC's microphone, as last left with that PC.
+                    if microphone_wanted && microphone.is_none() && !options.mic_test && !side_only
+                    {
+                        match peer.audio_sender() {
+                            Ok(sender) => {
+                                microphone = Some(queqiao_audio::Capture::from_source(
+                                    queqiao_audio::Source::Microphone(None),
+                                    Box::new(move |packet, time| sender.send(packet, time)),
+                                ));
+                                window.check_menu_item(MENU_MICROPHONE, true);
+                                peer.send_data(
+                                    Message::Command(Command::Microphone(true)).encode(),
+                                );
+                                lines.push(
+                                    "microphone: sent, as last left with this PC".to_string(),
+                                );
+                            }
+                            Err(error) => lines.push(format!("microphone: not sent ({error})")),
+                        }
                     }
                     // Tests: a test tone as this PC's microphone.
                     if options.mic_test
@@ -2895,8 +3015,24 @@ pub(crate) fn run_session(
                             .collect();
                         window.add_submenu(tr("Screens"), &items);
                         screen_count = sizes.len() as u8;
-                        window.check_menu_item(MENU_SCREENS + 16 * u16::from(current), true);
                         current_screen = current;
+                        // The screen last chosen with this PC (unless a Super Screen is asked for again: it is the
+                        // only screen then); its resolution after the DisplayModes of the one shown now.
+                        if let Some(index) = screen_wanted.filter(|index| {
+                            *index != current
+                                && *index < screen_count
+                                && super_kept.size().is_none()
+                                && !side_only
+                        }) {
+                            current_screen = index;
+                            display_skip = 1;
+                            peer.send_data(Message::Command(Command::Screen(index)).encode());
+                            lines.push(format!(
+                                "that PC's screen {} of {screen_count}, as last chosen with this PC",
+                                index + 1
+                            ));
+                        }
+                        window.check_menu_item(MENU_SCREENS + 16 * u16::from(current_screen), true);
                         screen_names = names.clone();
                         build_panel(
                             &window,
@@ -2934,10 +3070,18 @@ pub(crate) fn run_session(
                         } else {
                             format!("that PC's resolution cannot change: {note}")
                         });
-                        // The Super Screen last left on with this PC, asked for again once it told its screens.
+                        // The Super Screen last left on with this PC, asked for again once it told its screens:
+                        // "Fit this window" at the window's size now (the window came back as it was left).
                         if !super_kept_asked {
                             super_kept_asked = true;
-                            if let Some(size) = super_kept.size().filter(|_| !side_only) {
+                            let size = super_kept.size().map(|size| {
+                                if super_kept.fit {
+                                    super_fit(window.client_size())
+                                } else {
+                                    size
+                                }
+                            });
+                            if let Some(size) = size.filter(|_| !side_only) {
                                 let scale =
                                     super_state.scale_for(size, window.client_size(), window.dpi());
                                 peer.send_data(
@@ -2950,8 +3094,50 @@ pub(crate) fn run_session(
                                     .encode(),
                                 );
                                 lines.push(format!(
-                                    "super screen: {}x{} at {scale} %, as last left with this PC",
-                                    size.0, size.1
+                                    "super screen: {}x{} at {scale} %{}, as last left with this PC",
+                                    size.0,
+                                    size.1,
+                                    if super_kept.fit {
+                                        " (fitting this window)"
+                                    } else {
+                                        ""
+                                    }
+                                ));
+                            }
+                        }
+                        // That PC's resolution as last chosen with it, once that screen's sizes came (not with a
+                        // Super Screen asked for again: its own screens are dark then).
+                        if display_skip > 0 {
+                            display_skip -= 1;
+                        } else if !display_kept_asked {
+                            display_kept_asked = true;
+                            let wanted = match display_wanted {
+                                _ if side_only
+                                    || super_kept.size().is_some()
+                                    || !note.is_empty() =>
+                                {
+                                    None
+                                }
+                                Some(DisplayChoice::Fit) => {
+                                    display_fit(&sizes, window.client_size())
+                                }
+                                Some(DisplayChoice::Size(width, height)) => {
+                                    if !sizes.contains(&(width, height)) {
+                                        lines.push(format!(
+                                            "that PC's resolution {width}x{height} last chosen: not offered now"
+                                        ));
+                                    }
+                                    sizes.contains(&(width, height)).then_some((width, height))
+                                }
+                                Some(DisplayChoice::Own) | None => None,
+                            };
+                            if let Some((width, height)) = wanted.filter(|size| *size != current) {
+                                peer.send_data(
+                                    Message::Command(Command::DisplayMode { width, height })
+                                        .encode(),
+                                );
+                                lines.push(format!(
+                                    "that PC's resolution: {width}x{height}, as last chosen with this PC"
                                 ));
                             }
                         }
@@ -3952,6 +4138,24 @@ pub(crate) fn summary(values: &mut [f64]) -> String {
         at(1.0),
         values.len()
     )
+}
+
+/// Super Screen's size to fit a window's drawing area of `window` pixels: even numbers (as encoders want), at least
+/// 1024 x 600.
+fn super_fit(window: (u32, u32)) -> (u16, u16) {
+    (
+        (window.0 & !1).clamp(1024, 7680) as u16,
+        (window.1 & !1).clamp(600, 4320) as u16,
+    )
+}
+
+/// That PC's resolution nearest to a window's drawing area of `window` pixels, of the `sizes` it offers.
+fn display_fit(sizes: &[(u16, u16)], window: (u32, u32)) -> Option<(u16, u16)> {
+    let sizes: Vec<(u32, u32)> = sizes
+        .iter()
+        .map(|(w, h)| (u32::from(*w), u32::from(*h)))
+        .collect();
+    crate::control::fitting(&sizes, window).map(|(w, h)| (w as u16, h as u16))
 }
 
 /// `value` mouse counts at `percent` speed; what is left of a count is kept in `rest` (hundredths) for the next.

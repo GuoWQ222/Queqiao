@@ -111,6 +111,21 @@ impl Drawing {
         self.on
     }
 
+    /// The pen's colour, 0xRRGGBB.
+    pub(crate) fn pen(&self) -> u32 {
+        self.pen
+    }
+
+    /// The pen kept from an earlier session (one of [`MENU_PENS`]; any other colour is left), its menu marked.
+    pub(crate) fn keep_pen(&mut self, window: &Window, colour: u32) {
+        if MENU_PENS.iter().any(|(_, pen, _)| *pen == colour) {
+            self.pen = colour;
+            for (id, pen, _) in MENU_PENS {
+                window.check_menu_item(id, pen == colour);
+            }
+        }
+    }
+
     /// Whether the window's events go through [`Drawing::event`] now: while drawing, and Esc's release after Esc ended
     /// it (that PC never had the press).
     pub(crate) fn takes_events(&self) -> bool {

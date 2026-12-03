@@ -106,6 +106,48 @@ impl Injector {
         }
     }
 
+    /// `text` as the key presses that type it on this PC's keyboard layout ([`crate::scancode::text_as_keys`]), for
+    /// the screens that take keys only (sign-in, lock, UAC: the desktop helper injects there); also the number of
+    /// characters no key of the layout types (Chinese, say), left out. The layout is this thread's (the person's, as
+    /// the sign-in screen has it); Caps Lock as Windows tells this thread.
+    pub fn text_as_keys(text: &str) -> (Vec<InputEvent>, usize) {
+        let layout = unsafe { GetKeyboardLayout(0) };
+        let caps_lock = unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1 != 0;
+        crate::scancode::text_as_keys(text, caps_lock, |c| {
+            let (vk, modifiers) = match c {
+                '\n' => (VK_RETURN.0, 0u16),
+                '\t' => (VK_TAB.0, 0),
+                _ => {
+                    let mut units = [0u16; 2];
+                    let [unit] = c.encode_utf16(&mut units) else {
+                        return None;
+                    };
+                    let found = unsafe { VkKeyScanExW(*unit, layout) };
+                    if found == -1 {
+                        return None;
+                    }
+                    let found = found as u16;
+                    (found & 0xFF, found >> 8)
+                }
+            };
+            // Shift (1) and AltGr (Ctrl+Alt, 6) only: Ctrl or Alt alone, or the rarer ones, type no character.
+            if modifiers & !7 != 0 || modifiers & 6 == 2 || modifiers & 6 == 4 {
+                return None;
+            }
+            let code = unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, Some(layout)) };
+            if code & 0xFF == 0 {
+                return None;
+            }
+            Some(crate::scancode::KeyFor {
+                scancode: (code & 0xFF) as u16,
+                extended: code >> 8 == 0xE0,
+                shift: modifiers & 1 != 0,
+                alt_gr: modifiers & 6 == 6,
+                letter: (u16::from(b'A')..=u16::from(b'Z')).contains(&vk),
+            })
+        })
+    }
+
     /// Types `text` as characters whatever the PC's keyboard layout (KEYEVENTF_UNICODE: each UTF-16 unit as a
     /// VK_PACKET key, which the window receives as WM_CHAR), a line break as Enter, a tab as Tab.
     pub fn type_text(&self, text: &str) -> Result<(), String> {

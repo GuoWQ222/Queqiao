@@ -1230,6 +1230,9 @@ fn session_with(
     // This PC's own capture; none while another desktop takes input (the sign-in, lock, Ctrl+Alt+Del or UAC
     // screen), whose pictures come from the service's desktop helper.
     let (mut secure_switches, mut secure_frames, mut secure_inputs) = (0u32, 0u32, 0u32);
+    // Windows: pieces of text typed on a phone that went to the helper as keys.
+    #[cfg(windows)]
+    let mut typed_as_keys = 0u32;
     // Linux: since when, and on which screen, the helper showed a viewer a screen off the person's own desktop (the
     // sign-in or lock screen, where GNOME shows no notice): told to the person afterwards.
     let mut unseen: Option<(String, String)> = None;
@@ -2022,14 +2025,46 @@ fn session_with(
                         }
                     }
                     Some(Message::TypeText(_)) if gate.closed() => {}
-                    // Text typed on a phone, as characters (any language, whatever this PC's layout). Not on another
-                    // desktop (sign-in, lock, UAC): the desktop helper takes keys only there.
+                    // Text typed on a phone, as characters (any language, whatever this PC's layout). On another
+                    // desktop (sign-in, lock, UAC) the desktop helper takes keys only: the text goes as the keys that
+                    // type it on this PC's layout (the user, 2026-12-03: an Android phone typed nothing at a locked
+                    // PC's sign-in screen, where an account's device unlocks it); what no key types is left out.
                     Some(Message::TypeText(text)) => {
                         stats.inputs += 1;
-                        if duplicator.is_none() && links.desktop.is_some() {
-                            stats.inject_failures += 1;
-                            stats.last_inject_error =
-                                "typed text on the sign-in or UAC screen (keys only there)".into();
+                        if duplicator.is_none()
+                            && let Some(link) = links.desktop.as_mut()
+                        {
+                            if helper {
+                                if !secure_refused_told {
+                                    secure_refused_told = true;
+                                    let notice = queqiao_core::text::tr("The person at that PC answers this screen (sign-in, UAC or Ctrl+Alt+Del) themselves: someone helping cannot operate it.").to_string();
+                                    peer.send_data(Message::Notice(notice).encode());
+                                    lines.push("helper: input on a secure desktop refused".into());
+                                }
+                                continue;
+                            }
+                            #[cfg(windows)]
+                            {
+                                let (keys, left_out) = queqiao_input::Injector::text_as_keys(&text);
+                                for key in keys {
+                                    link.input(key, injector.screen());
+                                    secure_inputs += 1;
+                                }
+                                typed_as_keys += 1;
+                                if left_out > 0 {
+                                    stats.inject_failures += left_out as u32;
+                                    stats.last_inject_error = format!(
+                                        "{left_out} typed characters no key of this PC's layout types, left out on the sign-in or UAC screen"
+                                    );
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                let _ = link;
+                                stats.inject_failures += 1;
+                                stats.last_inject_error =
+                                    "typed text on the sign-in screen (keys only there)".into();
+                            }
                             continue;
                         }
                         if let Err(error) = injector.type_text(&text) {
@@ -3649,6 +3684,12 @@ fn session_with(
         lines.push(format!(
             "desktop helper: {secure_switches} switches to another desktop, {secure_frames} pictures from it, {secure_inputs} inputs passed to it"
         ));
+        #[cfg(windows)]
+        if typed_as_keys > 0 {
+            lines.push(format!(
+                "desktop helper: {typed_as_keys} pieces of typed text (a phone's) passed as keys of this PC's layout"
+            ));
+        }
     }
     tell_afterwards(&mut unseen, viewer, options.logon, ui, links, lines);
     if controller_told {

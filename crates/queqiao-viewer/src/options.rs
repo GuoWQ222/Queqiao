@@ -88,6 +88,9 @@ pub(crate) struct Options {
     /// the user in focus; GNOME's lock screen: its password field), 2 s later this text (a US keyboard's letters,
     /// digits, '-', '.' and spaces) and Enter, as a person signing in or unlocking there would type it.
     pub(crate) type_test: Option<String>,
+    /// Tests: this text 3 s after the first picture as a phone's keyboard sends it (typed text, not keys), nothing
+    /// after it: on a Windows PC's lock screen it must show in the password box.
+    pub(crate) text_test: Option<String>,
     /// Send this file as a clipboard copy (tests: the other side must put it on its clipboard).
     pub(crate) clipboard_files_test: Option<PathBuf>,
     /// The picture's short side at most this (720, 1080) from the start; 0 or none: the screen's own.
@@ -311,6 +314,7 @@ pub(crate) fn test_switch(
         "--cancel-test" => options.cancel_test = true,
         "--secure-test" => options.secure_test = true,
         "--type-test" => options.type_test = Some(args.next()?),
+        "--text-test" => options.text_test = Some(args.next()?),
         "--clipboard-files-test" => {
             options.clipboard_files_test = Some(PathBuf::from(args.next()?))
         }

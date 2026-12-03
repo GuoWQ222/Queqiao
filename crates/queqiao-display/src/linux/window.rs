@@ -86,15 +86,21 @@ pub struct Window {
 impl Window {
     /// A window whose drawing area is `width` x `height`.
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, true)
+        Self::create(title, width, height, true, false)
     }
 
     /// As [`Window::new`], never shown (until [`Window::set_visible`]): a session for files or a command line only.
     pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, false)
+        Self::create(title, width, height, false, false)
     }
 
-    fn create(title: &str, width: i32, height: i32, shown: bool) -> Result<Self> {
+    /// As [`Window::new`], maximized from the start (EWMH: the state set before the window is mapped); `width` x
+    /// `height` when it is restored.
+    pub fn new_maximized(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, true, true)
+    }
+
+    fn create(title: &str, width: i32, height: i32, shown: bool, maximized: bool) -> Result<Self> {
         let (connection, screen_number) = x11rb::connect(None).map_err(x11_error)?;
         let screen = connection.setup().roots[screen_number].clone();
         let atoms = Atoms::new(&connection)
@@ -169,6 +175,21 @@ impl Window {
             slow: Vec::new(),
         };
         window.set_title(title);
+        if maximized {
+            window
+                .connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    window.window,
+                    window.atoms._NET_WM_STATE,
+                    AtomEnum::ATOM,
+                    &[
+                        window.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+                        window.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                    ],
+                )
+                .map_err(x11_error)?;
+        }
         if shown {
             window
                 .connection
@@ -530,6 +551,26 @@ impl Window {
 
     pub fn is_full_screen(&self) -> bool {
         self.full_screen
+    }
+
+    /// Whether the window manager has the window maximized (both ways, EWMH).
+    pub fn is_maximized(&self) -> bool {
+        let states: Vec<u32> = self
+            .connection
+            .get_property(
+                false,
+                self.window,
+                self.atoms._NET_WM_STATE,
+                AtomEnum::ATOM,
+                0,
+                64,
+            )
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|reply| reply.value32().map(Iterator::collect))
+            .unwrap_or_default();
+        states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_VERT)
+            && states.contains(&self.atoms._NET_WM_STATE_MAXIMIZED_HORZ)
     }
 
     /// The window's opacity, 20 to 100 percent (the compositor applies it).

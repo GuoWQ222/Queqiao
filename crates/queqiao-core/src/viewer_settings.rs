@@ -78,10 +78,12 @@ impl MacKeyboard {
 }
 
 /// The session window's choices, kept for the next sessions (the user, 2026-12-02: "Saved settings instead of reset.
-/// Queqiao should retain the values the user selected next time when they connect"). Only what is a setting of the
-/// window or the picture: not what a session does once (darkening that PC's screen, the microphone, full screen, that
-/// PC's screen or resolution). Super Screen is kept too, by device ([`SuperScreenChoice`]). Each is none until the
-/// person chose it once: the defaults then.
+/// Queqiao should retain the values the user selected next time when they connect"; 2026-12-03: "fully check if every
+/// options user choosed in the control panel is noted and restored when reconnected"): every choice of the control
+/// center, and the window as it was left. Not the modes that end by themselves (the game mouse, off whenever the window
+/// loses the keyboard; drawing, which Esc ends with its drawings), nor what is done once (lock that PC now, restart,
+/// Ctrl+Alt+Del). Super Screen is kept too, by device ([`SuperScreenChoice`]). Each is none until the person chose it
+/// once: the defaults then.
 ///
 /// Kept by device (the user, 2026-12-03: "the settings should be device by device", for each controlling and
 /// controlled PC: this file is the controlling PC's): each of the account's PCs has its own, from its first session
@@ -138,6 +140,44 @@ pub struct SessionChoices {
     /// The card of figures shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figures: Option<bool>,
+    /// The window as it was left ([`SessionChoices::window`]): "maximized" or its drawing area's size ("1600x900"),
+    /// after "full screen; " while in full screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// That PC's screen darkened, its keyboard and mouse doing nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<bool>,
+    /// This PC's microphone sent to that PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<bool>,
+    /// Which of that PC's screens is shown (0: the first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<u8>,
+    /// That PC's resolution ([`SessionChoices::display`]): "own", "fit" (the size nearest to this window) or a size
+    /// ("1920x1080").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// The drawing pen's colour, 0xRRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen: Option<u32>,
+}
+
+/// The session window as it was left: maximized or with a drawing area of `size` pixels, and in full screen over that
+/// or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowChoice {
+    pub full_screen: bool,
+    pub maximized: bool,
+    /// The drawing area (not maximized).
+    pub size: (u32, u32),
+}
+
+/// That PC's resolution as chosen: its own, the size nearest to this window's, or a size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayChoice {
+    Own,
+    Fit,
+    Size(u16, u16),
 }
 
 impl SessionChoices {
@@ -156,11 +196,16 @@ impl SessionChoices {
         change(|stored| stored.keep_session(device, own, chosen))
     }
 
-    /// Without the choices that act on the other PC (its speakers muted, locked when the session ends): those never
-    /// go to a PC they were not made for.
+    /// Without the choices that act on the other PC (its speakers muted, locked when the session ends, its screen
+    /// darkened, which of its screens, its resolution) or reach it (this PC's microphone): those never go to a PC they
+    /// were not made for.
     pub fn for_another_pc(mut self) -> SessionChoices {
         self.mute_speakers = None;
         self.lock_after = None;
+        self.privacy = None;
+        self.microphone = None;
+        self.screen = None;
+        self.display = None;
         self
     }
 
@@ -184,6 +229,12 @@ impl SessionChoices {
             mouse_speed: self.mouse_speed.or(under.mouse_speed),
             shortcuts: self.shortcuts.or(under.shortcuts),
             figures: self.figures.or(under.figures),
+            window: self.window.clone().or_else(|| under.window.clone()),
+            privacy: self.privacy.or(under.privacy),
+            microphone: self.microphone.or(under.microphone),
+            screen: self.screen.or(under.screen),
+            display: self.display.clone().or_else(|| under.display.clone()),
+            pen: self.pen.or(under.pen),
         }
     }
 
@@ -232,7 +283,72 @@ impl SessionChoices {
             mouse_speed: pick(&kept.mouse_speed, &start.mouse_speed, &now.mouse_speed),
             shortcuts: pick(&kept.shortcuts, &start.shortcuts, &now.shortcuts),
             figures: pick(&kept.figures, &start.figures, &now.figures),
+            window: pick(&kept.window, &start.window, &now.window),
+            privacy: pick(&kept.privacy, &start.privacy, &now.privacy),
+            microphone: pick(&kept.microphone, &start.microphone, &now.microphone),
+            screen: pick(&kept.screen, &start.screen, &now.screen),
+            display: pick(&kept.display, &start.display, &now.display),
+            pen: pick(&kept.pen, &start.pen, &now.pen),
         }
+    }
+
+    /// The window as it was left; None when nothing (or nothing readable) is kept.
+    pub fn window(&self) -> Option<WindowChoice> {
+        let text = self.window.as_deref()?;
+        let (full_screen, rest) = match text.strip_prefix("full screen; ") {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        if rest == "maximized" {
+            return Some(WindowChoice {
+                full_screen,
+                maximized: true,
+                size: (0, 0),
+            });
+        }
+        let (width, height) = rest.split_once('x')?;
+        let size: (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
+        ((320..=16384).contains(&size.0) && (200..=16384).contains(&size.1)).then_some(
+            WindowChoice {
+                full_screen,
+                maximized: false,
+                size,
+            },
+        )
+    }
+
+    pub fn set_window(&mut self, choice: WindowChoice) {
+        let under = if choice.maximized {
+            "maximized".to_string()
+        } else {
+            format!("{}x{}", choice.size.0, choice.size.1)
+        };
+        self.window = Some(if choice.full_screen {
+            format!("full screen; {under}")
+        } else {
+            under
+        });
+    }
+
+    /// That PC's resolution as chosen; None when nothing (or nothing readable) is kept.
+    pub fn display(&self) -> Option<DisplayChoice> {
+        match self.display.as_deref()? {
+            "own" => Some(DisplayChoice::Own),
+            "fit" => Some(DisplayChoice::Fit),
+            size => {
+                let (width, height) = size.split_once('x')?;
+                let size: (u16, u16) = (width.parse().ok()?, height.parse().ok()?);
+                (size.0 >= 320 && size.1 >= 200).then_some(DisplayChoice::Size(size.0, size.1))
+            }
+        }
+    }
+
+    pub fn set_display(&mut self, choice: DisplayChoice) {
+        self.display = Some(match choice {
+            DisplayChoice::Own => "own".to_string(),
+            DisplayChoice::Fit => "fit".to_string(),
+            DisplayChoice::Size(width, height) => format!("{width}x{height}"),
+        });
     }
 
     pub fn quality(&self) -> Option<crate::protocol::Quality> {
@@ -295,10 +411,17 @@ pub struct SuperScreenChoice {
     /// Its scale in percent; 0: automatic.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub scale: u16,
+    /// "Fit this window": the next one is the size of the window as it is then (`size`: the size it had).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fit: bool,
 }
 
 fn is_zero(value: &u16) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl SuperScreenChoice {
@@ -327,9 +450,16 @@ impl SuperScreenChoice {
         ((640..=7680).contains(&size.0) && (480..=4320).contains(&size.1)).then_some(size)
     }
 
-    /// On at `size`, or off (None).
+    /// On at `size`, or off (None); not fitting the window.
     pub fn set_size(&mut self, size: Option<(u16, u16)>) {
         self.size = size.map_or_else(String::new, |(width, height)| format!("{width}x{height}"));
+        self.fit = false;
+    }
+
+    /// On at the window's size (`size` now).
+    pub fn set_fit(&mut self, size: (u16, u16)) {
+        self.set_size(Some(size));
+        self.fit = true;
     }
 }
 
@@ -598,9 +728,119 @@ mod tests {
             let choice = SuperScreenChoice {
                 size: odd.into(),
                 scale: 0,
+                fit: false,
             };
             assert_eq!(choice.size(), None, "{odd}");
         }
+    }
+
+    /// The window, that PC's screen and resolution, its darkening, the microphone and the pen are kept as the
+    /// others (the user, 2026-12-03: "every options user choosed in the control panel is noted and restored"); those
+    /// acting on that PC or reaching it never go to another; anything odd in the file reads as nothing kept.
+    #[test]
+    fn every_choice_is_kept() {
+        let mut chosen = SessionChoices::default();
+        let window = WindowChoice {
+            full_screen: true,
+            maximized: true,
+            size: (0, 0),
+        };
+        chosen.set_window(window);
+        assert_eq!(chosen.window.as_deref(), Some("full screen; maximized"));
+        chosen.set_display(DisplayChoice::Fit);
+        chosen.privacy = Some(true);
+        chosen.microphone = Some(true);
+        chosen.screen = Some(1);
+        chosen.pen = Some(0x43_A047);
+        let text = serde_json::to_string(&chosen).unwrap();
+        let again: SessionChoices = serde_json::from_str(&text).unwrap();
+        assert_eq!(again, chosen);
+        assert_eq!(again.window(), Some(window));
+        assert_eq!(again.display(), Some(DisplayChoice::Fit));
+        // Each size and state comes back as it was.
+        for window in [
+            WindowChoice {
+                full_screen: false,
+                maximized: false,
+                size: (1600, 900),
+            },
+            WindowChoice {
+                full_screen: true,
+                maximized: false,
+                size: (2560, 1368),
+            },
+            WindowChoice {
+                full_screen: false,
+                maximized: true,
+                size: (0, 0),
+            },
+        ] {
+            let mut choices = SessionChoices::default();
+            choices.set_window(window);
+            assert_eq!(choices.window(), Some(window));
+        }
+        for display in [DisplayChoice::Own, DisplayChoice::Size(1920, 1200)] {
+            let mut choices = SessionChoices::default();
+            choices.set_display(display);
+            assert_eq!(choices.display(), Some(display));
+        }
+        for odd in [
+            "",
+            "maximised",
+            "full screen",
+            "1x1",
+            "0x0",
+            "99999x900",
+            "1600",
+            "1600x900x2",
+        ] {
+            let choices = SessionChoices {
+                window: Some(odd.into()),
+                display: Some(odd.into()),
+                ..Default::default()
+            };
+            assert_eq!((choices.window(), choices.display()), (None, None), "{odd}");
+        }
+        // Another PC starts with the window and the pen, not with what acts on this one or reaches it.
+        let other = chosen.clone().for_another_pc();
+        assert_eq!(
+            (other.window.as_deref(), other.pen),
+            (Some("full screen; maximized"), Some(0x43_A047))
+        );
+        assert_eq!(
+            (other.privacy, other.microphone, other.screen, other.display),
+            (None, None, None, None)
+        );
+        // Kept only once chosen: as the session started, nothing.
+        let start = SessionChoices {
+            privacy: Some(false),
+            screen: None,
+            ..Default::default()
+        };
+        let now = SessionChoices {
+            privacy: Some(false),
+            screen: Some(1),
+            ..Default::default()
+        };
+        let kept = SessionChoices::merged(&SessionChoices::default(), &start, &now);
+        assert_eq!((kept.privacy, kept.screen), (None, Some(1)));
+    }
+
+    /// Super Screen fitting the window is kept as that (with the size it had), any other size not.
+    #[test]
+    fn super_screen_fit_is_kept() {
+        let mut choice = SuperScreenChoice::default();
+        choice.set_fit((2560, 1368));
+        let text = serde_json::to_string(&choice).unwrap();
+        let again: SuperScreenChoice = serde_json::from_str(&text).unwrap();
+        assert!(again.fit);
+        assert_eq!(again.size(), Some((2560, 1368)));
+        choice.set_size(Some((1920, 1080)));
+        assert!(!choice.fit);
+        assert!(!serde_json::to_string(&choice).unwrap().contains("fit"));
+        // A choice kept before "fit" was: a size.
+        let earlier: SuperScreenChoice = serde_json::from_str(r#"{"size":"2560x1368"}"#).unwrap();
+        assert_eq!((earlier.size(), earlier.fit), (Some((2560, 1368)), false));
     }
 
     /// A file from before the relay choice (keys only) reads as automatic; each part is written with the other kept,

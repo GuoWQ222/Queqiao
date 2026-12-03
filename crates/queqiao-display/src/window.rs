@@ -55,19 +55,33 @@ pub struct Window {
     remote_cursor: Option<crate::cursor::RemoteCursor>,
 }
 
+/// How a window starts: shown (normal size), maximized, or hidden.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Shown,
+    Maximized,
+    Hidden,
+}
+
 impl Window {
     /// A window whose drawing area is `width` x `height`. It is shown without taking the keyboard focus
     /// from whatever the user is doing ([`Window::take_keyboard_from_queqiao`] takes it where that is safe).
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, true)
+        Self::create(title, width, height, Start::Shown)
     }
 
     /// As [`Window::new`], never shown (until [`Window::set_visible`]): a session for files or a command line only.
     pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, false)
+        Self::create(title, width, height, Start::Hidden)
     }
 
-    fn create(title: &str, width: i32, height: i32, shown: bool) -> Result<Self> {
+    /// As [`Window::new`], maximized from the start (made so, then shown as it is: no jump from the smaller size,
+    /// and no keyboard taken); `width` x `height` when it is restored.
+    pub fn new_maximized(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, Start::Maximized)
+    }
+
+    fn create(title: &str, width: i32, height: i32, start: Start) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
             let class = WNDCLASSEXW {
@@ -97,7 +111,11 @@ impl Window {
                 WINDOW_EX_STYLE::default(),
                 CLASS,
                 PCWSTR(title.as_ptr()),
-                WS_OVERLAPPEDWINDOW,
+                if start == Start::Maximized {
+                    WS_OVERLAPPEDWINDOW | WS_MAXIMIZE
+                } else {
+                    WS_OVERLAPPEDWINDOW
+                },
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 frame.right - frame.left,
@@ -116,8 +134,15 @@ impl Window {
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), 0);
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_CHILDREN);
         }
-        if shown {
-            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        match start {
+            Start::Shown => {
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            }
+            // SW_SHOWNA: as it is (maximized); SW_SHOWNOACTIVATE would restore it.
+            Start::Maximized => {
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+            }
+            Start::Hidden => {}
         }
         // Files dropped from Explorer come as WM_DROPFILES.
         unsafe { DragAcceptFiles(hwnd, true) };
@@ -393,6 +418,11 @@ impl Window {
         self.restore.is_some()
     }
 
+    /// Whether the window is maximized (in full screen: whether it was, before).
+    pub fn is_maximized(&self) -> bool {
+        unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
     /// The window's opacity in percent (20 to 100; 100: opaque, no longer layered).
     pub fn set_opacity(&self, percent: u8) {
         let percent = percent.clamp(20, 100);
@@ -518,7 +548,9 @@ impl Window {
                     area.top,
                     area.right - area.left,
                     area.bottom - area.top,
-                    SWP_FRAMECHANGED,
+                    // Not activated: at the session's start (full screen as it was left) another program may be in
+                    // front; chosen by the person, the window is already.
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE,
                 )
             };
             self.restore = Some((style, placement));
