@@ -832,10 +832,6 @@ const CHINESE: &[(&str, &str)] = &[
         "Linux 上的超级屏幕目前只支持 Wayland 下的 GNOME，不支持这个桌面。",
     ),
     (
-        "Super Screen on GNOME needs \"Control GNOME without asking\" turned on at that PC (through the desktop portal, GNOME would ask the person there first).",
-        "GNOME 上的超级屏幕需要在那台电脑上打开“控制 GNOME 时不询问”（通过桌面门户的话，GNOME 会先询问那里的人）。",
-    ),
-    (
         "GNOME's own remote desktop is not available on that PC, so Super Screen is not either: {why}",
         "那台电脑上没有 GNOME 自己的远程桌面，因此也无法使用超级屏幕：{why}",
     ),
@@ -1446,11 +1442,6 @@ const CHINESE: &[(&str, &str)] = &[
         "此操作无法撤销：不会移到回收站。",
     ),
     ("{count} items", "{count} 项"),
-    ("Control GNOME without asking", "控制 GNOME 时不询问"),
-    (
-        "On GNOME with Wayland, your devices see and control this PC without GNOME asking to share the screen. Someone helping from another account is still asked.",
-        "在使用 Wayland 的 GNOME 上，你的设备可直接查看和控制这台电脑，GNOME 不再询问是否共享屏幕。其他账号的人协助时仍会询问。",
-    ),
     ("Port mapping...", "端口映射……"),
     ("Port mapping", "端口映射"),
     ("Add a port mapping...", "添加端口映射……"),

@@ -118,7 +118,7 @@ Sessions on a phone work the same way. Choose a device and tap **Connect**. Tap 
 | Session | Screen and input |
 |---|---|
 | X11 (any desktop) | ✅ MIT-SHM capture, XTest input |
-| Wayland: GNOME | ✅ through the desktop portal. The person allows it once; the permission is remembered |
+| Wayland: GNOME | ✅ through GNOME's own remote desktop and screen cast, every monitor and Super Screen, with no GNOME prompt (Queqiao's own permissions decide). The desktop portal is the fallback |
 | Wayland: wlroots (Sway and others) | ✅ screen through the desktop portal, input through the compositor's virtual pointer and keyboard |
 | Wayland: KDE Plasma | ⚠️ Unstable, untested |
 

@@ -28,8 +28,6 @@ pub(crate) const MENU_HELP_BOTH: u16 = 224;
 pub(crate) const MENU_HELP_CODE_ONLY: u16 = 225;
 pub(crate) const MENU_HELP_ASK_ONLY: u16 = 226;
 pub(crate) const MENU_HELP_FILES: u16 = 227;
-/// Linux, GNOME on Wayland: the account's devices control this PC through GNOME's own interfaces, without its question.
-pub(crate) const MENU_GNOME_DIRECT: u16 = 228;
 /// Windows, a laptop: keep working with the lid closed (the Queqiao service sets Windows' lid action).
 pub(crate) const MENU_LID_CLOSED: u16 = 229;
 /// Settings > Account: change the account's password; rename this PC (the server keeps the name).
@@ -254,7 +252,6 @@ pub(crate) fn is_checkable(id: u16) -> bool {
             | MENU_TERMINAL
             | MENU_AUTOSTART
             | MENU_LOCK_AFTER
-            | MENU_GNOME_DIRECT
             | MENU_LID_CLOSED
             | MENU_AUTO_UPDATE
     )
@@ -287,7 +284,6 @@ pub(crate) struct Tray {
     pub(crate) fixed_code: bool,
     pub(crate) help_mode: HelpMode,
     pub(crate) help_files: bool,
-    pub(crate) gnome_direct: bool,
     /// Windows: keep working with the lid closed; None: this PC has no lid (not shown).
     pub(crate) lid_closed: Option<bool>,
     /// The account's user name and this PC's name in it (Settings > Account; empty: not known yet).
@@ -324,7 +320,6 @@ impl Tray {
             fixed_code: false,
             help_mode: HelpMode::default(),
             help_files: false,
-            gnome_direct: false,
             lid_closed: None,
             user: String::new(),
             pc_name: String::new(),
@@ -417,14 +412,6 @@ impl Tray {
             self.lock_after,
             true,
         ));
-        if cfg!(target_os = "linux") {
-            entries.push(item(
-                MENU_GNOME_DIRECT,
-                tr("Control GNOME without asking"),
-                self.gnome_direct,
-                true,
-            ));
-        }
         if let Some(on) = self.lid_closed {
             entries.push(item(
                 MENU_LID_CLOSED,
@@ -479,7 +466,6 @@ impl Tray {
                 | MENU_TERMINAL
                 | MENU_AUTOSTART
                 | MENU_LOCK_AFTER
-                | MENU_GNOME_DIRECT
                 | MENU_LID_CLOSED
                 | MENU_CHANGE_PASSWORD
                 | MENU_RENAME_PC
@@ -567,10 +553,6 @@ impl Tray {
             MENU_LOCK_AFTER => {
                 self.lock_after = !self.lock_after;
                 Some(PresenceEvent::SetLockAfter(self.lock_after))
-            }
-            MENU_GNOME_DIRECT => {
-                self.gnome_direct = !self.gnome_direct;
-                Some(PresenceEvent::SetGnomeDirect(self.gnome_direct))
             }
             MENU_LID_CLOSED => {
                 let on = !self.lid_closed.unwrap_or(false);

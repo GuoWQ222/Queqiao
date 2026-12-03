@@ -3,7 +3,12 @@
 //! tests), keeps taking frames on a thread, and moves the pointer to the input test's five places through
 //! queqiao-input's injector, each `pause` ms apart, clicks there, then presses F24 (or PROBE_SCANCODE, hex).
 //! With `still`, no input: only the pictures of the screen while it stays as it is.
-//! Usage: wayland_input_probe [settle seconds] [pause ms] [still]
+//! PROBE_SCREENS=<i,j,...>: those screens captured in turn, each `settle` seconds with its frames counted, in one
+//! session held throughout (as an agent's change of screen keeps it for the input); the probe's screen is the last.
+//! PROBE_HOLD_MS: the earlier screens held that long instead (an agent asked for another screen at once).
+//! PROBE_AS_AGENT=1: each screen opened as an agent opens one: a snapshot at once, and an injector of its own
+//! (`snapshot` or `injector`: only that). PROBE_KEEP=1: the earlier screens' captures kept open meanwhile.
+//! Usage: [PROBE_SCREENS=0,1 [PROBE_HOLD_MS=300]] wayland_input_probe [settle seconds] [pause ms] [still]
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -17,8 +22,86 @@ fn main() {
     let settle: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(3);
     let pause: u64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(400);
     let still = args.next().is_some_and(|v| v == "still");
-    let mut duplicator = match queqiao_capture::Duplicator::primary() {
-        Ok(duplicator) => duplicator,
+    let order: Vec<usize> = std::env::var("PROBE_SCREENS")
+        .map(|list| {
+            list.split(',')
+                .filter_map(|one| one.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let _held = if order.is_empty() {
+        None
+    } else {
+        match queqiao_portal::session() {
+            Ok(session) => Some(session),
+            Err(error) => {
+                println!("PROBE_FAIL session: {error}");
+                return;
+            }
+        }
+    };
+    let hold = std::env::var("PROBE_HOLD_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::from_secs(settle), Duration::from_millis);
+    let as_agent = std::env::var("PROBE_AS_AGENT").unwrap_or_default();
+    let mut agent_injector = None;
+    let mut as_an_agent = |duplicator: &queqiao_capture::Duplicator| {
+        if as_agent == "1" || as_agent == "snapshot" {
+            println!(
+                "snapshot: {:?}",
+                duplicator
+                    .snapshot_image()
+                    .map(|image| (image.width, image.height))
+            );
+        }
+        if as_agent == "1" || as_agent == "injector" {
+            let info = duplicator.info();
+            agent_injector = Some(queqiao_input::Injector::new(queqiao_input::ScreenRect {
+                left: info.left,
+                top: info.top,
+                width: info.width,
+                height: info.height,
+            }));
+        }
+    };
+    let keep = std::env::var("PROBE_KEEP").is_ok_and(|v| v == "1");
+    let mut kept = Vec::new();
+    for &index in order.iter().take(order.len().saturating_sub(1)) {
+        match queqiao_capture::Duplicator::new(index) {
+            Ok(mut duplicator) => {
+                as_an_agent(&duplicator);
+                let until = std::time::Instant::now() + hold;
+                let mut count = 0;
+                while std::time::Instant::now() < until {
+                    if let Ok(Some(_)) = duplicator.acquire(100) {
+                        count += 1;
+                    }
+                }
+                let info = duplicator.info();
+                println!(
+                    "screen {index}: {} ({}x{}): {count} frames in {} ms",
+                    info.output,
+                    info.width,
+                    info.height,
+                    hold.as_millis()
+                );
+                if keep {
+                    kept.push(duplicator);
+                }
+            }
+            Err(error) => println!("screen {index}: {error}"),
+        }
+    }
+    let opened = match order.last() {
+        Some(&index) => queqiao_capture::Duplicator::new(index),
+        None => queqiao_capture::Duplicator::primary(),
+    };
+    let mut duplicator = match opened {
+        Ok(duplicator) => {
+            as_an_agent(&duplicator);
+            duplicator
+        }
         Err(error) => {
             println!("PROBE_FAIL capture: {error}");
             return;

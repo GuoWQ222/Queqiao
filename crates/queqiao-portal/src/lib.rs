@@ -13,10 +13,12 @@
 //! desktop's settings. xdg-desktop-portal keeps RemoteDesktop answers from version 2 of that interface (1.17 and later);
 //! earlier, GNOME and KDE ask each session.
 //!
-//! Where the person at the PC turned on "Control GNOME without asking" (for the account's own devices, see
-//! [`use_mutter`]), GNOME's own interfaces come first (mutter.rs): the same stream and input, no question. Where they
-//! are not there (another desktop) or refuse, the portal as above. Super Screen (a virtual monitor shown instead of the
-//! PC's own) goes only that way (super_screen.rs): while it is on, [`session`] gives its session.
+//! GNOME's own interfaces come first (mutter.rs; the user's decision, 2026-12-03, as the way on GNOME: who may connect
+//! is Queqiao's own decision, as on Windows and X11): no question, and each of the PC's screens on a stream of its own,
+//! recorded when the session first shows it ([`PortalSession::monitor`]), so the session can show any of them. Where
+//! they are not there (another desktop) or refuse, the portal as above, with the one screen the person chose. Super
+//! Screen (a virtual monitor shown instead of the PC's own) goes only through GNOME's own interfaces (super_screen.rs):
+//! while it is on, [`session`] gives its session.
 
 #![cfg(target_os = "linux")]
 
@@ -51,23 +53,48 @@ enum Kind {
     Mutter(mutter::MutterSession),
 }
 
-/// Sessions opened from now on try GNOME's own interfaces first (the person turned on "Control GNOME without asking",
-/// and the controlling device is one of the account's: never for someone helping from another account).
-static USE_MUTTER: AtomicBool = AtomicBool::new(false);
-
-pub fn use_mutter(on: bool) {
-    USE_MUTTER.store(on, Ordering::Relaxed);
+/// A screen's stream: its PipeWire node, its size and place in the desktop (logical pixels).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub node: u32,
+    pub size: (u32, u32),
+    pub position: (i32, i32),
+    /// The screen's connector ("" where not known: the portal's).
+    pub connector: String,
+    /// GNOME's own stream's object path (absolute pointer moves name it); empty for the portal's.
+    path: String,
+    /// The pointer apart on a stream of its own (GNOME's own screen cast, a monitor's): its node. None where the
+    /// pictures' stream carries it (or no stream does).
+    pub pointer_node: Option<u32>,
+    /// The pictures recorded as the monitor's area of the stage (GNOME's own screen cast; see mutter.rs).
+    pub area: bool,
 }
 
-/// One portal session: one monitor's PipeWire stream, and on RemoteDesktop desktops the input.
+impl StreamInfo {
+    fn of(recorded: &mutter::Recorded) -> StreamInfo {
+        StreamInfo {
+            node: recorded.node,
+            size: recorded.size,
+            position: recorded.position,
+            connector: match &recorded.source {
+                mutter::Source::Monitor(connector) => connector.clone(),
+                mutter::Source::Virtual(..) => String::new(),
+            },
+            path: recorded.path.clone(),
+            pointer_node: recorded.pointer_node,
+            area: recorded.area,
+        }
+    }
+}
+
+/// One session: its screens' PipeWire streams, and on RemoteDesktop desktops the input.
 pub struct PortalSession {
     /// The portal's ScreenCast (None for GNOME's own interfaces).
     screencast: Option<Screencast>,
     kind: Kind,
-    /// The PipeWire node of the stream, its size and place (logical pixels).
-    pub node: u32,
-    pub size: (u32, u32),
-    pub position: (i32, i32),
+    /// The one stream of the portal's session (the screen the person chose) and of Super Screen's (its virtual
+    /// monitor). None: GNOME's own interfaces, which record the screens as the session asks for them.
+    single: Option<StreamInfo>,
     /// The connection to PipeWire, taken once by the capture.
     pipewire: Mutex<Option<OwnedFd>>,
     /// Whether the session went to the desktop without an earlier answer (the person is asked). False: the kept
@@ -77,7 +104,7 @@ pub struct PortalSession {
     /// The pointer apart from the pictures, as metadata of the stream (where the portal offers that mode), as on
     /// Windows and X11: the viewer draws it. Else the portal draws it into the pictures.
     pub pointer_apart: bool,
-    /// Why GNOME's own interfaces were not used although turned on (the portal was), for the report.
+    /// Why GNOME's own interfaces were not used on GNOME (the portal was), for the report.
     pub mutter_note: String,
     /// Super Screen's virtual monitor, where this session records one.
     virtual_monitor: Option<super_screen::Virtual>,
@@ -147,34 +174,57 @@ fn save_token(kind: &str, token: Option<&str>) {
     }
 }
 
+/// Tests only (the agent's `--portal-only`, in builds with its test switches): sessions through the portal on GNOME
+/// too, the way they go where mutter's own interfaces are missing.
+static PORTAL_ONLY: AtomicBool = AtomicBool::new(false);
+
+pub fn portal_only_for_tests() {
+    PORTAL_ONLY.store(true, Ordering::Relaxed);
+}
+
 fn portal_error(error: ashpd::Error) -> String {
     format!("the desktop portal: {error}")
 }
 
+/// Whether this is GNOME ("GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME").
+fn gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|names| {
+        names
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("GNOME"))
+    })
+}
+
 impl PortalSession {
     fn open() -> Result<PortalSession, String> {
-        let mut mutter_note = String::new();
-        if USE_MUTTER.load(Ordering::Relaxed) {
-            match mutter::MutterSession::open(mutter::Source::Monitor) {
+        let mutter_note = if PORTAL_ONLY.load(Ordering::Relaxed) {
+            "the test asked for the portal".to_string()
+        } else {
+            match mutter::MutterSession::open() {
                 Ok(session) => return Ok(PortalSession::of_mutter(session, None)),
-                Err(error) => mutter_note = error,
+                // Said in the report on GNOME only (elsewhere GNOME's interfaces are not expected).
+                Err(error) if gnome() => error,
+                Err(_) => String::new(),
             }
-        }
+        };
         let mut session = PortalSession::open_portal()?;
         session.mutter_note = mutter_note;
         Ok(session)
     }
 
-    /// A session of GNOME's own interfaces (`virtual_monitor`: Super Screen's).
+    /// A session of GNOME's own interfaces; Super Screen's records its virtual monitor (`virtual_monitor`, on that
+    /// stream).
     fn of_mutter(
         session: mutter::MutterSession,
-        virtual_monitor: Option<super_screen::Virtual>,
+        virtual_monitor: Option<(super_screen::Virtual, mutter::Recorded)>,
     ) -> PortalSession {
+        let (virtual_monitor, single) = match virtual_monitor {
+            Some((monitor, recorded)) => (Some(monitor), Some(StreamInfo::of(&recorded))),
+            None => (None, None),
+        };
         PortalSession {
             screencast: None,
-            node: session.node,
-            size: session.size,
-            position: session.position,
+            single,
             pipewire: Mutex::new(None),
             asked: false,
             pointer_apart: session.pointer_apart,
@@ -320,9 +370,15 @@ impl PortalSession {
             Ok(PortalSession {
                 screencast: Some(screencast),
                 kind,
-                node: stream.pipe_wire_node_id(),
-                size,
-                position: stream.position().unwrap_or((0, 0)),
+                single: Some(StreamInfo {
+                    node: stream.pipe_wire_node_id(),
+                    size,
+                    position: stream.position().unwrap_or((0, 0)),
+                    connector: String::new(),
+                    path: String::new(),
+                    pointer_node: None,
+                    area: false,
+                }),
                 pipewire: Mutex::new(Some(pipewire)),
                 asked,
                 pointer_apart,
@@ -340,11 +396,36 @@ impl PortalSession {
             .map(super_screen::Virtual::refresh)
     }
 
+    /// The stream of screen `index` as [`display_config::screens`] counts them (`usize::MAX`: the primary one).
+    /// GNOME's own interfaces record it now if they have not yet (the first starts the session); the portal's session
+    /// has the one screen the person chose, and Super Screen's its virtual monitor, whatever the index.
+    pub fn monitor(&self, index: usize) -> Result<StreamInfo, String> {
+        if let Some(single) = &self.single {
+            return Ok(single.clone());
+        }
+        let Kind::Mutter(session) = &self.kind else {
+            return Err("the session has no stream".into());
+        };
+        // By its connector; mutter's own primary ("") where the layout cannot be read.
+        let connector = display_config::screens()
+            .ok()
+            .and_then(|screens| {
+                screens
+                    .get(index)
+                    .or_else(|| screens.iter().find(|screen| screen.primary))
+                    .map(|screen| screen.connector.clone())
+            })
+            .unwrap_or_default();
+        session
+            .record(&mutter::Source::Monitor(connector))
+            .map(|recorded| StreamInfo::of(&recorded))
+    }
+
     /// The capture's stream agreed on its format. For Super Screen the virtual monitor exists from then on: it is
     /// made the only one (see super_screen.rs). Nothing to do for a monitor's stream.
     pub fn stream_ready(&self) {
-        if let Some(virtual_monitor) = &self.virtual_monitor {
-            virtual_monitor.settle(self.size);
+        if let (Some(virtual_monitor), Some(single)) = (&self.virtual_monitor, &self.single) {
+            virtual_monitor.settle(single.size);
         }
     }
 
@@ -379,10 +460,36 @@ impl PortalSession {
         matches!(self.kind, Kind::RemoteDesktop { .. } | Kind::Mutter(_))
     }
 
-    /// What the session is, for the reports.
+    /// What the session is, for the reports: its kind and the streams it has.
     pub fn describe(&self) -> String {
+        let stream = |info: &StreamInfo| {
+            format!(
+                "{}{}x{} stream (node {}{}{})",
+                if info.connector.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} ", info.connector)
+                },
+                info.size.0,
+                info.size.1,
+                info.node,
+                if info.area { ", its area" } else { "" },
+                info.pointer_node
+                    .map(|node| format!(", the pointer's {node}"))
+                    .unwrap_or_default()
+            )
+        };
+        let streams: Vec<String> = match (&self.kind, &self.single) {
+            (_, Some(single)) => vec![stream(single)],
+            (Kind::Mutter(session), None) => session
+                .recorded()
+                .iter()
+                .map(|recorded| stream(&StreamInfo::of(recorded)))
+                .collect(),
+            _ => Vec::new(),
+        };
         format!(
-            "{}, {}x{} stream (node {}){}{}{}{}",
+            "{}, {}{}{}{}{}",
             match (&self.kind, &self.virtual_monitor) {
                 (Kind::RemoteDesktop { .. }, _) => "RemoteDesktop portal",
                 (Kind::ScreenCast { .. }, _) => "ScreenCast portal",
@@ -390,9 +497,11 @@ impl PortalSession {
                 (Kind::Mutter(_), Some(_)) =>
                     "Mutter remote desktop (GNOME's own, no question asked) on Super Screen's virtual monitor",
             },
-            self.size.0,
-            self.size.1,
-            self.node,
+            if streams.is_empty() {
+                "no screen recorded yet".to_string()
+            } else {
+                streams.join(", ")
+            },
             if self.pointer_apart {
                 ", the pointer apart"
             } else {
@@ -453,15 +562,28 @@ impl PortalSession {
         let _ = self.key(KEY_UNKNOWN, false);
     }
 
-    /// The pointer to (`x`, `y`) of the stream (logical pixels).
-    pub fn pointer_to(&self, x: f64, y: f64) -> Result<(), String> {
+    /// The pointer to `x`, `y` (0 to 65535 across each side) of the screen whose top left is `screen` in the desktop,
+    /// on that screen's stream (in its logical pixels): GNOME's own interfaces have one for each screen recorded (else
+    /// the one recorded last); the portal's session and Super Screen's have one.
+    pub fn pointer_to(&self, screen: (i32, i32), x: u16, y: u16) -> Result<(), String> {
+        let stream = match (&self.kind, &self.single) {
+            (_, Some(single)) => single.clone(),
+            (Kind::Mutter(session), None) => session
+                .recorded_at(screen)
+                .map(|recorded| StreamInfo::of(&recorded))
+                .ok_or("GNOME's remote desktop records no screen yet")?,
+            _ => return Err("the session has no stream".into()),
+        };
+        let place =
+            |size: u32, value: u16| f64::from(size.saturating_sub(1)) * f64::from(value) / 65535.0;
+        let (x, y) = (place(stream.size.0, x), place(stream.size.1, y));
         if let Some(mutter) = self.mutter() {
-            return mutter.pointer_to(x, y);
+            return mutter.pointer_to(&stream.path, x, y);
         }
         let (proxy, session) = self.remote()?;
         async_io::block_on(proxy.notify_pointer_motion_absolute(
             session,
-            self.node,
+            stream.node,
             x,
             y,
             Default::default(),

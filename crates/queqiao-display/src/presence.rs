@@ -560,7 +560,6 @@ impl Presence {
             terminal: self.menu.terminal,
             autostart: self.menu.autostart,
             lock_after: self.menu.lock_after,
-            gnome_direct: false,
             lid_closed: self.menu.lid_closed,
             user: self.menu.user.clone(),
             pc_name: self.menu.pc_name.clone(),

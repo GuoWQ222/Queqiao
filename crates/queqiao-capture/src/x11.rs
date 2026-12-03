@@ -172,12 +172,12 @@ impl Duplicator {
         Self::new(usize::MAX)
     }
 
-    /// Monitor `index` of `screens()` (`usize::MAX`: the primary one). On Wayland the portal shares the monitor the
-    /// person (or its settings) choose.
+    /// Monitor `index` of `screens()` (`usize::MAX`: the primary one). On Wayland GNOME's own screen cast records
+    /// that one; elsewhere the portal shares the monitor the person (or its settings) choose.
     pub fn new(index: usize) -> Result<Self> {
         if crate::portal::wayland_session() {
             return Ok(Duplicator(Capture::Portal(Box::new(
-                crate::portal::PortalDuplicator::new()?,
+                crate::portal::PortalDuplicator::new(index)?,
             ))));
         }
         Ok(Duplicator(Capture::X11(Box::new(X11Duplicator::new(
@@ -605,8 +605,24 @@ fn atom_name(connection: &RustConnection, atom: u32) -> Option<String> {
     Some(String::from_utf8_lossy(&reply.name).into_owned())
 }
 
-/// The monitors as `Duplicator::new` counts them.
+/// The monitors as `Duplicator::new` counts them: on Wayland GNOME's screens in order of place (its own screen cast
+/// records them by that), elsewhere RandR's monitors (XWayland's on other Wayland desktops).
 pub fn screens() -> Result<Vec<ScreenSummary>> {
+    if crate::portal::wayland_session()
+        && let Ok(screens) = queqiao_portal::display_config::screens()
+        && !screens.is_empty()
+    {
+        return Ok(screens
+            .into_iter()
+            .enumerate()
+            .map(|(index, screen)| ScreenSummary {
+                index,
+                width: screen.width,
+                height: screen.height,
+                primary: screen.primary,
+            })
+            .collect());
+    }
     let (connection, screen_number) = x11rb::connect(None).map_err(Error::from_x11)?;
     let root = connection.setup().roots[screen_number].root;
     Ok(monitors(&connection, root)?

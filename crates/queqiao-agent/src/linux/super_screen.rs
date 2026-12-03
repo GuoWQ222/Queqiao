@@ -1,8 +1,8 @@
 //! Super Screen on Linux (the session's Command::SuperScreen; Windows' is in session.rs): GNOME on Wayland through
-//! GNOME's own interfaces, where the person at this PC turned on "Control GNOME without asking" (queqiao_portal's
-//! super_screen.rs: a virtual monitor of mutter's, the only one for the session). Elsewhere a note says why not:
-//! - GNOME through the portal: it would ask the person at the PC first (a portal's "virtual" source type exists on
-//!   some desktops: a later step);
+//! GNOME's own interfaces, the way sessions go on GNOME (queqiao_portal's super_screen.rs: a virtual monitor of
+//! mutter's, the only one for the session). Elsewhere a note says why not:
+//! - GNOME without its own interfaces (the session went through the portal): the portal would ask the person at the PC
+//!   first (a portal's "virtual" source type exists on some desktops: a later step);
 //! - KDE (KWin's virtual outputs for screen casts) and sway (wlroots' headless outputs): not built yet;
 //! - X11: no general way (it needs the X server's dummy driver or a kernel module).
 
@@ -45,7 +45,6 @@ fn refusal(desktop: &Desktop, mutter: Mutter) -> Option<String> {
     }
     match mutter {
         Mutter::Ready => None,
-        Mutter::NotAllowed => Some(tr("Super Screen on GNOME needs \"Control GNOME without asking\" turned on at that PC (through the desktop portal, GNOME would ask the person there first).").into()),
         Mutter::Unavailable(why) => Some(trf(
             "GNOME's own remote desktop is not available on that PC, so Super Screen is not either: {why}",
             &[("why", &why)],
@@ -111,11 +110,6 @@ mod tests {
             gnome: true,
         };
         assert_eq!(refusal(&gnome, Mutter::Ready), None);
-        // Through the portal GNOME would ask the person first: the setting is named (in either language).
-        assert!(
-            refusal(&gnome, Mutter::NotAllowed)
-                .is_some_and(|note| note.contains(tr("Control GNOME without asking")))
-        );
         assert!(
             refusal(&gnome, Mutter::Unavailable("no such interface".into()))
                 .is_some_and(|note| note.ends_with("no such interface"))

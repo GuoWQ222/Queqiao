@@ -336,8 +336,6 @@ fn run(
     };
     presence.set_password_check(password_check(password));
     presence.set_auto_update(settings.auto_update);
-    #[cfg(target_os = "linux")]
-    presence.set_gnome_direct(settings.gnome_direct);
     #[cfg(target_os = "macos")]
     presence.set_keep_awake(&settings.keep_awake);
     #[cfg(windows)]
@@ -517,10 +515,6 @@ pub struct Settings {
     /// neither way).
     #[serde(default)]
     pub help_files: bool,
-    /// Linux, GNOME on Wayland: the account's devices see and control this PC through GNOME's own interfaces, without
-    /// its question (someone helping from another account is asked all the same). Off unless the person turns it on.
-    #[serde(default)]
-    pub gnome_direct: bool,
     /// Windows, a laptop: keep working with the lid closed (on by default): the Queqiao service makes closing the lid
     /// do nothing while on the power adapter, and sets Windows' own action back when this goes off (its lid.rs).
     #[serde(default = "yes")]
@@ -621,7 +615,6 @@ impl Default for Settings {
             fixed_help_code: String::new(),
             help_mode: help_mode_both(),
             help_files: false,
-            gnome_direct: false,
             lid_closed: true,
             keep_awake: String::new(),
         }

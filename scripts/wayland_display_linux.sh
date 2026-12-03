@@ -3,7 +3,8 @@
 # session D-Bus, PipeWire and WirePlumber, xdg-desktop-portal and the desktop's own portal backend. DESKTOP picks it:
 # - sway (the default): sway with its headless backend (software rendering), XWayland, xdg-desktop-portal-wlr set to
 #   share the one output without a dialog;
-# - gnome: mutter, GNOME's compositor, headless on a virtual monitor (software rendering), XWayland,
+# - gnome: mutter, GNOME's compositor, headless on a virtual monitor (software rendering; WAYLAND_SIZE2: a second one
+#   to its right), XWayland, its own screen cast and remote desktop (what Queqiao uses on GNOME), and
 #   xdg-desktop-portal-gnome: ScreenCast and RemoteDesktop, whose dialog a person answers (the tests answer it with
 #   scripts/portal_approve.py). GNOME Shell itself needs logind, which a container without systemd lacks; the portals
 #   and the compositor's screen-cast and remote-desktop services are mutter's, as under GNOME Shell.
@@ -19,6 +20,7 @@
 set -u
 folder=${QUEQIAO_WAYLAND_FOLDER:-/tmp/queqiao_wayland}
 size=${WAYLAND_SIZE:-1920x1080}
+size2=${WAYLAND_SIZE2:-}
 desktop=${DESKTOP:-sway}
 
 # Started as root, this runs again as the test user $WAYLAND_USER (qqtest, made if missing), from a copy the user can
@@ -36,7 +38,7 @@ if [ "$(id -u)" = 0 ]; then
     fi
     copy=/tmp/queqiao_wayland_display.sh
     cp "$0" "$copy" && chmod 755 "$copy"
-    exec runuser -u "$user" -- env QUEQIAO_WAYLAND_FOLDER="$folder" WAYLAND_SIZE="$size" DESKTOP="$desktop" \
+    exec runuser -u "$user" -- env QUEQIAO_WAYLAND_FOLDER="$folder" WAYLAND_SIZE="$size" WAYLAND_SIZE2="$size2" DESKTOP="$desktop" \
         bash "$copy" "$@"
 fi
 
@@ -54,7 +56,7 @@ case "${1:-}" in
     stop) stop; echo WAYLAND_STOPPED; exit 0 ;;
     status)
         if [ -f "$folder/env" ] && . "$folder/env" && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
-            echo "WAYLAND_RUNNING $WAYLAND_DISPLAY $QUEQIAO_DESKTOP"
+            echo "WAYLAND_RUNNING $WAYLAND_DISPLAY $QUEQIAO_DESKTOP ${QUEQIAO_MONITORS:-}"
         else
             echo WAYLAND_NOT_RUNNING
         fi
@@ -99,7 +101,8 @@ EOF
         < /dev/null &
 elif [ "$desktop" = gnome ]; then
     # Headless on a virtual monitor; mutter renders on the CPU where there is no GPU it can use.
-    setsid mutter --headless --wayland --virtual-monitor "$size" > "$folder/log/compositor.log" 2>&1 < /dev/null &
+    setsid mutter --headless --wayland --virtual-monitor "$size" ${size2:+--virtual-monitor "$size2"} \
+        > "$folder/log/compositor.log" 2>&1 < /dev/null &
 else
     # The virtual backend: one output, no input devices, software rendering. Without XWayland: it crashed there
     # (KWin 5.27 in the Ubuntu 24.04 root of scripts/noble_root_linux.sh), and the tests' programs are Wayland ones.
@@ -171,6 +174,7 @@ export SWAYSOCK=$swaysock
 export DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
 export DISPLAY=$x11
 export QUEQIAO_DESKTOP=$desktop
+export QUEQIAO_MONITORS=$size${size2:+,$size2}
 EOF
 cat "$folder/env"
-echo "WAYLAND_RUNNING $WAYLAND_DISPLAY $desktop"
+echo "WAYLAND_RUNNING $WAYLAND_DISPLAY $desktop $size${size2:+,$size2}"

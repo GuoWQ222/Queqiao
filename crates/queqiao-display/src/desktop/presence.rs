@@ -270,7 +270,6 @@ impl Presence {
                 terminal: m.terminal,
                 autostart: m.autostart,
                 lock_after: m.lock_after,
-                gnome_direct: m.gnome_direct,
                 lid_closed: m.lid_closed,
                 user: m.user.clone(),
                 pc_name: m.pc_name.clone(),
@@ -560,12 +559,6 @@ impl Presence {
     #[cfg(target_os = "macos")]
     pub fn set_keep_awake(&mut self, word: &str) {
         self.menu.keep_awake = word.to_string();
-        self.refresh();
-    }
-
-    /// "Control GNOME without asking" as the person set it.
-    pub fn set_gnome_direct(&mut self, on: bool) {
-        self.menu.gnome_direct = on;
         self.refresh();
     }
 

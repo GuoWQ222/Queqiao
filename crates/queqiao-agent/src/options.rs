@@ -153,6 +153,11 @@ pub(crate) fn test_switch(
         "--test-main-window" => options.test_main_window = true,
         "--test-locked" => options.test_locked = true,
         "--update-test" => options.update_test = true,
+        // GNOME: through the portal, its way where mutter's own interfaces are missing.
+        "--portal-only" => {
+            #[cfg(target_os = "linux")]
+            queqiao_portal::portal_only_for_tests();
+        }
         "--test-start-program" => options.test_start_program = true,
         "--test-password" => options.test_password = Some(args.next()?),
         "--help-mode" => {
@@ -218,6 +223,7 @@ mod option_tests {
             "--test-locked",
             "--test-password",
             "--update-test",
+            "--portal-only",
         ] {
             assert!(parse(args(&[option, "x"])).is_none(), "{option}");
         }

@@ -728,9 +728,6 @@ pub(crate) struct Permissions {
     pub(crate) terminal: bool,
     /// Another account's device, joined by a help code: no privacy screen, no restart.
     pub(crate) helper: bool,
-    /// Linux, GNOME on Wayland: through GNOME's own interfaces, without its question (the person turned it on, and
-    /// this is one of the account's devices).
-    pub(crate) gnome_direct: bool,
     /// The viewer rebuilds lost video packets from parity (its hello said "fec"): it is sent parity.
     pub(crate) fec: bool,
     /// The viewer sends its codec choice first thing on the control channel (its hello said "codec"): the first
@@ -1372,16 +1369,11 @@ fn session_with(
         files: receive_files,
         terminal: allow_terminal,
         helper,
-        gnome_direct,
         fec,
         codec_first,
         shapes_again,
         controller,
     } = permissions;
-    #[cfg(target_os = "linux")]
-    queqiao_portal::use_mutter(gnome_direct && !helper);
-    #[cfg(not(target_os = "linux"))]
-    let _ = gnome_direct;
     // Told once per secure desktop that someone helping cannot operate it.
     let mut secure_refused_told = false;
     // Hide on the banner only for the account's own devices: someone helping from another account controls the mouse

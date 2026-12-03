@@ -212,6 +212,64 @@ impl Layout {
     }
 }
 
+/// One of the screens GNOME shows (a logical monitor): its monitor's connector (a mirrored screen's first), its place
+/// and size in the desktop's coordinates, and whether it is the primary one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub connector: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+/// The screens GNOME shows, in order of place (left to right, then top to bottom): the order a session counts them in,
+/// and the capture records them by.
+pub fn screens() -> Result<Vec<Screen>, String> {
+    let (_, state) = state()?;
+    Ok(screens_of(&state))
+}
+
+/// LayoutMode: logical 1 (places and sizes in logical pixels: a mode's size divided by its scale), physical 2.
+const LOGICAL: u32 = 1;
+
+pub(crate) fn screens_of(state: &State) -> Vec<Screen> {
+    let logical_layout = state
+        .3
+        .get("layout-mode")
+        .and_then(|value| u32::try_from(value).ok())
+        == Some(LOGICAL);
+    let mut screens: Vec<Screen> = state
+        .2
+        .iter()
+        .filter_map(|(x, y, scale, transform, primary, specs, _)| {
+            let spec = specs.first()?;
+            let monitor = state.1.iter().find(|monitor| &monitor.0 == spec)?;
+            let mode = monitor.1.iter().find(|mode| flag(&mode.6, "is-current"))?;
+            let (mut width, mut height) = (mode.1.max(1) as f64, mode.2.max(1) as f64);
+            // A quarter turn (transforms 1, 3 and their flipped 5, 7) swaps the sides.
+            if transform % 2 == 1 {
+                std::mem::swap(&mut width, &mut height);
+            }
+            if logical_layout && *scale > 0.0 {
+                width /= scale;
+                height /= scale;
+            }
+            Some(Screen {
+                connector: spec.0.clone(),
+                x: *x,
+                y: *y,
+                width: width.round().max(1.0) as u32,
+                height: height.round().max(1.0) as u32,
+                primary: *primary,
+            })
+        })
+        .collect();
+    screens.sort_by_key(|screen| (screen.x, screen.y));
+    screens
+}
+
 /// The state now (and the proxy that read it, to apply a layout on it).
 pub(crate) fn state() -> Result<(Proxy<'static>, State), String> {
     let connection = Connection::session().map_err(error("the session bus"))?;
@@ -445,6 +503,45 @@ mod tests {
         assert_eq!(scaled(2.0), 2.0);
         assert_eq!(scaled(1.25), 1.0);
         assert_eq!(scaled(1.75), 2.0);
+    }
+
+    #[test]
+    fn screens_are_counted_by_place_with_their_logical_sizes() {
+        let mut state = state_with_virtual();
+        let screens = screens_of(&state);
+        assert_eq!(
+            screens,
+            [
+                Screen {
+                    connector: "Meta-0".into(),
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    primary: true,
+                },
+                Screen {
+                    connector: "Meta-1".into(),
+                    x: 1920,
+                    y: 0,
+                    width: 2560,
+                    height: 1440,
+                    primary: false,
+                },
+            ]
+        );
+        // The logical layout mode at scale 2, and the second screen turned a quarter.
+        state
+            .3
+            .insert("layout-mode".into(), OwnedValue::from(LOGICAL));
+        state.2[0].2 = 2.0;
+        state.2[0].3 = 1;
+        let screens = screens_of(&state);
+        assert_eq!((screens[1].width, screens[1].height), (720, 1280));
+        assert_eq!((screens[0].width, screens[0].height), (1920, 1080));
+        // A screen whose monitor has no current mode (changing) is left out.
+        state.1[0].1[0].6 = Properties::new();
+        assert_eq!(screens_of(&state).len(), 1);
     }
 
     #[test]

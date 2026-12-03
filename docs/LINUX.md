@@ -82,8 +82,8 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
   (PR_SET_DUMPABLE 0, as the agent at High integrity on Windows). Each inherits only its channel's pipes and an
   environment made by the service (the display, bus and locale names from a fixed list, read from the session's own
   programs).
-- The helper never captures the person's own unlocked desktop (KMS would go round GNOME's consent dialog): only the
-  sign-in and lock screens, during a session. Input it injects only there too.
+- The helper never captures the person's own unlocked desktop (that goes through the person's own session: GNOME's
+  interfaces or the portal, X11): only the sign-in and lock screens, during a session. Input it injects only there too.
 - On screens where no notice can be shown (GNOME's sign-in and lock screens show no other program), the session goes
   on and the person is told afterwards: the person's choice (2026-11-25), within the same limits as on Windows (the
   account's own devices only, after that PC's password; helpers from other accounts never get these screens).
@@ -94,7 +94,8 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
 The Linux build machine is a container: Ubuntu 22.04, root, 4 x RTX 4090 with NVIDIA's encode/decode/CUDA libraries, no systemd, no
 `/dev/uinput`, no sound card, no monitor. There: the build, the unit tests, X11 sessions on Xvfb (capture, XTest,
 the X11 clipboard), Wayland on headless compositors (sway + xdg-desktop-portal-wlr: the ScreenCast portal and
-PipeWire; GNOME's mutter + xdg-desktop-portal-gnome: the RemoteDesktop portal and its dialog; the same with GNOME 46
+PipeWire; GNOME's mutter: its own remote desktop and screen cast, and with xdg-desktop-portal-gnome the RemoteDesktop
+portal and its dialog; the same with GNOME 46
 in an Ubuntu 24.04 root entered with proot, scripts/noble_root_linux.sh; KDE's KWin 5.27 + xdg-desktop-portal-kde in
 that root: the portal session and input, not its pictures), PulseAudio with null sinks, NVENC/NVDEC on the 4090s, Linux
 agent and viewer against each other. In a virtual machine on the Linux build machine (scripts/vm_linux.sh: QEMU, Ubuntu 24.04 with GNOME
@@ -157,19 +158,47 @@ viewer decodes AV1; AV1 chosen by name takes it too. examples/linux_av1_probe ca
 way and writes an IVF file a decoder can check: 2560x1440 at 60 frames took 9.5 ms a frame to encode (median; 95th
 percentile 17.6 ms) plus 5.2 ms to convert and split, and every frame decoded (dav1d).
 
-GNOME without the portal's question (2026-11-28, opt-in): with "Control GNOME without asking" turned on in the
-controlled PC's settings (When controlled), sessions of the account's own devices open GNOME's own interfaces instead of
-the portal: org.gnome.Mutter.RemoteDesktop (the keyboard and pointer) and a linked org.gnome.Mutter.ScreenCast session
-recording the primary monitor, its PipeWire node read through the person's own PipeWire socket (crate queqiao-portal,
-mutter.rs). No dialog comes; someone helping from another account still goes through the portal and its question.
-Where mutter's interfaces are not there, the portal as below (the report says why). Tested with GNOME 42 and 46 on the
-build machine (scripts/run_wayland_linux.sh with MUTTER=1: the picture, all input, and no dialog). The screen's
-resolution for a session goes through org.gnome.Mutter.DisplayConfig (ApplyMonitorsConfig, "temporary": never saved),
-X11's through RandR (crate queqiao-capture, display_mode.rs).
+GNOME through its own interfaces (2026-11-28 as an opt-in; the way every session goes on GNOME since 2026-12-02):
+sessions open GNOME's own interfaces instead of the portal, org.gnome.Mutter.RemoteDesktop (the keyboard and pointer)
+and a linked org.gnome.Mutter.ScreenCast session, whose PipeWire nodes are read through the person's own PipeWire
+socket (crate queqiao-portal, mutter.rs). No dialog of GNOME's comes: who may connect is Queqiao's own decision, as on
+Windows and X11 (the account's devices by the PC's settings, someone helping from another account by Queqiao's own
+question unless the PC takes the code alone). The screens are GNOME's logical monitors from
+org.gnome.Mutter.DisplayConfig GetCurrentState (each at its place and its size in the layout's units, counted from
+the left; the X11 list where GNOME gives none), and each monitor is recorded on a stream of its own, when it is first
+shown (RecordMonitor on its connector): the first starts the session, a later one starts by itself (Stream.Start) in
+the session that runs, so the input session stays the same, and a screen shown before goes on from its stream. The
+pointer is placed with NotifyPointerMotionAbsolute on the stream of the screen it is on (that screen's own places).
+The pointer's shape comes on a second recording of the monitor (cursor-mode metadata) beside the pictures' own, which
+leaves the pointer out (2026-12-03). On a stream that carries the pointer, mutter records a buffer with the pointer
+alone at each frame prepared on any monitor or change of the pointer's shape (GNOME 46: whether it moved or not; 48:
+when it changed), and that buffer counts against the stream's frame rate like a picture: the picture that comes just
+after is "too early" and waits, and at the next frame the pointer goes first again. With two monitors a second screen
+got 3 pictures and then none for seconds (MUTTER_DEBUG=screen-cast: 60 pointer buffers a second, thousands of pictures
+"too early"). The pictures' stream without the pointer has nothing taking its turn; the pointer's stream is read for
+its metadata alone (its pictures never copied) and asks for at most 20 buffers a second, which bounds what mutter
+records into it when the screen changes (it records pictures there too) and how long a new shape waits. Super Screen
+keeps the one stream: its virtual monitor is the only one then.
+The pictures record the monitor's area of the stage (RecordArea at the place and size of the monitor's own recording,
+cursor-mode hidden; 2026-12-03), the monitor's own recording carrying the pointer and naming the screen for the
+pointer's places. Mutter skips a change that comes within its frame interval of the last picture and records it by a
+follow-up: a monitor's follow-up asks for a redraw of the monitor and records once it is painted, and on Ubuntu's
+GNOME 46 that redraw of the second monitor sometimes never came (Ubuntu's triple-buffering change to the frame clock:
+with MUTTER_DEBUG_TRIPLE_BUFFERING=never the second monitor painted about 10 ms after each follow-up and no frame was
+lost), so a window's last change reached the viewer only with the screen's next one, seconds later. An area's
+follow-up records the area as it is, with no redraw waited for. In shared memory (the pictures' way here) mutter draws
+a monitor's picture for the recording just as an area's (the stage painted into the buffer: the same work); into a
+DMA-BUF a monitor's picture is copied from the monitor's own and an area's is drawn, to weigh when DMA-BUF comes. Where
+RecordArea fails, the monitor's own recording without the pointer takes the pictures as before.
+Where mutter's interfaces are not there, the portal as below (the report says why). The screen's resolution for a
+session goes through DisplayConfig (ApplyMonitorsConfig, "temporary": never saved), X11's through RandR (crate
+queqiao-capture, display_mode.rs). Tested with GNOME 42 and 46 on the build machine (scripts/run_wayland_linux.sh with
+DESKTOP=gnome: the picture, all input, the pointer's shapes, and no dialog; with WAYLAND_SIZE2 and SCREEN=1 a second
+monitor, shown from the start on a second stream).
 
-Super Screen on Linux (2026-11-28): GNOME on Wayland, only with "Control GNOME without asking" (through the portal
-GNOME would ask the person at the PC first; a portal "virtual" source type exists on some desktops: a later step). A
-mutter session of its own records a virtual monitor (org.gnome.Mutter.ScreenCast RecordVirtual, cursor as metadata,
+Super Screen on Linux (2026-11-28): GNOME on Wayland, through its own interfaces (where a session went through the
+portal, GNOME would ask the person at the PC first; a portal "virtual" source type exists on some desktops: a later
+step). A mutter session of its own records a virtual monitor (org.gnome.Mutter.ScreenCast RecordVirtual, cursor as metadata,
 "is-platform" from API 3: a monitor of the platform, not a shared screen); mutter makes the monitor at the size the
 PipeWire stream agrees on, so the capture asks for exactly that size and refresh rate (a plain rectangle and
 maxFramerate in its EnumFormat, pipewire.rs), and once mutter lists it the agent makes it the only monitor
@@ -181,7 +210,7 @@ monitor and falls back to the PC's own layout, the layout seen before is put bac
 records the primary monitor again (crate queqiao-portal, super_screen.rs; the agent's linux/super_screen.rs). Not on
 KDE (KWin's zkde_screencast virtual output) or sway (wlroots' headless outputs) yet, nor on X11 (no general way: the X
 server's dummy driver or a kernel module): the viewer is told why. Tested with GNOME 42 and 46 on the build machine:
-run_wayland_linux.sh with MUTTER=1 SUPER=2560x1440 (the viewer's --super-screen-test, held 10 s: the session picture
+run_wayland_linux.sh with DESKTOP=gnome SUPER=2560x1440 (the viewer's --super-screen-test, held 10 s: the session picture
 and the input test on the virtual monitor, then off and the PC's own screen and layout back); both versions take the
 virtual monitor as the only one. The Ubuntu 24.04 root (GNOME 46) encodes in software only (no NVENC under proot),
 which takes at most 1920x1080: there 2560x1440 is captured but sent scaled, so its full pass is SUPER=1600x900.
@@ -216,13 +245,15 @@ the default) or GNOME's mutter (DESKTOP=gnome, with a system bus) with XWayland,
 scripts/run_wayland_linux.sh runs a session against it: the viewer's picture against the Wayland screen (grim on
 sway; on GNOME the test window's white), and the input test (five pointer places, a click, F24) as a native Wayland
 window sees it: wev on sway, scripts/wayland_test_window.py (GTK 4, its Wayland protocol log for keys GTK drops) on
-GNOME, where scripts/portal_approve.py answers GNOME's dialog through AT-SPI as the person would (only the tests do;
-Queqiao never goes round it). The person's answer is kept where the portal can keep it (RemoteDesktop 2,
+GNOME, where scripts/portal_approve.py answers the portal's dialog through AT-SPI as the person would (only the tests
+do; Queqiao never goes round it), or, through mutter's own interfaces, checks that none comes. The person's answer is kept where the portal can keep it (RemoteDesktop 2,
 xdg-desktop-portal 1.17 or later, and a desktop backend that keeps it): the agent asks for that ("until revoked"),
 keeps the restore token for the user only (0600) and offers it the next time, and the desktop starts the session
 without asking until the person revokes it in its settings; elsewhere the desktop asks each session (Ubuntu 22.04:
 1.14). Tested with GNOME 46 (Ubuntu 24.04, its dialog's "Remember This Selection" ticked by default): the first session
-asks, the next starts with no dialog, picture and input as in the first (run_wayland_linux.sh NOBLE=1, then KEPT=1).
+asks, the next starts with no dialog, picture and input as in the first (run_wayland_linux.sh DESKTOP=gnome NOBLE=1
+PORTAL=1, then KEPT=1 too; PORTAL is the agent's --portal-only, a test switch: on GNOME, sessions go through mutter's
+own interfaces).
 That root (Ubuntu 24.04 on the Linux build machine, a container without mount rights or user namespaces) runs under proot 5.5 (22.04's
 5.1 does not know statx), its programs as the test user from the start (proot cannot follow a change of user), with a
 system bus that keeps its user, and a library in PipeWire alone answering its sandbox check (/proc/<pid>/root, which
@@ -237,8 +268,8 @@ The KEY_UNKNOWN press that brings in the keyboard reaches the focused program on
 nothing acts on it.
 
 The pointer on Wayland, as on Windows and X11 where the portal allows it: the agent asks for the pointer as metadata
-(GNOME, KDE; xdg-desktop-portal-wlr 0.5 offers only the pointer in the pictures, where it stays). The pictures then
-have no pointer; the stream's buffers carry its bitmap and hot spot (spa_meta_cursor), sent to the viewer as the
+(GNOME, KDE; xdg-desktop-portal-wlr 0.5 offers only the pointer in the pictures, where it stays; GNOME's own
+interfaces: on a stream of its own, above). The pictures then have no pointer; the stream's buffers carry its bitmap and hot spot (spa_meta_cursor), sent to the viewer as the
 pointer's shape, which draws it at its own mouse, and a bitmap of no size hides it. The screen's side offers room for
 its bitmap at one size (mutter: 384 x 384) that must fall in the range asked for (up to 1024 x 1024), or no pointer meta
 comes at all; shapes over 256 x 256 are passed over. A buffer that carries only the pointer is no frame. Tested: GNOME

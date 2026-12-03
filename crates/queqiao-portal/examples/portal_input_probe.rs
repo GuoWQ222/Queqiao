@@ -17,9 +17,17 @@ fn main() {
             return;
         }
     };
+    // The primary screen (the portal's session: the one the person chose), recorded now by GNOME's own interfaces.
+    let screen = match session.monitor(usize::MAX) {
+        Ok(screen) => screen,
+        Err(error) => {
+            println!("PROBE_FAIL {error}");
+            return;
+        }
+    };
     println!("session: {}", session.describe());
     std::thread::sleep(Duration::from_secs(settle));
-    let (width, height) = session.size;
+    let (width, height) = screen.size;
     for (fx, fy) in [
         (0.25, 0.25),
         (0.75, 0.25),
@@ -27,8 +35,12 @@ fn main() {
         (0.25, 0.75),
         (0.5, 0.5),
     ] {
+        let result = session.pointer_to(
+            screen.position,
+            (65535.0 * fx) as u16,
+            (65535.0 * fy) as u16,
+        );
         let (x, y) = (f64::from(width - 1) * fx, f64::from(height - 1) * fy);
-        let result = session.pointer_to(x, y);
         println!("pointer to ({x:.0}, {y:.0}): {result:?}");
         std::thread::sleep(Duration::from_millis(pause));
     }

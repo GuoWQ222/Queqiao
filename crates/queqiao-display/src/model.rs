@@ -79,8 +79,6 @@ pub enum PresenceEvent {
     SetAutostart(bool),
     /// Lock this PC when a session ends (true) or not.
     SetLockAfter(bool),
-    /// Linux, GNOME on Wayland: the account's devices control this PC without GNOME's question (true) or not.
-    SetGnomeDirect(bool),
     /// Windows, a laptop: keep working with the lid closed (the Queqiao service sets Windows' lid action) or not.
     SetLidClosed(bool),
     /// macOS, keep this Mac awake: "never" (its own sleep settings), "always" or "power" (on the power adapter), the

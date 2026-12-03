@@ -1,7 +1,7 @@
 //! Super Screen on GNOME (Wayland): a virtual monitor of mutter's at the size the viewer asks for, shown instead of
-//! the PC's own screens for the session. Only through GNOME's own interfaces (mutter.rs), where the person at the PC
-//! turned on "Control GNOME without asking": the portal would ask the person there first, and only some desktops'
-//! portals offer a virtual source at all (a later step).
+//! the PC's own screens for the session. Through GNOME's own interfaces (mutter.rs), the way sessions go on GNOME:
+//! the portal would ask the person there first, and only some desktops' portals offer a virtual source at all (a later
+//! step).
 //!
 //! A mutter session of its own records a virtual monitor (ScreenCast's RecordVirtual, "is-platform" where the API has
 //! it: GNOME treats it as a real monitor, not as a screen being shared). mutter makes the monitor once the capture's
@@ -18,7 +18,7 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use crate::{PortalSession, SHARED, USE_MUTTER, display_config, mutter};
+use crate::{PortalSession, SHARED, display_config, mutter};
 
 /// Super Screen's session while it is on.
 static ON: Mutex<Option<Arc<PortalSession>>> = Mutex::new(None);
@@ -55,18 +55,13 @@ pub fn is_on() -> bool {
 /// Whether GNOME's own interfaces can make the virtual monitor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mutter {
-    /// Not turned on ("Control GNOME without asking" off, or someone helping from another account).
-    NotAllowed,
-    /// Turned on, but the session uses the portal: GNOME's own interfaces were not there (why).
+    /// The session uses the portal: GNOME's own interfaces were not there (why).
     Unavailable(String),
-    /// Turned on, and the session uses them (or has none open yet: they are tried).
+    /// The session uses them (or has none open yet: they are tried).
     Ready,
 }
 
 pub fn mutter() -> Mutter {
-    if !USE_MUTTER.load(std::sync::atomic::Ordering::Relaxed) {
-        return Mutter::NotAllowed;
-    }
     let shared = SHARED.lock().ok().and_then(|shared| shared.upgrade());
     match shared {
         Some(session) if !matches!(session.kind, crate::Kind::Mutter(_)) => {
@@ -99,7 +94,8 @@ pub fn start(width: u32, height: u32, refresh: u32, scale: f64) -> Result<(), St
             (Vec::new(), None)
         }
     };
-    let session = mutter::MutterSession::open(mutter::Source::Virtual(width, height))?;
+    let session = mutter::MutterSession::open()?;
+    let recorded = session.record(&mutter::Source::Virtual(width, height))?;
     note(format!(
         "Super Screen: GNOME's ScreenCast (API {}) records a virtual monitor of {width}x{height} at {refresh} Hz \
          (RecordVirtual{}); this PC's layout before: {}",
@@ -119,7 +115,10 @@ pub fn start(width: u32, height: u32, refresh: u32, scale: f64) -> Result<(), St
         own,
         settled: Mutex::new(Settled::default()),
     };
-    let session = Arc::new(PortalSession::of_mutter(session, Some(virtual_monitor)));
+    let session = Arc::new(PortalSession::of_mutter(
+        session,
+        Some((virtual_monitor, recorded)),
+    ));
     let mut on = ON
         .lock()
         .map_err(|_| "Super Screen's lock broke".to_string())?;

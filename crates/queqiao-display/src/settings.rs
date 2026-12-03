@@ -11,8 +11,8 @@ use queqiao_core::text::{LanguageChoice, tr, trf};
 use crate::model::HelpMode;
 use crate::tray::{
     MENU_ALLOW, MENU_ASK, MENU_AUTO_UPDATE, MENU_AUTOSTART, MENU_CHANGE_PASSWORD, MENU_CLIPBOARD,
-    MENU_FILES, MENU_FIXED_CODE, MENU_GNOME_DIRECT, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH,
-    MENU_HELP_CODE_ONLY, MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
+    MENU_FILES, MENU_FIXED_CODE, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY,
+    MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
     MENU_KEY_NEXT_SCREEN, MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN,
     MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LID_CLOSED, MENU_LOCK_AFTER, MENU_PASSWORD,
     MENU_RENAME_PC, MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
@@ -38,7 +38,6 @@ pub(crate) struct Shown {
     pub terminal: bool,
     pub autostart: bool,
     pub lock_after: bool,
-    pub gnome_direct: bool,
     /// Windows, a laptop: keep working with the lid closed; None: no lid (no card).
     pub lid_closed: Option<bool>,
     /// The account's user name and this PC's name in it (empty: not known yet).
@@ -341,17 +340,7 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 tr("This PC locks as soon as a session ends."),
                 switch(MENU_LOCK_AFTER, shown.lock_after),
             ),
-        ]
-        .into_iter()
-        .chain(cfg!(target_os = "linux").then(|| {
-            row(
-                "\u{E7F4}",
-                tr("Control GNOME without asking"),
-                tr("On GNOME with Wayland, your devices see and control this PC without GNOME asking to share the screen. Someone helping from another account is still asked."),
-                switch(MENU_GNOME_DIRECT, shown.gnome_direct),
-            )
-        }))
-        .collect(),
+        ],
         Tab::Keyboard => {
             let keys = |text: &str| -> Vec<String> {
                 text.split('+')

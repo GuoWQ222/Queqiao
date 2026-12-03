@@ -240,13 +240,6 @@ pub(crate) fn run_account(
                         "the person at this PC set: lock this PC when a session ends: {on}"
                     ));
                 }
-                PresenceEvent::SetGnomeDirect(on) => {
-                    settings.gnome_direct = on;
-                    let _ = settings.save();
-                    lines.push(format!(
-                        "the person at this PC set: control GNOME without asking: {on}"
-                    ));
-                }
                 // Made the system's by the Queqiao service (mac/keep_awake.rs), as at start-up.
                 #[cfg(target_os = "macos")]
                 PresenceEvent::SetKeepAwake(word) => {
@@ -925,7 +918,6 @@ pub(crate) fn run_account(
                         files: settings.receive_files && (helper.is_none() || settings.help_files),
                         terminal: settings.allow_terminal && helper.is_none(),
                         helper: helper.is_some(),
-                        gnome_direct: settings.gnome_direct && helper.is_none(),
                         fec: hello.fec,
                         codec_first: hello.codec,
                         shapes_again: hello.shapes,

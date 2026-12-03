@@ -6,7 +6,8 @@ and logs what reaches it from the compositor, one line each, flushed at once:
     scroll <dx> <dy>
     key <code> <pressed|released>   the hardware key code (Linux input code + 8, as X11 numbers keys)
     active <True|False>     whether the window has the keyboard
-Usage: GDK_BACKEND=wayland wayland_test_window.py <log file> [seconds]
+Usage: GDK_BACKEND=wayland wayland_test_window.py <log file> [seconds] [monitor]
+    monitor: full screen on that one, counted by place from the left (else where the compositor puts the window)
 """
 import sys
 
@@ -18,6 +19,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 LOG = open(sys.argv[1], "w", buffering=1)
 SECONDS = int(sys.argv[2]) if len(sys.argv) > 2 else 60
+MONITOR = int(sys.argv[3]) if len(sys.argv) > 3 else None
 
 
 def log(text):
@@ -50,7 +52,17 @@ def activate(app):
     keys.connect("key-pressed", lambda _c, _v, code, _s: (log(f"key {code} pressed"), False)[1])
     keys.connect("key-released", lambda _c, _v, code, _s: log(f"key {code} released"))
     window.add_controller(keys)
-    window.fullscreen()
+    monitors = Gdk.Display.get_default().get_monitors()
+    by_place = sorted(
+        (monitors.get_item(i) for i in range(monitors.get_n_items())),
+        key=lambda m: (m.get_geometry().x, m.get_geometry().y),
+    )
+    if MONITOR is not None and MONITOR < len(by_place):
+        geometry = by_place[MONITOR].get_geometry()
+        log(f"monitor {MONITOR} at {geometry.x} {geometry.y} size {geometry.width} {geometry.height}")
+        window.fullscreen_on_monitor(by_place[MONITOR])
+    else:
+        window.fullscreen()
     window.present()
     GLib.timeout_add_seconds(SECONDS, app.quit)
 

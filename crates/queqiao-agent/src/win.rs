@@ -324,7 +324,6 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             files: settings.receive_files,
             terminal: settings.allow_terminal,
             helper: false,
-            gnome_direct: false,
             fec: hello.fec,
             codec_first: hello.codec,
             shapes_again: hello.shapes,

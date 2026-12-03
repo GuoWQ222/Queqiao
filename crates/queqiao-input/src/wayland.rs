@@ -268,14 +268,8 @@ impl WaylandInjector {
             WaylandInjector::Portal { session, wheel } => (session, wheel),
         };
         match *event {
-            InputEvent::MouseMove { x, y } => {
-                // On the stream: its logical pixels.
-                let (width, height) = session.size;
-                let place = |size: u32, value: u16| {
-                    f64::from(size.saturating_sub(1)) * f64::from(value) / 65535.0
-                };
-                session.pointer_to(place(width, x), place(height, y))
-            }
+            // On the stream of the screen shown (its logical pixels).
+            InputEvent::MouseMove { x, y } => session.pointer_to((screen.left, screen.top), x, y),
             InputEvent::MouseDelta { dx, dy } => session.pointer_by(f64::from(dx), f64::from(dy)),
             InputEvent::MouseButton { button, down } => {
                 let code = match button {

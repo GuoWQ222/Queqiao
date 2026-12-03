@@ -1,9 +1,12 @@
-//! Screen capture on Wayland (docs/LINUX.md): the ScreenCast portal (xdg-desktop-portal, which GNOME, KDE and the
-//! wlroots desktops each answer) opens a PipeWire stream of the monitor, read by pipewire.rs. The desktop asks the
-//! person which screen to share (the wlroots portal can be set to share one without asking, as the tests do); the
-//! pointer is drawn into the pictures. Frames come when the screen changed, as X11's DAMAGE gives them, and are handed
-//! out in B, G, R, X order as the X11 capture's are. Where a still screen sends no first frame (wlroots), the screen is
-//! damaged without a visible change until one comes (wayland_nudge.rs).
+//! Screen capture on Wayland (docs/LINUX.md): a PipeWire stream of a monitor, read by pipewire.rs. On GNOME its own
+//! screen cast records the screen the session shows (any of them, each on a stream of its own; queqiao_portal's
+//! mutter.rs); elsewhere the ScreenCast portal (xdg-desktop-portal, which KDE and the wlroots desktops answer) shares
+//! the one the person chooses (the wlroots portal can be set to share one without asking, as the tests do). The
+//! pointer comes apart where the desktop offers that (GNOME's own screen cast: on a stream of its own beside the
+//! pictures', so its updates never take a picture's turn), else drawn into the pictures. Frames come when the screen
+//! changed, as X11's DAMAGE gives them, and are handed out in B, G, R, X order as the X11 capture's are. Where a still
+//! screen sends no first frame (wlroots), the screen is damaged without a visible change until one comes
+//! (wayland_nudge.rs).
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +29,8 @@ pub(crate) struct PortalDuplicator {
     // Kept for the stream's life: the portal ends the cast when its session closes (shared with the input).
     portal: Arc<PortalSession>,
     stream: Stream,
+    /// The pointer's own stream where it comes apart from the pictures' (GNOME's own screen cast).
+    pointer: Option<Stream>,
     info: OutputInfo,
     /// The frame handed out last (B, G, R, X rows of `stride` bytes) and its number.
     pixels: Vec<u8>,
@@ -50,35 +55,52 @@ struct Nudging {
 unsafe impl Send for PortalDuplicator {}
 
 impl PortalDuplicator {
-    /// The portal session's monitor (the one the person, or the portal's settings, choose).
-    pub(crate) fn new() -> Result<Self> {
+    /// Screen `index` (`usize::MAX`: the primary one) where GNOME's own screen cast records it; elsewhere the portal
+    /// session's monitor (the one the person, or the portal's settings, choose), whatever the index.
+    pub(crate) fn new(index: usize) -> Result<Self> {
         let portal = queqiao_portal::session().map_err(Error::new)?;
+        let shown = portal.monitor(index).map_err(Error::new)?;
         let fd = portal.pipewire().map_err(Error::new)?;
         // A virtual monitor (Super Screen) is made at the size the stream agrees on: asked for exactly.
         let asked = match portal.virtual_refresh() {
             Some(refresh) => pipewire::Asked::Exact {
-                width: portal.size.0,
-                height: portal.size.1,
+                width: shown.size.0,
+                height: shown.size.1,
                 refresh,
             },
-            None => pipewire::Asked::Default(portal.size.0, portal.size.1),
+            None => pipewire::Asked::Default(shown.size.0, shown.size.1),
         };
-        let stream =
-            Stream::open(fd, portal.node, asked, portal.pointer_apart).map_err(Error::new)?;
+        let reading = match (portal.pointer_apart, shown.pointer_node) {
+            (true, None) => pipewire::Reading::PicturesAndPointer,
+            _ => pipewire::Reading::Pictures,
+        };
+        let stream = Stream::open(fd, shown.node, asked, reading).map_err(Error::new)?;
+        // The pointer's own stream: without it the pictures still come (no pointer shapes then, as the report says).
+        let pointer = shown.pointer_node.map(|node| {
+            portal
+                .pipewire()
+                .and_then(|fd| Stream::open(fd, node, asked, pipewire::Reading::Pointer))
+        });
+        let pointer_failed = match &pointer {
+            Some(Err(error)) => format!(", the pointer's stream failed ({error})"),
+            _ => String::new(),
+        };
+        let pointer = pointer.and_then(|opened| opened.ok());
         let mut duplicator = PortalDuplicator {
             info: OutputInfo {
                 adapter: "Wayland".into(),
-                output: portal.describe(),
-                width: portal.size.0,
-                height: portal.size.1,
+                output: format!("{}{pointer_failed}", portal.describe()),
+                width: shown.size.0,
+                height: shown.size.1,
                 refresh_hz: 60.0,
                 rotation: 0,
                 method: "ScreenCast portal + PipeWire",
-                left: portal.position.0,
-                top: portal.position.1,
+                left: shown.position.0,
+                top: shown.position.1,
             },
             portal,
             stream,
+            pointer,
             pixels: Vec::new(),
             stride: 0,
             seen: 0,
@@ -97,7 +119,7 @@ impl PortalDuplicator {
         duplicator.info.height = size.1;
         // The format agreed: a virtual monitor exists now (Super Screen), and is set out as it should be.
         duplicator.portal.stream_ready();
-        duplicator.info.output = duplicator.portal.describe();
+        duplicator.info.output = format!("{}{pointer_failed}", duplicator.portal.describe());
         Ok(duplicator)
     }
 
@@ -141,7 +163,11 @@ impl PortalDuplicator {
     /// A new pointer shape (the portal's metadata mode) since it was last taken: alpha blended, B, G, R, A rows
     /// (the "colour" kind, as the X11 capture gives it). None where the portal draws the pointer into the pictures.
     pub(crate) fn take_pointer_shape(&mut self) -> Option<PointerShapeRaw> {
-        let image = self.stream.take_pointer_shape()?;
+        let image = self
+            .pointer
+            .as_ref()
+            .unwrap_or(&self.stream)
+            .take_pointer_shape()?;
         Some(PointerShapeRaw {
             kind: 2,
             width: image.width,
@@ -155,7 +181,10 @@ impl PortalDuplicator {
 
     /// The pointer's visibility (metadata mode), when it changed since it was last taken.
     pub(crate) fn take_pointer_visible(&mut self) -> Option<bool> {
-        self.stream.take_pointer_visible()
+        self.pointer
+            .as_ref()
+            .unwrap_or(&self.stream)
+            .take_pointer_visible()
     }
 
     /// The next frame: the newest since the last one, at once if one came, else after waiting up to `timeout_ms`.

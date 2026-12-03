@@ -164,6 +164,11 @@ EOF
         # (the user may not read it): what the user runs is copied into the output folder.
         mkdir -p "$out"
         chmod 777 "$out"
+        # The same user outside (runuser needs it), with the root's number: made where missing (a fresh machine).
+        if ! id qqtest > /dev/null 2>&1; then
+            uid=$(awk -F: '$1 == "qqtest" { print $3 }' "$root/etc/passwd")
+            useradd -m -u "${uid:-1001}" -s /bin/bash qqtest || { echo "NOBLE_FAIL no user qqtest"; exit 1; }
+        fi
         # From / (the user may not enter the folder this was started in).
         cd / && exec runuser -u qqtest -- "$proot" -r "$root" -b /proc -b /dev -b /sys -b /dev/shm -b "$target" -b "$out" -w / \
             /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/qqtest USER=qqtest LANG=C.UTF-8 \

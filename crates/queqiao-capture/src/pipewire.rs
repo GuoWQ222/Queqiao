@@ -5,7 +5,9 @@
 //! here by hand. Each frame is copied out in the stream's `process` callback (on PipeWire's thread) and handed over
 //! under a lock; the buffer goes back to PipeWire at once. Where the portal gives the pointer apart (its metadata
 //! mode), each buffer may carry its shape (spa_meta_cursor with a bitmap): taken here as well, and a buffer that
-//! carries only the pointer (no picture data) is no frame.
+//! carries only the pointer (no picture data) is no frame. A stream may also be read for the pointer alone (GNOME's
+//! own screen cast records it apart from the pictures, portal.rs): its pictures are never copied, and it asks for at
+//! most POINTER_RATE buffers a second.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -51,6 +53,10 @@ const VIDEO_FORMAT_ARGB: u32 = 13;
 const VIDEO_FORMAT_ABGR: u32 = 14;
 /// The largest pointer shape taken (as the protocol's MAX_POINTER).
 const POINTER_MAX: u32 = 256;
+/// The most buffers a second a stream read for the pointer alone asks for: the screen's side records a whole picture
+/// into it too whenever the screen changes, up to this often (as into the pictures' own stream), and a new shape
+/// waits at most this long.
+const POINTER_RATE: u32 = 20;
 const STREAM_FLAG_AUTOCONNECT: u32 = 1 << 0;
 const STREAM_FLAG_MAP_BUFFERS: u32 = 1 << 2;
 const DIRECTION_INPUT: u32 = 0;
@@ -258,9 +264,27 @@ pub enum Asked {
     },
 }
 
+/// What a stream is read for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// The pictures alone (the pointer drawn into them, or not in them).
+    Pictures,
+    /// The pictures, and the pointer apart from them (its metadata, in the same buffers).
+    PicturesAndPointer,
+    /// The pointer alone: a stream of its own beside the pictures' (GNOME's own screen cast), whose pictures are not
+    /// read.
+    Pointer,
+}
+
+impl Reading {
+    fn pointer(self) -> bool {
+        self != Reading::Pictures
+    }
+}
+
 /// The EnumFormat pod: raw video, these 32-bit formats, any size up to 8192 (or exactly the one asked for), up to 240
-/// frames a second.
-fn enum_format(asked: Asked) -> Vec<u8> {
+/// frames a second (a stream read for the pointer alone: at most POINTER_RATE).
+fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
     let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_ENUM_FORMAT]);
     body.extend(property(
         FORMAT_MEDIA_TYPE,
@@ -309,6 +333,16 @@ fn enum_format(asked: Asked) -> Vec<u8> {
         body.extend(property(
             FORMAT_VIDEO_MAX_FRAMERATE,
             pod(TYPE_FRACTION, &words(&[refresh.clamp(1, 240), 1])),
+        ));
+    } else if reading == Reading::Pointer {
+        body.extend(property(
+            FORMAT_VIDEO_MAX_FRAMERATE,
+            choice(
+                CHOICE_RANGE,
+                TYPE_FRACTION,
+                2,
+                &[POINTER_RATE, 1, 1, 1, POINTER_RATE, 1],
+            ),
         ));
     }
     pod(TYPE_OBJECT, &body)
@@ -411,8 +445,8 @@ struct Pointer {
 struct Shared {
     api: *const Api,
     stream: Opaque,
-    /// The pointer apart from the picture (the portal's metadata mode): its meta asked for and read.
-    pointer_apart: bool,
+    /// With the pointer: its meta asked for and read. The pointer alone: the pictures not read.
+    reading: Reading,
     pointer: Mutex<Pointer>,
     /// The format PipeWire chose: (spa_video_format, width, height).
     format: Mutex<Option<(u32, u32, u32)>>,
@@ -453,7 +487,7 @@ unsafe extern "C" fn on_param(data: *mut c_void, id: u32, param: *const SpaPod) 
         *format = parse_format(bytes);
     }
     // With the format agreed, the pointer's metadata is asked for (as PipeWire's own examples do it).
-    if shared.pointer_apart {
+    if shared.reading.pointer() {
         let api = unsafe { &*shared.api };
         let meta = cursor_meta_param();
         let mut params = [meta.as_ptr().cast::<SpaPod>()];
@@ -472,11 +506,12 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
         return;
     }
     let spa = unsafe { &*(*buffer).buffer };
-    if shared.pointer_apart {
+    if shared.reading.pointer() {
         read_pointer(shared, spa);
     }
     let format = shared.format.lock().ok().and_then(|format| *format);
-    if spa.n_datas > 0
+    if shared.reading != Reading::Pointer
+        && spa.n_datas > 0
         && let Some((format, width, height)) = format
     {
         let data = unsafe { &*spa.datas };
@@ -621,13 +656,14 @@ pub struct Stream {
 unsafe impl Send for Stream {}
 
 impl Stream {
-    /// Connects to the portal's PipeWire (`fd`, from OpenPipeWireRemote) and streams `node` at the size `asked`.
-    /// `pointer_apart`: the portal gives the pointer as metadata (its shape is read; the pictures have none).
+    /// Connects to the portal's PipeWire (`fd`, from OpenPipeWireRemote) and streams `node` at the size `asked`, read
+    /// for `reading`: with the pointer, the screen's side gives it as metadata (its shape is read; the pictures have
+    /// none).
     pub fn open(
         fd: std::os::fd::OwnedFd,
         node: u32,
         asked: Asked,
-        pointer_apart: bool,
+        reading: Reading,
     ) -> Result<Stream, String> {
         use std::os::fd::IntoRawFd;
         let api = Box::new(Api::open()?);
@@ -651,7 +687,7 @@ impl Stream {
         let mut shared = Box::new(Shared {
             api: &*api,
             stream: std::ptr::null_mut(),
-            pointer_apart,
+            reading,
             pointer: Mutex::new(Pointer::default()),
             format: Mutex::new(None),
             state: AtomicI32::new(0),
@@ -676,10 +712,15 @@ impl Stream {
                 let properties =
                     CString::new("media.type=Video media.category=Capture media.role=Screen")
                         .unwrap();
+                let name = if reading == Reading::Pointer {
+                    c"queqiao-pointer"
+                } else {
+                    c"queqiao-screen"
+                };
                 let stream = unsafe {
                     (api.stream_new)(
                         core,
-                        c"queqiao-screen".as_ptr(),
+                        name.as_ptr(),
                         (api.properties_new_string)(properties.as_ptr()),
                     )
                 };
@@ -695,7 +736,7 @@ impl Stream {
                         (&mut *shared as *mut Shared).cast(),
                     )
                 };
-                let formats = enum_format(asked);
+                let formats = enum_format(asked, reading);
                 let mut params = [formats.as_ptr().cast::<SpaPod>()];
                 let connected = unsafe {
                     (api.stream_connect)(
@@ -882,7 +923,7 @@ mod tests {
         );
         // Our EnumFormat reads back with the defaults first.
         assert_eq!(
-            parse_format(&enum_format(Asked::Default(1280, 720))),
+            parse_format(&enum_format(Asked::Default(1280, 720), Reading::Pictures)),
             Some((VIDEO_FORMAT_BGRX, 1280, 720))
         );
     }
@@ -909,11 +950,14 @@ mod tests {
 
     #[test]
     fn a_virtual_monitor_is_asked_for_at_exactly_its_size() {
-        let format = enum_format(Asked::Exact {
-            width: 2560,
-            height: 1440,
-            refresh: 60,
-        });
+        let format = enum_format(
+            Asked::Exact {
+                width: 2560,
+                height: 1440,
+                refresh: 60,
+            },
+            Reading::PicturesAndPointer,
+        );
         assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 2560, 1440)));
         let properties = properties(&format);
         // The size a plain rectangle (no choice for the screen's side to fixate otherwise), the highest frame rate
@@ -946,6 +990,29 @@ mod tests {
     }
 
     fn properties_of_default() -> Vec<(u32, u32, Vec<u8>)> {
-        properties(&enum_format(Asked::Default(1920, 1080)))
+        properties(&enum_format(
+            Asked::Default(1920, 1080),
+            Reading::PicturesAndPointer,
+        ))
+    }
+
+    #[test]
+    fn a_stream_for_the_pointer_alone_asks_for_few_buffers_a_second() {
+        let format = enum_format(Asked::Default(1920, 1080), Reading::Pointer);
+        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 1920, 1080)));
+        let max = properties(&format)
+            .into_iter()
+            .find(|(key, _, _)| *key == FORMAT_VIDEO_MAX_FRAMERATE)
+            .unwrap();
+        // A range (the screen's side offers one from 1 to its refresh rate): POINTER_RATE first and at most.
+        assert_eq!(max.1, TYPE_CHOICE);
+        assert_eq!(
+            max.2,
+            [
+                words(&[CHOICE_RANGE, 0, 8, TYPE_FRACTION]),
+                words(&[POINTER_RATE, 1, 1, 1, POINTER_RATE, 1]),
+            ]
+            .concat()
+        );
     }
 }
