@@ -6,16 +6,19 @@
 //! pictures', so its updates never take a picture's turn), else drawn into the pictures. Frames come when the screen
 //! changed, as X11's DAMAGE gives them, and are handed out in B, G, R, X order as the X11 capture's are. Where a still
 //! screen sends no first frame (wlroots), the screen is damaged without a visible change until one comes
-//! (wayland_nudge.rs).
+//! (wayland_nudge.rs). Where the encoder is NVIDIA's, the pictures are asked for as DMA-BUFs and stay on the GPU
+//! (gpu.rs); where the desktop offers none, or the GPU cannot take them, they come in memory.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use queqiao_portal::PortalSession;
 
+use crate::gpu::{self, Gpu, GpuFrame};
 use crate::pipewire::{self, Stream};
 use crate::wayland_nudge::Nudge;
-use crate::{BgraImage, Error, Frame, OutputInfo, PointerShapeRaw, Result, qpc_now};
+use crate::{BgraImage, Device, Error, Frame, OutputInfo, PointerShapeRaw, Result, qpc_now};
 
 /// Whether this is a Wayland session (its programs talk to the compositor, and X11 reaches only XWayland's windows).
 pub(crate) fn wayland_session() -> bool {
@@ -32,6 +35,11 @@ pub(crate) struct PortalDuplicator {
     /// The pointer's own stream where it comes apart from the pictures' (GNOME's own screen cast).
     pointer: Option<Stream>,
     info: OutputInfo,
+    /// Where the pictures come as DMA-BUFs: the GPU that takes them (gpu.rs); else none (in memory).
+    device: Device,
+    /// Set where the GPU could not take a picture of this stream (`keep_frame`, a snapshot): the pictures are asked
+    /// for in memory then.
+    gpu_failed: Arc<AtomicBool>,
     /// The frame handed out last (B, G, R, X rows of `stride` bytes) and its number.
     pixels: Vec<u8>,
     stride: usize,
@@ -74,12 +82,32 @@ impl PortalDuplicator {
             (true, None) => pipewire::Reading::PicturesAndPointer,
             _ => pipewire::Reading::Pictures,
         };
-        let stream = Stream::open(fd, shown.node, asked, reading).map_err(Error::new)?;
+        // Where the encoder is NVIDIA's: the pictures asked for as DMA-BUFs first, in the layouts the GPU imports.
+        let (gpu, mut gpu_note) = match pictures_on_gpu() {
+            Ok(gpu) => (gpu, String::new()),
+            Err(error) => (None, format!(", pictures in memory (the GPU: {error})")),
+        };
+        let dmabuf: Vec<(u32, Vec<u64>)> = gpu
+            .as_ref()
+            .map(|gpu| {
+                vec![
+                    (
+                        pipewire::VIDEO_FORMAT_BGRX,
+                        gpu.modifiers(gpu::DRM_FORMAT_XRGB8888),
+                    ),
+                    (
+                        pipewire::VIDEO_FORMAT_BGRA,
+                        gpu.modifiers(gpu::DRM_FORMAT_ARGB8888),
+                    ),
+                ]
+            })
+            .unwrap_or_default();
+        let stream = Stream::open(fd, shown.node, asked, reading, &dmabuf).map_err(Error::new)?;
         // The pointer's own stream: without it the pictures still come (no pointer shapes then, as the report says).
         let pointer = shown.pointer_node.map(|node| {
             portal
                 .pipewire()
-                .and_then(|fd| Stream::open(fd, node, asked, pipewire::Reading::Pointer))
+                .and_then(|fd| Stream::open(fd, node, asked, pipewire::Reading::Pointer, &[]))
         });
         let pointer_failed = match &pointer {
             Some(Err(error)) => format!(", the pointer's stream failed ({error})"),
@@ -101,6 +129,8 @@ impl PortalDuplicator {
             portal,
             stream,
             pointer,
+            device: Device::default(),
+            gpu_failed: Arc::new(AtomicBool::new(false)),
             pixels: Vec::new(),
             stride: 0,
             seen: 0,
@@ -117,10 +147,41 @@ impl PortalDuplicator {
             })?;
         duplicator.info.width = size.0;
         duplicator.info.height = size.1;
+        // Pictures as DMA-BUFs where the desktop agreed (its format names a layout): the encoder opens CUDA on that
+        // GPU (the capture's Device).
+        match (duplicator.stream.modifier(), gpu) {
+            (Some(modifier), Some(gpu)) => {
+                gpu_note = format!(
+                    ", pictures on the GPU ({}; DMA-BUF, layout {modifier:#x})",
+                    gpu.description()
+                );
+                duplicator.info.method = "ScreenCast + PipeWire, DMA-BUF";
+                duplicator.device = Device { gpu: Some(gpu) };
+            }
+            (None, Some(_)) => {
+                gpu_note = ", pictures in memory (the desktop gives no DMA-BUF)".into()
+            }
+            _ => {}
+        }
         // The format agreed: a virtual monitor exists now (Super Screen), and is set out as it should be.
         duplicator.portal.stream_ready();
-        duplicator.info.output = format!("{}{pointer_failed}", duplicator.portal.describe());
+        duplicator.info.output =
+            format!("{}{pointer_failed}{gpu_note}", duplicator.portal.describe());
         Ok(duplicator)
+    }
+
+    /// The GPU its pictures are on (see [`Device`]).
+    pub(crate) fn device(&self) -> &Device {
+        &self.device
+    }
+
+    /// After the GPU failed a picture: asked for in memory from now on (later captures in this process too).
+    fn leave_gpu_if_failed(&mut self) {
+        if self.gpu_failed.load(Ordering::Relaxed) && self.device.gpu.is_some() {
+            gpu::fail("the GPU could not take a picture");
+            self.device.gpu = None;
+            let _ = self.stream.memory_only();
+        }
     }
 
     pub(crate) fn info(&self) -> &OutputInfo {
@@ -189,6 +250,7 @@ impl PortalDuplicator {
 
     /// The next frame: the newest since the last one, at once if one came, else after waiting up to `timeout_ms`.
     pub(crate) fn acquire(&mut self, timeout_ms: u32) -> Result<Option<Frame>> {
+        self.leave_gpu_if_failed();
         self.nudge_until_first();
         let (width, height) = (self.info.width, self.info.height);
         let (pixels, stride) = (&mut self.pixels, &mut self.stride);
@@ -204,6 +266,9 @@ impl PortalDuplicator {
                             frame.width, frame.height
                         )));
                     }
+                    if let Some(picture) = frame.dmabuf.take() {
+                        return Ok((frame.sequence, frame.arrived_qpc, Some(picture)));
+                    }
                     pixels.clear();
                     pixels.extend_from_slice(&frame.pixels);
                     *stride = frame.stride;
@@ -215,32 +280,52 @@ impl PortalDuplicator {
                             pixel.swap(0, 2);
                         }
                     }
-                    Ok((frame.sequence, frame.arrived_qpc))
+                    Ok((frame.sequence, frame.arrived_qpc, None))
                 },
             )
             .map_err(Error::restart)?;
         let Some(taken) = taken else {
             return Ok(None);
         };
-        let (sequence, arrived) = taken?;
-        if self.pixels.len() < self.stride * height as usize {
-            return Err(Error::restart(format!(
-                "a picture of {} bytes for {width}x{height} (stride {})",
-                self.pixels.len(),
-                self.stride
-            )));
-        }
+        let (sequence, arrived, picture) = taken?;
+        let gpu = match picture {
+            Some(picture) => {
+                // A DMA-BUF still on its way after the GPU failed (before pictures come in memory): passed over.
+                let Some(gpu) = self.device.gpu.clone() else {
+                    self.seen = sequence;
+                    return Ok(None);
+                };
+                Some(GpuFrame {
+                    gpu,
+                    picture,
+                    failed: self.gpu_failed.clone(),
+                })
+            }
+            None if self.pixels.len() < self.stride * height as usize => {
+                return Err(Error::restart(format!(
+                    "a picture of {} bytes for {width}x{height} (stride {})",
+                    self.pixels.len(),
+                    self.stride
+                )));
+            }
+            None => None,
+        };
         let accumulated = (sequence - self.seen).min(u64::from(u32::MAX)) as u32;
         self.seen = sequence;
         self.first_came();
+        let (stride, pixels) = match gpu {
+            Some(_) => (width as usize * 4, std::ptr::null()),
+            None => (self.stride, self.pixels.as_ptr()),
+        };
         Ok(Some(Frame {
             present_qpc: arrived.max(1),
             acquired_qpc: qpc_now(),
             accumulated: accumulated.max(1),
             width,
             height,
-            stride: self.stride,
-            pixels: self.pixels.as_ptr(),
+            stride,
+            pixels,
+            gpu,
         }))
     }
 
@@ -262,10 +347,15 @@ impl PortalDuplicator {
         }
     }
 
-    /// The newest picture as a BGRA image, waiting up to 250 ms for one.
+    /// The newest picture as a BGRA image, waiting up to 250 ms for one. A DMA-BUF is read back from the GPU; where
+    /// the GPU cannot, the pictures are asked for in memory (none until one comes).
     fn take_image(&self, width: usize, height: usize) -> Result<Option<BgraImage>> {
-        self.stream
+        let taken = self
+            .stream
             .next(0, Duration::from_millis(250), |frame| {
+                if let Some(picture) = &frame.dmabuf {
+                    return Err(picture.try_clone());
+                }
                 let mut pixels = Vec::with_capacity(width * height * 4);
                 for row in frame.pixels.chunks(frame.stride.max(1)).take(height) {
                     pixels.extend_from_slice(&row[..(width * 4).min(row.len())]);
@@ -278,12 +368,69 @@ impl PortalDuplicator {
                     }
                     pixel[3] = 255;
                 }
-                BgraImage {
+                Ok(BgraImage {
                     width: width as u32,
                     height: height as u32,
                     pixels,
-                }
+                })
             })
-            .map_err(Error::new)
+            .map_err(Error::new)?;
+        let picture = match taken {
+            None => return Ok(None),
+            Some(Ok(image)) => return Ok(Some(image)),
+            Some(Err(picture)) => picture,
+        };
+        let gpu = self
+            .device
+            .gpu
+            .as_ref()
+            .filter(|_| !self.gpu_failed.load(Ordering::Relaxed));
+        let Some(gpu) = gpu else {
+            // The GPU failed already: waiting for the pictures in memory.
+            std::thread::sleep(Duration::from_millis(10));
+            return Ok(None);
+        };
+        match picture.and_then(|picture| gpu.read_dmabuf(&picture)) {
+            Ok(image) => Ok(Some(image)),
+            Err(error) => {
+                self.gpu_failed.store(true, Ordering::Relaxed);
+                gpu::fail(&error);
+                let _ = self.stream.memory_only();
+                Ok(None)
+            }
+        }
     }
+}
+
+/// The GPU to take the pictures on as DMA-BUFs (gpu.rs): where the encoder is NVIDIA's (its library is there, software
+/// encoding not forced), unless memory is forced (`capture:shm`) or the GPU's path failed in this process already.
+/// `capture:dmabuf` asks for it whatever the encoder (tests).
+fn pictures_on_gpu() -> std::result::Result<Option<Arc<Gpu>>, String> {
+    match queqiao_core::forced("capture").as_deref() {
+        Some("shm") => return Ok(None),
+        Some("dmabuf" | "dmabuf-fails") => return Gpu::shared().map(Some),
+        _ => {}
+    }
+    if gpu::failed()
+        || queqiao_core::forced("encode").as_deref() == Some("software")
+        || !nvidia_encoder()
+    {
+        return Ok(None);
+    }
+    Gpu::shared().map(Some)
+}
+
+/// Whether NVIDIA's encoder library is on this system (NVENC opens it itself).
+fn nvidia_encoder() -> bool {
+    let library = unsafe {
+        libc::dlopen(
+            c"libnvidia-encode.so.1".as_ptr(),
+            libc::RTLD_LAZY | libc::RTLD_LOCAL,
+        )
+    };
+    if library.is_null() {
+        return false;
+    }
+    unsafe { libc::dlclose(library) };
+    true
 }

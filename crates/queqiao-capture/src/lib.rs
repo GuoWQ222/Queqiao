@@ -4,13 +4,17 @@
 //!   device. Needs a Direct3D 11 GPU and a process in the interactive session; per-monitor DPI aware.
 //! - Linux under X11 (`x11.rs`): MIT-SHM into memory shared with the X server, DAMAGE for changes, XFixes for the
 //!   pointer, RandR for the monitors. In a Wayland session (`portal.rs`): the ScreenCast portal's PipeWire stream
-//!   (`pipewire.rs`, libpipewire loaded at run time).
+//!   (`pipewire.rs`, libpipewire loaded at run time): pictures in memory, or DMA-BUFs that stay on the GPU where
+//!   NVIDIA's encoder takes them (`gpu.rs`: a [`Picture`] on the GPU, [`GpuImage`]).
 //! - macOS (`mac/`): ScreenCaptureKit (12.3 and later), else CGDisplayStream; frames stay IOSurface-backed pixel
 //!   buffers ([`Surface`]) that the video encoder takes without a copy; the pointer apart from the pictures; windows
 //!   left out of the picture by number ([`exclude_windows`]).
 
 /// The screens' resolution for a session: the sizes offered, a change, the screen's own size back (Windows, X11).
 pub mod display_mode;
+/// Pictures on the GPU (Wayland's DMA-BUFs) for NVIDIA's encoder, through EGL.
+#[cfg(target_os = "linux")]
+mod gpu;
 /// The screen as the display hardware shows it, for the Queqiao service's desktop helper (root).
 #[cfg(target_os = "linux")]
 pub mod kms;
@@ -33,6 +37,10 @@ mod win;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+pub use gpu::{
+    Gpu, GpuImage, GpuPlane, GpuPlanes, Picture, PictureRef, PlaneLayout, gpu_failure, keep_frame,
+};
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(windows)]

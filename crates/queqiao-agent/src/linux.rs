@@ -40,30 +40,22 @@ pub(crate) fn own_account() -> Option<String> {
     })
 }
 
-/// The picture to encode next: an image in memory (Windows: a texture on the screen's GPU).
-pub(crate) type Latest = BgraImage;
+/// The picture to encode next: an image in memory, or a texture on the GPU where the desktop's pictures come as
+/// DMA-BUFs (Windows: a texture on the screen's GPU).
+pub(crate) type Latest = queqiao_capture::Picture;
 
 pub(crate) fn upload(_device: &Device, image: &BgraImage) -> Result<Latest, String> {
-    Ok(BgraImage {
+    Ok(queqiao_capture::Picture::Memory(BgraImage {
         width: image.width,
         height: image.height,
         pixels: image.pixels.clone(),
-    })
+    }))
 }
 
-/// Copies a captured frame into `latest`, which outlives the frame (a frame is valid until the next capture).
+/// Copies a captured frame into `latest`, which outlives the frame (a frame is valid until the next capture): on the
+/// GPU where the frame is.
 pub(crate) fn keep_frame(_context: &Context, latest: &mut Latest, frame: &Frame) {
-    let row = frame.width as usize * 4;
-    latest.width = frame.width;
-    latest.height = frame.height;
-    latest.pixels.resize(row * frame.height as usize, 0);
-    for (target, source) in latest
-        .pixels
-        .chunks_exact_mut(row)
-        .zip(frame.pixels().chunks(frame.stride))
-    {
-        target.copy_from_slice(&source[..row]);
-    }
+    queqiao_capture::keep_frame(latest, frame);
 }
 
 pub(crate) fn describe(error: impl std::fmt::Display) -> String {

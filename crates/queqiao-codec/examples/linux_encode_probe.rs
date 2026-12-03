@@ -6,6 +6,9 @@
 //!   linux_encode_probe [frames]
 //! Prints PROBE_PASS when every frame came out, the first is a keyframe, every frame decodes and luma PSNR averages
 //! at least 32 dB; else PROBE_FAIL <why>. The screen must be one the encoder takes unscaled (OpenH264: up to 1080p).
+//! Also counts the box in each captured picture: a whole box of one colour where the capture waited for the picture to
+//! be finished; two colours, or part of one, where it read a picture still being drawn (DMA-BUFs: GNOME 46 hands one
+//! over without a fence). Pictures on the GPU are read back for the comparison (outside the times measured).
 
 #[cfg(target_os = "linux")]
 fn main() {
@@ -24,7 +27,7 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use openh264::formats::YUVSource;
-    use queqiao_capture::{Duplicator, qpc_frequency, qpc_now};
+    use queqiao_capture::{BgraImage, Duplicator, Picture, keep_frame, qpc_frequency, qpc_now};
     use queqiao_codec::ScreenEncoder;
     use x11rb::connection::{Connection, RequestConnection};
     use x11rb::protocol::xproto::{
@@ -34,6 +37,23 @@ mod linux {
     use x11rb::wrapper::ConnectionExt as _;
 
     const BOX: u16 = 160;
+    /// The box's colours (X11's 0xRRGGBB), in turn.
+    const BOX_COLOURS: [u32; 3] = [0xff_8800, 0x00_88ff, 0x22_cc22];
+
+    /// The pixels of each box colour in a picture (B, G, R, X rows).
+    fn box_pixels(pixels: &[u8], stride: usize, width: usize, height: usize) -> [usize; 3] {
+        let wanted =
+            BOX_COLOURS.map(|c| [(c & 0xff) as u8, (c >> 8 & 0xff) as u8, (c >> 16) as u8]);
+        let mut counts = [0; 3];
+        for row in pixels.chunks(stride).take(height) {
+            for pixel in row[..width * 4].as_chunks::<4>().0 {
+                if let Some(index) = wanted.iter().position(|bgr| pixel[..3] == bgr[..]) {
+                    counts[index] += 1;
+                }
+            }
+        }
+        counts
+    }
 
     /// The test picture: a gradient, text-like rows of small marks, thin stripes, colour blocks.
     fn background(width: usize, height: usize) -> Vec<u8> {
@@ -120,7 +140,7 @@ mod linux {
             step += 1;
             x = ((step * 23) % u32::from(width - BOX)) as i16;
             y = ((step * 11) % u32::from(height - BOX)) as i16;
-            let colour = [0xff_8800u32, 0x00_88ff, 0x22_cc22][step as usize % 3];
+            let colour = BOX_COLOURS[step as usize % 3];
             connection.change_gc(gc, &ChangeGCAux::new().foreground(colour))?;
             let area = Rectangle {
                 x,
@@ -241,6 +261,14 @@ mod linux {
         let (mut delay, mut sizes, mut y_psnr, mut u_psnr, mut v_psnr) =
             (vec![], vec![], vec![], vec![], vec![]);
         let mut problems = Vec::new();
+        // Pictures with the box whole, with none, with two colours, with part of one.
+        let (mut whole, mut no_box, mut mixed, mut partial) = (0, 0, 0, 0);
+        let mut own = Picture::Memory(BgraImage {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        });
+        let on_gpu = duplicator.device().gpu().is_some();
         let deadline = Instant::now() + Duration::from_secs(60);
         while sizes.len() < wanted && Instant::now() < deadline {
             let started = Instant::now();
@@ -252,9 +280,41 @@ mod linux {
             let acquired = Instant::now();
             encoder.keep(&frame);
             let kept = Instant::now();
-            // The probe's own copy for the comparison (its time is left out of the delay).
-            let (pixels, stride) = (frame.pixels().to_vec(), frame.stride);
+            // The probe's own copy for the comparison (its time is left out of the delay): read back from the GPU
+            // for a picture there.
+            let (pixels, stride) = if frame.on_gpu() {
+                keep_frame(&mut own, &frame);
+                match &own {
+                    Picture::Gpu(image) => match image.read() {
+                        Ok(image) => (image.pixels, w * 4),
+                        Err(e) => fail(&format!("reading the picture back: {e}")),
+                    },
+                    Picture::Memory(image) => (image.pixels.clone(), w * 4),
+                }
+            } else {
+                (frame.pixels().to_vec(), frame.stride)
+            };
             let copied = Instant::now();
+            let boxes = box_pixels(&pixels, stride, w, h);
+            let area = usize::from(BOX) * usize::from(BOX);
+            match boxes.iter().filter(|&&n| n > 0).count() {
+                0 => no_box += 1,
+                1 if boxes.contains(&area) => whole += 1,
+                1 => {
+                    partial += 1;
+                    problems.push(format!(
+                        "frame {}: part of a box ({boxes:?} pixels)",
+                        sizes.len()
+                    ));
+                }
+                _ => {
+                    mixed += 1;
+                    problems.push(format!(
+                        "frame {}: two box colours ({boxes:?} pixels)",
+                        sizes.len()
+                    ));
+                }
+            }
             let seen = frame.present_qpc;
             let _ = duplicator.release();
             let before_encode = Instant::now();
@@ -321,6 +381,10 @@ mod linux {
         if let Some(timing) = encoder.encoder().software_timing() {
             println!("software {timing:?}");
         }
+        println!(
+            "box      {whole} pictures whole, {no_box} without, {mixed} with two colours, {partial} with part of one (pictures {})",
+            if on_gpu { "on the GPU" } else { "in memory" }
+        );
         let (y, u, v) = (average(&y_psnr), average(&u_psnr), average(&v_psnr));
         let worst = y_psnr.iter().copied().fold(f64::INFINITY, f64::min);
         println!("PSNR dB  Y {y:.1} (worst {worst:.1})  U {u:.1}  V {v:.1}");

@@ -8,23 +8,36 @@
 //! carries only the pointer (no picture data) is no frame. A stream may also be read for the pointer alone (GNOME's
 //! own screen cast records it apart from the pictures, portal.rs): its pictures are never copied, and it asks for at
 //! most POINTER_RATE buffers a second.
+//!
+//! Where the encoder is the GPU's (gpu.rs), the pictures are asked for as DMA-BUFs first: each format with the layouts
+//! (modifiers) the GPU imports, the screen's side choosing one; in memory where it offers none. A DMA-BUF's buffer is
+//! held, not copied: the newest until it is taken (`next`), the one taken until the next is, so the screen's side does
+//! not draw into a picture still being imported; each one taken comes with descriptors of its own (dup'd).
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::os::fd::BorrowedFd;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::gpu::{DmaBuf, DmaPlane};
 
 // SPA's types (spa/utils/type.h), parameters, format keys and values (spa/param/*.h).
 const TYPE_ID: u32 = 3;
 const TYPE_INT: u32 = 4;
+const TYPE_LONG: u32 = 5;
 const TYPE_RECTANGLE: u32 = 10;
 const TYPE_FRACTION: u32 = 11;
 const TYPE_OBJECT: u32 = 15;
 const TYPE_CHOICE: u32 = 19;
 const TYPE_OBJECT_FORMAT: u32 = 0x40003;
+const TYPE_OBJECT_PARAM_BUFFERS: u32 = 0x40004;
 const TYPE_OBJECT_PARAM_META: u32 = 0x40005;
 const PARAM_ENUM_FORMAT: u32 = 3;
 const PARAM_FORMAT: u32 = 4;
+const PARAM_BUFFERS: u32 = 5;
+const PARAM_BUFFERS_DATA_TYPE: u32 = 6;
 const PARAM_META: u32 = 6;
 const PARAM_META_TYPE: u32 = 1;
 const PARAM_META_SIZE: u32 = 2;
@@ -37,6 +50,7 @@ const BITMAP_META: usize = 20;
 const FORMAT_MEDIA_TYPE: u32 = 1;
 const FORMAT_MEDIA_SUBTYPE: u32 = 2;
 const FORMAT_VIDEO_FORMAT: u32 = 0x20001;
+const FORMAT_VIDEO_MODIFIER: u32 = 0x20002;
 const FORMAT_VIDEO_SIZE: u32 = 0x20003;
 const FORMAT_VIDEO_FRAMERATE: u32 = 0x20004;
 const FORMAT_VIDEO_MAX_FRAMERATE: u32 = 0x20005;
@@ -44,6 +58,15 @@ const MEDIA_TYPE_VIDEO: u32 = 2;
 const MEDIA_SUBTYPE_RAW: u32 = 1;
 const CHOICE_RANGE: u32 = 1;
 const CHOICE_ENUM: u32 = 3;
+const CHOICE_FLAGS: u32 = 4;
+/// A property the other side must take (the modifier: a DMA-BUF's layout), and one it must not fixate (the side that
+/// allocates the buffers chooses among the layouts).
+const PROP_FLAG_MANDATORY: u32 = 1 << 3;
+const PROP_FLAG_DONT_FIXATE: u32 = 1 << 4;
+/// spa_data_type: a DMA-BUF.
+const DATA_MEM_PTR: u32 = 1;
+const DATA_MEM_FD: u32 = 2;
+const DATA_DMA_BUF: u32 = 3;
 /// The 32-bit formats taken (spa_video_format): the B G R order first, which the encoders take as it is.
 pub const VIDEO_FORMAT_RGBX: u32 = 7;
 pub const VIDEO_FORMAT_BGRX: u32 = 8;
@@ -245,9 +268,21 @@ fn choice(kind: u32, child_type: u32, child_words: u32, values: &[u32]) -> Vec<u
 }
 
 fn property(key: u32, value: Vec<u8>) -> Vec<u8> {
-    let mut out = words(&[key, 0]);
+    property_flagged(key, 0, value)
+}
+
+fn property_flagged(key: u32, flags: u32, value: Vec<u8>) -> Vec<u8> {
+    let mut out = words(&[key, flags]);
     out.extend(value);
     out
+}
+
+/// 64-bit values as words (low first), for `choice` of TYPE_LONG.
+fn longs(values: &[u64]) -> Vec<u32> {
+    values
+        .iter()
+        .flat_map(|&value| [value as u32, (value >> 32) as u32])
+        .collect()
 }
 
 /// The size a stream asks the screen's side for.
@@ -285,15 +320,7 @@ impl Reading {
 /// The EnumFormat pod: raw video, these 32-bit formats, any size up to 8192 (or exactly the one asked for), up to 240
 /// frames a second (a stream read for the pointer alone: at most POINTER_RATE).
 fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
-    let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_ENUM_FORMAT]);
-    body.extend(property(
-        FORMAT_MEDIA_TYPE,
-        pod(TYPE_ID, &words(&[MEDIA_TYPE_VIDEO])),
-    ));
-    body.extend(property(
-        FORMAT_MEDIA_SUBTYPE,
-        pod(TYPE_ID, &words(&[MEDIA_SUBTYPE_RAW])),
-    ));
+    let mut body = raw_video();
     body.extend(property(
         FORMAT_VIDEO_FORMAT,
         choice(
@@ -309,6 +336,47 @@ fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
             ],
         ),
     ));
+    body.extend(size_and_rate(asked, reading));
+    pod(TYPE_OBJECT, &body)
+}
+
+/// An EnumFormat pod for pictures as DMA-BUFs: `format` in one of `modifiers` (the layouts the GPU imports; the screen's
+/// side chooses), size and frame rate as `enum_format`'s.
+fn enum_format_dmabuf(asked: Asked, reading: Reading, format: u32, modifiers: &[u64]) -> Vec<u8> {
+    let mut body = raw_video();
+    body.extend(property(
+        FORMAT_VIDEO_FORMAT,
+        pod(TYPE_ID, &words(&[format])),
+    ));
+    // An enumeration's first value is its default.
+    let mut values = vec![modifiers.first().copied().unwrap_or_default()];
+    values.extend_from_slice(modifiers);
+    body.extend(property_flagged(
+        FORMAT_VIDEO_MODIFIER,
+        PROP_FLAG_MANDATORY | PROP_FLAG_DONT_FIXATE,
+        choice(CHOICE_ENUM, TYPE_LONG, 2, &longs(&values)),
+    ));
+    body.extend(size_and_rate(asked, reading));
+    pod(TYPE_OBJECT, &body)
+}
+
+/// The start of an EnumFormat object's body: raw video.
+fn raw_video() -> Vec<u8> {
+    let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_ENUM_FORMAT]);
+    body.extend(property(
+        FORMAT_MEDIA_TYPE,
+        pod(TYPE_ID, &words(&[MEDIA_TYPE_VIDEO])),
+    ));
+    body.extend(property(
+        FORMAT_MEDIA_SUBTYPE,
+        pod(TYPE_ID, &words(&[MEDIA_SUBTYPE_RAW])),
+    ));
+    body
+}
+
+/// The size and frame rate properties of an EnumFormat (see `enum_format`).
+fn size_and_rate(asked: Asked, reading: Reading) -> Vec<u8> {
+    let mut body = Vec::new();
     match asked {
         Asked::Default(width, height) => body.extend(property(
             FORMAT_VIDEO_SIZE,
@@ -345,6 +413,26 @@ fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
             ),
         ));
     }
+    body
+}
+
+/// The Buffers pod for pictures as DMA-BUFs (the screen's side gives memory otherwise).
+fn dmabuf_buffers_param() -> Vec<u8> {
+    buffers_param(1 << DATA_DMA_BUF)
+}
+
+/// The Buffers pod asking for buffers in memory again (shared or mapped), after DMA-BUFs: PipeWire keeps a param kind
+/// until it is given anew, and buffers of DMA-BUFs asked for a format in memory fail to be made.
+fn memory_buffers_param() -> Vec<u8> {
+    buffers_param(1 << DATA_MEM_PTR | 1 << DATA_MEM_FD)
+}
+
+fn buffers_param(data_types: u32) -> Vec<u8> {
+    let mut body = words(&[TYPE_OBJECT_PARAM_BUFFERS, PARAM_BUFFERS]);
+    body.extend(property(
+        PARAM_BUFFERS_DATA_TYPE,
+        choice(CHOICE_FLAGS, TYPE_INT, 1, &[data_types]),
+    ));
     pod(TYPE_OBJECT, &body)
 }
 
@@ -407,7 +495,31 @@ fn parse_format(pod: &[u8]) -> Option<(u32, u32, u32)> {
     Some((format?, width, height))
 }
 
-/// The latest frame, copied out of PipeWire's buffer.
+/// The modifier of a Format pod (a DMA-BUF's layout; its choice's default where not fixated yet): None for pictures in
+/// memory.
+fn parse_modifier(pod: &[u8]) -> Option<u64> {
+    let size = word(pod, 0)? as usize;
+    if word(pod, 4)? != TYPE_OBJECT || pod.len() < 8 + size {
+        return None;
+    }
+    let body = &pod[8..8 + size];
+    let mut at = 8;
+    while at + 16 <= body.len() {
+        let key = word(body, at)?;
+        let value_size = word(body, at + 8)? as usize;
+        let value_type = word(body, at + 12)?;
+        let value = body.get(at + 16..at + 16 + value_size)?;
+        if key == FORMAT_VIDEO_MODIFIER
+            && let Some((TYPE_LONG, value)) = first_value(value_type, value)
+        {
+            return Some(u64::from(word(value, 0)?) | u64::from(word(value, 4)?) << 32);
+        }
+        at += 16 + value_size.div_ceil(8) * 8;
+    }
+    None
+}
+
+/// The latest frame, copied out of PipeWire's buffer (a DMA-BUF: its planes, on descriptors of the frame's own).
 #[derive(Default)]
 pub struct Frame {
     pub pixels: Vec<u8>,
@@ -420,6 +532,18 @@ pub struct Frame {
     pub sequence: u64,
     /// When it came (`qpc_now`).
     pub arrived_qpc: i64,
+    /// A DMA-BUF picture instead of pixels (none then), until a `next` takes it.
+    pub dmabuf: Option<DmaBuf>,
+}
+
+/// The frame, and the DMA-BUF buffers held from PipeWire: the newest (its picture not taken yet), the one taken last,
+/// and those to go back (queued by `next` under the thread loop's lock).
+#[derive(Default)]
+struct Latest {
+    frame: Frame,
+    newest: Option<NonNull<PwBuffer>>,
+    taken: Option<NonNull<PwBuffer>>,
+    giving_back: Vec<NonNull<PwBuffer>>,
 }
 
 /// The pointer's shape from the metadata: B, G, R, A rows (premultiplied, as the compositors give it).
@@ -450,9 +574,13 @@ struct Shared {
     pointer: Mutex<Pointer>,
     /// The format PipeWire chose: (spa_video_format, width, height).
     format: Mutex<Option<(u32, u32, u32)>>,
+    /// Its modifier where the pictures come as DMA-BUFs.
+    modifier: Mutex<Option<u64>>,
+    /// Buffers of DMA-BUFs were asked for on this stream (a format in memory then asks for buffers in memory).
+    dmabuf_asked: AtomicBool,
     state: AtomicI32,
     error: Mutex<Option<String>>,
-    frame: Mutex<Frame>,
+    frame: Mutex<Latest>,
     arrived: Condvar,
 }
 
@@ -483,15 +611,32 @@ unsafe extern "C" fn on_param(data: *mut c_void, id: u32, param: *const SpaPod) 
     }
     let size = unsafe { (*param).size } as usize;
     let bytes = unsafe { std::slice::from_raw_parts(param.cast::<u8>(), 8 + size) };
+    let modifier = parse_modifier(bytes);
     if let Ok(mut format) = shared.format.lock() {
         *format = parse_format(bytes);
     }
-    // With the format agreed, the pointer's metadata is asked for (as PipeWire's own examples do it).
+    if let Ok(mut agreed) = shared.modifier.lock() {
+        *agreed = modifier;
+    }
+    // With the format agreed: buffers of DMA-BUFs for a format with a modifier (in memory again for one without, once
+    // DMA-BUFs were asked for), and the pointer's metadata (as PipeWire's own examples ask for them).
+    let mut asked = Vec::new();
+    if modifier.is_some() {
+        asked.push(dmabuf_buffers_param());
+        shared.dmabuf_asked.store(true, Ordering::Relaxed);
+    } else if shared.dmabuf_asked.load(Ordering::Relaxed) {
+        asked.push(memory_buffers_param());
+    }
     if shared.reading.pointer() {
+        asked.push(cursor_meta_param());
+    }
+    if !asked.is_empty() {
         let api = unsafe { &*shared.api };
-        let meta = cursor_meta_param();
-        let mut params = [meta.as_ptr().cast::<SpaPod>()];
-        unsafe { (api.stream_update_params)(shared.stream, params.as_mut_ptr(), 1) };
+        let mut params: Vec<*const SpaPod> =
+            asked.iter().map(|param| param.as_ptr().cast()).collect();
+        unsafe {
+            (api.stream_update_params)(shared.stream, params.as_mut_ptr(), params.len() as u32)
+        };
     }
     // Under the frame's lock, so a waiter for the size cannot miss it.
     let _frame = shared.frame.lock();
@@ -516,9 +661,17 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
     {
         let data = unsafe { &*spa.datas };
         let chunk = unsafe { &*data.chunk };
-        // A buffer without memory here (DMA-BUF, not asked for), an empty one (nothing changed, or only the pointer
-        // moved) or one marked not to be used is passed over.
-        if !data.data.is_null() && chunk.size > 0 && chunk.flags & CHUNK_FLAG_CORRUPTED == 0 {
+        // A DMA-BUF's buffer is held (the newest); one without memory here, an empty one (nothing changed, or only
+        // the pointer moved) or one marked not to be used is passed over.
+        if data.type_ == DATA_DMA_BUF {
+            if chunk.size > 0
+                && chunk.flags & CHUNK_FLAG_CORRUPTED == 0
+                && hold(shared, buffer, spa, (format, width, height))
+            {
+                return;
+            }
+        } else if !data.data.is_null() && chunk.size > 0 && chunk.flags & CHUNK_FLAG_CORRUPTED == 0
+        {
             let stride = if chunk.stride > 0 {
                 chunk.stride as usize
             } else {
@@ -528,13 +681,15 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
             let length = (chunk.size as usize).min(data.maxsize as usize - start);
             let bytes =
                 unsafe { std::slice::from_raw_parts(data.data.cast::<u8>().add(start), length) };
-            if let Ok(mut frame) = shared.frame.lock() {
+            if let Ok(mut latest) = shared.frame.lock() {
+                let frame = &mut latest.frame;
                 frame.pixels.clear();
                 frame.pixels.extend_from_slice(bytes);
                 frame.width = width;
                 frame.height = height;
                 frame.stride = stride;
                 frame.format = format;
+                frame.dmabuf = None;
                 frame.sequence += 1;
                 frame.arrived_qpc = crate::qpc_now();
                 shared.arrived.notify_all();
@@ -542,6 +697,98 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
         }
     }
     unsafe { (api.stream_queue_buffer)(shared.stream, buffer) };
+}
+
+/// DRM's format of a spa_video_format's pictures (gpu.rs).
+fn drm_format(format: u32) -> Option<u32> {
+    match format {
+        VIDEO_FORMAT_BGRX => Some(crate::gpu::DRM_FORMAT_XRGB8888),
+        VIDEO_FORMAT_BGRA => Some(crate::gpu::DRM_FORMAT_ARGB8888),
+        VIDEO_FORMAT_RGBX => Some(crate::gpu::DRM_FORMAT_XBGR8888),
+        VIDEO_FORMAT_RGBA => Some(crate::gpu::DRM_FORMAT_ABGR8888),
+        _ => None,
+    }
+}
+
+/// Holds a DMA-BUF picture's buffer as the newest (the newest before it goes back), its planes on descriptors of the
+/// frame's own. False where its planes cannot be taken (then it goes back).
+fn hold(
+    shared: &Shared,
+    buffer: *mut PwBuffer,
+    spa: &SpaBuffer,
+    (format, width, height): (u32, u32, u32),
+) -> bool {
+    let (Some(buffer), Some(fourcc), Some(modifier)) = (
+        NonNull::new(buffer),
+        drm_format(format),
+        shared.modifier.lock().ok().and_then(|agreed| *agreed),
+    ) else {
+        return false;
+    };
+    let datas = unsafe { std::slice::from_raw_parts(spa.datas, spa.n_datas.min(4) as usize) };
+    let mut planes = Vec::with_capacity(datas.len());
+    for data in datas {
+        if data.type_ != DATA_DMA_BUF || data.fd < 0 || data.chunk.is_null() {
+            return false;
+        }
+        let chunk = unsafe { &*data.chunk };
+        // PipeWire's descriptor stays PipeWire's: the frame's is a copy, open as long as the frame needs it.
+        let Ok(fd) = unsafe { BorrowedFd::borrow_raw(data.fd as c_int) }.try_clone_to_owned()
+        else {
+            return false;
+        };
+        planes.push(DmaPlane {
+            fd,
+            offset: chunk.offset,
+            stride: if chunk.stride > 0 {
+                chunk.stride as u32
+            } else {
+                width * 4
+            },
+        });
+    }
+    let Ok(mut latest) = shared.frame.lock() else {
+        return false;
+    };
+    let before = latest.newest.replace(buffer);
+    let frame = &mut latest.frame;
+    frame.pixels.clear();
+    frame.width = width;
+    frame.height = height;
+    frame.stride = planes.first().map_or(0, |plane| plane.stride as usize);
+    frame.format = format;
+    frame.dmabuf = Some(DmaBuf {
+        planes,
+        width,
+        height,
+        fourcc,
+        modifier,
+    });
+    frame.sequence += 1;
+    frame.arrived_qpc = crate::qpc_now();
+    shared.arrived.notify_all();
+    drop(latest);
+    // On PipeWire's thread, under its lock: the one held before (never taken) goes back at once.
+    if let Some(before) = before {
+        let api = unsafe { &*shared.api };
+        unsafe { (api.stream_queue_buffer)(shared.stream, before.as_ptr()) };
+    }
+    true
+}
+
+/// A buffer PipeWire takes away (the format changed, the stream ends): no longer held.
+unsafe extern "C" fn on_remove_buffer(data: *mut c_void, buffer: *mut PwBuffer) {
+    let shared = unsafe { &*data.cast::<Shared>() };
+    let gone = NonNull::new(buffer);
+    if let Ok(mut latest) = shared.frame.lock() {
+        if latest.newest == gone {
+            latest.newest = None;
+        }
+        if latest.taken == gone {
+            latest.taken = None;
+        }
+        latest.giving_back.retain(|&held| Some(held) != gone);
+    }
 }
 
 /// The pointer's metadata in a buffer: a new shape (its bitmap), or hidden (a bitmap of no size). A cursor id of 0, or
@@ -637,7 +884,7 @@ static EVENTS: StreamEvents = StreamEvents {
     io_changed: None,
     param_changed: Some(on_param),
     add_buffer: None,
-    remove_buffer: None,
+    remove_buffer: Some(on_remove_buffer),
     process: Some(on_process),
     drained: None,
 };
@@ -650,6 +897,9 @@ pub struct Stream {
     core: Opaque,
     shared: Box<Shared>,
     _hook: Box<SpaHook>,
+    /// What it asked for (to ask again in memory, `memory_only`).
+    asked: Asked,
+    reading: Reading,
 }
 
 // The raw pointers are PipeWire's, used under its thread loop's lock.
@@ -658,12 +908,14 @@ unsafe impl Send for Stream {}
 impl Stream {
     /// Connects to the portal's PipeWire (`fd`, from OpenPipeWireRemote) and streams `node` at the size `asked`, read
     /// for `reading`: with the pointer, the screen's side gives it as metadata (its shape is read; the pictures have
-    /// none).
+    /// none). `dmabuf`: the formats to ask for first as DMA-BUFs, each with the layouts (modifiers) the GPU imports
+    /// (none: pictures in memory only).
     pub fn open(
         fd: std::os::fd::OwnedFd,
         node: u32,
         asked: Asked,
         reading: Reading,
+        dmabuf: &[(u32, Vec<u64>)],
     ) -> Result<Stream, String> {
         use std::os::fd::IntoRawFd;
         let api = Box::new(Api::open()?);
@@ -690,9 +942,11 @@ impl Stream {
             reading,
             pointer: Mutex::new(Pointer::default()),
             format: Mutex::new(None),
+            modifier: Mutex::new(None),
+            dmabuf_asked: AtomicBool::new(false),
             state: AtomicI32::new(0),
             error: Mutex::new(None),
-            frame: Mutex::new(Frame::default()),
+            frame: Mutex::new(Latest::default()),
             arrived: Condvar::new(),
         });
         let mut hook = Box::new(SpaHook([0; 8]));
@@ -736,8 +990,19 @@ impl Stream {
                         (&mut *shared as *mut Shared).cast(),
                     )
                 };
-                let formats = enum_format(asked, reading);
-                let mut params = [formats.as_ptr().cast::<SpaPod>()];
+                // DMA-BUFs first (in the order given), then memory.
+                let mut formats: Vec<Vec<u8>> = dmabuf
+                    .iter()
+                    .filter(|(_, modifiers)| !modifiers.is_empty())
+                    .map(|(format, modifiers)| {
+                        enum_format_dmabuf(asked, reading, *format, modifiers)
+                    })
+                    .collect();
+                formats.push(enum_format(asked, reading));
+                let mut params: Vec<*const SpaPod> = formats
+                    .iter()
+                    .map(|format| format.as_ptr().cast())
+                    .collect();
                 let connected = unsafe {
                     (api.stream_connect)(
                         stream,
@@ -745,7 +1010,7 @@ impl Stream {
                         node,
                         STREAM_FLAG_AUTOCONNECT | STREAM_FLAG_MAP_BUFFERS,
                         params.as_mut_ptr(),
-                        1,
+                        params.len() as u32,
                     )
                 };
                 if connected < 0 {
@@ -766,6 +1031,8 @@ impl Stream {
                 core,
                 shared,
                 _hook: hook,
+                asked,
+                reading,
             }),
             Err(error) => {
                 unsafe {
@@ -815,6 +1082,29 @@ impl Stream {
         }
     }
 
+    /// Asks for the pictures in memory from now on (the GPU could not take the DMA-BUFs): the screen's side agrees on a
+    /// format again; DMA-BUFs on their way still come first.
+    pub fn memory_only(&self) -> Result<(), String> {
+        let format = enum_format(self.asked, self.reading);
+        let mut params = [format.as_ptr().cast::<SpaPod>()];
+        let api = &self.api;
+        unsafe { (api.thread_loop_lock)(self.thread_loop) };
+        let code =
+            unsafe { (api.stream_update_params)(self.shared.stream, params.as_mut_ptr(), 1) };
+        unsafe { (api.thread_loop_unlock)(self.thread_loop) };
+        if code < 0 {
+            return Err(format!(
+                "PipeWire: asking for pictures in memory failed ({code})"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The layout (modifier) of the pictures where they come as DMA-BUFs; None: in memory.
+    pub fn modifier(&self) -> Option<u64> {
+        self.shared.modifier.lock().ok().and_then(|agreed| *agreed)
+    }
+
     /// A new pointer shape from the metadata since it was last taken.
     pub fn take_pointer_shape(&self) -> Option<PointerImage> {
         let mut pointer = self.shared.pointer.lock().ok()?;
@@ -835,20 +1125,21 @@ impl Stream {
         pointer.visible
     }
 
-    /// Waits up to `wait` for a frame newer than `after` (a sequence number) and hands it to `take`.
+    /// Waits up to `wait` for a frame newer than `after` (a sequence number) and hands it to `take`. A DMA-BUF picture
+    /// `take` takes out of the frame keeps its buffer held until the next one is taken.
     pub fn next<T>(
         &self,
         after: u64,
         wait: Duration,
-        take: impl FnOnce(&Frame) -> T,
+        take: impl FnOnce(&mut Frame) -> T,
     ) -> Result<Option<T>, String> {
         let until = Instant::now() + wait;
-        let mut frame = self
+        let mut latest = self
             .shared
             .frame
             .lock()
             .map_err(|_| "PipeWire: poisoned".to_string())?;
-        loop {
+        let taken = loop {
             if let Some(error) = self
                 .shared
                 .error
@@ -858,20 +1149,46 @@ impl Stream {
             {
                 return Err(format!("PipeWire: {error}"));
             }
-            if frame.sequence > after {
-                return Ok(Some(take(&frame)));
+            if latest.frame.sequence > after {
+                let taken = take(&mut latest.frame);
+                if latest.frame.dmabuf.is_none()
+                    && let Some(newest) = latest.newest.take()
+                    && let Some(before) = latest.taken.replace(newest)
+                {
+                    latest.giving_back.push(before);
+                }
+                break Some(taken);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(None);
+                break None;
             }
-            frame = self
+            latest = self
                 .shared
                 .arrived
-                .wait_timeout(frame, left)
+                .wait_timeout(latest, left)
                 .map_err(|_| "PipeWire: poisoned".to_string())?
                 .0;
+        };
+        let giving_back = !latest.giving_back.is_empty();
+        drop(latest);
+        if giving_back {
+            self.give_back();
         }
+        Ok(taken)
+    }
+
+    /// Queues the buffers no longer held back to PipeWire, under its thread loop's lock (then the frame's, as on
+    /// PipeWire's thread: a buffer it took away meanwhile is not among them).
+    fn give_back(&self) {
+        let api = &self.api;
+        unsafe { (api.thread_loop_lock)(self.thread_loop) };
+        if let Ok(mut latest) = self.shared.frame.lock() {
+            for buffer in latest.giving_back.drain(..) {
+                unsafe { (api.stream_queue_buffer)(self.shared.stream, buffer.as_ptr()) };
+            }
+        }
+        unsafe { (api.thread_loop_unlock)(self.thread_loop) };
     }
 }
 
@@ -994,6 +1311,110 @@ mod tests {
             Asked::Default(1920, 1080),
             Reading::PicturesAndPointer,
         ))
+    }
+
+    #[test]
+    fn dmabufs_are_asked_for_in_the_gpus_layouts() {
+        // NVIDIA's block-linear layouts, LINEAR last: the first is the default, then each one.
+        let modifiers = [0x0300_0000_0060_6010, 0x0300_0000_0060_6015, 0];
+        let format = enum_format_dmabuf(
+            Asked::Default(1920, 1080),
+            Reading::Pictures,
+            VIDEO_FORMAT_BGRX,
+            &modifiers,
+        );
+        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 1920, 1080)));
+        assert_eq!(parse_modifier(&format), Some(0x0300_0000_0060_6010));
+        // The modifier: mandatory, left to the screen's side to choose, an enumeration of 64-bit values.
+        let size = word(&format, 0).unwrap() as usize;
+        let body = &format[8..8 + size];
+        let mut at = 8;
+        let mut found = None;
+        while at + 16 <= body.len() {
+            let value_size = word(body, at + 8).unwrap() as usize;
+            if word(body, at).unwrap() == FORMAT_VIDEO_MODIFIER {
+                found = Some((
+                    word(body, at + 4).unwrap(),
+                    body[at + 16..at + 16 + value_size].to_vec(),
+                ));
+            }
+            at += 16 + value_size.div_ceil(8) * 8;
+        }
+        let (flags, value) = found.unwrap();
+        assert_eq!(flags, PROP_FLAG_MANDATORY | PROP_FLAG_DONT_FIXATE);
+        assert_eq!(
+            value,
+            [
+                words(&[CHOICE_ENUM, 0, 8, TYPE_LONG]),
+                words(&longs(&[0x0300_0000_0060_6010])),
+                words(&longs(&modifiers)),
+            ]
+            .concat()
+        );
+        // Pictures in memory name no layout; DMA-BUF buffers are asked for by their data type, and memory's again after.
+        assert_eq!(
+            parse_modifier(&enum_format(Asked::Default(1920, 1080), Reading::Pictures)),
+            None
+        );
+        assert_eq!(
+            memory_buffers_param(),
+            pod(
+                TYPE_OBJECT,
+                &[
+                    words(&[
+                        TYPE_OBJECT_PARAM_BUFFERS,
+                        PARAM_BUFFERS,
+                        PARAM_BUFFERS_DATA_TYPE,
+                        0
+                    ]),
+                    choice(CHOICE_FLAGS, TYPE_INT, 1, &[0b110]),
+                ]
+                .concat()
+            )
+        );
+        assert_eq!(
+            dmabuf_buffers_param(),
+            pod(
+                TYPE_OBJECT,
+                &[
+                    words(&[
+                        TYPE_OBJECT_PARAM_BUFFERS,
+                        PARAM_BUFFERS,
+                        PARAM_BUFFERS_DATA_TYPE,
+                        0
+                    ]),
+                    choice(CHOICE_FLAGS, TYPE_INT, 1, &[1 << DATA_DMA_BUF]),
+                ]
+                .concat()
+            )
+        );
+    }
+
+    #[test]
+    fn a_fixed_modifier_reads_back() {
+        // A Format as the screen's side fixes it: the modifier a plain long.
+        let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_FORMAT]);
+        body.extend(property(
+            FORMAT_VIDEO_FORMAT,
+            pod(TYPE_ID, &words(&[VIDEO_FORMAT_BGRA])),
+        ));
+        body.extend(property_flagged(
+            FORMAT_VIDEO_MODIFIER,
+            PROP_FLAG_MANDATORY,
+            pod(TYPE_LONG, &words(&longs(&[0x0300_0000_0060_6015]))),
+        ));
+        body.extend(property(
+            FORMAT_VIDEO_SIZE,
+            pod(TYPE_RECTANGLE, &words(&[2560, 1440])),
+        ));
+        let format = pod(TYPE_OBJECT, &body);
+        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRA, 2560, 1440)));
+        assert_eq!(parse_modifier(&format), Some(0x0300_0000_0060_6015));
+        assert_eq!(
+            drm_format(VIDEO_FORMAT_BGRA),
+            Some(crate::gpu::DRM_FORMAT_ARGB8888)
+        );
+        assert_eq!(crate::gpu::DRM_FORMAT_XRGB8888, 0x3432_5258);
     }
 
     #[test]

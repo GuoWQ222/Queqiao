@@ -35,19 +35,42 @@ pub struct Frame {
     pub height: u32,
     pub stride: usize,
     pub(crate) pixels: *const u8,
+    /// A picture on the GPU instead (Wayland's DMA-BUFs, gpu.rs): no pixels in memory then.
+    pub(crate) gpu: Option<crate::gpu::GpuFrame>,
 }
 
 impl Frame {
-    /// The frame's pixels: `height` rows of `stride` bytes, B, G, R, X each pixel.
+    /// The frame's pixels: `height` rows of `stride` bytes, B, G, R, X each pixel (none for a picture on the GPU).
     pub fn pixels(&self) -> &[u8] {
+        if self.pixels.is_null() {
+            return &[];
+        }
         unsafe { std::slice::from_raw_parts(self.pixels, self.stride * self.height as usize) }
+    }
+
+    /// Whether the picture is on the GPU (a DMA-BUF), not in memory.
+    pub fn on_gpu(&self) -> bool {
+        self.gpu.is_some()
     }
 }
 
-/// The device frames are on, as Windows names its D3D11 device: on Linux frames are in memory, and an encoder on a GPU
-/// (NVENC on CUDA, VA-API) opens what it needs itself, so this only lets the shared session code read the same.
+/// The device frames are on, as Windows names its D3D11 device: on Linux frames are in memory (an encoder on a GPU
+/// opens what it needs itself), or on NVIDIA's GPU where the desktop hands its pictures over as DMA-BUFs (gpu.rs): then
+/// the encoder opens CUDA on that GPU.
 #[derive(Clone, Debug, Default)]
-pub struct Device;
+pub struct Device {
+    pub(crate) gpu: Option<std::sync::Arc<crate::gpu::Gpu>>,
+}
+
+impl Device {
+    /// The GPU the pictures are on, where they come as DMA-BUFs.
+    pub fn gpu(&self) -> Option<&std::sync::Arc<crate::gpu::Gpu>> {
+        self.gpu.as_ref()
+    }
+}
+
+/// The device of captures whose pictures are in memory.
+static IN_MEMORY: Device = Device { gpu: None };
 
 /// The device's context (Windows: the immediate context); nothing on Linux.
 #[derive(Clone, Debug, Default)]
@@ -70,7 +93,7 @@ pub fn screen_device(index: Option<usize>) -> Result<ScreenDevice> {
     };
     let duplicator = Duplicator::new(index)?;
     Ok(ScreenDevice {
-        device: Device,
+        device: duplicator.device().clone(),
         context: Context,
         info: duplicator.info().clone(),
         index,
@@ -82,7 +105,7 @@ pub fn screen_device(index: Option<usize>) -> Result<ScreenDevice> {
 pub fn first_device() -> Result<ScreenDevice> {
     screen_device(None).or_else(|_| {
         Ok(ScreenDevice {
-            device: Device,
+            device: Device::default(),
             context: Context,
             info: OutputInfo {
                 adapter: "KMS".into(),
@@ -194,7 +217,10 @@ impl Duplicator {
 
     /// The device frames are on (as on Windows; see [`Device`]).
     pub fn device(&self) -> &Device {
-        &Device
+        match &self.0 {
+            Capture::X11(_) => &IN_MEMORY,
+            Capture::Portal(capture) => capture.device(),
+        }
     }
 
     /// The device's context (as on Windows; see [`Context`]).
@@ -220,6 +246,12 @@ impl Duplicator {
 
     /// The frame's pixels as a packed BGRA image (alpha set).
     pub fn copy_to_cpu(&mut self, frame: &Frame) -> Result<BgraImage> {
+        if let Some(gpu_frame) = &frame.gpu {
+            return gpu_frame
+                .gpu
+                .read_dmabuf(&gpu_frame.picture)
+                .map_err(Error::new);
+        }
         let row = frame.width as usize * 4;
         let mut pixels = Vec::with_capacity(row * frame.height as usize);
         for line in frame
@@ -406,6 +438,7 @@ impl X11Duplicator {
             height,
             stride: width as usize * 4,
             pixels: self.segment.address,
+            gpu: None,
         };
         self.first = false;
         self.changes = 0;

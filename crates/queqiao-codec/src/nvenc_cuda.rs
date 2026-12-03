@@ -6,8 +6,10 @@
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 
+use queqiao_capture::{GpuImage, GpuPlanes, PlaneLayout};
+
 use crate::config::{EncodedFrame, EncoderConfig};
-use crate::cuda::{CuDevicePtr, Cuda, Library};
+use crate::cuda::{CopyTarget, CuDevicePtr, CuGraphicsResource, Cuda, Library};
 use crate::format::EncodeFormat;
 use crate::nvenc_core::{self, CreateInstance, MaxVersion, NvencCore, Registered};
 
@@ -47,6 +49,15 @@ pub(crate) struct NvencCuda {
     library: ManuallyDrop<Library>,
     /// Opened while no other session was: closed last (see [`Closing`]).
     first: bool,
+    /// Pictures on the GPU (Wayland's DMA-BUFs): the input drawn there, its textures registered with CUDA.
+    gpu_input: Option<GpuInput>,
+}
+
+/// The encoder's input drawn on the GPU (queqiao_capture's GpuPlanes) and its textures as CUDA registered them (let
+/// go of before the textures, with their OpenGL context current: `NvencCuda::drop_gpu_input`).
+struct GpuInput {
+    planes: GpuPlanes,
+    resources: Vec<CuGraphicsResource>,
 }
 
 /// A session being closed: the session first, then the memory it registered, the context, the library.
@@ -155,6 +166,7 @@ impl NvencCuda {
             cuda: ManuallyDrop::new(cuda),
             library: ManuallyDrop::new(library),
             first,
+            gpu_input: None,
         })
     }
 
@@ -207,6 +219,89 @@ impl NvencCuda {
         self.core.encode(self.registered, time, keyframe)
     }
 
+    /// Encodes a picture on the GPU now (Linux's DMA-BUF capture): drawn there into the input's layout (NV12 at the
+    /// encode size, or the screen's pixels for 4:4:4), copied by CUDA into the input buffer, encoded; the frame is ready
+    /// when this returns. Only for NV12 and B, G, R, X input, on the GPU CUDA runs on.
+    pub(crate) fn encode_gpu(
+        &mut self,
+        picture: &GpuImage,
+        time: i64,
+        keyframe: bool,
+    ) -> Result<(), String> {
+        let layout = match self.input {
+            Input::Nv12 => PlaneLayout::Nv12,
+            Input::Bgrx => PlaneLayout::Bgra,
+            Input::P010 | Input::Rgb10 => {
+                return Err(format!("{:?} input is made on the CPU", self.input));
+            }
+        };
+        let gpu = picture.gpu();
+        if self
+            .gpu_input
+            .as_ref()
+            .is_none_or(|input| !input.planes.is_on(gpu))
+        {
+            self.drop_gpu_input();
+            let (width, height) = (self.size.0 as u32, self.size.1 as u32);
+            let planes = gpu.planes(layout, width, height)?;
+            let mut resources = Vec::new();
+            let registered = gpu.with_current(|| {
+                for plane in planes.planes() {
+                    resources.push(self.cuda.register_gl_texture(plane.texture)?);
+                }
+                Ok(())
+            });
+            if let Err(error) = registered {
+                let _ = gpu.with_current(|| {
+                    resources
+                        .iter()
+                        .for_each(|&resource| self.cuda.unregister(resource));
+                    Ok(())
+                });
+                return Err(error);
+            }
+            self.gpu_input = Some(GpuInput { planes, resources });
+        }
+        let Some(input) = &self.gpu_input else {
+            return Err("no input on the GPU".into());
+        };
+        // Each plane into the input buffer: NV12's luma rows, then its chroma rows below them.
+        let height = self.size.1;
+        let targets: Vec<CopyTarget> = input
+            .planes
+            .planes()
+            .iter()
+            .scan(self.buffer, |at, plane| {
+                let target = CopyTarget {
+                    target: *at,
+                    pitch: self.pitch,
+                    width_bytes: plane.width as usize * plane.bytes_per_pixel,
+                    rows: plane.height as usize,
+                };
+                *at += (self.pitch * height) as CuDevicePtr;
+                Some(target)
+            })
+            .collect();
+        gpu.draw(picture, &input.planes, || {
+            self.cuda.copy_textures(&input.resources, &targets)
+        })?;
+        self.core.encode(self.registered, time, keyframe)
+    }
+
+    /// Lets go of the input on the GPU: CUDA's registrations first (the textures' context current), then the textures.
+    fn drop_gpu_input(&mut self) {
+        if let Some(input) = self.gpu_input.take() {
+            let cuda = &self.cuda;
+            let _ = input.planes.gpu().with_current(|| {
+                input
+                    .resources
+                    .iter()
+                    .for_each(|&resource| cuda.unregister(resource));
+                Ok(())
+            });
+        }
+    }
+
     /// Changes the bitrate of the running session (no keyframe, no reset).
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), String> {
         self.core.set_bitrate(bitrate)
@@ -215,6 +310,7 @@ impl NvencCuda {
 
 impl Drop for NvencCuda {
     fn drop(&mut self) {
+        self.drop_gpu_input();
         // Each part taken once, here.
         let closing = unsafe {
             Closing {

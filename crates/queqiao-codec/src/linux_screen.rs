@@ -4,10 +4,14 @@
 //! Windows; for AV1 without a GPU encoder, SVT-AV1 on the CPU at the screen's own size (svt.rs). Inputs: NV12 at the
 //! encode size (cpu_convert.rs: BT.709 limited range, bilinear scaling, one thread per band), or for 4:4:4 the
 //! screen's pixels as they are (NVENC converts them, as on Windows). VA-API comes next.
+//!
+//! Where the pictures are on the GPU (Wayland's DMA-BUFs, queqiao_capture's gpu.rs), NVENC opens CUDA on that GPU and
+//! the input is made there: the same NV12 drawn by the GPU, or the screen's pixels as they are, copied by CUDA into
+//! NVENC's input; nothing passes through memory. Read back into memory for an encoder on the CPU and for 10 bits.
 
 use std::time::Instant;
 
-use queqiao_capture::{BgraImage, Context, Device, Frame};
+use queqiao_capture::{BgraImage, Context, Device, Frame, GpuImage, Picture, PictureRef};
 
 use crate::config::{EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming};
 use crate::cpu_convert::{Tap, bgra_to_nv12, bgra_to_p010, bgra_to_rgb10, taps};
@@ -40,6 +44,11 @@ impl H264Encoder {
     /// Opens an encoder for pictures of `config`'s size: NVENC unless software is forced, then OpenH264 for H.264
     /// unless a GPU encoder is forced. H.265, AV1 (NVENC API 12) and 4:4:4: NVENC only.
     pub fn new(config: &EncoderConfig, choice: EncoderChoice) -> Result<Self> {
+        Self::on_gpu(config, choice, CUDA_GPU)
+    }
+
+    /// As `new`, NVENC on CUDA GPU `cuda` (the one the pictures are on).
+    pub fn on_gpu(config: &EncoderConfig, choice: EncoderChoice, cuda: i32) -> Result<Self> {
         let mut skipped = Vec::new();
         match choice {
             EncoderChoice::Software => {
@@ -48,7 +57,7 @@ impl H264Encoder {
             EncoderChoice::Vpl | EncoderChoice::Amf => {
                 return Err(Error::new(format!("{choice:?}: Windows only")));
             }
-            _ => match NvencCuda::open(CUDA_GPU, config, config.format) {
+            _ => match NvencCuda::open(cuda, config, config.format) {
                 Ok(encoder) => {
                     return Ok(Self {
                         backend: Backend::Nvenc(Box::new(encoder)),
@@ -249,11 +258,16 @@ pub struct ScreenEncoder {
     ten_bit: Vec<u8>,
     /// The frame kept for the next encode (`keep`), as Windows copies the latest frame into a texture of its own:
     /// a captured frame is valid only until the next capture.
-    kept: Vec<u8>,
-    kept_stride: usize,
+    kept: Option<Picture>,
     index: u32,
     notes: Vec<String>,
     bitrate: u32,
+    /// The pictures come on the GPU (the capture's Device).
+    pictures_on_gpu: bool,
+    /// Why NVENC could not take a picture on the GPU: they are read back into memory since.
+    gpu_input_failed: Option<String>,
+    /// Whether the last picture encoded was on the GPU (the capture goes back to memory where the GPU fails).
+    last_on_gpu: Option<bool>,
 }
 
 impl ScreenEncoder {
@@ -311,7 +325,7 @@ impl ScreenEncoder {
     /// As `with_codec`, making `format` (4:4:4 at the screen's own size only: its pixels go to NVENC as they are).
     #[allow(clippy::too_many_arguments)]
     pub fn with_format(
-        _device: &Device,
+        device: &Device,
         _context: &Context,
         screen: (u32, u32),
         fps: u32,
@@ -322,6 +336,8 @@ impl ScreenEncoder {
     ) -> Result<Self> {
         let mut notes = Vec::new();
         let mut choice = EncoderChoice::from_env();
+        // NVENC on the GPU the pictures are on, so they stay there.
+        let cuda = device.gpu().map_or(CUDA_GPU, |gpu| gpu.cuda_device());
         let mut limit = limit.unwrap_or((u32::MAX, u32::MAX));
         let mut fps = fps.max(1);
         let mut opened = None;
@@ -343,7 +359,7 @@ impl ScreenEncoder {
                     format,
                     ..EncoderConfig::for_screen(w, h, fps)
                 };
-                match H264Encoder::new(&config, choice) {
+                match H264Encoder::on_gpu(&config, choice, cuda) {
                     Ok(encoder) if encoder.takes_the_screens_size() || limit.0 != u32::MAX => {
                         opened = Some((encoder, config));
                         break 'attempts;
@@ -370,12 +386,14 @@ impl ScreenEncoder {
             encoder,
             nv12: Vec::new(),
             ten_bit: Vec::new(),
-            kept: Vec::new(),
-            kept_stride: 0,
+            kept: None,
             index: 0,
             bitrate: config.bitrate,
             config,
             notes,
+            pictures_on_gpu: device.gpu().is_some(),
+            gpu_input_failed: None,
+            last_on_gpu: None,
         })
     }
 
@@ -409,13 +427,33 @@ impl ScreenEncoder {
 
     pub fn converter_description(&self) -> String {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 8));
-        match self.encoder.input() {
+        if self.pictures_on_gpu && self.last_on_gpu != Some(false) {
+            let nvenc = matches!(self.encoder.backend, Backend::Nvenc(_));
+            return match (self.encoder.input(), nvenc, &self.gpu_input_failed) {
+                (Input::Nv12, true, None) => {
+                    "the GPU (BT.709, bilinear; pictures stay on the GPU, CUDA copies them to the encoder)".into()
+                }
+                (Input::Bgrx, true, None) => {
+                    "none (the screen's pixels stay on the GPU; the encoder converts them)".into()
+                }
+                (_, _, Some(why)) => format!("read back from the GPU into memory ({why}), then the CPU"),
+                _ => "read back from the GPU into memory, then the CPU".into(),
+            };
+        }
+        let converter = match self.encoder.input() {
             Input::Nv12 => format!("CPU (BT.709, bilinear, {threads} threads)"),
             Input::P010 => format!("CPU (BT.709 in 10 bits, P010, bilinear, {threads} threads)"),
             Input::Bgrx => "none (the encoder converts the screen's pixels)".into(),
             Input::Rgb10 => format!(
                 "CPU (the screen's pixels widened to 10 bits a colour, {threads} threads; the encoder converts them)"
             ),
+        };
+        if !self.pictures_on_gpu {
+            return converter;
+        }
+        match queqiao_capture::gpu_failure() {
+            Some(why) => format!("{converter}; the pictures came in memory ({why})"),
+            None => format!("{converter}; the pictures came in memory"),
         }
     }
 
@@ -424,28 +462,85 @@ impl ScreenEncoder {
         &self.notes
     }
 
-    /// Keeps a copy of `frame` for the next `encode_kept` (the frame itself is valid only until the next capture).
+    /// Keeps a copy of `frame` for the next `encode_kept` (the frame itself is valid only until the next capture): in
+    /// memory, or on the GPU where the frame is.
     pub fn keep(&mut self, frame: &Frame) {
-        self.kept.clear();
-        self.kept.extend_from_slice(frame.pixels());
-        self.kept_stride = frame.stride;
+        let kept = self.kept.get_or_insert_with(|| {
+            Picture::Memory(BgraImage {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            })
+        });
+        queqiao_capture::keep_frame(kept, frame);
     }
 
     /// Encodes the frame kept last; nothing before one was kept.
     pub fn encode_kept(&mut self, keyframe: bool) -> Result<Vec<EncodedFrame>> {
-        if self.kept.is_empty() {
+        let Some(kept) = self.kept.take() else {
             return Ok(Vec::new());
-        }
-        let kept = std::mem::take(&mut self.kept);
-        let result = self.encode_bgra(&kept, self.kept_stride, keyframe);
-        self.kept = kept;
+        };
+        let result = match &kept {
+            Picture::Memory(image) if image.pixels.is_empty() => Ok(Vec::new()),
+            picture => self.encode(picture, keyframe),
+        };
+        self.kept = Some(kept);
         result
     }
 
-    /// Converts and encodes `image` (the screen's size, the agent's latest picture) now, as Windows' encode takes the
-    /// agent's latest texture.
-    pub fn encode(&mut self, image: &BgraImage, keyframe: bool) -> Result<Vec<EncodedFrame>> {
-        self.encode_bgra(&image.pixels, image.width as usize * 4, keyframe)
+    /// Converts and encodes `picture` (the screen's size, the agent's latest picture: a `&BgraImage` in memory or a
+    /// `&Picture`, which may be on the GPU) now, as Windows' encode takes the agent's latest texture.
+    pub fn encode<'a>(
+        &mut self,
+        picture: impl Into<PictureRef<'a>>,
+        keyframe: bool,
+    ) -> Result<Vec<EncodedFrame>> {
+        match picture.into() {
+            PictureRef::Memory(image) => {
+                self.last_on_gpu = Some(false);
+                self.encode_bgra(&image.pixels, image.width as usize * 4, keyframe)
+            }
+            PictureRef::Gpu(image) => {
+                self.last_on_gpu = Some(true);
+                self.encode_gpu(image, keyframe)
+            }
+        }
+    }
+
+    /// A picture on the GPU: NVENC takes it there (NV12 or the screen's pixels as input); otherwise, or after that
+    /// failed once, it is read back into memory.
+    fn encode_gpu(&mut self, image: &GpuImage, keyframe: bool) -> Result<Vec<EncodedFrame>> {
+        if (image.width(), image.height()) != self.screen {
+            return Err(Error::new(format!(
+                "a picture of {}x{} for a screen of {}x{}",
+                image.width(),
+                image.height(),
+                self.screen.0,
+                self.screen.1
+            )));
+        }
+        if self.gpu_input_failed.is_none()
+            && let Backend::Nvenc(encoder) = &mut self.encoder.backend
+            && matches!(encoder.input(), Input::Nv12 | Input::Bgrx)
+        {
+            let time = i64::from(self.index) * 10_000_000 / i64::from(self.config.fps);
+            match encoder.encode_gpu(image, time, keyframe || self.index == 0) {
+                Ok(()) => {
+                    let mut out = Vec::new();
+                    encoder.poll(&mut out);
+                    self.index += 1;
+                    return Ok(out);
+                }
+                Err(error) => {
+                    self.notes.push(format!(
+                        "NVENC could not take the pictures on the GPU: {error}"
+                    ));
+                    self.gpu_input_failed = Some(error);
+                }
+            }
+        }
+        let pixels = image.read().map_err(Error::new)?;
+        self.encode_bgra(&pixels.pixels, pixels.width as usize * 4, keyframe)
     }
 
     /// Converts and encodes B, G, R, X pixels of the screen's size (rows `stride` bytes apart). Returns the frames
@@ -575,11 +670,13 @@ mod tests {
             rows: taps(height as u32, 1080),
             nv12: Vec::new(),
             ten_bit: Vec::new(),
-            kept: Vec::new(),
-            kept_stride: 0,
+            kept: None,
             index: 0,
             notes: Vec::new(),
             bitrate: 0,
+            pictures_on_gpu: false,
+            gpu_input_failed: None,
+            last_on_gpu: None,
         };
         encode_and_decode(&mut encoder, (width, height));
         // The bitrate follows, a short buffer is refused, nothing is kept yet.
@@ -595,9 +692,14 @@ mod tests {
     fn the_chosen_encoder_encodes_the_screen() {
         // NVENC where the machine has it (at the screen's size), else OpenH264 within its limits.
         let (width, height) = (2560usize, 1440usize);
-        let mut encoder =
-            ScreenEncoder::new(&Device, &Context, (width as u32, height as u32), 60, false)
-                .unwrap();
+        let mut encoder = ScreenEncoder::new(
+            &Device::default(),
+            &Context,
+            (width as u32, height as u32),
+            60,
+            false,
+        )
+        .unwrap();
         let config = encoder.config().clone();
         eprintln!(
             "{}: {}x{} at {} fps; {:?}",
@@ -628,7 +730,7 @@ mod tests {
     #[test]
     fn av1_from_nvenc_else_the_cpu() {
         let made = ScreenEncoder::with_codec(
-            &Device,
+            &Device::default(),
             &Context,
             (1920, 1080),
             30,
@@ -636,7 +738,7 @@ mod tests {
             None,
             VideoCodec::Av1,
         );
-        let maker = if can_encode(VideoCodec::Av1, &Device) {
+        let maker = if can_encode(VideoCodec::Av1, &Device::default()) {
             "NVENC AV1"
         } else if crate::can_encode_av1_software() {
             "SVT-AV1"
@@ -687,7 +789,7 @@ mod tests {
                 crate::Codec::H265 => VideoCodec::H265,
             };
             let mut encoder = ScreenEncoder::with_format(
-                &Device,
+                &Device::default(),
                 &Context,
                 (width as u32, height as u32),
                 60,

@@ -7,6 +7,8 @@ use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 type CuResult = c_int;
 pub(crate) type CuContext = *mut c_void;
 pub(crate) type CuDevicePtr = u64;
+/// An OpenGL texture registered with CUDA (CUgraphicsResource).
+pub(crate) type CuGraphicsResource = *mut c_void;
 
 /// A shared library opened with `dlopen`, closed when dropped.
 pub(crate) struct Library(*mut c_void);
@@ -65,6 +67,29 @@ struct Memcpy2D {
 
 const MEMORY_TYPE_HOST: c_uint = 1;
 const MEMORY_TYPE_DEVICE: c_uint = 2;
+const MEMORY_TYPE_ARRAY: c_uint = 3;
+/// CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY: CUDA only reads the texture.
+const GRAPHICS_READ_ONLY: c_uint = 1;
+const GL_TEXTURE_2D: c_uint = 0x0DE1;
+
+/// CUDA's OpenGL interop (cudaGL.h): textures of the GPU's pictures copied to the encoder (Linux's DMA-BUF capture).
+struct GlApi {
+    register_image:
+        unsafe extern "C" fn(*mut CuGraphicsResource, c_uint, c_uint, c_uint) -> CuResult,
+    unregister: unsafe extern "C" fn(CuGraphicsResource) -> CuResult,
+    map: unsafe extern "C" fn(c_uint, *mut CuGraphicsResource, *mut c_void) -> CuResult,
+    unmap: unsafe extern "C" fn(c_uint, *mut CuGraphicsResource, *mut c_void) -> CuResult,
+    mapped_array:
+        unsafe extern "C" fn(*mut *mut c_void, CuGraphicsResource, c_uint, c_uint) -> CuResult,
+}
+
+/// Where a mapped texture goes: `rows` rows of `width_bytes` at `target`, `pitch` bytes apart.
+pub(crate) struct CopyTarget {
+    pub(crate) target: CuDevicePtr,
+    pub(crate) pitch: usize,
+    pub(crate) width_bytes: usize,
+    pub(crate) rows: usize,
+}
 
 struct Api {
     device_get_name: unsafe extern "C" fn(*mut c_char, c_int, c_int) -> CuResult,
@@ -82,6 +107,8 @@ struct Api {
 /// A CUDA context on one GPU, destroyed when dropped (before the library is closed).
 pub(crate) struct Cuda {
     api: Api,
+    /// None where the driver has no OpenGL interop.
+    gl: Option<GlApi>,
     context: CuContext,
     pub(crate) device_name: String,
     _library: Library,
@@ -110,8 +137,21 @@ impl Cuda {
             };
             (api, init, count, device_get)
         };
+        let gl = unsafe {
+            (|| -> Result<GlApi, String> {
+                Ok(GlApi {
+                    register_image: library.function(c"cuGraphicsGLRegisterImage")?,
+                    unregister: library.function(c"cuGraphicsUnregisterResource")?,
+                    map: library.function(c"cuGraphicsMapResources")?,
+                    unmap: library.function(c"cuGraphicsUnmapResources")?,
+                    mapped_array: library.function(c"cuGraphicsSubResourceGetMappedArray")?,
+                })
+            })()
+            .ok()
+        };
         let mut cuda = Cuda {
             api,
+            gl,
             context: std::ptr::null_mut(),
             device_name: String::new(),
             _library: library,
@@ -261,6 +301,75 @@ impl Cuda {
         self.current(|| {
             let code = unsafe { (self.api.memcpy_2d)(&copy) };
             self.check(code, "cuMemcpy2D")
+        })
+    }
+
+    /// Registers OpenGL texture `texture` (a 2D one, read only) with CUDA. The texture's OpenGL context must be current
+    /// on this thread, on this context's GPU.
+    pub(crate) fn register_gl_texture(&self, texture: u32) -> Result<CuGraphicsResource, String> {
+        let gl = self.gl.as_ref().ok_or("CUDA has no OpenGL interop here")?;
+        self.current(|| {
+            let mut resource = std::ptr::null_mut();
+            let code = unsafe {
+                (gl.register_image)(&mut resource, texture, GL_TEXTURE_2D, GRAPHICS_READ_ONLY)
+            };
+            self.check(code, "cuGraphicsGLRegisterImage")?;
+            Ok(resource)
+        })
+    }
+
+    pub(crate) fn unregister(&self, resource: CuGraphicsResource) {
+        if let Some(gl) = &self.gl {
+            let _ = self.current(|| {
+                let code = unsafe { (gl.unregister)(resource) };
+                self.check(code, "cuGraphicsUnregisterResource")
+            });
+        }
+    }
+
+    /// Maps registered textures (their OpenGL context current on this thread; CUDA waits for what OpenGL drew into
+    /// them) and copies each into its target, as many as there are both. Returns when the copies are done.
+    pub(crate) fn copy_textures(
+        &self,
+        resources: &[CuGraphicsResource],
+        targets: &[CopyTarget],
+    ) -> Result<(), String> {
+        let gl = self.gl.as_ref().ok_or("CUDA has no OpenGL interop here")?;
+        let mut resources = resources.to_vec();
+        self.current(|| {
+            let count = resources.len() as c_uint;
+            let code = unsafe { (gl.map)(count, resources.as_mut_ptr(), std::ptr::null_mut()) };
+            self.check(code, "cuGraphicsMapResources")?;
+            let copied = resources
+                .iter()
+                .zip(targets)
+                .try_for_each(|(&resource, target)| {
+                    let mut array = std::ptr::null_mut();
+                    let code = unsafe { (gl.mapped_array)(&mut array, resource, 0, 0) };
+                    self.check(code, "cuGraphicsSubResourceGetMappedArray")?;
+                    let copy = Memcpy2D {
+                        src_x_in_bytes: 0,
+                        src_y: 0,
+                        src_memory_type: MEMORY_TYPE_ARRAY,
+                        src_host: std::ptr::null(),
+                        src_device: 0,
+                        src_array: array,
+                        src_pitch: 0,
+                        dst_x_in_bytes: 0,
+                        dst_y: 0,
+                        dst_memory_type: MEMORY_TYPE_DEVICE,
+                        dst_host: std::ptr::null_mut(),
+                        dst_device: target.target,
+                        dst_array: std::ptr::null_mut(),
+                        dst_pitch: target.pitch,
+                        width_in_bytes: target.width_bytes,
+                        height: target.rows,
+                    };
+                    let code = unsafe { (self.api.memcpy_2d)(&copy) };
+                    self.check(code, "cuMemcpy2D")
+                });
+            let code = unsafe { (gl.unmap)(count, resources.as_mut_ptr(), std::ptr::null_mut()) };
+            copied.and_then(|_| self.check(code, "cuGraphicsUnmapResources"))
         })
     }
 

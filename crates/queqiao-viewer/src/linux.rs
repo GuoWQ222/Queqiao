@@ -9,7 +9,7 @@ pub(crate) fn describe(error: impl std::fmt::Display) -> String {
 
 /// The device a session draws with, and its name (Windows: a D3D11 device on the best GPU).
 pub(crate) fn create_device() -> Result<(Device, Context, String), String> {
-    Ok((Device, Context, "the CPU (X11)".into()))
+    Ok((Device::default(), Context, "the CPU (X11)".into()))
 }
 
 pub(crate) fn main() {

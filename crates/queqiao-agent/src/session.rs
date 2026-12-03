@@ -4220,6 +4220,15 @@ fn session_with(
         "screen change -> sent, ms: {}",
         summary(&mut stats.agent_ms)
     ));
+    // The encoder in use at the end (a codec or size chosen later makes a new one), and its input: on Linux whether
+    // the pictures stayed on the GPU.
+    lines.push(format!(
+        "encoder at the end: {} at {}x{}; convert: {}",
+        encoder.encoder().name(),
+        encoder.config().width,
+        encoder.config().height,
+        encoder.converter_description()
+    ));
     lines.push(clipboard_stats.line());
     lines.extend(drawing_report);
     if clip_files_set > 0 {

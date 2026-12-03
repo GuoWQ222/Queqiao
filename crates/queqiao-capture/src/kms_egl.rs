@@ -12,46 +12,46 @@ type Context = *mut c_void;
 type Image = *mut c_void;
 type Device = *mut c_void;
 
-const EGL_NONE: i32 = 0x3038;
-const EGL_EXTENSIONS: i32 = 0x3055;
-const EGL_OPENGL_ES_API: u32 = 0x30A0;
-const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
-const EGL_PLATFORM_DEVICE_EXT: u32 = 0x313F;
-const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
-const EGL_DRM_DEVICE_FILE_EXT: i32 = 0x3233;
-const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
-const EGL_WIDTH: i32 = 0x3057;
-const EGL_HEIGHT: i32 = 0x3056;
-const EGL_LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
+pub(crate) const EGL_NONE: i32 = 0x3038;
+pub(crate) const EGL_EXTENSIONS: i32 = 0x3055;
+pub(crate) const EGL_OPENGL_ES_API: u32 = 0x30A0;
+pub(crate) const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+pub(crate) const EGL_PLATFORM_DEVICE_EXT: u32 = 0x313F;
+pub(crate) const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
+pub(crate) const EGL_DRM_DEVICE_FILE_EXT: i32 = 0x3233;
+pub(crate) const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
+pub(crate) const EGL_WIDTH: i32 = 0x3057;
+pub(crate) const EGL_HEIGHT: i32 = 0x3056;
+pub(crate) const EGL_LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
 /// Per plane: FD, OFFSET, PITCH, MODIFIER_LO, MODIFIER_HI.
-const PLANE_ATTRIBUTES: [[i32; 5]; 4] = [
+pub(crate) const PLANE_ATTRIBUTES: [[i32; 5]; 4] = [
     [0x3272, 0x3273, 0x3274, 0x3443, 0x3444],
     [0x3275, 0x3276, 0x3277, 0x3445, 0x3446],
     [0x3278, 0x3279, 0x327A, 0x3447, 0x3448],
     [0x3440, 0x3441, 0x3442, 0x3449, 0x344A],
 ];
 
-const GL_TEXTURE_2D: u32 = 0x0DE1;
-const GL_TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
-const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
-const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
-const GL_TEXTURE_WRAP_S: u32 = 0x2802;
-const GL_TEXTURE_WRAP_T: u32 = 0x2803;
-const GL_NEAREST: i32 = 0x2600;
-const GL_CLAMP_TO_EDGE: i32 = 0x812F;
-const GL_RGBA: u32 = 0x1908;
-const GL_UNSIGNED_BYTE: u32 = 0x1401;
-const GL_FRAMEBUFFER: u32 = 0x8D40;
-const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
-const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
-const GL_VERTEX_SHADER: u32 = 0x8B31;
-const GL_FRAGMENT_SHADER: u32 = 0x8B30;
-const GL_COMPILE_STATUS: u32 = 0x8B81;
-const GL_LINK_STATUS: u32 = 0x8B82;
-const GL_FLOAT: u32 = 0x1406;
-const GL_TRIANGLE_STRIP: u32 = 0x0005;
-const GL_TEXTURE0: u32 = 0x84C0;
-const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+pub(crate) const GL_TEXTURE_2D: u32 = 0x0DE1;
+pub(crate) const GL_TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
+pub(crate) const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub(crate) const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub(crate) const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+pub(crate) const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+pub(crate) const GL_NEAREST: i32 = 0x2600;
+pub(crate) const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+pub(crate) const GL_RGBA: u32 = 0x1908;
+pub(crate) const GL_UNSIGNED_BYTE: u32 = 0x1401;
+pub(crate) const GL_FRAMEBUFFER: u32 = 0x8D40;
+pub(crate) const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub(crate) const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+pub(crate) const GL_VERTEX_SHADER: u32 = 0x8B31;
+pub(crate) const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+pub(crate) const GL_COMPILE_STATUS: u32 = 0x8B81;
+pub(crate) const GL_LINK_STATUS: u32 = 0x8B82;
+pub(crate) const GL_FLOAT: u32 = 0x1406;
+pub(crate) const GL_TRIANGLE_STRIP: u32 = 0x0005;
+pub(crate) const GL_TEXTURE0: u32 = 0x84C0;
+pub(crate) const GL_PACK_ALIGNMENT: u32 = 0x0D05;
 
 /// Loads one function, by name, from a library or through eglGetProcAddress.
 macro_rules! functions {
@@ -75,6 +75,8 @@ macro_rules! functions {
         }
     };
 }
+
+pub(crate) use functions;
 
 functions!(Egl {
     eglGetProcAddress: fn(*const c_char) -> *mut c_void;
@@ -134,24 +136,24 @@ functions!(Gl {
     glFinish: fn();
 });
 
-fn open(name: &CStr) -> Result<*mut c_void, String> {
+pub(crate) fn open(name: &CStr) -> Result<*mut c_void, String> {
     let library = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     (!library.is_null())
         .then_some(library)
         .ok_or_else(|| format!("{} is not on this system", name.to_string_lossy()))
 }
 
-fn symbol(library: *mut c_void, name: &str) -> *mut c_void {
+pub(crate) fn symbol(library: *mut c_void, name: &str) -> *mut c_void {
     let Ok(name) = CString::new(name) else {
         return std::ptr::null_mut();
     };
     unsafe { libc::dlsym(library, name.as_ptr()) }
 }
 
-const VERTEX: &str = "attribute vec2 position;\nvarying vec2 uv;\nvoid main() {\n    uv = position * 0.5 + 0.5;\n    gl_Position = vec4(position, 0.0, 1.0);\n}\n";
+pub(crate) const VERTEX: &str = "attribute vec2 position;\nvarying vec2 uv;\nvoid main() {\n    uv = position * 0.5 + 0.5;\n    gl_Position = vec4(position, 0.0, 1.0);\n}\n";
 const PRECISION: &str = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
 /// The picture's red, green and blue go out as blue, green, red: read back as RGBA, the bytes are B, G, R, A.
-const FRAGMENT_BODY: &str = "varying vec2 uv;\nvoid main() {\n    gl_FragColor = vec4(texture2D(picture, uv).bgr, 1.0);\n}\n";
+pub(crate) const FRAGMENT_BODY: &str = "varying vec2 uv;\nvoid main() {\n    gl_FragColor = vec4(texture2D(picture, uv).bgr, 1.0);\n}\n";
 
 /// One plane of a framebuffer, as a DMA-BUF.
 pub(crate) struct Plane {

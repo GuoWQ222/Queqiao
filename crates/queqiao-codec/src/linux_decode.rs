@@ -199,10 +199,16 @@ mod tests {
     #[test]
     fn encoded_frames_decode_to_nv12_in_memory() {
         let (width, height) = (640usize, 360usize);
-        let mut encoder =
-            ScreenEncoder::new(&Device, &Context, (width as u32, height as u32), 30, false)
-                .unwrap();
-        let mut decoder = H264Decoder::new(&Device, &Context, DecoderChoice::Software).unwrap();
+        let mut encoder = ScreenEncoder::new(
+            &Device::default(),
+            &Context,
+            (width as u32, height as u32),
+            30,
+            false,
+        )
+        .unwrap();
+        let mut decoder =
+            H264Decoder::new(&Device::default(), &Context, DecoderChoice::Software).unwrap();
         // Mid grey: Y 126, U V 128 in BT.709 limited range.
         let pixels = vec![128u8; width * height * 4];
         let mut out = Vec::new();
@@ -224,8 +230,13 @@ mod tests {
         );
         // H.265 only where NVDEC decodes it.
         assert_eq!(
-            H264Decoder::with_codec(VideoCodec::H265, &Device, &Context, DecoderChoice::Auto)
-                .is_ok(),
+            H264Decoder::with_codec(
+                VideoCodec::H265,
+                &Device::default(),
+                &Context,
+                DecoderChoice::Auto
+            )
+            .is_ok(),
             can_decode(VideoCodec::H265)
         );
     }
@@ -255,7 +266,7 @@ mod tests {
                 crate::Codec::H265 => VideoCodec::H265,
             };
             let Ok(mut encoder) = ScreenEncoder::with_format(
-                &Device,
+                &Device::default(),
                 &Context,
                 (width as u32, height as u32),
                 30,
@@ -268,7 +279,8 @@ mod tests {
                 continue;
             };
             let mut decoder =
-                H264Decoder::with_codec(codec, &Device, &Context, DecoderChoice::Nvdec).unwrap();
+                H264Decoder::with_codec(codec, &Device::default(), &Context, DecoderChoice::Nvdec)
+                    .unwrap();
             assert!(decoder.is_hardware(), "{}", decoder.name());
             let pixels = vec![128u8; width * height * 4];
             let mut out = Vec::new();

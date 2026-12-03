@@ -34,7 +34,7 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
 
 | Area | Windows | Linux |
 |---|---|---|
-| Screen capture | DXGI Desktop Duplication | X11: MIT-SHM (`xcb-shm`), damage from XDamage, pointer from XFixes. Wayland: the ScreenCast portal + PipeWire (memory; the pointer as metadata where the portal offers it, else in the pictures). Without a session (sign-in screen, the service): KMS/DRM framebuffer capture (root) |
+| Screen capture | DXGI Desktop Duplication | X11: MIT-SHM (`xcb-shm`), damage from XDamage, pointer from XFixes. Wayland: GNOME's own screen cast, else the ScreenCast portal + PipeWire (DMA-BUF kept on the GPU for NVENC where the desktop gives it, else memory; the pointer as metadata where the portal offers it, else in the pictures). Without a session (sign-in screen, the service): KMS/DRM framebuffer capture (root) |
 | Screens | DXGI outputs | XRandR monitors; Wayland: one portal stream per chosen monitor |
 | Colour conversion | D3D11 video processor | NVENC takes RGB itself; VA-API's video processor (VPP); a Vulkan compute shader; CPU fallback |
 | Encode | Media Foundation, NVENC, oneVPL, AMF, OpenH264 | NVENC on CUDA (same API as on Windows, CUDA device instead of D3D11), VA-API (Intel and AMD: H.264, H.265, AV1 where the GPU has them), OpenH264 |
@@ -186,10 +186,37 @@ follow-up: a monitor's follow-up asks for a redraw of the monitor and records on
 GNOME 46 that redraw of the second monitor sometimes never came (Ubuntu's triple-buffering change to the frame clock:
 with MUTTER_DEBUG_TRIPLE_BUFFERING=never the second monitor painted about 10 ms after each follow-up and no frame was
 lost), so a window's last change reached the viewer only with the screen's next one, seconds later. An area's
-follow-up records the area as it is, with no redraw waited for. In shared memory (the pictures' way here) mutter draws
-a monitor's picture for the recording just as an area's (the stage painted into the buffer: the same work); into a
-DMA-BUF a monitor's picture is copied from the monitor's own and an area's is drawn, to weigh when DMA-BUF comes. Where
-RecordArea fails, the monitor's own recording without the pointer takes the pictures as before.
+follow-up records the area as it is, with no redraw waited for. In shared memory mutter draws a monitor's picture for
+the recording just as an area's (the stage painted into the buffer: the same work); into a DMA-BUF (below) a monitor's
+picture is copied from the monitor's own and an area's is drawn, both on the GPU. Where RecordArea fails, the monitor's
+own recording without the pointer takes the pictures as before.
+
+Pictures on the GPU (2026-12-03): where NVIDIA's encoder is there (libnvidia-encode, software encoding not forced) and
+EGL has NVIDIA's device with DMA-BUF import, each pictures' stream offers BGRx and BGRA as DMA-BUFs in the layouts the
+GPU imports (eglQueryDmaBufModifiersEXT: the modifier an enumeration, mandatory, left to the screen's side to fix)
+before the same formats in memory (pipewire.rs). The screen's side fixes a layout (mutter: NVIDIA's block-linear one)
+and records into buffers it makes on its GPU; the capture holds the newest buffer until the encoder takes it and the
+one taken until the next is, and gives the others back at once. gpu.rs (one OpenGL ES 3 context a process, on NVIDIA's
+EGL device and the CUDA device it names) imports the picture as an EGL image and draws it into a texture of its own;
+for NVENC it draws the encoder's input there, NV12 by the same BT.709 limited-range bilinear arithmetic as
+cpu_convert.rs or the pixels as they are for 4:4:4, and CUDA copies that into NVENC's input (OpenGL interop:
+cuGraphicsGLRegisterImage, NVENC opened on that same GPU). Read back into memory for an encoder on the CPU, for 10 bits
+and for snapshots. Where the GPU fails (an import, a draw, a copy), the stream asks for memory again: the formats in
+memory alone, and buffers in memory (PipeWire keeps a param until it is given anew: buffers of DMA-BUFs left asked for
+failed to be made, "error alloc buffers"); no capture of the process tries DMA-BUF again, and the report names why.
+QUEQIAO_FORCE capture:shm keeps the pictures in memory, capture:dmabuf-fails tests the way back. The shaders run at high
+precision, which OpenGL ES 3 always has: NVIDIA's driver leaves GL_FRAGMENT_PRECISION_HIGH undefined for GLSL ES 1.00
+shaders, and at medium precision the chroma's sample places were up to a texel off at 1920 wide (U and V blurred: a
+[1,3,3,1] filter where the 2x2 average was meant). Mutter 46 hands a DMA-BUF over after a flush, with no fence: with a
+box moving 60 times a second over a test picture (linux_encode_probe) every captured picture of 600 held the whole box
+in one colour, as in memory. Mutter needs a GPU of its own for this: in a container without udev, mutter 46 found no
+GPU (its udev enumeration of card* needs the "seat" tag) and drew without one ("Created surfaceless renderer without
+GPU"), offering no DMA-BUF: the capture then gets memory as before. Tested on an RTX 5090 (driver 595, GNOME 46
+headless) against memory, back to back: the viewer's pictures the same (mean difference 0.1 of 255 for H.264, 720p and
+10 bits; 4:4:4 alike but for the overview's own layout); 20 s with glxgears turning, about 52 frames a second: the
+agent's CPU time 4.7 s against 56 s (H.264) and 5.2 s against 9.1 s (4:4:4, which NVENC converted already), GNOME
+Shell's about 1 s less; per frame, keeping it 1.0 ms against 2.0, converting and encoding 1.7 ms against 9.1, a change
+seen to its frame encoded 15 ms against 25 (median).
 Where mutter's interfaces are not there, the portal as below (the report says why). The screen's resolution for a
 session goes through DisplayConfig (ApplyMonitorsConfig, "temporary": never saved), X11's through RandR (crate
 queqiao-capture, display_mode.rs). Tested with GNOME 42 and 46 on the build machine (scripts/run_wayland_linux.sh with
