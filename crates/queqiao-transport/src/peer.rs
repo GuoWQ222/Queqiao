@@ -70,6 +70,15 @@ struct Arriving {
     destination: SocketAddr,
 }
 
+/// Which way the selected path goes ([`Peer::path_via`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathVia {
+    /// Between the two sides' own addresses.
+    Direct,
+    /// Through the relay at this address: this side's address on it, or straight to the other side's.
+    Relay(IpAddr),
+}
+
 /// The agent sends video and receives the data channel; the viewer receives video, makes the offer and
 /// opens the data channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +256,8 @@ pub struct Peer {
     relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
     /// The relays the other side has an address on (its relayed candidates' IPs), from its last offer or answer.
     remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
+    /// Which way the selected path goes, set by the network thread once DTLS is up (`PeerEvent::Path` in words).
+    path_via: Arc<Mutex<Option<PathVia>>>,
     /// Viewer or agent (what it asks the server for: `relay_to_ask`).
     role: Role,
 }
@@ -573,9 +584,11 @@ impl Peer {
         }
         let relay_now = Arc::new(Mutex::new(relay_of(turn.as_ref())));
         let remote_relay_ips = Arc::new(Mutex::new(relay_ips(&remote_relays)));
+        let path_via = Arc::new(Mutex::new(None));
         let mut network = Network {
             relay_now: relay_now.clone(),
             remote_relay_ips: remote_relay_ips.clone(),
+            path_via: path_via.clone(),
             rtc,
             socket,
             local,
@@ -687,6 +700,7 @@ impl Peer {
             relay_given: AtomicBool::new(relay_given),
             relay_now,
             remote_relay_ips,
+            path_via,
         })
     }
 
@@ -855,6 +869,12 @@ impl Peer {
             .lock()
             .map(|ips| ips.clone())
             .unwrap_or_default()
+    }
+
+    /// Which way the selected path goes; None until DTLS is up (the network thread sets it with the first DTLS or SRTP
+    /// packet on the selected pair, as `PeerEvent::Path`).
+    pub fn path_via(&self) -> Option<PathVia> {
+        self.path_via.lock().ok().and_then(|via| *via)
     }
 
     /// The relay this side has an address on since its last gathering, if any.
@@ -1544,6 +1564,8 @@ struct Network {
     relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
     /// Shared with the peer: the relays the other side has an address on.
     remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
+    /// Shared with the peer: which way the selected path goes.
+    path_via: Arc<Mutex<Option<PathVia>>>,
     rtc: Rtc,
     socket: UdpSocket,
     local: SocketAddr,
@@ -1935,10 +1957,18 @@ impl Network {
                             }
                         };
                         if self.path.as_ref() != Some(&path) {
-                            if relayed.is_none()
-                                && !self.remote_relays.contains(&packet.destination)
-                            {
+                            let via = match relayed {
+                                Some(server) => PathVia::Relay(server.ip()),
+                                None if self.remote_relays.contains(&packet.destination) => {
+                                    PathVia::Relay(packet.destination.ip())
+                                }
+                                None => PathVia::Direct,
+                            };
+                            if via == PathVia::Direct {
                                 self.report_path(Some((packet.source, packet.destination)));
+                            }
+                            if let Ok(mut now) = self.path_via.lock() {
+                                *now = Some(via);
                             }
                             self.path = Some(path.clone());
                             let _ = self.events.send(PeerEvent::Path(path));

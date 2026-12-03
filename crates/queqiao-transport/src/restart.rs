@@ -28,6 +28,13 @@
 //!   kept its relay in Beijing, and the path through it stayed); a switch to a relay reached over TCP, which relays
 //!   only between its own allocations, froze the session. A restart for another reason names the viewer's relay only
 //!   when it is reached over TCP.
+//! - At a session's start the agent may have no address on the viewer's chosen relay (it asked the server for its
+//!   relays before the viewer's choice got there). Over TCP the session cannot go through that relay otherwise: a
+//!   restart at once, as for a changed choice. Over UDP the agent sends to the viewer's address on it all the same, so
+//!   the viewer waits for the connection (found 2026-12-03: a restart during the DTLS handshake lost the agent's last
+//!   flight when the viewer gathered again, and the session never connected) and restarts only when the path goes
+//!   through another relay, or when nothing connected in [`START_WAIT`]. It keeps its own addresses for that restart
+//!   (its relay is the chosen one): only the agent gathers again, with the relay first.
 //! - Never on an address that is gone: gathering waits until the server connection is on one of this PC's addresses
 //!   (the test laptop's mobile data switched off, 2026-11-27: each attempt gathered on the vanished address, through a
 //!   server connection that was dead but not yet noticed, until the session ended after 40 s).
@@ -36,7 +43,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::peer::{Peer, PeerEvent, Role};
+use crate::peer::{PathVia, Peer, PeerEvent, Role};
 use crate::signal::Signaling;
 
 /// How long the viewer waits, ICE without the other side and no request from it, before it starts again by itself.
@@ -47,6 +54,9 @@ const ANSWER_WAIT: Duration = Duration::from_secs(8);
 const ICE_WAIT: Duration = Duration::from_secs(10);
 /// How long gathering on the new network may take before it is tried again (it failed: no route yet, say).
 const GATHER_WAIT: Duration = Duration::from_secs(10);
+/// How long the viewer waits at a session's start for the connection before it asks the agent onto its chosen relay
+/// (UDP) anyway.
+const START_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -89,8 +99,10 @@ pub struct Restarter {
     offer_coming: bool,
     /// The viewer: the coming restart is for a change of the relay choice (the agent is told to follow).
     choice_changed: bool,
-    /// The viewer: whether the agent's relays were checked against this side's at the session's start.
+    /// The viewer: whether the agent's relays were checked against this side's at the session's start, and when the
+    /// check began to wait for the connection.
     start_checked: bool,
+    start_at: Option<Instant>,
     /// How many restarts brought the other side back.
     pub restarts: u32,
 }
@@ -113,6 +125,7 @@ impl Restarter {
             offer_coming: false,
             choice_changed: false,
             start_checked: false,
+            start_at: None,
             restarts: 0,
         }
     }
@@ -246,25 +259,64 @@ impl Restarter {
         }
     }
 
+    /// The viewer: the agent asked onto this side's relay, which it has no address on: a restart whose offer comes
+    /// after a "restart-relay" naming it. This side keeps its addresses (its relay is the right one), so the path it
+    /// has goes on until the agent gathers again. A restart under way or a gathering to come names it in its offer.
+    fn follow_relay(&mut self, peer: &Peer) {
+        self.choice_changed = true;
+        if self.stage == Stage::Idle && !self.changed {
+            peer.restart_offer();
+            self.stage = Stage::Offering;
+        }
+    }
+
     /// One pass of the session loop: gathers once the server connection is back, starts and follows a restart.
     pub fn step(&mut self, peer: &Peer, signal: &mut dyn Signaling, lines: &mut Vec<String>) {
         let now = Instant::now();
-        // The viewer, once at the start: the agent has no address on the relay this side chose (or reaches over TCP,
+        // The viewer, at the start: the agent has no address on the relay this side chose (or reaches over TCP,
         // which relays only between its own allocations): it asked for its relays before this side's choice reached
-        // the server. A restart at once, the agent following ("restart-relay").
+        // the server. Over TCP a restart at once; over UDP once the connection shows which way it goes (module
+        // notes), the agent following ("restart-relay").
         if self.role == Role::Viewer && !self.start_checked {
-            self.start_checked = true;
-            let mine = peer
-                .tcp_relay()
-                .or_else(|| peer.relay_wanted().and(peer.relay_ip()));
-            if let Some(relay) = mine
-                && peer.relay_given()
-                && !peer.remote_relays().contains(&relay)
-            {
-                lines.push(format!(
-                    "the agent has no address on the relay {relay}: it is asked to gather with it"
-                ));
-                self.gather_again(lines);
+            let since = *self.start_at.get_or_insert(now);
+            let tcp = peer.tcp_relay();
+            let mine = tcp.or_else(|| peer.relay_wanted().and(peer.relay_ip()));
+            match mine {
+                Some(relay) if peer.relay_given() && !peer.remote_relays().contains(&relay) => {
+                    let said = format!("the agent has no address on the relay {relay}");
+                    match (tcp, peer.path_via()) {
+                        (Some(_), _) => {
+                            self.start_checked = true;
+                            lines.push(format!("{said}: it is asked to gather with it"));
+                            self.gather_again(lines);
+                        }
+                        (None, Some(PathVia::Relay(through))) if through == relay => {
+                            self.start_checked = true;
+                            lines.push(format!("{said}, but the path goes through it: no restart"));
+                        }
+                        (None, Some(PathVia::Direct)) => {
+                            self.start_checked = true;
+                            lines.push(format!("{said}, but the path is direct: no restart"));
+                        }
+                        (None, Some(PathVia::Relay(through))) => {
+                            self.start_checked = true;
+                            lines.push(format!(
+                                "{said} (the path goes through {through}): it is asked to gather with it"
+                            ));
+                            self.follow_relay(peer);
+                        }
+                        (None, None) if now >= since + START_WAIT => {
+                            self.start_checked = true;
+                            lines.push(format!(
+                                "{said} and nothing connected in {} s: it is asked to gather with it",
+                                START_WAIT.as_secs()
+                            ));
+                            self.follow_relay(peer);
+                        }
+                        (None, None) => {}
+                    }
+                }
+                _ => self.start_checked = true,
             }
         }
         if self.again && self.stage == Stage::Idle {

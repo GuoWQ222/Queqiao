@@ -21,8 +21,8 @@ mod turn_tcp;
 
 pub use interfaces::{connect_direct, connect_direct_noted, public_address, uplinks};
 pub use peer::{
-    Addresses, AudioSender, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER, STREAM_IN_FLIGHT,
-    Stream, TrackSender, start_bitrate, tune,
+    Addresses, AudioSender, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER,
+    STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
 };
 pub use resolve::resolve_server;
 pub use restart::Restarter;
