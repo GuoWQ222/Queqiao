@@ -56,7 +56,8 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <!-- Queqiao keyboard: an accessibility service the person may turn on, so a keyboard's keys that Android keeps
-             for its own shortcuts reach the PC during a session (KeyboardService). -->
+             for its own shortcuts reach the PC during a session (KeyboardService; its configuration in
+             src/keyboard/res). The Google Play build takes it out (src/play/AndroidManifest.xml). -->
         <service
             android:name=".KeyboardService"
             android:exported="false"

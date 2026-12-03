@@ -35,6 +35,17 @@ repository).
 - Results (logs, pictures, the `.apk` and `.ipa`) are pushed by the workflows to the branches
   `ci-results-android` and `ci-results-ios` (replaced each run), which the relay fetches with git (no GitHub token there).
 
+The Android build for Google Play leaves out Queqiao keyboard (`KeyboardService`, the accessibility service that sends
+the keys Android keeps for its own shortcuts: the Windows key alone, Alt+Tab, Win+letters), as Google Play restricts
+accessibility services that are not for people with disabilities; the APK handed out directly keeps it. The Play
+build's manifest has no such service and no accessibility configuration (`app/src/play/AndroidManifest.xml` takes the
+service out; `app/src/keyboard/res` is not added), and its Keyboards page neither offers nor names it (it points to the
+Shortcuts page's Win and Alt+Tab instead). Build it with `scripts/build_android.sh release play`, or in `mobile/android`
+with `gradle assembleRelease -Pqueqiao.play=true` (`bundleRelease` for the store's `.aab`); it goes into
+`mobile/android/app/build-play`. A Gradle property rather than product flavors: the usual build keeps its tasks
+(`assembleDebug`, `lintDebug`) and its outputs (`app/build/outputs/apk/debug/app-debug.apk`) as they were. The store's
+own signing (its upload key) is not set up here: `release` is signed with the debug key.
+
 ## What they do
 
 Controlling a PC (both apps):

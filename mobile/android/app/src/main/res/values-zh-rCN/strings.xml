@@ -269,6 +269,8 @@
     <string name="controllers_how">通过蓝牙或 USB 把手柄连接到这部手机，然后按任意键：按首次使用的顺序，它们成为那台电脑上的手柄 1 到 4。按键、扳机、摇杆和十字键按位置对应（下方的面键是 A）。暂不支持把震动传回手机。</string>
     <string name="keyboards_how">按键作为按键发送给电脑，不会交给这部手机的输入法：字符由电脑自己的键盘布局和输入法生成（像在电脑上一样切换：Windows 上用 Win+空格，中文输入法中按 Shift 切换中英文）。Ctrl+Alt+Enter 把鼠标锁定在画面内或解除锁定。</string>
     <string name="keyboards_android">Android 会在任何应用收到之前占用一些快捷键：单独按 Windows 键、Alt+Tab、Windows 键加某些字母或方向键、Ctrl+空格和 Win+空格。按住 Windows 键时的其他组合键仍会发送给电脑（Win+E、Win+R、Win+Shift+S）。要把这些快捷键也发送给电脑，请在手机的无障碍设置中开启“鹊桥键盘”。</string>
+    <!-- 不含鹊桥键盘的版本（Google Play 版）中代替 keyboards_android。 -->
+    <string name="keyboards_android_without_service">Android 会在任何应用收到之前占用一些快捷键：单独按 Windows 键、Alt+Tab、Windows 键加某些字母或方向键、Ctrl+空格和 Win+空格。按住 Windows 键时的其他组合键仍会发送给电脑（Win+E、Win+R、Win+Shift+S）。“快捷操作”页面可以发送 Windows 键、Alt+Tab、Win+D 和 Win+Tab。</string>
     <string name="keyboard_service_on">鹊桥键盘已开启：会话期间键盘的每个按键都会发送给电脑。</string>
     <string name="keyboard_service_off">鹊桥键盘未开启。</string>
     <string name="keyboard_service_open">打开无障碍设置</string>

@@ -8,6 +8,7 @@
 /mobile/android/.kotlin/
 /mobile/android/build/
 /mobile/android/app/build/
+/mobile/android/app/build-play/
 /mobile/android/app/src/main/jniLibs/
 /mobile/android/local.properties
 # The iOS app's generated project, the core's xcframework and Info.plist (XcodeGen makes it from project.yml).

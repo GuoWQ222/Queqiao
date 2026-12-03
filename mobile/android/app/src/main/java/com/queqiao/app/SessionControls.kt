@@ -1643,13 +1643,21 @@ private fun ControllersPage(engine: Engine, actions: SessionActions) {
     Note(stringResource(R.string.controllers_how))
 }
 
-/** Keyboards: keys go to the PC as keys; what Android keeps, and the accessibility service that sends it too. */
+/**
+ * Keyboards: keys go to the PC as keys; what Android keeps, and the accessibility service that sends it too. A build
+ * without that service (the Google Play one: [BuildConfig.KEYBOARD_SERVICE]) neither offers nor names it, and points to
+ * the Shortcuts page for those keys instead.
+ */
 @Composable
 private fun KeyboardsPage() {
     val context = LocalContext.current
     val attached = rememberAttached()
     AttachedList(attached.keyboards)
     Note(stringResource(R.string.keyboards_how))
+    if (!BuildConfig.KEYBOARD_SERVICE) {
+        Note(stringResource(R.string.keyboards_android_without_service))
+        return
+    }
     SectionTitle(stringResource(R.string.keyboard_service))
     // Read again when the page is shown again after the settings (the app comes back to the front).
     var on by remember { mutableStateOf(KeyboardService.turnedOn(context)) }

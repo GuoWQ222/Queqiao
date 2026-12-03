@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The Google Play build (-Pqueqiao.play=true; scripts/build_android.sh <debug|release> play): without Queqiao keyboard
+// (KeyboardService, the accessibility service that sends the keys Android keeps for its own shortcuts), as Google Play
+// restricts accessibility services that are not for people with disabilities. A property, not product flavors, so the
+// usual build keeps its tasks (assembleDebug, lintDebug) and outputs (app/build/outputs/apk/debug); the Play build goes
+// into a folder of its own (app/build-play), which neither overwrites the other's APK nor makes it build again.
+val play = providers.gradleProperty("queqiao.play").orNull == "true"
+if (play) layout.buildDirectory.set(layout.projectDirectory.dir("build-play"))
+
 android {
     namespace = "com.queqiao.app"
     compileSdk = 35
@@ -18,6 +26,8 @@ android {
         // QUEQIAO_DEFAULT_PIN when the APK is built; empty otherwise: typed in the login form).
         buildConfigField("String", "DEFAULT_SERVER", "\"${System.getenv("QUEQIAO_DEFAULT_SERVER") ?: ""}\"")
         buildConfigField("String", "DEFAULT_PIN", "\"${System.getenv("QUEQIAO_DEFAULT_PIN") ?: ""}\"")
+        // Queqiao keyboard in this build: the Keyboards page offers it only then.
+        buildConfigField("boolean", "KEYBOARD_SERVICE", "${!play}")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -30,6 +40,16 @@ android {
             // Signed with the debug key so it installs as it is (no store).
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    // The service's accessibility configuration (res/xml/keyboard_service.xml), in every build but the Google Play one.
+    if (!play) sourceSets.getByName("main").res.srcDir("src/keyboard/res")
+
+    lint {
+        // Lint's ForegroundServiceType check reads one manifest of a build, which in the Google Play build is the
+        // overlay (src/play/AndroidManifest.xml, without FileTransferService): a false error there only. The usual
+        // build's lint checks the same code against the main manifest.
+        if (play) disable += "ForegroundServiceType"
     }
 
     compileOptions {
@@ -47,6 +67,14 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+    }
+}
+
+// The Google Play build lays src/play/AndroidManifest.xml over the main manifest, for every build type: it takes the
+// service out (tools:node="remove").
+androidComponents {
+    onVariants { variant ->
+        if (play) variant.sources.manifests.addStaticManifestFile("src/play/AndroidManifest.xml")
     }
 }
 
