@@ -146,7 +146,26 @@ pub enum Message {
         strokes: u16,
         note: String,
     },
+    /// Agent -> viewer, after each `Screens`: what each of those screens is ([`SCREEN_OWN`], [`SCREEN_ADDED`],
+    /// [`SCREEN_VIRTUAL`]; as many as `Screens` has), and how many more virtual screens `Command::AddScreen` may add
+    /// now (0: none; that PC cannot, or not now). A viewer before it leaves it out, and an agent before it never sends
+    /// it: the viewer then offers no "+" and names every screen as that PC's own (2026-12-03, screen tabs).
+    ScreenKinds {
+        kinds: Vec<u8>,
+        more: u8,
+    },
 }
+
+/// `Message::ScreenKinds`: one of that PC's own screens (a monitor, a laptop's panel).
+pub const SCREEN_OWN: u8 = 0;
+/// `Message::ScreenKinds`: a virtual screen added by this session beside that PC's own (`Command::AddScreen`); the
+/// viewer may take it away again (`Command::RemoveScreen`). It goes when the session ends.
+pub const SCREEN_ADDED: u8 = 1;
+/// `Message::ScreenKinds`: Queqiao's virtual screen standing in for that PC's own (Super Screen, or no screen on there).
+pub const SCREEN_VIRTUAL: u8 = 2;
+/// The most virtual screens a session adds beside that PC's own (Queqiao's display driver holds four monitors; one is
+/// Super Screen's).
+pub const MAX_ADDED_SCREENS: u8 = 3;
 
 /// One step of drawing on that PC's screen (`Message::Annotate`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +446,17 @@ pub enum Command {
         chroma444: bool,
         ten_bit: bool,
     },
+    /// A virtual screen on that PC beside its own (they stay on, the desktop extends to the right onto it), of this
+    /// size (0 x 0: 1920 x 1080) and Windows' scale in percent (0: as Windows recommends); it is shown at once. Taken
+    /// away when the session ends. Answered by `Screens` and `ScreenKinds` (or a `Notice` saying why not).
+    AddScreen {
+        width: u16,
+        height: u16,
+        scale: u16,
+    },
+    /// Takes the virtual screen `n` (counted as in `Message::Screens`) away again, if this session added it; the
+    /// windows on it go to that PC's other screens. Answered by `Screens` and `ScreenKinds`.
+    RemoveScreen(u8),
 }
 
 /// How the bitrate is spent: fewer bits (slow networks), the size-based amount, or twice that (sharp text).
@@ -491,6 +521,7 @@ const ANNOTATE: u8 = 70;
 const ANNOTATE_STATE: u8 = 71;
 const SUPER_SCREEN_STATE: u8 = 72;
 const POINTER_SHAPE_AGAIN: u8 = 73;
+const SCREEN_KINDS: u8 = 74;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -599,6 +630,17 @@ impl Message {
                         out.extend_from_slice(&short.to_le_bytes());
                     }
                     Command::Screen(index) => out.extend([11, index]),
+                    Command::AddScreen {
+                        width,
+                        height,
+                        scale,
+                    } => {
+                        out.push(20);
+                        out.extend_from_slice(&width.to_le_bytes());
+                        out.extend_from_slice(&height.to_le_bytes());
+                        out.extend_from_slice(&scale.to_le_bytes());
+                    }
+                    Command::RemoveScreen(index) => out.extend([21, index]),
                     Command::DisplayMode { width, height } => {
                         out.push(17);
                         out.extend_from_slice(&width.to_le_bytes());
@@ -641,6 +683,10 @@ impl Message {
                     out.extend_from_slice(&width.to_le_bytes());
                     out.extend_from_slice(&height.to_le_bytes());
                 }
+            }
+            Message::ScreenKinds { ref kinds, more } => {
+                out.extend([SCREEN_KINDS, more]);
+                out.extend(kinds.iter().take(16));
             }
             Message::PointerShape(ref shape) => {
                 out.push(POINTER_SHAPE);
@@ -860,6 +906,12 @@ impl Message {
                 7 => Command::PrivacyOff,
                 10 => Command::Resolution(u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?)),
                 11 => Command::Screen(*rest.get(1)?),
+                20 => Command::AddScreen {
+                    width: u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?),
+                    height: u16::from_le_bytes(rest.get(3..5)?.try_into().ok()?),
+                    scale: u16::from_le_bytes(rest.get(5..7)?.try_into().ok()?),
+                },
+                21 => Command::RemoveScreen(*rest.get(1)?),
                 17 => Command::DisplayMode {
                     width: u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?),
                     height: u16::from_le_bytes(rest.get(3..5)?.try_into().ok()?),
@@ -936,6 +988,16 @@ impl Message {
             }),
             POINTER_SHAPE_AGAIN => {
                 Message::PointerShapeAgain(u64::from_le_bytes(rest.try_into().ok()?))
+            }
+            SCREEN_KINDS => {
+                let (&more, kinds) = rest.split_first()?;
+                if kinds.len() > 16 {
+                    return None;
+                }
+                Message::ScreenKinds {
+                    kinds: kinds.to_vec(),
+                    more,
+                }
             }
             PASSWORD_NEEDED => match rest {
                 [reason, tries_left] => Message::PasswordNeeded {
@@ -1333,6 +1395,25 @@ mod tests {
             Message::Command(Command::Resolution(720)),
             Message::Command(Command::Resolution(0)),
             Message::Command(Command::Screen(1)),
+            Message::Command(Command::AddScreen {
+                width: 2560,
+                height: 1440,
+                scale: 150,
+            }),
+            Message::Command(Command::AddScreen {
+                width: 0,
+                height: 0,
+                scale: 0,
+            }),
+            Message::Command(Command::RemoveScreen(2)),
+            Message::ScreenKinds {
+                kinds: vec![SCREEN_OWN, SCREEN_OWN, SCREEN_ADDED],
+                more: 2,
+            },
+            Message::ScreenKinds {
+                kinds: vec![SCREEN_VIRTUAL],
+                more: 0,
+            },
             Message::Command(Command::MaxBitrate(50_000)),
             Message::Screens {
                 current: 1,

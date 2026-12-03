@@ -344,7 +344,7 @@ pub fn screens() -> Result<Vec<ScreenSummary>> {
 }
 
 /// The GDI names of the screens ("\\.\DISPLAY1"), in [`screens`]' order: what the display settings functions take.
-pub(crate) fn screen_names() -> Result<Vec<String>> {
+pub fn screen_names() -> Result<Vec<String>> {
     Ok(attached_outputs()?
         .into_iter()
         .map(|(_, _, desc)| wide_to_string(&desc.DeviceName))

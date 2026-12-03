@@ -116,6 +116,9 @@ pub enum ToService {
     /// Windows, a laptop: the person's "keep working with the lid closed" (true: closing the lid does nothing while
     /// on the power adapter; false: Windows' own lid action back). Not answered: the service logs what it did.
     LidClosed(bool),
+    /// Windows: the virtual monitor `id` this agent asked for goes, the others stay (a screen added beside the PC's
+    /// own, taken away again). Not answered. A service before it ignores it (2026-12-03).
+    RemoveMonitor(u32),
 }
 
 /// macOS, "keep this Mac awake": as the system's own setting (pmset) is made.
@@ -538,6 +541,11 @@ impl ToService {
             }
             ToService::InstallMicrophone => vec![12],
             ToService::LidClosed(on) => vec![13, u8::from(*on)],
+            ToService::RemoveMonitor(id) => {
+                let mut out = vec![14];
+                out.extend_from_slice(&id.to_le_bytes());
+                out
+            }
         }
     }
 
@@ -588,6 +596,9 @@ impl ToService {
             }),
             [12] => Some(ToService::InstallMicrophone),
             [13, on @ (0 | 1)] => Some(ToService::LidClosed(*on == 1)),
+            [14, id @ ..] if id.len() == 4 => Some(ToService::RemoveMonitor(u32::from_le_bytes(
+                id.try_into().ok()?,
+            ))),
             _ => None,
         }
     }
@@ -829,6 +840,7 @@ mod tests {
             ToService::InstallMicrophone,
             ToService::LidClosed(true),
             ToService::LidClosed(false),
+            ToService::RemoveMonitor(3),
         ] {
             assert_eq!(ToService::decode(&message.encode()), Some(message));
         }

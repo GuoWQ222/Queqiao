@@ -55,7 +55,8 @@ impl Presenter {
             AlphaMode: DXGI_ALPHA_MODE_IGNORE,
             ..Default::default()
         };
-        let hwnd = window.hwnd();
+        // The picture's own window, below the title bar.
+        let hwnd = window.picture_hwnd();
         let none = None::<&IDXGIOutput>;
         let (swap_chain, flip_model) =
             match unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, none) } {

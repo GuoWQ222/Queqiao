@@ -185,6 +185,12 @@ impl ServiceLink {
         self.writer.write(&ToService::RemoveMonitors.encode())
     }
 
+    /// Windows: the virtual monitor `id` this agent asked for goes; the others stay. Not answered.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn remove_monitor(&mut self, id: u32) -> Result<(), String> {
+        self.writer.write(&ToService::RemoveMonitor(id).encode())
+    }
+
     /// Asks the service to end this agent and its helper and start both again.
     pub fn restart(&mut self) -> Result<(), String> {
         self.writer.write(&ToService::Restart.encode())

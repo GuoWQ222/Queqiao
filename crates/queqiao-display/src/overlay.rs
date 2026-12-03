@@ -276,13 +276,9 @@ impl SessionOverlay {
     /// Whether the card lies inside the session window's drawing area.
     fn card_inside(&self) -> bool {
         let mut place = RECT::default();
-        let mut client = RECT::default();
-        let mut corner = POINT::default();
-        unsafe {
-            let _ = GetWindowRect(self.card, &mut place);
-            let _ = GetClientRect(self.owner, &mut client);
-            let _ = ClientToScreen(self.owner, &mut corner);
-        }
+        let _ = unsafe { GetWindowRect(self.card, &mut place) };
+        // The picture's area, below the title bar.
+        let (corner, client) = crate::window::picture_area(self.owner);
         place.left >= corner.x
             && place.top >= corner.y
             && place.right <= corner.x + client.right
@@ -338,11 +334,9 @@ impl SessionOverlay {
 
     /// Tests: puts the pointer on the tab at the top of the session window, as the person does to bring the bar out.
     pub fn point_at_top_for_test(&mut self) {
-        let mut client = RECT::default();
-        let mut corner = POINT::default();
+        // The picture's area, below the title bar.
+        let (corner, client) = crate::window::picture_area(self.owner);
         unsafe {
-            let _ = GetClientRect(self.owner, &mut client);
-            let _ = ClientToScreen(self.owner, &mut corner);
             let _ = SetCursorPos(
                 corner.x + client.right / 2,
                 corner.y + px(TAB_TOP + TAB_SIZE.1 / 2, self.scale),
@@ -468,8 +462,6 @@ impl SessionOverlay {
     /// Follows the session window, and brings the bar out or tucks it away by where the pointer is. Called often
     /// (the session's loop); it only redraws what changed.
     pub fn tick(&mut self) {
-        let mut client = RECT::default();
-        let mut corner = POINT::default();
         unsafe {
             if IsIconic(self.owner).as_bool() || !IsWindowVisible(self.owner).as_bool() {
                 // Hidden with it (Windows left the card on the desktop: hidden here, not left to it); all drawn and
@@ -483,9 +475,9 @@ impl SessionOverlay {
                 self.placed.2 = false;
                 return;
             }
-            let _ = GetClientRect(self.owner, &mut client);
-            let _ = ClientToScreen(self.owner, &mut corner);
         }
+        // The picture's area, below the title bar.
+        let (corner, client) = crate::window::picture_area(self.owner);
         let area = RECT {
             left: corner.x,
             top: corner.y,

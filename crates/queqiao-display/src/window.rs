@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
 
-use crate::model::{BAR_MORE, WindowEvent};
+use crate::model::{BAR_MORE, ScreenAction, ScreenTab, WindowEvent};
 use crate::panel::PanelItem;
+use crate::title_bar::{self, Part, WM_MOUSELEAVE, WM_NCMOUSELEAVE};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::Ime::{
@@ -34,6 +36,8 @@ static REGISTER: Once = Once::new();
 /// A message handled for longer than this is reported (`take_slow_messages`).
 const SLOW: Duration = Duration::from_millis(50);
 const CLASS: PCWSTR = w!("QueqiaoViewer");
+/// The picture's child window, below the title bar (title_bar.rs).
+const PICTURE_CLASS: PCWSTR = w!("QueqiaoPicture");
 
 thread_local! {
     static EVENTS: RefCell<Vec<WindowEvent>> = const { RefCell::new(Vec::new()) };
@@ -43,6 +47,8 @@ thread_local! {
     /// The control center's items, and which menu items are checked (one session window per thread).
     static PANEL: RefCell<Vec<PanelItem>> = const { RefCell::new(Vec::new()) };
     static CHECKS: RefCell<HashMap<u16, bool>> = RefCell::new(HashMap::new());
+    /// The mouse buttons held down on the picture (bits 0 to 4): the title bar leaves the mouse to that PC meanwhile.
+    static HELD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 pub struct Window {
@@ -97,35 +103,75 @@ impl Window {
                 ..Default::default()
             };
             RegisterClassExW(&class);
+            let picture = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(title_bar::picture_proc),
+                hInstance: instance.into(),
+                lpszClassName: PICTURE_CLASS,
+                ..Default::default()
+            };
+            RegisterClassExW(&picture);
         });
-        let mut frame = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        };
-        unsafe { AdjustWindowRect(&mut frame, WS_OVERLAPPEDWINDOW, false) }?;
+        // The title bar is Queqiao's own (title_bar.rs): Windows asks for the frame while it makes the window.
+        title_bar::begin();
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() };
+        let (outer_width, outer_height) = outer_size(width, height, dpi);
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-        let hwnd = unsafe {
+        let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+        let made = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 CLASS,
                 PCWSTR(title.as_ptr()),
                 if start == Start::Maximized {
-                    WS_OVERLAPPEDWINDOW | WS_MAXIMIZE
+                    style | WS_MAXIMIZE
                 } else {
-                    WS_OVERLAPPEDWINDOW
+                    style
                 },
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                frame.right - frame.left,
-                frame.bottom - frame.top,
+                outer_width,
+                outer_height,
                 None,
                 None,
                 Some(instance.into()),
                 None,
             )
-        }?;
+        };
+        let hwnd = match made {
+            Ok(hwnd) => hwnd,
+            Err(error) => {
+                title_bar::end(HWND::default());
+                return Err(error);
+            }
+        };
+        // The picture's window (the swap chain's), below the bar; the mouse passes through it to this window.
+        let picture = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                PICTURE_CLASS,
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                0,
+                0,
+                width.max(1),
+                height.max(1),
+                Some(hwnd),
+                None,
+                Some(instance.into()),
+                None,
+            )
+        };
+        let picture = match picture {
+            Ok(picture) => picture,
+            Err(error) => {
+                let _ = unsafe { DestroyWindow(hwnd) };
+                title_bar::end(hwnd);
+                return Err(error);
+            }
+        };
+        title_bar::attach(hwnd, picture);
+        title_bar::place_picture(hwnd);
         // No input method of this PC in the session window: keys go to that PC as they are, for its own input method
         // to compose (both PCs' candidate windows showed at once, 2026-11-26). The window (and any child) has no
         // input context, so while it has the keyboard only that PC's input method shows; every other window keeps
@@ -144,8 +190,11 @@ impl Window {
             }
             Start::Hidden => {}
         }
-        // Files dropped from Explorer come as WM_DROPFILES.
-        unsafe { DragAcceptFiles(hwnd, true) };
+        // Files dropped from Explorer come as WM_DROPFILES (on the picture too, which passes them on).
+        unsafe {
+            DragAcceptFiles(hwnd, true);
+            DragAcceptFiles(picture, true);
+        }
         Ok(Self {
             hwnd,
             closed: false,
@@ -188,6 +237,29 @@ impl Window {
         let _ = unsafe { AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(title.as_ptr())) };
     }
 
+    /// The submenu `title` made again with `items` (that PC's screens, told again when they change); `ids` are those
+    /// its items may have.
+    pub fn replace_submenu(&self, title: &str, items: &[(u16, &str)], _ids: std::ops::Range<u16>) {
+        let menu = unsafe { GetSystemMenu(self.hwnd, false) };
+        if menu.is_invalid() {
+            return;
+        }
+        let count = unsafe { GetMenuItemCount(Some(menu)) };
+        let wanted: Vec<u16> = title.encode_utf16().collect();
+        for position in (0..count.max(0)).rev() {
+            let mut text = [0u16; 128];
+            let length =
+                unsafe { GetMenuStringW(menu, position as u32, Some(&mut text), MF_BYPOSITION) };
+            if usize::try_from(length).ok() == Some(wanted.len())
+                && text[..wanted.len()] == wanted[..]
+            {
+                // Its popup menu goes with it.
+                let _ = unsafe { DeleteMenu(menu, position as u32, MF_BYPOSITION) };
+            }
+        }
+        self.add_submenu(title, items);
+    }
+
     /// That PC's pointer shape as the cursor over the picture (None: the arrow again).
     pub fn set_remote_cursor(&mut self, cursor: Option<crate::cursor::RemoteCursor>) {
         REMOTE_CURSOR.set(
@@ -209,7 +281,11 @@ impl Window {
     /// Applies the cursor now if the pointer is over this window (otherwise the next WM_SETCURSOR does).
     fn refresh_cursor(&self) {
         let mut at = POINT::default();
-        if unsafe { GetCursorPos(&mut at) }.is_ok() && unsafe { WindowFromPoint(at) } == self.hwnd {
+        let picture = title_bar::picture(self.hwnd);
+        if unsafe { GetCursorPos(&mut at) }.is_ok()
+            && Some(unsafe { WindowFromPoint(at) })
+                .is_some_and(|under| under == self.hwnd || Some(under) == picture)
+        {
             let _ = unsafe {
                 PostMessageW(
                     Some(self.hwnd),
@@ -470,19 +546,7 @@ impl Window {
             return;
         }
         unsafe {
-            let style = WINDOW_STYLE(GetWindowLongPtrW(self.hwnd, GWL_STYLE) as u32);
-            let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32);
-            let mut outer = RECT {
-                left: 0,
-                top: 0,
-                right: width as i32,
-                bottom: height as i32,
-            };
-            let has_menu = !GetMenu(self.hwnd).0.is_null();
-            if AdjustWindowRectEx(&mut outer, style, has_menu, ex).is_err() {
-                return;
-            }
-            let (mut w, mut h) = (outer.right - outer.left, outer.bottom - outer.top);
+            let (mut w, mut h) = outer_size(width as i32, height as i32, self.dpi());
             let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
@@ -533,6 +597,8 @@ impl Window {
                 return;
             };
             let framed = WS_OVERLAPPEDWINDOW.0 as isize;
+            // No title bar in full screen: the picture fills the screen.
+            title_bar::set_shown(self.hwnd, false);
             unsafe {
                 SetWindowLongPtrW(
                     self.hwnd,
@@ -554,7 +620,9 @@ impl Window {
                 )
             };
             self.restore = Some((style, placement));
+            title_bar::place_picture(self.hwnd);
         } else if let Some((style, placement)) = self.restore.take() {
+            title_bar::set_shown(self.hwnd, true);
             unsafe { SetWindowLongPtrW(self.hwnd, GWL_STYLE, style) };
             let _ = unsafe { SetWindowPlacement(self.hwnd, &placement) };
             let _ = unsafe {
@@ -568,6 +636,7 @@ impl Window {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 )
             };
+            title_bar::place_picture(self.hwnd);
         }
     }
 
@@ -637,6 +706,51 @@ impl Window {
         self.hwnd
     }
 
+    /// The picture's child window (below the title bar): the swap chain's.
+    pub fn picture_hwnd(&self) -> HWND {
+        title_bar::picture(self.hwnd).unwrap_or(self.hwnd)
+    }
+
+    /// What the title bar shows: the other PC's name, a tab for each of its screens (`current` is shown) and "+" to
+    /// add one (`can_add`). Clicks come as [`WindowEvent::Screen`].
+    pub fn set_screen_tabs(&self, name: &str, tabs: &[ScreenTab], current: usize, can_add: bool) {
+        title_bar::set_tabs(self.hwnd, name, tabs, current, can_add);
+    }
+
+    /// Tests: the title bar's tabs as shown, the one shown and whether "+" is offered.
+    pub fn screen_tabs(&self) -> (Vec<ScreenTab>, usize, bool) {
+        title_bar::tabs(self.hwnd)
+    }
+
+    /// Tests: a click on a part of the title bar, as the mouse gives it ("tab N", "close N", "add").
+    pub fn click_title_bar_for_test(&self, part: &str) -> bool {
+        let part = match part.split_once(' ') {
+            Some(("tab", n)) => n.parse().ok().map(Part::Tab),
+            Some(("close", n)) => n.parse().ok().map(Part::CloseTab),
+            _ if part == "add" => Some(Part::Add),
+            _ => None,
+        };
+        let Some(corner) = part.and_then(|part| title_bar::part_corner(self.hwnd, part)) else {
+            return false;
+        };
+        // A point just inside the part's bottom right, in client coordinates.
+        let mut point = POINT {
+            x: corner.x - 4,
+            y: corner.y - 4,
+        };
+        let _ = unsafe { ScreenToClient(self.hwnd, &mut point) };
+        if !matches!(part, Some(Part::Tab(_))) {
+            // Buttons: their middle (the bottom right of a tab may be its close button).
+            point.y = title_bar::height(self.hwnd) / 2;
+        }
+        let at = LPARAM(((point.y as u32 & 0xFFFF) << 16 | (point.x as u32 & 0xFFFF)) as isize);
+        unsafe {
+            let _ = SendMessageW(self.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+            let _ = SendMessageW(self.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+        }
+        true
+    }
+
     /// Handles pending window messages without waiting. False once the window has been closed.
     pub fn pump(&mut self) -> bool {
         let mut message = MSG::default();
@@ -692,13 +806,13 @@ impl Window {
         unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd) }.max(96)
     }
 
-    /// Size of the drawing area in pixels.
+    /// Size of the drawing area in pixels: the picture's, below the title bar.
     pub fn client_size(&self) -> (u32, u32) {
         let mut area = RECT::default();
         let _ = unsafe { GetClientRect(self.hwnd, &mut area) };
         (
             (area.right - area.left).max(1) as u32,
-            (area.bottom - area.top).max(1) as u32,
+            (area.bottom - area.top - title_bar::height(self.hwnd)).max(1) as u32,
         )
     }
 }
@@ -713,6 +827,8 @@ impl Drop for Window {
         CHECKS.with_borrow_mut(HashMap::clear);
         let _ = unsafe { DestroyWindow(self.hwnd) };
         self.pump();
+        title_bar::end(self.hwnd);
+        HELD.set(0);
         EVENTS.with_borrow_mut(Vec::clear);
     }
 }
@@ -722,32 +838,84 @@ thread_local! {
     static GAME_MOUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Holds the pointer inside the window's drawing area.
+/// Holds the pointer inside the window's picture (below the title bar).
 fn clip_to_client(hwnd: HWND) {
-    let mut area = RECT::default();
-    if unsafe { GetClientRect(hwnd, &mut area) }.is_err() {
-        return;
-    }
-    let mut corners = [
-        POINT {
-            x: area.left,
-            y: area.top,
-        },
-        POINT {
-            x: area.right,
-            y: area.bottom,
-        },
-    ];
-    for corner in &mut corners {
-        let _ = unsafe { ClientToScreen(hwnd, corner) };
-    }
+    let (corner, area) = picture_area(hwnd);
     let screen = RECT {
-        left: corners[0].x,
-        top: corners[0].y,
-        right: corners[1].x,
-        bottom: corners[1].y,
+        left: corner.x,
+        top: corner.y,
+        right: corner.x + area.right,
+        bottom: corner.y + area.bottom,
     };
     let _ = unsafe { ClipCursor(Some(&screen)) };
+}
+
+/// Where a session window's picture is: its top left on the screen, and its size (as a client rectangle from 0, 0).
+/// Below the title bar; the whole client area in full screen (and for any other window).
+pub(crate) fn picture_area(hwnd: HWND) -> (POINT, RECT) {
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut area) };
+    let top = title_bar::height(hwnd).min(area.bottom);
+    area.bottom -= top;
+    let mut corner = POINT { x: 0, y: top };
+    let _ = unsafe { ClientToScreen(hwnd, &mut corner) };
+    (corner, area)
+}
+
+/// The window's outer size for a picture of `width` x `height` under the title bar: Windows' frame on the left, right
+/// and bottom (as it is for the window's style), the bar on top instead of Windows' caption (title_bar.rs).
+fn outer_size(width: i32, height: i32, dpi: u32) -> (i32, i32) {
+    let mut frame = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    let _ = unsafe {
+        windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi(
+            &mut frame,
+            WS_OVERLAPPEDWINDOW,
+            false,
+            WINDOW_EX_STYLE::default(),
+            dpi.max(96),
+        )
+    };
+    let bar = title_bar::height_at(dpi);
+    (
+        frame.right - frame.left,
+        height + bar + (frame.bottom - height),
+    )
+}
+
+/// A click on the title bar: the window's own buttons act in title_bar.rs; the screens' are the session's; the control
+/// center opens under its button.
+fn title_bar_click(hwnd: HWND, part: Part) {
+    match title_bar::click(hwnd, part) {
+        Some(Part::Tab(index)) => {
+            let (_, current, _) = title_bar::tabs(hwnd);
+            if index != current {
+                push(WindowEvent::Screen(
+                    ScreenAction::Show(index.min(255) as u8),
+                ));
+            }
+        }
+        Some(Part::CloseTab(index)) => {
+            push(WindowEvent::Screen(ScreenAction::Remove(
+                index.min(255) as u8
+            )));
+        }
+        Some(Part::Add) => push(WindowEvent::Screen(ScreenAction::Add)),
+        Some(Part::ControlCenter) => {
+            if crate::control_center::is_open() {
+                crate::control_center::close(false);
+            } else if let Some(corner) = title_bar::part_corner(hwnd, Part::ControlCenter) {
+                let items = PANEL.with_borrow(Clone::clone);
+                let checks = CHECKS.with_borrow(Clone::clone);
+                crate::control_center::open(hwnd, corner, items, checks, &[]);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// For the keyboard hook (same thread): a key event for the window.
@@ -767,12 +935,27 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     let low = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
     let high = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let point = POINT { x: low, y: high };
     let button = |button: u8, down: bool| {
-        // Keep receiving the mouse while a button is held, also outside the window (drags).
+        let bit = 1u8 << button;
+        if down {
+            // Over the title bar (no button held on the picture): the bar's, not that PC's.
+            if HELD.get() == 0 && !GAME_MOUSE.get() && point.y < title_bar::height(hwnd) {
+                return LRESULT(0);
+            }
+            HELD.set(HELD.get() | bit);
+        } else if HELD.get() & bit == 0 {
+            // Its press went to the title bar.
+            return LRESULT(0);
+        } else {
+            HELD.set(HELD.get() & !bit);
+        }
+        // Keep receiving the mouse while a button is held, also outside the window (drags), until the last one is let
+        // go. A release that never comes (another window took the mouse) is made up by that button's next click.
         unsafe {
             if down {
                 SetCapture(hwnd);
-            } else {
+            } else if HELD.get() == 0 {
                 let _ = ReleaseCapture();
             }
         }
@@ -780,10 +963,43 @@ extern "system" fn window_proc(
         LRESULT(0)
     };
     match message {
+        WM_NCCALCSIZE => title_bar::calc_size(hwnd, wparam, lparam)
+            .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }),
+        WM_NCHITTEST => title_bar::hit_test(hwnd, lparam)
+            .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }),
+        WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK
+        | WM_NCMOUSELEAVE => title_bar::non_client(hwnd, message, wparam)
+            .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }),
+        WM_MOUSELEAVE => {
+            title_bar::mouse_left(hwnd);
+            LRESULT(0)
+        }
+        WM_PAINT if title_bar::paint(hwnd) => LRESULT(0),
+        // The title bar and the picture cover the client area.
+        WM_ERASEBKGND => LRESULT(1),
+        WM_ACTIVATE => {
+            // The bar's text dims while another window is active.
+            let mut area = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut area) };
+            area.bottom = area.top + title_bar::height(hwnd);
+            let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), false) };
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_CAPTURECHANGED => {
+            title_bar::capture_lost(hwnd);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
         WM_MOUSEMOVE => {
-            // With game mouse on, movement comes from raw input instead.
+            // The title bar's while no button is held on the picture.
+            if HELD.get() == 0 && !GAME_MOUSE.get() && title_bar::pointer(hwnd, point) {
+                return LRESULT(0);
+            }
+            // With game mouse on, movement comes from raw input instead. Counted from the picture's top.
             if !GAME_MOUSE.get() {
-                push(WindowEvent::MouseMove { x: low, y: high });
+                push(WindowEvent::MouseMove {
+                    x: low,
+                    y: high - title_bar::height(hwnd),
+                });
             }
             LRESULT(0)
         }
@@ -820,16 +1036,39 @@ extern "system" fn window_proc(
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
-        WM_SETCURSOR if GAME_MOUSE.get() && (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
+        WM_SETCURSOR
+            if GAME_MOUSE.get()
+                && (lparam.0 & 0xFFFF) as u32 == HTCLIENT
+                && !title_bar::pointer_over(hwnd) =>
+        {
             unsafe { SetCursor(None) };
             LRESULT(1)
         }
-        WM_SIZE | WM_MOVE if GAME_MOUSE.get() => {
+        WM_SIZE => {
+            title_bar::place_picture(hwnd);
+            if GAME_MOUSE.get() {
+                clip_to_client(hwnd);
+            }
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_MOVE if GAME_MOUSE.get() => {
             clip_to_client(hwnd);
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
-        WM_LBUTTONDOWN => button(0, true),
-        WM_LBUTTONUP => button(0, false),
+        WM_LBUTTONDOWN => {
+            if HELD.get() == 0 && !GAME_MOUSE.get() && title_bar::press(hwnd, point) {
+                return LRESULT(0);
+            }
+            button(0, true)
+        }
+        WM_LBUTTONUP => match title_bar::release(hwnd, point) {
+            Some(Some(part)) => {
+                title_bar_click(hwnd, part);
+                LRESULT(0)
+            }
+            Some(None) => LRESULT(0),
+            None => button(0, false),
+        },
         WM_RBUTTONDOWN => button(1, true),
         WM_RBUTTONUP => button(1, false),
         WM_MBUTTONDOWN => button(2, true),
@@ -838,6 +1077,10 @@ extern "system" fn window_proc(
             let which = if (wparam.0 >> 16) & 0xFFFF == 2 { 4 } else { 3 };
             button(which, message == WM_XBUTTONDOWN);
             LRESULT(1)
+        }
+        // Over the title bar: nothing to scroll there.
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL if HELD.get() == 0 && title_bar::pointer_over(hwnd) => {
+            LRESULT(0)
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
@@ -895,7 +1138,8 @@ extern "system" fn window_proc(
         WM_SETCURSOR
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT
                 && !GAME_MOUSE.get()
-                && (POINTER_HIDDEN.get() || REMOTE_CURSOR.get() != 0) =>
+                && (POINTER_HIDDEN.get() || REMOTE_CURSOR.get() != 0)
+                && !title_bar::pointer_over(hwnd) =>
         {
             let cursor = if POINTER_HIDDEN.get() {
                 None

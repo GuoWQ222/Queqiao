@@ -155,6 +155,10 @@ pub(crate) struct Options {
     pub(crate) super_screen_hold: Option<u64>,
     /// Tests: drawing on that PC's screen through the window's own events (annotate.rs's DrawTest), each step answered.
     pub(crate) annotate_test: bool,
+    /// Tests (Windows): a virtual screen added with the title bar's "+", the first screen's tab clicked, then the
+    /// added screen's tab closed; each step as that PC tells it (`screen tabs test: PASS`); a picture of the window
+    /// with the added screen shown is put in this folder (viewer_tabs.bmp).
+    pub(crate) screen_tabs_test: Option<PathBuf>,
     /// Tests: this many seconds of drawing steps far faster than a person's, then off (annotate.rs's Flood).
     pub(crate) annotate_flood: Option<u64>,
     /// Tests: a window on that PC dragged by its title bar for this many seconds, a move each millisecond (pointer.rs's
@@ -278,6 +282,7 @@ pub(crate) fn test_switch(
         "--super-screen-hold" => options.super_screen_hold = Some(args.next()?.parse().ok()?),
         "--super-screen-rescale" => options.super_screen_rescale = Some(args.next()?.parse().ok()?),
         "--annotate-test" => options.annotate_test = true,
+        "--screen-tabs-test" => options.screen_tabs_test = Some(PathBuf::from(args.next()?)),
         "--annotate-flood" => options.annotate_flood = Some(args.next()?.parse().ok()?),
         "--drag-test" => options.drag_test = Some(args.next()?.parse().ok()?),
         "--picture-at" => options.picture_at = Some(args.next()?.parse().ok()?),
@@ -442,6 +447,7 @@ mod option_tests {
             "--tunnel-test",
             "--display-mode-test",
             "--super-screen-test",
+            "--screen-tabs-test",
             "--annotate-test",
             "--annotate-flood",
             "--drag-test",

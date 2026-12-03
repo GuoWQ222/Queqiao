@@ -863,6 +863,33 @@ const CHINESE: &[(&str, &str)] = &[
     ("On the power adapter", "仅在接通电源时"),
     ("Screens", "屏幕"),
     ("Screen {n}", "屏幕 {n}"),
+    ("Virtual screen {n}", "虚拟屏幕 {n}"),
+    ("Add a virtual screen", "添加虚拟屏幕"),
+    (
+        "A screen beside that PC's own, as large as the one this window is on; it goes when the session ends.",
+        "在那台电脑自己的屏幕旁边添加一块屏幕，大小与本窗口所在的屏幕相同；会话结束时移除。",
+    ),
+    ("Remove this virtual screen", "移除这块虚拟屏幕"),
+    (
+        "Someone helping from another account cannot add screens to this PC.",
+        "从其他账号协助的人不能给这台电脑添加屏幕。",
+    ),
+    (
+        "Super Screen is on: turn it off to add a screen beside this PC's own.",
+        "超级屏幕已开启：关闭后才能在这台电脑自己的屏幕旁边添加屏幕。",
+    ),
+    (
+        "At most three virtual screens can be added beside this PC's own.",
+        "最多只能在这台电脑自己的屏幕旁边添加三块虚拟屏幕。",
+    ),
+    (
+        "Screens can be added beside a PC's own on Windows only for now.",
+        "目前只有 Windows 电脑可以添加屏幕。",
+    ),
+    (
+        "Screen {n} was not added in this session: it stays.",
+        "屏幕 {n} 不是本次会话添加的：保留不动。",
+    ),
     ("As that screen", "与那台电脑的屏幕一致"),
     ("30 frames per second", "每秒 30 帧"),
     ("60 frames per second", "每秒 60 帧"),

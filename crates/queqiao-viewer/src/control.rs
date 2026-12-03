@@ -9,16 +9,16 @@ use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{PanelIcon, PanelItem};
 
 use crate::session::{
-    MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_CHROMA444, MENU_CODEC,
-    MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_FIT,
+    MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_ADD_SCREEN, MENU_CHROMA444,
+    MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_FIT,
     MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS,
     MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE,
     MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY,
     MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS,
-    MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO,
-    MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
-    MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
-    MENU_VOLUME,
+    MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART,
+    MENU_RESTART_QUEQIAO, MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND,
+    MENU_SUPER_FIT, MENU_SUPER_OFF, MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES,
+    MENU_TEN_BIT, MENU_TERMINAL, MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
@@ -130,9 +130,20 @@ impl RelayPanel {
     }
 }
 
+/// That PC's screens as the control center lists them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScreenList {
+    /// Their names ("Screen 1 (1920x1080)", "Virtual screen 1 (2560x1440)").
+    pub(crate) names: Vec<String>,
+    /// A virtual screen may be added beside that PC's own now.
+    pub(crate) can_add: bool,
+    /// The screen shown is a virtual one this session added (it can be taken away).
+    pub(crate) removable: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn items(
-    screens: &[String],
+    screens: &ScreenList,
     display: Option<&ThatResolution>,
     super_screen: &SuperScreen,
     relay: &RelayPanel,
@@ -173,23 +184,37 @@ pub(crate) fn items(
     ]
 }
 
-/// The Screen group: that PC's screens (one choice each), its resolution (its own, one fitting this window, its
-/// sizes), then the picture's size.
+/// The Screen group: that PC's screens (one choice each; a virtual one added beside them, or taken away again), its
+/// resolution (its own, one fitting this window, its sizes), then the picture's size.
 pub(crate) fn screen_items(
-    screens: &[String],
+    screens: &ScreenList,
     display: Option<&ThatResolution>,
     super_screen: &SuperScreen,
 ) -> Vec<PanelItem> {
     let mut items = vec![PanelItem::heading(tr("That PC's screens"))];
-    if screens.is_empty() {
+    if screens.names.is_empty() {
         items.push(PanelItem::action(0, tr("One screen")).disabled());
     }
     items.extend(
         screens
+            .names
             .iter()
             .enumerate()
             .map(|(index, name)| PanelItem::radio(MENU_SCREENS + 16 * index as u16, name)),
     );
+    if screens.can_add {
+        items.push(
+            PanelItem::action(MENU_ADD_SCREEN, tr("Add a virtual screen")).detail(tr(
+                "A screen beside that PC's own, as large as the one this window is on; it goes when the session ends.",
+            )),
+        );
+    }
+    if screens.removable {
+        items.push(PanelItem::action(
+            MENU_REMOVE_SCREEN,
+            tr("Remove this virtual screen"),
+        ));
+    }
     items.push(PanelItem::Separator);
     items.push(PanelItem::heading(tr("That PC's resolution")));
     match display {
@@ -509,7 +534,11 @@ mod tests {
             live: true,
         };
         let items = super::items(
-            &["Screen 1".into(), "Screen 2".into()],
+            &super::ScreenList {
+                names: vec!["Screen 1".into(), "Virtual screen 1".into()],
+                can_add: true,
+                removable: true,
+            },
             Some(&display),
             &super::SuperScreen::default(),
             &relay,

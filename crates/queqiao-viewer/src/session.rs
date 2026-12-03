@@ -14,13 +14,17 @@ use queqiao_audio::{Player, TEST_TONE_HZ};
 use queqiao_capture::{Context, Device};
 use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
 use queqiao_core::protocol::{
-    Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality,
+    Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality, SCREEN_ADDED,
+    SCREEN_OWN, SCREEN_VIRTUAL,
 };
 use queqiao_core::text::{tr, trf};
 use queqiao_core::viewer_settings::{
     DisplayChoice, RelayChoice, SessionChoices, SuperScreenChoice,
 };
-use queqiao_display::{Presenter, Window, WindowEvent, ask_text, fit, popup_menu, show_error};
+use queqiao_display::{
+    Presenter, ScreenAction, ScreenTab, TabKind, Window, WindowEvent, ask_text, fit, popup_menu,
+    show_error,
+};
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
 use queqiao_input::{ClipContent, Clipboard};
@@ -86,6 +90,11 @@ pub(crate) const MENU_NEXT_SCREEN: u16 = 0x1740;
 
 /// That PC's previous screen (the control center; also its key, Ctrl+Alt+Left unless changed).
 pub(crate) const MENU_PREVIOUS_SCREEN: u16 = 0x17A0;
+
+/// A virtual screen added beside that PC's own (the control center's Screen group; on Windows also the title bar's
+/// "+"), and the one shown taken away again (also its tab's close button).
+pub(crate) const MENU_ADD_SCREEN: u16 = 0x17B0;
+pub(crate) const MENU_REMOVE_SCREEN: u16 = 0x17C0;
 
 /// End the session (the control center's last item).
 pub(crate) const MENU_END: u16 = 0x1750;
@@ -1053,9 +1062,15 @@ pub(crate) fn run_session(
         }
     };
     show_resolution(&window, resolution);
-    // That PC's screens, once it has told them (a submenu then).
+    // That PC's screens, once it has told them (a submenu then; told again when they change, by a Queqiao that adds
+    // virtual screens): their sizes, which are its own or added (ScreenKinds; all its own from an older Queqiao), and
+    // how many more it would add.
     let mut screen_count = 0u8;
     let mut current_screen = 0u8;
+    let mut screens_told = false;
+    let mut screen_sizes: Vec<(u16, u16)> = Vec::new();
+    let mut screen_kinds: Vec<u8> = Vec::new();
+    let mut screens_more = 0u8;
     // Which of that PC's screens, and its resolution, as the person last chose them with it (SessionChoices::screen
     // and ::display): asked for again once that PC told its screens and their sizes, unless a Super Screen is.
     let mut screen_wanted = saved.screen;
@@ -1066,7 +1081,7 @@ pub(crate) fn run_session(
     let mut display_skip = 0u8;
     // The control center (the bar's "Control center"): the groups with Queqiao's choices; built again when
     // that PC's screens or the keys change. Its check marks follow the menu's.
-    let mut screen_names: Vec<String> = Vec::new();
+    let mut screen_list = crate::control::ScreenList::default();
     let mut volume = saved.volume.unwrap_or(100);
     if volume != 100 {
         player.set_volume(volume);
@@ -1091,12 +1106,15 @@ pub(crate) fn run_session(
             }
         };
     }
+    // Tests (--screen-tabs-test): 0 waiting, 1 "+" clicked, 2 the added screen shown, 3 the first tab clicked, 4 the
+    // added tab closed, 9 done; since when; that PC's screens before.
+    let mut tabs_test: (u8, Instant, u8) = (0, Instant::now(), 0);
     // Tests (--super-screen-test): 0 nothing asked, 1 asked, 2 on (since then), 3 off asked, 4 done.
     let mut super_test: (u8, Instant) = (0, Instant::now());
     // Tests (--display-mode-test): 0 nothing asked yet, 1 the size asked for, 2 its own asked for again, 3 done.
     let mut display_mode_step = 0u8;
     let build_panel = |window: &Window,
-                       screens: &[String],
+                       screens: &crate::control::ScreenList,
                        keys: &hotkeys::Keys,
                        volume: u8,
                        display: Option<&crate::control::ThatResolution>,
@@ -1168,13 +1186,75 @@ pub(crate) fn run_session(
     ));
     build_panel(
         &window,
-        &screen_names,
+        &screen_list,
         &keys,
         volume,
         None,
         &super_state,
         &relay_panel,
     );
+    // That PC's screens shown as it last told them: the Screens menu, the control center's Screen group and the title
+    // bar's tabs (Windows).
+    macro_rules! show_screens {
+        () => {{
+            let labels = screen_labels(&screen_sizes, &screen_kinds, super_state.on);
+            screen_list = crate::control::ScreenList {
+                names: labels
+                    .iter()
+                    .zip(&screen_sizes)
+                    .map(|((label, _), (width, height))| format!("{label} ({width}x{height})"))
+                    .collect(),
+                can_add: screens_more > 0 && !side_only,
+                removable: screen_kinds.get(usize::from(current_screen)) == Some(&SCREEN_ADDED),
+            };
+            let items: Vec<(u16, &str)> = screen_list
+                .names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| (MENU_SCREENS + 16 * index as u16, name.as_str()))
+                .collect();
+            window.replace_submenu(tr("Screens"), &items, MENU_SCREENS..MENU_SCREENS + 16 * 16);
+            for index in 0..screen_count {
+                window.check_menu_item(
+                    MENU_SCREENS + 16 * u16::from(index),
+                    index == current_screen,
+                );
+            }
+            build_panel(
+                &window,
+                &screen_list,
+                &keys,
+                volume,
+                that_resolution.as_ref(),
+                &super_state,
+                &relay_panel,
+            );
+            let tabs: Vec<ScreenTab> = labels
+                .into_iter()
+                .map(|(label, kind)| ScreenTab { label, kind })
+                .collect();
+            window.set_screen_tabs(
+                agent,
+                &tabs,
+                usize::from(current_screen),
+                screen_list.can_add,
+            );
+        }};
+    }
+    window.set_screen_tabs(agent, &[], 0, false);
+    // That PC's screen `index` chosen (the menu, the control center, a tab, its keys): asked for again with this PC
+    // next time, unless it is a virtual screen added in this session (it goes when the session ends).
+    macro_rules! screen_picked {
+        ($index:expr) => {{
+            current_screen = $index;
+            // That PC puts the screen left at its own resolution: the one chosen went with it.
+            display_wanted = None;
+            if screen_kinds.get(usize::from(current_screen)) != Some(&SCREEN_ADDED) {
+                screen_wanted = Some(current_screen);
+            }
+            show_screens!();
+        }};
+    }
     // A choice in the Network group: kept for the next sessions, and this session gathers again as it says and restarts
     // ICE when it was given a relay (a direct connection has none: from the next session); said in the title.
     macro_rules! change_relay {
@@ -1486,7 +1566,7 @@ pub(crate) fn run_session(
                 let groups: Vec<usize> = match options.ui_panel_inner {
                     Some(nth) => {
                         let inner = crate::control::screen_items(
-                            &screen_names,
+                            &screen_list,
                             that_resolution.as_ref(),
                             &super_state,
                         )
@@ -1757,6 +1837,23 @@ pub(crate) fn run_session(
         for event in window.take_events().into_iter().chain(test_events) {
             let (step, detail) = window_step(&event);
             watchdog.step(step, detail);
+            // The title bar's tabs (Windows): a tab is that screen's menu item, "+" the control center's "Add a
+            // virtual screen"; a tab's close button takes that added screen away.
+            let event = match event {
+                WindowEvent::Screen(ScreenAction::Show(index)) => {
+                    WindowEvent::Menu(MENU_SCREENS + 16 * u16::from(index))
+                }
+                WindowEvent::Screen(ScreenAction::Add) => WindowEvent::Menu(MENU_ADD_SCREEN),
+                WindowEvent::Screen(ScreenAction::Remove(index)) => {
+                    if screen_kinds.get(usize::from(index)) == Some(&SCREEN_ADDED) {
+                        let command = Command::RemoveScreen(index);
+                        peer.send_data(Message::Command(command).encode());
+                        lines.push(format!("sent command: {command:?}"));
+                    }
+                    continue;
+                }
+                other => other,
+            };
             // Every command chosen (a click on the bar or the control center; Super Screen's among them).
             if let WindowEvent::Menu(id) = event {
                 watchdog.note(&format!("menu command {id:#x}"));
@@ -1789,13 +1886,33 @@ pub(crate) fn run_session(
                     }
                     id if id >= MENU_SCREENS && id < MENU_SCREENS + 16 * u16::from(screen_count) => {
                         let index = ((id - MENU_SCREENS) / 16) as u8;
-                        for other in 0..screen_count {
-                            window.check_menu_item(MENU_SCREENS + 16 * u16::from(other), other == index);
-                        }
-                        current_screen = index;
-                        // That PC puts the screen left at its own resolution: the one chosen went with it.
-                        (screen_wanted, display_wanted) = (Some(index), None);
+                        screen_picked!(index);
                         Some(Command::Screen(index))
+                    }
+                    // A virtual screen beside that PC's own, as large as the screen this window is on, things on it
+                    // as large in this window as on this PC's own (as Super Screen's scale); that PC shows it then.
+                    MENU_ADD_SCREEN if screens_more > 0 && !side_only => {
+                        let size = window
+                            .monitor_rect()
+                            .map(|area| {
+                                (
+                                    (area.right - area.left).clamp(640, 7680) as u16,
+                                    (area.bottom - area.top).clamp(480, 4320) as u16,
+                                )
+                            })
+                            .unwrap_or((1920, 1080));
+                        let scale = super_state.scale_for(size, window.client_size(), window.dpi());
+                        display_wanted = None;
+                        Some(Command::AddScreen {
+                            width: size.0,
+                            height: size.1,
+                            scale,
+                        })
+                    }
+                    MENU_REMOVE_SCREEN
+                        if screen_kinds.get(usize::from(current_screen)) == Some(&SCREEN_ADDED) =>
+                    {
+                        Some(Command::RemoveScreen(current_screen))
                     }
                     MENU_SUPER_OFF => {
                         super_kept.set_size(None);
@@ -1967,11 +2084,7 @@ pub(crate) fn run_session(
                     }
                     MENU_NEXT_SCREEN | MENU_PREVIOUS_SCREEN if screen_count > 1 => {
                         let step = if id == MENU_NEXT_SCREEN { 1 } else { -1 };
-                        current_screen = stepped_screen(current_screen, screen_count, step);
-                        (screen_wanted, display_wanted) = (Some(current_screen), None);
-                        for other in 0..screen_count {
-                            window.check_menu_item(MENU_SCREENS + 16 * u16::from(other), other == current_screen);
-                        }
+                        screen_picked!(stepped_screen(current_screen, screen_count, step));
                         Some(Command::Screen(current_screen))
                     }
                     MENU_LOCK_AFTER => {
@@ -2094,7 +2207,7 @@ pub(crate) fn run_session(
                             window.rename_menu_item(MENU_FULL_SCREEN, &trf("Full screen ({key})", &[("key", &keys.full_screen().text())]));
                             window.rename_menu_item(MENU_GAME_MOUSE, &trf("Game mouse ({key})", &[("key", &keys.game_mouse().text())]));
                             register_boss(&window, &keys, lines);
-                            build_panel(&window, &screen_names, &keys, volume, that_resolution.as_ref(), &super_state, &relay_panel);
+                            build_panel(&window, &screen_list, &keys, volume, that_resolution.as_ref(), &super_state, &relay_panel);
                             lines.push("hotkeys changed".into());
                         }
                         None
@@ -2230,14 +2343,7 @@ pub(crate) fn run_session(
                 };
                 if step != 0 {
                     if screen_count > 1 {
-                        current_screen = stepped_screen(current_screen, screen_count, step);
-                        (screen_wanted, display_wanted) = (Some(current_screen), None);
-                        for other in 0..screen_count {
-                            window.check_menu_item(
-                                MENU_SCREENS + 16 * u16::from(other),
-                                other == current_screen,
-                            );
-                        }
+                        screen_picked!(stepped_screen(current_screen, screen_count, step));
                         peer.send_data(Message::Command(Command::Screen(current_screen)).encode());
                         lines.push(format!(
                             "screen key: that PC's screen {} of {screen_count}",
@@ -2353,6 +2459,80 @@ pub(crate) fn run_session(
                     None
                 }
             };
+        }
+        // Tests: the title bar's tabs used as the mouse does (Windows): a virtual screen added, another screen shown,
+        // the added one closed.
+        if let Some(folder) = options.screen_tabs_test.as_ref()
+            && screens_told
+            && tabs_test.0 < 9
+        {
+            let added = screen_kinds.iter().position(|kind| *kind == SCREEN_ADDED);
+            let waited = tabs_test.1.elapsed();
+            let (tabs, shown, can_add) = window.screen_tabs();
+            let names: Vec<&str> = tabs.iter().map(|tab| tab.label.as_str()).collect();
+            let click = |what: &str, lines: &mut Vec<String>| {
+                let clicked = window.click_title_bar_for_test(what);
+                lines.push(format!(
+                    "screen tabs test: {what} {} (tabs: {}; shown {}; \"+\" {})",
+                    if clicked { "clicked" } else { "NOT FOUND" },
+                    names.join(", "),
+                    shown + 1,
+                    if can_add { "offered" } else { "not offered" }
+                ));
+                clicked
+            };
+            match tabs_test.0 {
+                0 if waited >= Duration::from_secs(4) => {
+                    tabs_test = (1, Instant::now(), screen_count);
+                    if screens_more == 0 || !click("add", lines) {
+                        lines.push("screen tabs test: FAIL no screen can be added".into());
+                        tabs_test.0 = 9;
+                    }
+                }
+                1 if added.is_some_and(|added| added == usize::from(current_screen))
+                    && screen_count == tabs_test.2 + 1 =>
+                {
+                    lines.push(format!(
+                        "screen tabs test: added and shown: screen {} of {screen_count} ({}x{})",
+                        current_screen + 1,
+                        screen_sizes[usize::from(current_screen)].0,
+                        screen_sizes[usize::from(current_screen)].1
+                    ));
+                    tabs_test = (2, Instant::now(), tabs_test.2);
+                }
+                2 if waited >= Duration::from_secs(4) => {
+                    let path = folder.join("viewer_tabs.bmp");
+                    match queqiao_display::save_screen_picture(window.hwnd(), &path) {
+                        Ok(()) => lines.push(format!("screen tabs picture: {}", path.display())),
+                        Err(error) => lines.push(format!("screen tabs picture: {error}")),
+                    }
+                    let first = if added == Some(0) { "tab 1" } else { "tab 0" };
+                    tabs_test = (3, Instant::now(), tabs_test.2);
+                    click(first, lines);
+                }
+                3 if waited >= Duration::from_secs(4)
+                    && added.is_some_and(|added| added != usize::from(current_screen)) =>
+                {
+                    tabs_test = (4, Instant::now(), tabs_test.2);
+                    let close = format!("close {}", added.unwrap_or(0));
+                    click(&close, lines);
+                }
+                4 if added.is_none() && screen_count == tabs_test.2 => {
+                    lines.push(format!(
+                        "screen tabs test: PASS (the added screen went; {screen_count} screens, screen {} shown)",
+                        current_screen + 1
+                    ));
+                    tabs_test.0 = 9;
+                }
+                1 | 3 | 4 if waited > Duration::from_secs(30) => {
+                    lines.push(format!(
+                        "screen tabs test: FAIL at step {} (30 s)",
+                        tabs_test.0
+                    ));
+                    tabs_test.0 = 9;
+                }
+                _ => {}
+            }
         }
         // Tests: Super Screen asked off once held long enough.
         if super_test.0 == 5
@@ -2649,7 +2829,7 @@ pub(crate) fn run_session(
                 relay_panel = now;
                 build_panel(
                     &window,
-                    &screen_names,
+                    &screen_list,
                     &keys,
                     volume,
                     that_resolution.as_ref(),
@@ -2995,31 +3175,25 @@ pub(crate) fn run_session(
                         }
                         break 'session;
                     }
-                    Some(Message::Screens { current, sizes })
-                        if screen_count == 0 && !sizes.is_empty() =>
-                    {
-                        let names: Vec<String> = sizes
-                            .iter()
-                            .enumerate()
-                            .map(|(index, (width, height))| {
-                                format!(
-                                    "{} ({width}x{height})",
-                                    trf("Screen {n}", &[("n", &(index + 1).to_string())])
-                                )
-                            })
-                            .collect();
-                        let items: Vec<(u16, &str)> = names
-                            .iter()
-                            .enumerate()
-                            .map(|(index, name)| (MENU_SCREENS + 16 * index as u16, name.as_str()))
-                            .collect();
-                        window.add_submenu(tr("Screens"), &items);
+                    // That PC's screens: when the session starts, and again when they change (a Queqiao that adds
+                    // virtual screens tells them after each change, and the one shown; an older one only once).
+                    Some(Message::Screens { current, mut sizes }) if !sizes.is_empty() => {
+                        sizes.truncate(16);
+                        let first = !screens_told;
+                        screens_told = true;
+                        let changed = sizes != screen_sizes;
                         screen_count = sizes.len() as u8;
-                        current_screen = current;
+                        screen_sizes = sizes;
+                        // Until that PC tells which they are (it does next; an older Queqiao never), its own.
+                        if changed {
+                            screen_kinds.resize(screen_sizes.len(), SCREEN_OWN);
+                        }
+                        current_screen = current.min(screen_count - 1);
                         // The screen last chosen with this PC (unless a Super Screen is asked for again: it is the
                         // only screen then); its resolution after the DisplayModes of the one shown now.
                         if let Some(index) = screen_wanted.filter(|index| {
-                            *index != current
+                            first
+                                && *index != current
                                 && *index < screen_count
                                 && super_kept.size().is_none()
                                 && !side_only
@@ -3032,25 +3206,38 @@ pub(crate) fn run_session(
                                 index + 1
                             ));
                         }
-                        window.check_menu_item(MENU_SCREENS + 16 * u16::from(current_screen), true);
-                        screen_names = names.clone();
-                        build_panel(
-                            &window,
-                            &screen_names,
-                            &keys,
-                            volume,
-                            that_resolution.as_ref(),
-                            &super_state,
-                            &relay_panel,
-                        );
-                        let english: Vec<String> = sizes
-                            .iter()
-                            .enumerate()
-                            .map(|(index, (width, height))| {
-                                format!("Screen {} ({width}x{height})", index + 1)
-                            })
-                            .collect();
-                        lines.push(format!("screens of that PC: {}", english.join(", ")));
+                        show_screens!();
+                        if changed {
+                            let english: Vec<String> = screen_sizes
+                                .iter()
+                                .enumerate()
+                                .map(|(index, (width, height))| {
+                                    format!("Screen {} ({width}x{height})", index + 1)
+                                })
+                                .collect();
+                            lines.push(format!("screens of that PC: {}", english.join(", ")));
+                        }
+                    }
+                    // Which of them are its own and which are virtual screens added beside them, and how many more
+                    // it would add (none: it adds none, or not now).
+                    Some(Message::ScreenKinds { mut kinds, more }) => {
+                        kinds.resize(screen_sizes.len(), SCREEN_OWN);
+                        if kinds != screen_kinds || more != screens_more {
+                            lines.push(format!(
+                                "that PC's screens: {}; {more} more may be added",
+                                kinds
+                                    .iter()
+                                    .map(|kind| match *kind {
+                                        SCREEN_ADDED => "added",
+                                        SCREEN_VIRTUAL => "virtual",
+                                        _ => "its own",
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ));
+                        }
+                        (screen_kinds, screens_more) = (kinds, more);
+                        show_screens!();
                     }
                     Some(Message::DisplayModes {
                         current,
@@ -3209,7 +3396,7 @@ pub(crate) fn run_session(
                         });
                         build_panel(
                             &window,
-                            &screen_names,
+                            &screen_list,
                             &keys,
                             volume,
                             that_resolution.as_ref(),
@@ -3262,7 +3449,7 @@ pub(crate) fn run_session(
                         };
                         build_panel(
                             &window,
-                            &screen_names,
+                            &screen_list,
                             &keys,
                             volume,
                             that_resolution.as_ref(),
@@ -3697,6 +3884,7 @@ pub(crate) fn translate(
         WindowEvent::FilesDropped(_)
         | WindowEvent::Menu(_)
         | WindowEvent::Hotkey(_)
+        | WindowEvent::Screen(_)
         | WindowEvent::Value { .. } => {
             return Vec::new();
         }
@@ -4159,6 +4347,44 @@ fn display_fit(sizes: &[(u16, u16)], window: (u32, u32)) -> Option<(u16, u16)> {
 }
 
 /// `value` mouse counts at `percent` speed; what is left of a count is kept in `rest` (hundredths) for the next.
+/// That PC's screens named for the menus and the title bar's tabs, as their kinds (ScreenKinds) say: its own "Screen
+/// n", virtual ones added beside them "Virtual screen n", the virtual screen standing in for them "Super Screen" while
+/// Super Screen is on (a PC without a screen of its own has one too: one of its screens then).
+pub(crate) fn screen_labels(
+    sizes: &[(u16, u16)],
+    kinds: &[u8],
+    super_screen: bool,
+) -> Vec<(String, TabKind)> {
+    let (mut own, mut added) = (0, 0);
+    (0..sizes.len())
+        .map(
+            |index| match kinds.get(index).copied().unwrap_or(SCREEN_OWN) {
+                SCREEN_ADDED => {
+                    added += 1;
+                    (
+                        trf("Virtual screen {n}", &[("n", &added.to_string())]),
+                        TabKind::Added,
+                    )
+                }
+                SCREEN_VIRTUAL if super_screen => {
+                    (tr("Super Screen").to_string(), TabKind::Virtual)
+                }
+                kind => {
+                    own += 1;
+                    (
+                        trf("Screen {n}", &[("n", &own.to_string())]),
+                        if kind == SCREEN_VIRTUAL {
+                            TabKind::Virtual
+                        } else {
+                            TabKind::Own
+                        },
+                    )
+                }
+            },
+        )
+        .collect()
+}
+
 /// That PC's screen `step` (1: next, -1: previous) from `current` of `count`, round the end.
 pub(crate) fn stepped_screen(current: u8, count: u8, step: i8) -> u8 {
     if count == 0 {
@@ -4363,6 +4589,8 @@ mod tests {
             MENU_VOLUME,
             MENU_NEXT_SCREEN,
             MENU_PREVIOUS_SCREEN,
+            MENU_ADD_SCREEN,
+            MENU_REMOVE_SCREEN,
             MENU_END,
             MENU_LOCK_AFTER,
         ];

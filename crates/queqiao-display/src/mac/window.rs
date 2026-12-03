@@ -830,6 +830,35 @@ impl Window {
         self.add_menu_items(items);
     }
 
+    /// The submenu's items made again (that PC's screens, told again when they change): those with `ids` go first.
+    pub fn replace_submenu(&self, title: &str, items: &[(u16, &str)], ids: std::ops::Range<u16>) {
+        self.menu
+            .borrow_mut()
+            .retain(|(id, _, _)| !ids.contains(id));
+        self.add_submenu(title, items);
+    }
+
+    /// Tests: the title bar's tabs (Windows only: none here).
+    pub fn screen_tabs(&self) -> (Vec<crate::model::ScreenTab>, usize, bool) {
+        (Vec::new(), 0, false)
+    }
+
+    /// Tests: a click on the title bar (Windows only: none here).
+    pub fn click_title_bar_for_test(&self, _part: &str) -> bool {
+        false
+    }
+
+    /// Windows' title bar shows that PC's screens as tabs; here the window keeps the system's title bar (the
+    /// screens are in the control center's Screen group).
+    pub fn set_screen_tabs(
+        &self,
+        _name: &str,
+        _tabs: &[crate::model::ScreenTab],
+        _current: usize,
+        _can_add: bool,
+    ) {
+    }
+
     pub fn rename_menu_item(&self, id: u16, text: &str) {
         if let Some(item) = self.menu.borrow_mut().iter_mut().find(|item| item.0 == id) {
             item.1 = text.to_string();

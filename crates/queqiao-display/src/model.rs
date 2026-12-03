@@ -280,6 +280,33 @@ pub enum WindowEvent {
         id: u16,
         value: u8,
     },
+    /// The title bar's screen tabs (Windows): show that PC's screen, add a virtual screen beside its own, or take an
+    /// added one away again.
+    Screen(ScreenAction),
+}
+
+/// What a click in the screen tabs asks for (counted as `Message::Screens` counts that PC's screens).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenAction {
+    Show(u8),
+    Add,
+    Remove(u8),
+}
+
+/// One of that PC's screens as a tab of the session window's title bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScreenTab {
+    pub label: String,
+    pub kind: TabKind,
+}
+
+/// What a screen tab shows: one of that PC's own screens, a virtual one this session added beside them (it has a
+/// close button), or Queqiao's virtual screen standing in for them (Super Screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    Own,
+    Added,
+    Virtual,
 }
 
 /// What an entry of the file transfer window is.

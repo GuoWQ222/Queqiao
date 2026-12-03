@@ -525,9 +525,11 @@ fn waits_for_gate(command: &Command) -> bool {
         Command::SuperScreen { width, height, .. } | Command::DisplayMode { width, height } => {
             width > 0 && height > 0
         }
-        Command::PrivacyOn | Command::Restart | Command::RestartQueqiao | Command::CtrlAltDel => {
-            true
-        }
+        Command::PrivacyOn
+        | Command::Restart
+        | Command::RestartQueqiao
+        | Command::CtrlAltDel
+        | Command::AddScreen { .. } => true,
         // Turning them off stays allowed: the microphone's capture stops, and the speakers get back only a mute this
         // session made.
         Command::Microphone(on) | Command::MuteSpeakers(on) => on,
@@ -586,6 +588,8 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::LockAfter(_)
         | Command::Pause(_)
         | Command::VideoCodec { .. }
+        | Command::AddScreen { .. }
+        | Command::RemoveScreen(_)
         | Command::Picture { .. } => "changed".into(),
     }
 }
@@ -907,6 +911,16 @@ fn super_size_mm(size: (u32, u32), scale: u16) -> (u32, u32) {
 /// Super Screen's scale set (and read back, as Windows takes a moment with a new monitor): a line for the report.
 #[cfg(windows)]
 fn set_super_scale(info: &queqiao_vdisplay::MonitorInfo, scale: u16) -> Result<String, String> {
+    set_monitor_scale(info, scale, "Super Screen")
+}
+
+/// A virtual monitor's scale set and read back (`what`: the report's name for it).
+#[cfg(windows)]
+fn set_monitor_scale(
+    info: &queqiao_vdisplay::MonitorInfo,
+    scale: u16,
+    what: &str,
+) -> Result<String, String> {
     use queqiao_vdisplay::topology;
     let started = Instant::now();
     loop {
@@ -915,7 +929,7 @@ fn set_super_scale(info: &queqiao_vdisplay::MonitorInfo, scale: u16) -> Result<S
         match (&set, &now) {
             (Ok(set), Ok((current, recommended, _, most))) if current == set => {
                 return Ok(format!(
-                    "Super Screen: scale {current} % (asked {scale} %; Windows recommends {recommended} %, allows up to {most} %)"
+                    "{what}: scale {current} % (asked {scale} %; Windows recommends {recommended} %, allows up to {most} %)"
                 ));
             }
             _ if started.elapsed() < Duration::from_secs(3) => {
@@ -1053,6 +1067,150 @@ fn stand_in_screen(
         peer.send_data(Message::Notice(queqiao_core::protocol::NO_SCREEN_STAND_IN.into()).encode());
     }
     Ok(index)
+}
+
+/// A screen added beside this PC's own (`Command::AddScreen`; the user, 2026-12-03, for a user's request: a "+" beside
+/// the screens' tabs): monitor `id` of Queqiao's display driver (2 to 4; 1 is Super Screen's),
+/// added by the service (or this agent's own driver handle, without the service), turned on to the right of the
+/// screens that are on, which stay as they are, at the scale asked for. The monitor and its index among the screens
+/// the capture counts; taken away again if it does not come up.
+#[cfg(windows)]
+fn add_screen(
+    links: &mut Links,
+    id: u32,
+    mode: (u32, u32, u32),
+    scale: u16,
+    lines: &mut Vec<String>,
+) -> Result<(queqiao_vdisplay::MonitorInfo, usize), String> {
+    use queqiao_vdisplay::{Mode, MonitorConfig, MonitorInfo, VirtualDisplay, topology};
+    let size_mm = super_size_mm((mode.0, mode.1), scale);
+    let info = match links.service.as_mut() {
+        Some(service) => {
+            let (low, high, target) = service.add_monitor(id, mode, size_mm)?;
+            MonitorInfo::located(id, low, high, target, Mode::new(mode.0, mode.1, mode.2))
+        }
+        None => {
+            let mut own = OWN_DRIVER
+                .lock()
+                .map_err(|_| "the display driver's lock broke".to_string())?;
+            if own.is_none() {
+                *own = Some(VirtualDisplay::open().map_err(|e| {
+                    format!(
+                        "adding a screen needs the Queqiao service, or Queqiao run as an administrator ({})",
+                        e.message()
+                    )
+                })?);
+            }
+            let driver = own.as_ref().ok_or("no display driver")?;
+            let _ = driver.remove_monitor(id);
+            driver
+                .add_monitor(
+                    &MonitorConfig::new(id, Mode::new(mode.0, mode.1, mode.2))
+                        .physical_size_mm(size_mm.0, size_mm.1),
+                )
+                .map_err(|e| e.message())?
+        }
+    };
+    // Windows sets a new monitor up in a moment: each step is tried for up to 8 s.
+    let mut placed = || -> Result<(String, usize), String> {
+        let waited = Instant::now();
+        let too_long = || waited.elapsed() > Duration::from_secs(8);
+        loop {
+            match topology::beside(&info) {
+                Ok(()) => break,
+                Err(_) if !too_long() => std::thread::sleep(Duration::from_millis(200)),
+                Err(error) => {
+                    return Err(format!(
+                        "the screen could not be put beside this PC's own: {}",
+                        error.message()
+                    ));
+                }
+            }
+        }
+        let name = loop {
+            if let Ok(Some(name)) = topology::gdi_name(&info) {
+                break name;
+            }
+            if too_long() {
+                return Err("Windows did not set the added screen up (it has no name)".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        lines.push(match set_monitor_scale(&info, scale, "added screen") {
+            Ok(line) => line,
+            Err(error) => format!("added screen: {error}"),
+        });
+        loop {
+            if let Some(index) = queqiao_capture::screen_index_named(&name) {
+                return Ok((name, index));
+            }
+            if too_long() {
+                return Err("the added screen is not among the screens".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    match placed() {
+        Ok((name, index)) => {
+            lines.push(format!(
+                "a screen added beside this PC's own: {}x{} at {} Hz, {name} (monitor {id}), screen {}",
+                mode.0,
+                mode.1,
+                mode.2,
+                index + 1
+            ));
+            Ok((info, index))
+        }
+        Err(error) => {
+            remove_added_screen(links, id);
+            Err(error)
+        }
+    }
+}
+
+/// An added screen taken away (its monitor goes; Windows puts its windows on the screens left).
+#[cfg(windows)]
+fn remove_added_screen(links: &mut Links, id: u32) {
+    if let Some(service) = links.service.as_mut() {
+        let _ = service.remove_monitor(id);
+    } else if let Ok(own) = OWN_DRIVER.lock()
+        && let Some(driver) = own.as_ref()
+    {
+        let _ = driver.remove_monitor(id);
+    }
+}
+
+/// What each screen the capture counts is (`Message::ScreenKinds`): added by this session, Queqiao's virtual screen
+/// standing in (Super Screen, or no screen on), or this PC's own.
+#[cfg(windows)]
+fn screen_kinds(added: &[(u32, queqiao_vdisplay::MonitorInfo)]) -> Vec<u8> {
+    use queqiao_core::protocol::{SCREEN_ADDED, SCREEN_OWN, SCREEN_VIRTUAL};
+    use queqiao_vdisplay::topology;
+    let added: Vec<String> = added
+        .iter()
+        .filter_map(|(_, info)| topology::gdi_name(info).ok().flatten())
+        .collect();
+    let standing_in = SUPER_MONITOR
+        .lock()
+        .ok()
+        .and_then(|monitor| *monitor)
+        .and_then(|monitor| topology::gdi_name(&monitor).ok().flatten());
+    queqiao_capture::screen_names()
+        .unwrap_or_default()
+        .iter()
+        .map(|name| {
+            if added.iter().any(|one| one.eq_ignore_ascii_case(name)) {
+                SCREEN_ADDED
+            } else if standing_in
+                .as_ref()
+                .is_some_and(|one| one.eq_ignore_ascii_case(name))
+            {
+                SCREEN_VIRTUAL
+            } else {
+                SCREEN_OWN
+            }
+        })
+        .collect()
 }
 
 /// The virtual monitor (just added) made the only screen and kept so, its scale set; its index among the screens the
@@ -1654,6 +1812,43 @@ fn session_with(
     }
     // Super Screen: on (the screen shown before it), or off.
     let mut super_screen: Option<usize> = None;
+    // Screens added beside this PC's own (Command::AddScreen): the display driver's monitor id and the monitor. They
+    // go when the session ends (with Super Screen's, leave_super_screen) or when Super Screen comes on.
+    #[cfg(windows)]
+    let mut added_screens: Vec<(u32, queqiao_vdisplay::MonitorInfo)> = Vec::new();
+    // That PC's screens for the viewer's tabs and menu: their sizes and the one shown, then what each is and how many
+    // more may be added (an agent before 2026-12-03 sent the sizes once, when the channel opened).
+    macro_rules! send_screens {
+        () => {{
+            if let Ok(list) = queqiao_capture::screens() {
+                let sizes = list
+                    .iter()
+                    .map(|s| (s.width.min(65535) as u16, s.height.min(65535) as u16))
+                    .collect();
+                let current = screen_index.min(255) as u8;
+                peer.send_data(Message::Screens { current, sizes }.encode());
+                #[cfg(windows)]
+                let (mut kinds, more) = (
+                    screen_kinds(&added_screens),
+                    if helper || super_screen.is_some() || options.logon {
+                        0
+                    } else {
+                        queqiao_core::protocol::MAX_ADDED_SCREENS
+                            .saturating_sub(added_screens.len() as u8)
+                    },
+                );
+                #[cfg(not(windows))]
+                let (mut kinds, more) = (vec![queqiao_core::protocol::SCREEN_OWN; list.len()], 0u8);
+                kinds.resize(list.len(), queqiao_core::protocol::SCREEN_OWN);
+                if super_screen.is_some()
+                    && let Some(kind) = kinds.get_mut(screen_index)
+                {
+                    *kind = queqiao_core::protocol::SCREEN_VIRTUAL;
+                }
+                peer.send_data(Message::ScreenKinds { kinds, more }.encode());
+            }
+        }};
+    }
     let mut trust_checked = Instant::now();
     // Requests of other devices and "end this session" from the account, looked at four times a second.
     let mut interruptions_checked = Instant::now();
@@ -2349,6 +2544,20 @@ fn session_with(
                                 if let Some(line) = changed_mode.restore() {
                                     lines.push(line);
                                 }
+                                // Super Screen is the only screen: the screens added beside this PC's own go first
+                                // (the one shown then is the main screen, for Super Screen to come back to).
+                                if !added_screens.is_empty() {
+                                    let shown_added = screen_kinds(&added_screens)
+                                        .get(screen_index)
+                                        == Some(&queqiao_core::protocol::SCREEN_ADDED);
+                                    for (id, _) in added_screens.drain(..) {
+                                        remove_added_screen(links, id);
+                                    }
+                                    lines.push("Super Screen: the screens added beside this PC's own taken away".into());
+                                    if shown_added {
+                                        screen_index = 0;
+                                    }
+                                }
                                 let before = super_screen.unwrap_or(screen_index);
                                 enter_super_screen(links, mode, scale, lines).map(|index| {
                                     super_screen = Some(before);
@@ -2407,6 +2616,160 @@ fn session_with(
                         peer.send_data(
                             display_modes_message(screen_index, &changed_mode, helper).encode(),
                         );
+                        send_screens!();
+                    }
+                    Some(Message::Command(Command::AddScreen {
+                        width,
+                        height,
+                        scale,
+                    })) => {
+                        #[cfg(windows)]
+                        let outcome: Result<usize, String> = if helper {
+                            Err("Someone helping from another account cannot add screens to this PC.".into())
+                        } else if super_screen.is_some() {
+                            Err("Super Screen is on: turn it off to add a screen beside this PC's own.".into())
+                        } else if added_screens.len()
+                            >= usize::from(queqiao_core::protocol::MAX_ADDED_SCREENS)
+                        {
+                            const _: () = assert!(queqiao_core::protocol::MAX_ADDED_SCREENS == 3);
+                            Err(
+                                "At most three virtual screens can be added beside this PC's own."
+                                    .into(),
+                            )
+                        } else {
+                            let id = (2..)
+                                .find(|id| !added_screens.iter().any(|(used, _)| used == id))
+                                .unwrap_or(2);
+                            let mode = if width == 0 || height == 0 {
+                                (1920, 1080, 60)
+                            } else {
+                                (
+                                    u32::from(width.clamp(640, 7680)) & !1,
+                                    u32::from(height.clamp(480, 4320)) & !1,
+                                    60,
+                                )
+                            };
+                            let scale = if scale == 0 {
+                                default_super_scale(mode.1)
+                            } else {
+                                scale.clamp(100, 500)
+                            };
+                            // The screen left gets its own resolution back, as when another screen is shown.
+                            if let Some(line) = changed_mode.restore() {
+                                lines.push(line);
+                            }
+                            add_screen(links, id, mode, scale, lines).map(|(info, index)| {
+                                added_screens.push((id, info));
+                                index
+                            })
+                        };
+                        #[cfg(not(windows))]
+                        let outcome: Result<usize, String> = {
+                            let _ = (width, height, scale);
+                            Err(
+                                "Screens can be added beside a PC's own on Windows only for now."
+                                    .into(),
+                            )
+                        };
+                        match outcome {
+                            Ok(index) => {
+                                let before = screen_index;
+                                match reopen!(index, "a screen added") {
+                                    Ok(()) => screen_index = index,
+                                    Err(error) => {
+                                        lines.push(format!(
+                                            "the added screen cannot be shown: {error}"
+                                        ));
+                                        if let Err(again) =
+                                            reopen!(before, "the screen before again")
+                                        {
+                                            return Err(format!(
+                                                "the screen cannot be captured after a screen was added: {again}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                peer.send_data(
+                                    display_modes_message(screen_index, &changed_mode, helper)
+                                        .encode(),
+                                );
+                            }
+                            Err(error) => {
+                                lines.push(format!("no screen added: {error}"));
+                                peer.send_data(
+                                    Message::Notice(queqiao_core::text::tr_known(&error)).encode(),
+                                );
+                            }
+                        }
+                        send_screens!();
+                    }
+                    Some(Message::Command(Command::RemoveScreen(index))) => {
+                        #[cfg(windows)]
+                        {
+                            let names = queqiao_capture::screen_names().unwrap_or_default();
+                            let named = names.get(usize::from(index)).cloned();
+                            let at = named.as_ref().and_then(|name| {
+                                added_screens.iter().position(|(_, info)| {
+                                    queqiao_vdisplay::topology::gdi_name(info)
+                                        .ok()
+                                        .flatten()
+                                        .is_some_and(|one| one.eq_ignore_ascii_case(name))
+                                })
+                            });
+                            match (at, named) {
+                                (Some(at), Some(name)) => {
+                                    let (id, _) = added_screens.remove(at);
+                                    // The screen shown, by name: the counting changes as one goes.
+                                    let shown = names.get(screen_index).cloned();
+                                    remove_added_screen(links, id);
+                                    let waited = Instant::now();
+                                    while waited.elapsed() < Duration::from_secs(4)
+                                        && queqiao_capture::screen_index_named(&name).is_some()
+                                    {
+                                        std::thread::sleep(Duration::from_millis(200));
+                                    }
+                                    let next = shown
+                                        .filter(|shown| !shown.eq_ignore_ascii_case(&name))
+                                        .and_then(|shown| {
+                                            queqiao_capture::screen_index_named(&shown)
+                                        })
+                                        .unwrap_or(0);
+                                    if let Some(line) = changed_mode.restore() {
+                                        lines.push(line);
+                                    }
+                                    if let Err(error) = reopen!(next, "an added screen taken away")
+                                    {
+                                        return Err(format!(
+                                            "the screen cannot be captured after an added screen went: {error}"
+                                        ));
+                                    }
+                                    screen_index = next;
+                                    lines.push(format!(
+                                        "command from the viewer: the added screen {} ({name}) taken away; screen {} shown",
+                                        usize::from(index) + 1,
+                                        next + 1
+                                    ));
+                                    peer.send_data(
+                                        display_modes_message(screen_index, &changed_mode, helper)
+                                            .encode(),
+                                    );
+                                }
+                                _ => {
+                                    let n = (usize::from(index) + 1).to_string();
+                                    lines.push(format!(
+                                        "command from the viewer: screen {n} was not added in this session: it stays"
+                                    ));
+                                    let notice = queqiao_core::text::trf(
+                                        "Screen {n} was not added in this session: it stays.",
+                                        &[("n", &n)],
+                                    );
+                                    peer.send_data(Message::Notice(notice).encode());
+                                }
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = index;
+                        send_screens!();
                     }
                     Some(Message::Command(Command::DisplayMode { width, height })) => {
                         let (width, height) = (u32::from(width), u32::from(height));
@@ -2780,6 +3143,7 @@ fn session_with(
                         };
                         lines.push(format!("command from the viewer: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());
+                        send_screens!();
                     }
                     Some(Message::Command(Command::MaxBitrate(kbit))) => {
                         // 0.5 to 200 Mbit/s; 0 goes back to the preset.
@@ -3011,15 +3375,8 @@ fn session_with(
                                 .encode(),
                         );
                     }
-                    // The viewer can offer the other screens in its menu.
-                    if let Ok(list) = queqiao_capture::screens() {
-                        let sizes = list
-                            .iter()
-                            .map(|s| (s.width.min(65535) as u16, s.height.min(65535) as u16))
-                            .collect();
-                        let current = screen_index.min(255) as u8;
-                        peer.send_data(Message::Screens { current, sizes }.encode());
-                    }
+                    // The viewer can offer the other screens in its menu and tabs.
+                    send_screens!();
                     peer.send_data(
                         display_modes_message(screen_index, &changed_mode, helper).encode(),
                     );

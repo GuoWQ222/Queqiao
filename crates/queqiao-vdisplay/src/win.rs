@@ -726,6 +726,85 @@ pub mod topology {
         win32(unsafe { SetDisplayConfig(Some(&[path]), None, apply) } as u32)
     }
 
+    /// A screen added beside the PC's own: the virtual monitor turned on as well as the screens that are on, which stay
+    /// as they are (Windows' "Extend" for it alone), the desktop going on to the right onto it, level with the main
+    /// screen's top. A desktop PC turns a new monitor on by itself, a laptop keeps it off until told. Saved to
+    /// Windows' display database for this set of monitors (see [`only`]: Windows applies the layout it has stored for
+    /// a set whenever it looks at that set anew), unsaved where Windows refuses that. A monitor on already stays where
+    /// it is.
+    pub fn beside(m: &MonitorInfo) -> Result<()> {
+        use windows::Win32::Devices::Display::{
+            DISPLAYCONFIG_MODE_INFO_0, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            DISPLAYCONFIG_PIXELFORMAT_32BPP, DISPLAYCONFIG_SOURCE_MODE,
+        };
+        use windows::Win32::Foundation::POINTL;
+        let (mut paths, mut modes) = query(QDC_ONLY_ACTIVE_PATHS)?;
+        if paths.iter().any(|p| is_ours(p, m)) {
+            return Ok(());
+        }
+        let (all, _) = query(QDC_ALL_PATHS)?;
+        // A source of the virtual adapter that no screen on uses (another added screen may use one).
+        let same_source = |a: &DISPLAYCONFIG_PATH_INFO, b: &DISPLAYCONFIG_PATH_INFO| {
+            a.sourceInfo.adapterId.LowPart == b.sourceInfo.adapterId.LowPart
+                && a.sourceInfo.adapterId.HighPart == b.sourceInfo.adapterId.HighPart
+                && a.sourceInfo.id == b.sourceInfo.id
+        };
+        let mut path = *all
+            .iter()
+            .find(|p| {
+                is_ours(p, m)
+                    && p.targetInfo.targetAvailable.as_bool()
+                    && !paths.iter().any(|on| same_source(on, p))
+            })
+            .ok_or_else(|| Error::from(WIN32_ERROR(1168).to_hresult()))?;
+        // Right of every screen on.
+        let right = modes
+            .iter()
+            .filter(|mode| mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .map(|mode| {
+                let source = unsafe { mode.Anonymous.sourceMode };
+                source.position.x + source.width as i32
+            })
+            .max()
+            .unwrap_or(0);
+        let placed = modes.len() as u32;
+        modes.push(DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            id: path.sourceInfo.id,
+            adapterId: path.sourceInfo.adapterId,
+            Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                    width: m.preferred.width,
+                    height: m.preferred.height,
+                    pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                    position: POINTL { x: right, y: 0 },
+                },
+            },
+        });
+        path.flags = DISPLAYCONFIG_PATH_ACTIVE;
+        path.sourceInfo.Anonymous.modeInfoIdx = placed;
+        path.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        paths.push(path);
+        let apply = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+        let set = |paths: &[DISPLAYCONFIG_PATH_INFO], modes: &[DISPLAYCONFIG_MODE_INFO]| {
+            let modes = (!modes.is_empty()).then_some(modes);
+            win32(
+                unsafe { SetDisplayConfig(Some(paths), modes, apply | SDC_SAVE_TO_DATABASE) }
+                    as u32,
+            )
+            .or_else(|_| win32(unsafe { SetDisplayConfig(Some(paths), modes, apply) } as u32))
+        };
+        if set(&paths, &modes).is_ok() {
+            return Ok(());
+        }
+        // Where Windows wants to choose the new screen's mode itself: placed by Windows (to the right as a rule).
+        if let Some(ours) = paths.last_mut() {
+            ours.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        }
+        modes.pop();
+        set(&paths, &modes)
+    }
+
     /// Whether any display other than this monitor is active (Windows turned a PC's own screen on again while Super
     /// Screen should be the only one).
     pub fn others_active(m: &MonitorInfo) -> Result<bool> {

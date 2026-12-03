@@ -745,6 +745,21 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
                         done.unwrap_or_else(|error| format!("not done: {error}"))
                     ));
                 }
+                ToService::RemoveMonitor(id) => {
+                    // 0 would be every monitor (the driver's "all"): RemoveMonitors does that.
+                    if id > 0
+                        && let Some(driver) = current.virtual_display.as_ref()
+                    {
+                        log::line(&format!(
+                            "session {}: the agent's virtual monitor {id}: {}",
+                            current.session,
+                            match driver.remove_monitor(id) {
+                                Ok(()) => "removed".to_string(),
+                                Err(error) => format!("not removed: {}", error.message()),
+                            }
+                        ));
+                    }
+                }
                 ToService::RemoveMonitors => {
                     if current.virtual_display.take().is_some() {
                         log::line(&format!(
