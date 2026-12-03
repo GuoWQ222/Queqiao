@@ -588,6 +588,13 @@ pub struct Window {
 }
 
 impl Window {
+    /// As [`Window::new`], hidden at once (until [`Window::set_visible`]): a session for files or a command line only.
+    pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
+        let window = Self::new(title, width, height)?;
+        window.set_visible(false);
+        Ok(window)
+    }
+
     /// A window whose drawing area is `width` x `height` points (the size a person sees on any screen, as X11's
     /// pixels at 100 %); its size in pixels is `client_size`.
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {

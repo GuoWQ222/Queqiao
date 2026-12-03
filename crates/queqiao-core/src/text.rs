@@ -303,6 +303,10 @@ const CHINESE: &[(&str, &str)] = &[
         "无法连接到 {name}：{error}",
     ),
     (
+        "no connection was made within 30 seconds",
+        "30 秒内未能建立连接",
+    ),
+    (
         "{name} is offline: Queqiao is not running there.",
         "{name} 不在线：那台电脑上没有运行鹊桥。",
     ),

@@ -278,7 +278,7 @@ const WINDOW_TEST_STEPS: u8 = 14;
 /// A notice the agent sent at most this long before ending the session explains why it ended.
 const NOTICE_BEFORE_LEAVE: Duration = Duration::from_secs(3);
 
-/// A session that is not connected after this long is given up.
+/// A session that is not connected after this long is given up ("no connection was made within 30 seconds" says so).
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -678,13 +678,30 @@ pub(crate) fn run_session(
         })
         .encode(),
     );
+    // Opened for files or a command line only (the device list's Send files and Command line; the user, 2026-12-02:
+    // "open a remote terminal or start a file transfer directly, without opening the remote desktop view", and
+    // 2026-12-03: "The remote desktop window flashes on screen and closes almost immediately"): the session's window is
+    // never shown, the file transfer or command line window comes at once (that PC's side once it is connected), the
+    // other PC makes no pictures and sends no sound (Pause, its first command after the codec), and the session ends
+    // with the last of those windows (and the last file on its way).
+    let side_only = options.then.is_some();
+    if side_only {
+        peer.send_data(Message::Command(Command::Pause(true)).encode());
+    }
     let width = options.width.unwrap_or(1280);
-    let mut window = Window::new(&format!("Queqiao - {agent}"), width, width * 9 / 16)
-        .map_err(|e| format!("window: {}", describe(e)))?;
+    let title = format!("Queqiao - {agent}");
+    let mut window = if side_only {
+        Window::new_hidden(&title, width, width * 9 / 16)
+    } else {
+        Window::new(&title, width, width * 9 / 16)
+    }
+    .map_err(|e| format!("window: {}", describe(e)))?;
     // Connect chosen in the main window: the session's window takes the keyboard (it stayed with the main window,
     // 2026-12-02), unless the person went on to another program while the connection was made.
     #[cfg(windows)]
-    lines.push(if window.take_keyboard_from_queqiao() {
+    lines.push(if side_only {
+        "window: hidden (files or a command line only)".to_string()
+    } else if window.take_keyboard_from_queqiao() {
         "window: in front, with the keyboard".to_string()
     } else {
         "window: shown without the keyboard (another program is in front)".to_string()
@@ -1181,14 +1198,16 @@ pub(crate) fn run_session(
             let _ = back.send(queqiao_display::pick_files(Some(owner), &title));
         });
     };
-    // What the main window asked for, done once the session is up.
-    let mut then = options.then;
-    // Opened for files or a command line only (the device list's Send files and Command line; the user, 2026-12-02:
-    // "open a remote terminal or start a file transfer directly, without opening the remote desktop view"): the window
-    // shows the connecting only. Once that window is open the session's own hides, the other PC makes no pictures and
-    // sends no sound (Pause), and the session ends with the last of those windows (and the last file on its way).
-    let side_only = then.is_some();
-    let mut side_open = false;
+    // What the main window asked for (files or a command line only, see `side_only`): its window now. That PC's
+    // folders are asked for once the files channel opens; the command line is opened there once the session is.
+    match options.then {
+        Some(Then::Terminal) => terminals.open_early(agent, lines),
+        Some(Then::Files) => files_ui.open(&mut transfers, lines),
+        None => {}
+    }
+    if side_only {
+        lines.push("files or command line only: no desktop view, no pictures".into());
+    }
     // Queqiao's bar at the top (tucked away when the pointer leaves it): the other PC's name with the delay's dot and
     // the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
@@ -1584,6 +1603,20 @@ pub(crate) fn run_session(
                 "could not connect within {} s",
                 CONNECT_LIMIT.as_secs()
             ));
+            // Files or a command line only: no session window showed the connecting, and the window that came would
+            // go without a word.
+            if side_only && options.may_ask() {
+                show_error(
+                    tr("Queqiao"),
+                    &trf(
+                        "Could not connect to {name}: {error}",
+                        &[
+                            ("name", agent),
+                            ("error", tr("no connection was made within 30 seconds")),
+                        ],
+                    ),
+                );
+            }
             break;
         }
         let pump_start = Instant::now();
@@ -2050,7 +2083,10 @@ pub(crate) fn run_session(
                     window.set_game_mouse(false);
                     window.check_menu_item(MENU_GAME_MOUSE, false);
                 }
-                window.set_visible(!boss_hidden);
+                // Files or a command line only: the session's window stays hidden.
+                if !side_only {
+                    window.set_visible(!boss_hidden);
+                }
                 if sound_on {
                     player.set_muted(boss_hidden);
                     let command = if boss_hidden {
@@ -2491,7 +2527,7 @@ pub(crate) fn run_session(
         }
         terminals.poll(&peer, lines);
         // Files still on their way keep it until they are there.
-        if side_open
+        if side_only
             && !files_ui.is_open()
             && !terminals.lines.values().any(|line| line.window.is_some())
             && !transfers.busy()
@@ -2535,19 +2571,7 @@ pub(crate) fn run_session(
                 PeerEvent::Connected => connected_after = Some(started.elapsed()),
                 PeerEvent::ChannelOpen => {
                     channel_open = true;
-                    match then.take() {
-                        Some(Then::Terminal) => terminals.open(&peer, agent, false, lines),
-                        Some(Then::Files) => files_ui.open(&mut transfers, lines),
-                        None => {}
-                    }
-                    if side_only && !side_open {
-                        side_open = true;
-                        window.set_visible(false);
-                        peer.send_data(Message::Command(Command::Pause(true)).encode());
-                        lines.push(
-                            "files or command line only: no desktop view, no pictures".into(),
-                        );
-                    }
+                    terminals.connected(&peer);
                     if !sound_on {
                         peer.send_data(Message::Command(Command::SoundOff).encode());
                     }
@@ -3515,6 +3539,9 @@ pub(crate) struct TerminalWindows {
     pub(crate) next_id: u32,
     /// Test: (the shell, its output so far, the test text seen, the exit code, the window size).
     pub(crate) test: Option<TerminalTest>,
+    /// Command lines whose window came before the session was connected (`open_early`): what was typed or resized in
+    /// them meanwhile, sent after their Open (`connected`).
+    held: BTreeMap<u32, Vec<Vec<u8>>>,
 }
 
 pub(crate) struct CommandLine {
@@ -3528,6 +3555,12 @@ pub(crate) struct CommandLine {
 
 /// The most output kept for a detached command line.
 pub(crate) const BACKLOG: usize = 256 * 1024;
+
+/// A command line's Open, at the size it starts with (the window tells its own next).
+fn open_message(id: u32) -> Vec<u8> {
+    let (cols, rows) = TERMINAL_SIZE;
+    TerminalMessage::Open { id, cols, rows }.encode()
+}
 
 /// What can be done with a command line from the session menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3563,6 +3596,30 @@ pub(crate) fn terminal_test_input(shell: &str) -> &'static str {
 
 impl TerminalWindows {
     fn open(&mut self, peer: &Peer, agent: &str, test: bool, lines: &mut Vec<String>) {
+        if let Some(id) = self.open_window(agent, test, lines) {
+            peer.send_stream(Stream::Terminal, open_message(id));
+        }
+    }
+
+    /// A command line's window now, before the session is connected: opened there by `connected`.
+    fn open_early(&mut self, agent: &str, lines: &mut Vec<String>) {
+        if let Some(id) = self.open_window(agent, false, lines) {
+            self.held.insert(id, Vec::new());
+        }
+    }
+
+    /// The session is connected: the command lines whose windows came first are opened there, then what was typed or
+    /// resized in them meanwhile goes.
+    fn connected(&mut self, peer: &Peer) {
+        for (id, waiting) in std::mem::take(&mut self.held) {
+            peer.send_stream(Stream::Terminal, open_message(id));
+            for message in waiting {
+                peer.send_stream(Stream::Terminal, message);
+            }
+        }
+    }
+
+    fn open_window(&mut self, agent: &str, test: bool, lines: &mut Vec<String>) -> Option<u32> {
         self.next_id += 1;
         let id = self.next_id;
         let name = format!("{agent} #{id}");
@@ -3580,11 +3637,12 @@ impl TerminalWindows {
                 if test {
                     self.test = Some(TerminalTest::default());
                 }
-                let (cols, rows) = TERMINAL_SIZE;
-                let open = TerminalMessage::Open { id, cols, rows };
-                peer.send_stream(Stream::Terminal, open.encode());
+                Some(id)
             }
-            Err(error) => lines.push(format!("command line: no window ({error})")),
+            Err(error) => {
+                lines.push(format!("command line: no window ({error})"));
+                None
+            }
         }
     }
 
@@ -3741,6 +3799,7 @@ impl TerminalWindows {
                 continue;
             };
             while let Some(event) = window.try_event() {
+                let closing = matches!(event, TerminalEvent::Closed);
                 let message = match event {
                     TerminalEvent::Input(data) => TerminalMessage::Input { id, data },
                     TerminalEvent::Resize(cols, rows) => {
@@ -3754,10 +3813,16 @@ impl TerminalWindows {
                         TerminalMessage::Close { id }
                     }
                 };
-                peer.send_stream(Stream::Terminal, message.encode());
+                // Not opened there yet: kept for then (one closed before is never opened).
+                match self.held.get_mut(&id) {
+                    Some(waiting) if !closing => waiting.push(message.encode()),
+                    Some(_) => {}
+                    None => peer.send_stream(Stream::Terminal, message.encode()),
+                }
             }
         }
         for id in closed {
+            self.held.remove(&id);
             // In the test the window stays known, to read its helper's exit code at the end.
             if self.test.is_none() {
                 self.lines.remove(&id);

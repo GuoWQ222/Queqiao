@@ -59,6 +59,15 @@ impl Window {
     /// A window whose drawing area is `width` x `height`. It is shown without taking the keyboard focus
     /// from whatever the user is doing ([`Window::take_keyboard_from_queqiao`] takes it where that is safe).
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, true)
+    }
+
+    /// As [`Window::new`], never shown (until [`Window::set_visible`]): a session for files or a command line only.
+    pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, false)
+    }
+
+    fn create(title: &str, width: i32, height: i32, shown: bool) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
             let class = WNDCLASSEXW {
@@ -107,7 +116,9 @@ impl Window {
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), 0);
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_CHILDREN);
         }
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        if shown {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        }
         // Files dropped from Explorer come as WM_DROPFILES.
         unsafe { DragAcceptFiles(hwnd, true) };
         Ok(Self {

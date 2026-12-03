@@ -86,6 +86,15 @@ pub struct Window {
 impl Window {
     /// A window whose drawing area is `width` x `height`.
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, true)
+    }
+
+    /// As [`Window::new`], never shown (until [`Window::set_visible`]): a session for files or a command line only.
+    pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, false)
+    }
+
+    fn create(title: &str, width: i32, height: i32, shown: bool) -> Result<Self> {
         let (connection, screen_number) = x11rb::connect(None).map_err(x11_error)?;
         let screen = connection.setup().roots[screen_number].clone();
         let atoms = Atoms::new(&connection)
@@ -160,10 +169,12 @@ impl Window {
             slow: Vec::new(),
         };
         window.set_title(title);
-        window
-            .connection
-            .map_window(window.window)
-            .map_err(x11_error)?;
+        if shown {
+            window
+                .connection
+                .map_window(window.window)
+                .map_err(x11_error)?;
+        }
         window.connection.flush().map_err(x11_error)?;
         Ok(window)
     }
