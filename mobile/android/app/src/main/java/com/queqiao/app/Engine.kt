@@ -349,6 +349,19 @@ class Engine private constructor(context: Context) {
         command(JSONObject().put("touch", JSONObject().put("points", list).put("cancel", cancel)))
     }
 
+    /** A game controller's state ([Controllers]): XInput's button bits, triggers 0..1, sticks -1..1 (up positive). */
+    fun gamepad(index: Int, state: Controllers.State) = command(
+        JSONObject().put(
+            "gamepad",
+            JSONObject().put("index", index).put("buttons", state.buttons)
+                .put("lt", state.lt.toDouble()).put("rt", state.rt.toDouble())
+                .put("lx", state.lx.toDouble()).put("ly", state.ly.toDouble())
+                .put("rx", state.rx.toDouble()).put("ry", state.ry.toDouble()),
+        ),
+    )
+
+    fun gamepadGone(index: Int) = command(JSONObject().put("gamepad_gone", index))
+
     fun delta(dx: Int, dy: Int) = command(JSONObject().put("delta", JSONObject().put("dx", dx).put("dy", dy)))
 
     /**

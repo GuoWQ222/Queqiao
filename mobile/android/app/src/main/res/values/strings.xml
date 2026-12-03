@@ -256,4 +256,32 @@
     <string name="caption_tablet_touch">Every finger is a finger on that PC\'s touch screen: tap, hold, pinch and swipe as on a tablet</string>
     <string name="virtual_mouse">Virtual mouse</string>
     <string name="caption_virtual_mouse">A small touchpad over the picture with left, middle and right buttons and a wheel: it moves the PC\'s pointer while your fingers still touch where they land. Fold it with \"–\".</string>
+    <string name="page_peripherals">Peripherals</string>
+    <string name="peripherals_controllers">Controllers</string>
+    <string name="peripherals_keyboards">Keyboards</string>
+    <string name="peripherals_mice">Mice</string>
+    <string name="caption_peripherals">A controller, keyboard or mouse attached to this phone (Bluetooth, USB, a tablet\'s keyboard cover) works on the PC during the session.</string>
+    <string name="none_attached">None attached to this phone</string>
+    <string name="section_attached">Attached to this phone</string>
+    <string name="section_on_pc">On that PC</string>
+    <string name="controller_on_pc">Controller %1$d on the PC</string>
+    <string name="controller_press">Press a button to use it</string>
+    <string name="controllers_pc_yes">That PC plays this phone\'s controllers, each as a virtual Xbox controller (at most %1$d).</string>
+    <string name="controllers_pc_no">That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam\'s controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.</string>
+    <string name="controllers_pc_older">That PC\'s Queqiao does not play controllers yet: update Queqiao on that PC.</string>
+    <string name="controllers_how">Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC\'s controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.</string>
+    <string name="keyboards_how">Keys go to the PC as keys, never to this phone\'s input method: the PC\'s own keyboard layout and input method make the characters (switch them on the PC as there: Win+Space on Windows, or Shift in a Chinese input method). Ctrl+Alt+Enter keeps the mouse inside the picture or lets it out.</string>
+    <string name="keyboards_android">Android keeps some shortcuts for itself before any app sees them: the Windows key alone, Alt+Tab, the Windows key with some letters or the arrows, Ctrl+Space and Win+Space. Other keys typed with the Windows key held still reach the PC (Win+E, Win+R, Win+Shift+S). To send those too, turn on Queqiao keyboard in the phone\'s accessibility settings.</string>
+    <string name="keyboard_service_on">Queqiao keyboard is on: during a session every key of a keyboard goes to the PC.</string>
+    <string name="keyboard_service_off">Queqiao keyboard is off.</string>
+    <string name="keyboard_service_open">Open accessibility settings</string>
+    <string name="keyboard_service_restricted">If Android greys it out (Android 13 and later, for an app installed outside an app store): open this app\'s info, then ⋮, Allow restricted settings, and try again. The power and volume keys stay the phone\'s either way.</string>
+    <string name="mice_how">A mouse moves the PC\'s pointer; its buttons, wheel and side buttons (back, forward) are the PC\'s. A touchpad: one finger moves the pointer, two fingers scroll both ways, a pinch zooms (Ctrl+wheel, Android 14 and later), a tap or a click clicks.</string>
+    <string name="mouse_inside">Keep the mouse in the picture</string>
+    <string name="caption_mouse_inside">The phone\'s screen edges no longer stop the mouse: it moves as on the PC. Ctrl+Alt+Enter switches it too; leaving the app lets it out.</string>
+    <string name="mice_games">While the PC hides its pointer (a game looking around), the mouse goes as movement: Game mouse and its sensitivity are on the main page.</string>
+    <plurals name="attached">
+        <item quantity="one">%1$d attached</item>
+        <item quantity="other">%1$d attached</item>
+    </plurals>
 </resources>

@@ -74,6 +74,37 @@ object QIcons {
         lineTo(19f, 20.5f)
     }
 
+    /** A game controller. */
+    val Gamepad = icon("gamepad") {
+        moveTo(7f, 7f)
+        lineTo(17f, 7f)
+        arcTo(4.5f, 4.5f, 0f, false, true, 21.3f, 11f)
+        lineTo(22f, 16.5f)
+        arcTo(2.5f, 2.5f, 0f, false, true, 17.6f, 18.3f)
+        lineTo(15.5f, 15.5f)
+        lineTo(8.5f, 15.5f)
+        lineTo(6.4f, 18.3f)
+        arcTo(2.5f, 2.5f, 0f, false, true, 2f, 16.5f)
+        lineTo(2.7f, 11f)
+        arcTo(4.5f, 4.5f, 0f, false, true, 7f, 7f)
+        close()
+        moveTo(7.5f, 9.5f)
+        lineTo(7.5f, 13f)
+        moveTo(5.75f, 11.25f)
+        lineTo(9.25f, 11.25f)
+        dot(15.5f, 10.5f)
+        dot(17.5f, 12.3f)
+    }
+
+    /** A mouse seen from above. */
+    val Mouse = icon("mouse") {
+        box(6.5f, 3f, 17.5f, 21f, 5.5f)
+        moveTo(12f, 3f)
+        lineTo(12f, 9.5f)
+        moveTo(6.5f, 9.5f)
+        lineTo(17.5f, 9.5f)
+    }
+
     val Windows = icon("windows") {
         box(3f, 7.5f, 15.5f, 19f, 1.8f)
         moveTo(7.5f, 7.5f)

@@ -757,6 +757,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 it.viewOnly = choices.viewOnly
                 it.tabletTouch = choices.mode == SessionView.Mode.Touch && choices.tabletTouch && inputKinds.touch
                 it.virtualMouse = choices.mode == SessionView.Mode.Touch && choices.virtualMouse && !choices.viewOnly
+                it.controllers.limit = inputKinds.gamepads
                 it.smartMouse = choices.gameMouse
                 it.sensitivity = choices.sensitivity
                 it.frameRate = choices.fps

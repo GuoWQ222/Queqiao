@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +72,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -94,10 +96,15 @@ import kotlinx.coroutines.launch
 
 /** The control center's pages. */
 enum class ControlPage {
-    Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network;
+    Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network, Peripherals, Controllers, Keyboards, Mice;
 
-    /** The page a back goes to: More for the network status (it opens from there), else the main page. */
-    val parent: ControlPage get() = if (this == Network) More else Main
+    /** The page a back goes to: the one it opens from (More for the network status, Peripherals for its three). */
+    val parent: ControlPage
+        get() = when (this) {
+            Network -> More
+            Controllers, Keyboards, Mice -> Peripherals
+            else -> Main
+        }
 }
 
 /** The session's choices, for as long as the session screen is open (some kept for the next session). */
@@ -257,6 +264,9 @@ class SessionActions(
     private val context: Context,
     private val view: () -> SessionView?,
 ) {
+    /** The picture's view (its controllers, its mouse), while there is one. */
+    val sessionView: SessionView? get() = view()
+
     fun disconnect() = engine.disconnect()
 
     fun keys(vararg codes: Int) {
@@ -707,6 +717,10 @@ fun ControlCenter(
             ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
             ControlPage.Shortcuts -> ShortcutsPage(landscape, actions)
             ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
+            ControlPage.Peripherals -> PeripheralsPage(onPage)
+            ControlPage.Controllers -> ControllersPage(engine, actions)
+            ControlPage.Keyboards -> KeyboardsPage()
+            ControlPage.Mice -> MicePage(actions)
         }
     }
 }
@@ -734,6 +748,10 @@ private fun PageBar(page: ControlPage, onBack: () -> Unit) {
                     ControlPage.Security -> R.string.page_security
                     ControlPage.More -> R.string.page_more
                     ControlPage.Shortcuts -> R.string.page_shortcuts
+                    ControlPage.Peripherals -> R.string.page_peripherals
+                    ControlPage.Controllers -> R.string.peripherals_controllers
+                    ControlPage.Keyboards -> R.string.peripherals_keyboards
+                    ControlPage.Mice -> R.string.peripherals_mice
                     else -> R.string.page_network
                 },
             ),
@@ -879,6 +897,10 @@ private fun MainPage(
             QIcons.Picture, stringResource(R.string.page_display),
             stringResource(R.string.summary_picture, qualityName, choices.fps), "page_display",
         ) { onPage(ControlPage.Display) }
+        // A controller, a keyboard or a mouse attached to the phone: what each does on that PC.
+        PageRow(QIcons.Gamepad, stringResource(R.string.page_peripherals), "", "page_peripherals") {
+            onPage(ControlPage.Peripherals)
+        }
         PageRow(
             QIcons.Shield, stringResource(R.string.page_security),
             stringResource(if (choices.privacy) R.string.summary_privacy_on else R.string.summary_off), "page_security",
@@ -1518,3 +1540,152 @@ fun GestureGuide(onDone: () -> Unit) {
         }
     }
 }
+
+/** The phone's devices now, read again whenever one comes or goes while the page is shown. */
+@Composable
+private fun rememberAttached(): Controllers.Attached {
+    val context = LocalContext.current
+    var attached by remember { mutableStateOf(Controllers.attached(context)) }
+    DisposableEffect(Unit) {
+        val inputs = context.getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager
+        val listener = object : android.hardware.input.InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                attached = Controllers.attached(context)
+            }
+
+            override fun onInputDeviceRemoved(deviceId: Int) {
+                attached = Controllers.attached(context)
+            }
+
+            override fun onInputDeviceChanged(deviceId: Int) {
+                attached = Controllers.attached(context)
+            }
+        }
+        inputs.registerInputDeviceListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        onDispose { inputs.unregisterInputDeviceListener(listener) }
+    }
+    return attached
+}
+
+/** The peripherals: controllers, keyboards and mice attached to the phone, each with how many are there now. */
+@Composable
+private fun PeripheralsPage(onPage: (ControlPage) -> Unit) {
+    val attached = rememberAttached()
+    val resources = LocalContext.current.resources
+    val count = { n: Int ->
+        if (n == 0) resources.getString(R.string.none_attached) else resources.getQuantityString(R.plurals.attached, n, n)
+    }
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
+        PageRow(
+            QIcons.Gamepad, stringResource(R.string.peripherals_controllers), count(attached.controllers.size),
+            "page_controllers",
+        ) { onPage(ControlPage.Controllers) }
+        PageRow(
+            QIcons.Keyboard, stringResource(R.string.peripherals_keyboards), count(attached.keyboards.size),
+            "page_keyboards",
+        ) { onPage(ControlPage.Keyboards) }
+        PageRow(
+            QIcons.Mouse, stringResource(R.string.peripherals_mice), count(attached.mice.size), "page_mice",
+            last = true,
+        ) { onPage(ControlPage.Mice) }
+    }
+    Text(stringResource(R.string.caption_peripherals), color = Q.NightMuted, fontSize = 12.sp)
+}
+
+/** The devices of one kind attached to the phone, by name (and [note] for each, when there is one). */
+@Composable
+private fun AttachedList(devices: List<android.view.InputDevice>, note: (android.view.InputDevice) -> String = { "" }) {
+    SectionTitle(stringResource(R.string.section_attached))
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip).testTag("attached")) {
+        if (devices.isEmpty()) {
+            Text(
+                stringResource(R.string.none_attached), color = Q.NightMuted, fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
+        }
+        for (device in devices) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(device.name, color = Q.NightText, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                val said = note(device)
+                if (said.isNotEmpty()) Text(said, color = Q.Gold, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(text, color = Q.NightMuted, fontSize = 13.sp)
+}
+
+/** Controllers: whether that PC plays them, which of the phone's is which there, and how. */
+@Composable
+private fun ControllersPage(engine: Engine, actions: SessionActions) {
+    val attached = rememberAttached()
+    val kinds by engine.inputKinds.collectAsState()
+    val controllers = actions.sessionView?.controllers
+    val assigned by (controllers?.assigned ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap())).collectAsState()
+    val onPc = stringResource(R.string.controller_on_pc)
+    val press = stringResource(R.string.controller_press)
+    AttachedList(attached.controllers) { device ->
+        if (kinds.gamepads == 0) "" else assigned[device.id]?.let { onPc.format(it + 1) } ?: press
+    }
+    SectionTitle(stringResource(R.string.section_on_pc))
+    Note(
+        when {
+            kinds.gamepads > 0 -> stringResource(R.string.controllers_pc_yes, kinds.gamepads)
+            kinds.told -> stringResource(R.string.controllers_pc_no)
+            else -> stringResource(R.string.controllers_pc_older)
+        },
+    )
+    Note(stringResource(R.string.controllers_how))
+}
+
+/** Keyboards: keys go to the PC as keys; what Android keeps, and the accessibility service that sends it too. */
+@Composable
+private fun KeyboardsPage() {
+    val context = LocalContext.current
+    val attached = rememberAttached()
+    AttachedList(attached.keyboards)
+    Note(stringResource(R.string.keyboards_how))
+    SectionTitle(stringResource(R.string.keyboard_service))
+    // Read again when the page is shown again after the settings (the app comes back to the front).
+    var on by remember { mutableStateOf(KeyboardService.turnedOn(context)) }
+    DisposableEffect(Unit) {
+        val lifecycle = (context as? androidx.activity.ComponentActivity)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) on = KeyboardService.turnedOn(context)
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    Note(stringResource(R.string.keyboards_android))
+    Text(
+        stringResource(if (on) R.string.keyboard_service_on else R.string.keyboard_service_off),
+        color = if (on) Q.Gold else Q.NightText, fontSize = 14.sp, modifier = Modifier.testTag("keyboard_service_state"),
+    )
+    ActionRow(QIcons.Keys, stringResource(R.string.keyboard_service_open), "keyboard_service_open") {
+        KeyboardService.openSettings(context)
+    }
+    Note(stringResource(R.string.keyboard_service_restricted))
+}
+
+/** Mice and touchpads: what each does on that PC, and the mouse kept inside the picture. */
+@Composable
+private fun MicePage(actions: SessionActions) {
+    val attached = rememberAttached()
+    AttachedList(attached.mice)
+    Note(stringResource(R.string.mice_how))
+    var inside by remember { mutableStateOf(actions.sessionView?.mouseKeptInside == true) }
+    SwitchRow(
+        stringResource(R.string.mouse_inside), stringResource(R.string.caption_mouse_inside), inside, "mouse_inside",
+    ) {
+        inside = it
+        actions.sessionView?.mouseKeptInside = it
+    }
+    Note(stringResource(R.string.mice_games))
+}
+

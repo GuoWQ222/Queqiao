@@ -61,6 +61,13 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /** View only: nothing goes to the PC (taps, moves, scrolls, keys, text); zoom and pan of the picture still do. */
     @Volatile var viewOnly = false
+        set(value) {
+            field = value
+            controllers.viewOnly = value
+        }
+
+    /** Game controllers attached to the phone, played on that PC where it takes them ([Controllers.limit]). */
+    val controllers = Controllers(engine)
 
     /**
      * Tablet touch mode (touch mode, a PC that takes touch): every finger on the picture goes to that PC as a finger
@@ -210,6 +217,14 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     /** The mouse kept inside the picture (pointer capture, "immersive mouse": Ctrl+Alt+Enter). */
     private var immersive = false
 
+    /** The mouse kept inside the picture, as the Mice page switches it (and Ctrl+Alt+Enter). */
+    var mouseKeptInside: Boolean
+        get() = immersive
+        set(value) {
+            immersive = value
+            updateCapture()
+        }
+
     /** While moves go as movement. */
     private val relative: Boolean get() = pointerHidden && smartMouse
 
@@ -248,6 +263,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startPicture()
+        controllers.start(context)
         // A keyboard's keys come to the focused view: this one from the start, not only after a first touch.
         post { if (!hasFocus()) requestFocus() }
         // A mouse's, a touchpad's and a controller's events as they come, not gathered once a frame (Android 11+).
@@ -263,6 +279,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         letGo()
         liftTouches()
         removeCallbacks(touchesAgain)
+        controllers.stop()
         KeyboardFilter.leave(this)
         stopPicture()
         super.onDetachedFromWindow()
@@ -780,6 +797,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && controllers.motion(event)) return true
         if (!event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(event)
         val mouse = fromMouse(event)
         when (event.actionMasked) {
@@ -930,6 +948,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             // Android took the focus (a shortcut it keeps, the notification shade, another app): nothing stays held.
             letGo()
             liftTouches()
+            controllers.release()
             KeyboardFilter.leave(this)
         }
     }
@@ -1071,6 +1090,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
      * Win+E, Win+R, Win+Shift+S and the like still work.
      */
     fun hardwareKey(event: KeyEvent): Boolean {
+        if (controllers.key(event)) return true
         val code = event.keyCode
         if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_FORWARD) &&
             event.isFromSource(InputDevice.SOURCE_MOUSE)
