@@ -32,6 +32,7 @@ mod security_software;
 /// The Queqiao service's channels (requests, the desktop helper), on both systems.
 mod service_link;
 mod session;
+mod streams;
 mod ui;
 /// Wake-on-LAN: the magic packets, and this PC's cards (from Windows or from /sys/class/net).
 mod wake;

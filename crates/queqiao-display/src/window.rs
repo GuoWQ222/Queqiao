@@ -49,7 +49,14 @@ thread_local! {
     static CHECKS: RefCell<HashMap<u16, bool>> = RefCell::new(HashMap::new());
     /// The mouse buttons held down on the picture (bits 0 to 4): the title bar leaves the mouse to that PC meanwhile.
     static HELD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// Told where the pointer is while the window is dragged, and where it was let go (`Window::set_move_watch`); and
+    /// whether the window moved since the drag began (not resized).
+    static MOVE_WATCH: RefCell<Option<MoveWatch>> = const { RefCell::new(None) };
+    static MOVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Called with the pointer's place on the screen while the window is dragged (false), and once it is let go (true).
+pub type MoveWatch = Box<dyn FnMut(i32, i32, bool)>;
 
 pub struct Window {
     hwnd: HWND,
@@ -73,21 +80,28 @@ impl Window {
     /// A window whose drawing area is `width` x `height`. It is shown without taking the keyboard focus
     /// from whatever the user is doing ([`Window::take_keyboard_from_queqiao`] takes it where that is safe).
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, Start::Shown)
+        Self::create(title, width, height, Start::Shown, false)
+    }
+
+    /// A screen's own window (one of that PC's screens dragged off the session window's title bar): its bar has the
+    /// screen's tab, and at the top right a button that puts it back into the session window instead of closing it
+    /// (closing it does the same: `ScreenAction::Merge`). Not shown until `follow_pointer`.
+    pub fn new_detached(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, Start::Hidden, true)
     }
 
     /// As [`Window::new`], never shown (until [`Window::set_visible`]): a session for files or a command line only.
     pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, Start::Hidden)
+        Self::create(title, width, height, Start::Hidden, false)
     }
 
     /// As [`Window::new`], maximized from the start (made so, then shown as it is: no jump from the smaller size,
     /// and no keyboard taken); `width` x `height` when it is restored.
     pub fn new_maximized(title: &str, width: i32, height: i32) -> Result<Self> {
-        Self::create(title, width, height, Start::Maximized)
+        Self::create(title, width, height, Start::Maximized, false)
     }
 
-    fn create(title: &str, width: i32, height: i32, start: Start) -> Result<Self> {
+    fn create(title: &str, width: i32, height: i32, start: Start, detached: bool) -> Result<Self> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
             let class = WNDCLASSEXW {
@@ -113,7 +127,7 @@ impl Window {
             RegisterClassExW(&picture);
         });
         // The title bar is Queqiao's own (title_bar.rs): Windows asks for the frame while it makes the window.
-        title_bar::begin();
+        title_bar::begin(detached);
         let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() };
         let (outer_width, outer_height) = outer_size(width, height, dpi);
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
@@ -741,12 +755,88 @@ impl Window {
         title_bar::tabs(self.hwnd)
     }
 
-    /// Tests: a click on a part of the title bar, as the mouse gives it ("tab N", "close N", "add").
+    /// Whether the screens' tabs may be dragged off the title bar (`ScreenAction::Detach`).
+    pub fn set_detach(&self, on: bool) {
+        title_bar::set_detach(self.hwnd, on);
+    }
+
+    /// A screen's own window is dragged over this window's title bar (or not): the bar shows where it would go back.
+    pub fn set_drop_hint(&self, on: bool) {
+        title_bar::set_drop_hint(self.hwnd, on);
+    }
+
+    /// Whether the point `x`, `y` on the screen is over this window's title bar (as it is shown now).
+    pub fn bar_contains(&self, x: i32, y: i32) -> bool {
+        title_bar::contains(self.hwnd, POINT { x, y })
+    }
+
+    /// Where the pointer is while this window is dragged by its title bar, and where it is let go.
+    pub fn set_move_watch(&self, watch: Option<MoveWatch>) {
+        MOVE_WATCH.with_borrow_mut(|kept| *kept = watch);
+    }
+
+    /// A screen's own window just made from a tab dragged off: shown with its tab under the pointer, in front, and
+    /// dragged on with the pointer while the button that dragged the tab is held (as Windows drags a window by its
+    /// caption). False when the button was let go already (shown where the pointer is).
+    pub fn follow_pointer(&self) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+        };
+        let mut cursor = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut cursor) };
+        // The tab's middle under the pointer: from the window's corner to there.
+        let mut window = RECT::default();
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut window) };
+        let mut origin = POINT::default();
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut origin) };
+        let (tab_x, tab_y) = title_bar::part_place(self.hwnd, Part::Tab(0))
+            .map_or((60, title_bar::height(self.hwnd) / 2), |tab| {
+                ((tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2)
+            });
+        let (dx, dy) = (
+            origin.x - window.left + tab_x,
+            origin.y - window.top + tab_y,
+        );
+        let _ = unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOP),
+                cursor.x - dx,
+                cursor.y - dy,
+                0,
+                0,
+                SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+        };
+        let _ = unsafe { SetForegroundWindow(self.hwnd) };
+        // The primary button as the person has it (swapped for the left-handed).
+        let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        let held = unsafe { GetAsyncKeyState(i32::from(primary.0)) } as u16 & 0x8000 != 0;
+        if held {
+            // SC_MOVE with HTCAPTION: dragged by the mouse until the button comes up (the next pump runs it).
+            let _ = unsafe {
+                PostMessageW(
+                    Some(self.hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM((SC_MOVE | HTCAPTION) as usize),
+                    LPARAM(0),
+                )
+            };
+        }
+        held
+    }
+
+    /// Tests: a click on a part of the title bar, as the mouse gives it ("tab N", "close N", "add", "merge").
     pub fn click_title_bar_for_test(&self, part: &str) -> bool {
         let part = match part.split_once(' ') {
             Some(("tab", n)) => n.parse().ok().map(Part::Tab),
             Some(("close", n)) => n.parse().ok().map(Part::CloseTab),
             _ if part == "add" => Some(Part::Add),
+            _ if part == "merge" => Some(Part::Merge),
             _ => None,
         };
         let Some(corner) = part.and_then(|part| title_bar::part_corner(self.hwnd, part)) else {
@@ -849,6 +939,7 @@ impl Drop for Window {
         title_bar::end(self.hwnd);
         HELD.set(0);
         EVENTS.with_borrow_mut(Vec::clear);
+        MOVE_WATCH.with_borrow_mut(|watch| *watch = None);
     }
 }
 
@@ -909,21 +1000,22 @@ fn outer_size(width: i32, height: i32, dpi: u32) -> (i32, i32) {
 /// A click on the title bar: the window's own buttons act in title_bar.rs; the screens' are the session's; the control
 /// center opens under its button.
 fn title_bar_click(hwnd: HWND, part: Part) {
+    let (tabs, current, _) = title_bar::tabs(hwnd);
     match title_bar::click(hwnd, part) {
         Some(Part::Tab(index)) => {
-            let (_, current, _) = title_bar::tabs(hwnd);
-            if index != current {
-                push(WindowEvent::Screen(
-                    ScreenAction::Show(index.min(255) as u8),
-                ));
+            if let Some(tab) = tabs.get(index)
+                && index != current
+            {
+                push(WindowEvent::Screen(ScreenAction::Show(tab.screen)));
             }
         }
         Some(Part::CloseTab(index)) => {
-            push(WindowEvent::Screen(ScreenAction::Remove(
-                index.min(255) as u8
-            )));
+            if let Some(tab) = tabs.get(index) {
+                push(WindowEvent::Screen(ScreenAction::Remove(tab.screen)));
+            }
         }
         Some(Part::Add) => push(WindowEvent::Screen(ScreenAction::Add)),
+        Some(Part::Merge) => push(WindowEvent::Screen(ScreenAction::Merge)),
         Some(Part::ControlCenter) => {
             if crate::control_center::is_open() {
                 crate::control_center::close(false);
@@ -935,6 +1027,19 @@ fn title_bar_click(hwnd: HWND, part: Part) {
         }
         _ => {}
     }
+}
+
+/// The move watch told where the pointer is (`ended`: let go there).
+fn watch_move(ended: bool) {
+    let mut at = POINT::default();
+    if unsafe { GetCursorPos(&mut at) }.is_err() {
+        return;
+    }
+    MOVE_WATCH.with_borrow_mut(|watch| {
+        if let Some(watch) = watch.as_mut() {
+            watch(at.x, at.y, ended);
+        }
+    });
 }
 
 /// For the keyboard hook (same thread): a key event for the window.
@@ -1009,6 +1114,21 @@ extern "system" fn window_proc(
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_MOUSEMOVE => {
+            // A tab dragged off the bar: that screen in a window of its own (the session makes it; it follows the
+            // pointer from there).
+            if HELD.get() == 0
+                && !GAME_MOUSE.get()
+                && let Some(screen) = title_bar::tear_off(hwnd, point)
+            {
+                let mut at = point;
+                let _ = unsafe { ClientToScreen(hwnd, &mut at) };
+                push(WindowEvent::Screen(ScreenAction::Detach {
+                    screen,
+                    x: at.x,
+                    y: at.y,
+                }));
+                return LRESULT(0);
+            }
             // The title bar's while no button is held on the picture.
             if HELD.get() == 0 && !GAME_MOUSE.get() && title_bar::pointer(hwnd, point) {
                 return LRESULT(0);
@@ -1174,6 +1294,29 @@ extern "system" fn window_proc(
         }
         WM_KILLFOCUS => {
             push(WindowEvent::FocusLost);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        // A screen's own window closed (Alt+F4 on this PC's keyboard is that PC's; the taskbar's Close, the window
+        // menu's): it goes back into the session window instead.
+        WM_CLOSE if title_bar::detached(hwnd) => {
+            push(WindowEvent::Screen(ScreenAction::Merge));
+            LRESULT(0)
+        }
+        // Dragged by its title bar: where the pointer is, and where it was let go (a screen's own window goes back
+        // into the session window when let go over its title bar).
+        WM_ENTERSIZEMOVE => {
+            MOVED.set(false);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_MOVING => {
+            MOVED.set(true);
+            watch_move(false);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_EXITSIZEMOVE => {
+            if MOVED.replace(false) {
+                watch_move(true);
+            }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },

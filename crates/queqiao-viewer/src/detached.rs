@@ -1,0 +1,359 @@
+//! One of that PC's screens in a window of its own (Windows; 2026-12-03, a screen's tab dragged off the session
+//! window's title bar, the user's request for several windows, step 2).
+//!
+//! The screen comes on a video track of its own (`Command::StreamScreen`); this window decodes and shows it on a thread
+//! of its own, with its own D3D11 device, so neither window waits for the other. The mouse in it goes to that screen
+//! (`Message::TrackInput`), the keyboard to that PC as the session window's does. Its title bar has the screen's tab and,
+//! at the top right, a button that puts the screen back into the session window (closing the window does the same);
+//! dragged by its tab and let go over the session window's title bar, it goes back as well. The session decides each of
+//! these (`FromWindow`), and ends the window with `close`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
+use queqiao_core::protocol::{Message, VideoCodec};
+use queqiao_core::text::tr;
+use queqiao_display::{Presenter, ScreenAction, ScreenTab, Window, WindowEvent};
+use queqiao_transport::TrackSender;
+
+use crate::platform::describe;
+
+/// How long the window's loop waits for a frame before it looks at its messages again.
+const WAIT: Duration = Duration::from_millis(4);
+/// Pointer moves are sent at most this often (the last one of each such time).
+const MOVE_EVERY: Duration = Duration::from_millis(8);
+
+/// From the session to the window.
+pub(crate) enum ToWindow {
+    Frame {
+        data: Arc<[u8]>,
+        time_90khz: u64,
+        contiguous: bool,
+        codec: VideoCodec,
+    },
+    /// The screen counted anew (another was added or taken away): its tab.
+    Tab(ScreenTab),
+    Close,
+}
+
+/// From the window to the session.
+pub(crate) enum FromWindow {
+    /// Dragged by its title bar: the pointer is there now (on this PC's screen).
+    Moving { x: i32, y: i32 },
+    /// Let go there.
+    Dropped { x: i32, y: i32 },
+    /// Its button at the top right, or closed: back into the session window.
+    Merge,
+    /// It could not be made, or its picture cannot be shown.
+    Failed(String),
+}
+
+/// A screen's own window, on its thread.
+pub(crate) struct Detached {
+    /// The screen shown, as `Message::Screens` counts them.
+    pub(crate) screen: u8,
+    /// The video track it comes on.
+    pub(crate) track: u8,
+    to: Sender<ToWindow>,
+    from: Receiver<FromWindow>,
+    thread: Option<JoinHandle<Vec<String>>>,
+    pub(crate) frames: u32,
+}
+
+impl Detached {
+    /// The window for `tab` (on video track `track`), as large as `size` (its picture), following the pointer from
+    /// where the tab was dragged off.
+    pub(crate) fn open(
+        agent: &str,
+        tab: ScreenTab,
+        size: (u32, u32),
+        track: u8,
+        sender: TrackSender,
+    ) -> Detached {
+        let (to, inbox) = mpsc::channel();
+        let (outbox, from) = mpsc::channel();
+        let screen = tab.screen;
+        let agent = agent.to_string();
+        let failed = outbox.clone();
+        let thread = std::thread::Builder::new()
+            .name(format!("queqiao-screen{}", u32::from(screen) + 1))
+            .spawn(move || run(agent, tab, size, track, sender, inbox, outbox))
+            .map_err(|error| {
+                let _ = failed.send(FromWindow::Failed(format!("no thread: {error}")));
+            })
+            .ok();
+        Detached {
+            screen,
+            track,
+            to,
+            from,
+            thread,
+            frames: 0,
+        }
+    }
+
+    /// A frame of its track.
+    pub(crate) fn frame(
+        &mut self,
+        data: Arc<[u8]>,
+        time_90khz: u64,
+        contiguous: bool,
+        codec: VideoCodec,
+    ) {
+        self.frames += 1;
+        let _ = self.to.send(ToWindow::Frame {
+            data,
+            time_90khz,
+            contiguous,
+            codec,
+        });
+    }
+
+    /// Its screen counted anew.
+    pub(crate) fn set_tab(&mut self, tab: ScreenTab) {
+        self.screen = tab.screen;
+        let _ = self.to.send(ToWindow::Tab(tab));
+    }
+
+    /// What the window asked since the last call; a window whose thread ended by itself asks to go back.
+    pub(crate) fn take(&mut self) -> Vec<FromWindow> {
+        let mut asked: Vec<FromWindow> = self.from.try_iter().collect();
+        if self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+            && !asked
+                .iter()
+                .any(|one| matches!(one, FromWindow::Merge | FromWindow::Failed(_)))
+        {
+            asked.push(FromWindow::Failed("its window ended".into()));
+        }
+        asked
+    }
+
+    /// The window closes (its screen goes back into the session window): what it reports.
+    pub(crate) fn close(mut self) -> Vec<String> {
+        let _ = self.to.send(ToWindow::Close);
+        let mut lines = self
+            .thread
+            .take()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_else(|| vec!["its thread failed".into()]);
+        lines.insert(0, format!("{} frames of track {}", self.frames, self.track));
+        lines
+    }
+}
+
+impl Drop for Detached {
+    fn drop(&mut self) {
+        let _ = self.to.send(ToWindow::Close);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The window's thread: its lines for the session's report.
+fn run(
+    agent: String,
+    tab: ScreenTab,
+    size: (u32, u32),
+    track: u8,
+    sender: TrackSender,
+    inbox: Receiver<ToWindow>,
+    outbox: Sender<FromWindow>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Err(error) = show(
+        &agent, tab, size, track, &sender, &inbox, &outbox, &mut lines,
+    ) {
+        lines.push(error.clone());
+        let _ = outbox.send(FromWindow::Failed(error));
+    }
+    lines
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show(
+    agent: &str,
+    mut tab: ScreenTab,
+    size: (u32, u32),
+    track: u8,
+    sender: &TrackSender,
+    inbox: &Receiver<ToWindow>,
+    outbox: &Sender<FromWindow>,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    let made = Instant::now();
+    let (device, context, gpu) = crate::platform::create_device()?;
+    let mut decoder_codec = VideoCodec::H264;
+    let mut decoder = H264Decoder::new(&device, &context, DecoderChoice::from_env())
+        .map_err(|error| format!("decoder: {}", describe(error)))?;
+    let title = |tab: &ScreenTab| format!("{} - {agent} - {}", tr("Queqiao"), tab.label);
+    let mut window = Window::new_detached(&title(&tab), size.0 as i32, size.1 as i32)
+        .map_err(|error| format!("window: {}", describe(error)))?;
+    window.set_screen_tabs(agent, std::slice::from_ref(&tab), 0, false);
+    let mut presenter = Presenter::new(&device, &context, &window)
+        .map_err(|error| format!("presenter: {}", describe(error)))?;
+    let watch = outbox.clone();
+    window.set_move_watch(Some(Box::new(move |x, y, ended| {
+        let _ = watch.send(if ended {
+            FromWindow::Dropped { x, y }
+        } else {
+            FromWindow::Moving { x, y }
+        });
+    })));
+    let followed = window.follow_pointer();
+    lines.push(format!(
+        "window for screen {} made in {} ms on {gpu} ({}), decoder {}",
+        u32::from(tab.screen) + 1,
+        made.elapsed().as_millis(),
+        if followed {
+            "following the pointer"
+        } else {
+            "the button was let go already"
+        },
+        decoder.name()
+    ));
+    sender.request_keyframe(track);
+    let mut decoded: Vec<DecodedFrame> = Vec::new();
+    let mut last: Option<DecodedFrame> = None;
+    let mut shown_size = window.client_size();
+    let mut picture_size = (0u32, 0u32);
+    let mut held_after_loss = false;
+    let mut held_keys = HashSet::new();
+    let mut pending_move: Option<Message> = None;
+    let mut last_move = Instant::now();
+    let (mut shown, mut lost, mut held_back) = (0u32, 0u32, 0u32);
+    loop {
+        if !window.pump() {
+            // Gone without being asked (it never is: closing it asks to go back): back into the session window.
+            let _ = outbox.send(FromWindow::Merge);
+            break;
+        }
+        for event in window.take_events() {
+            if let WindowEvent::Screen(ScreenAction::Merge) = event {
+                let _ = outbox.send(FromWindow::Merge);
+                continue;
+            }
+            let pointer = matches!(
+                event,
+                WindowEvent::MouseMove { .. }
+                    | WindowEvent::MouseButton { .. }
+                    | WindowEvent::Wheel { .. }
+                    | WindowEvent::MouseDelta { .. }
+            );
+            let moving = matches!(event, WindowEvent::MouseMove { .. });
+            for message in
+                crate::session::translate(event, picture_size, window.client_size(), &mut held_keys)
+            {
+                // The pointer on this window's screen; keys go to that PC as the session window's do.
+                let message = match message {
+                    Message::Input(event) if pointer => Message::TrackInput { track, event },
+                    other => other,
+                };
+                if moving {
+                    pending_move = Some(message);
+                    continue;
+                }
+                // A button or the wheel after a move: the move first, where it happened.
+                if let Some(earlier) = pending_move.take() {
+                    sender.send_data(earlier.encode());
+                }
+                sender.send_data(message.encode());
+            }
+        }
+        if pending_move.is_some() && last_move.elapsed() >= MOVE_EVERY {
+            last_move = Instant::now();
+            if let Some(message) = pending_move.take() {
+                sender.send_data(message.encode());
+            }
+        }
+        // The picture again at the window's new size (that PC's screen may be still and send nothing new).
+        if window.client_size() != shown_size {
+            shown_size = window.client_size();
+            if let Some(picture) = &last {
+                presenter
+                    .show(&picture.texture, (picture.width, picture.height), &window)
+                    .map_err(|error| format!("show: {}", describe(error)))?;
+            }
+        }
+        let first = match inbox.recv_timeout(WAIT) {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        // Every frame that came decoded (each is made from the one before), the newest shown.
+        let mut fresh = false;
+        for message in std::iter::once(first).chain(inbox.try_iter()) {
+            match message {
+                ToWindow::Close => {
+                    lines.push(format!(
+                        "screen {}: {shown} pictures shown, {lost} losses, {held_back} frames held back after them",
+                        u32::from(tab.screen) + 1
+                    ));
+                    return Ok(());
+                }
+                ToWindow::Tab(new) => {
+                    tab = new;
+                    window.set_title(&title(&tab));
+                    window.set_screen_tabs(agent, std::slice::from_ref(&tab), 0, false);
+                }
+                ToWindow::Frame {
+                    data,
+                    time_90khz,
+                    contiguous,
+                    codec,
+                } => {
+                    if codec != decoder_codec {
+                        decoder = H264Decoder::with_codec(
+                            codec,
+                            &device,
+                            &context,
+                            DecoderChoice::from_env(),
+                        )
+                        .map_err(|error| {
+                            format!("decoder for {}: {}", codec.name(), describe(error))
+                        })?;
+                        decoder_codec = codec;
+                        lines.push(format!("decoder: {} ({})", decoder.name(), codec.name()));
+                    }
+                    let keyframe = queqiao_codec::is_keyframe(codec, &data);
+                    // As the session window: after a loss the last good picture stays until a keyframe comes.
+                    if !contiguous && shown > 0 && !held_after_loss {
+                        held_after_loss = true;
+                        lost += 1;
+                    }
+                    if held_after_loss && keyframe {
+                        held_after_loss = false;
+                    }
+                    if held_after_loss || (shown == 0 && !keyframe) {
+                        held_back += 1;
+                        sender.request_keyframe(track);
+                        continue;
+                    }
+                    decoder
+                        .decode(&data, time_90khz as i64, &mut decoded)
+                        .map_err(|error| format!("decode: {}", describe(error)))?;
+                    for picture in decoded.drain(..) {
+                        picture_size = (picture.width, picture.height);
+                        last = Some(picture);
+                        fresh = true;
+                    }
+                }
+            }
+        }
+        if fresh && let Some(picture) = &last {
+            presenter
+                .show(&picture.texture, picture_size, &window)
+                .map_err(|error| format!("show: {}", describe(error)))?;
+            shown += 1;
+        }
+    }
+    lines.push(format!(
+        "screen {}: {shown} pictures shown, {lost} losses",
+        u32::from(tab.screen) + 1
+    ));
+    Ok(())
+}

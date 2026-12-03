@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use queqiao_core::protocol::VideoCodec;
+use queqiao_core::protocol::{MAX_SCREEN_STREAMS, VideoCodec};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::ChannelId;
@@ -92,6 +92,16 @@ pub enum PeerEvent {
         received: Instant,
         codec: VideoCodec,
     },
+    /// One whole frame of video track `track` (1 to [`MAX_SCREEN_STREAMS`]): another of the agent's screens, shown in
+    /// a window of its own (`Command::StreamScreen`); as `Video` otherwise.
+    TrackVideo {
+        track: u8,
+        data: Arc<[u8]>,
+        time_90khz: u64,
+        contiguous: bool,
+        received: Instant,
+        codec: VideoCodec,
+    },
     Data(Vec<u8>),
     /// A stream's channel is open (sending on it may start).
     StreamOpen(Stream),
@@ -99,6 +109,8 @@ pub enum PeerEvent {
     StreamData(Stream, Vec<u8>),
     /// The viewer lost a frame and needs a keyframe.
     KeyframeRequested,
+    /// The same for video track `track`'s screen.
+    TrackKeyframeRequested(u8),
     /// The way the media goes now: "direct to <address>" or "relayed through <TURN server> to <address>".
     /// Sent when it is first known and whenever it changes.
     Path(String),
@@ -138,6 +150,13 @@ enum Command {
         time_90khz: u64,
         codec: VideoCodec,
     },
+    TrackVideo {
+        track: u8,
+        data: Vec<u8>,
+        time_90khz: u64,
+        codec: VideoCodec,
+    },
+    RequestKeyframeOn(u8),
     Audio {
         data: Vec<u8>,
         time_48khz: u64,
@@ -194,6 +213,8 @@ const UNCONNECTED_WAIT: Duration = Duration::from_millis(50);
 #[derive(Default)]
 struct Sending {
     backlog_us: AtomicU64,
+    /// How many video tracks besides the picture's both sides have ([`Peer::extra_tracks`]).
+    extra_tracks: AtomicU64,
     /// 0 until measured.
     rtt_us: AtomicU64,
     /// The loss of the video coming in (str0m's receiver stats, once a second), in hundredths of a percent plus one:
@@ -394,10 +415,26 @@ impl Peer {
         }
 
         let (mut mid, mut audio_mid, mut channel) = (None, None, None);
+        let mut video_mids = Vec::new();
         match role {
             Role::Viewer => {
                 let mut api = rtc.sdp_api();
-                mid = Some(api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None));
+                // Video tracks for more of the agent's screens at once (a screen's tab dragged out into a window of its
+                // own, 2026-12-03), then the picture's: last, because an agent before them took the last video it was
+                // offered as the picture's (it answers the others and sends nothing on them).
+                for _ in 0..MAX_SCREEN_STREAMS {
+                    video_mids.push(api.add_media(
+                        MediaKind::Video,
+                        Direction::RecvOnly,
+                        None,
+                        None,
+                        None,
+                    ));
+                }
+                let picture =
+                    api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+                video_mids.push(picture);
+                mid = Some(picture);
                 // The controlled PC's sound (Opus), and this PC's microphone the other way when it is sent.
                 audio_mid =
                     Some(api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None));
@@ -523,6 +560,17 @@ impl Peer {
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
         let sending = Arc::new(Sending::default());
+        // The viewer offered its video tracks itself: str0m tells only the side that answers which it added
+        // (Event::MediaAdded), so the viewer counts them here (an agent before them never uses them).
+        if matches!(role, Role::Viewer) {
+            sending.extra_tracks.store(
+                video_mids
+                    .len()
+                    .saturating_sub(1)
+                    .min(usize::from(MAX_SCREEN_STREAMS)) as u64,
+                Ordering::Relaxed,
+            );
+        }
         let relay_now = Arc::new(Mutex::new(relay_of(turn.as_ref())));
         let remote_relay_ips = Arc::new(Mutex::new(relay_ips(&remote_relays)));
         let mut network = Network {
@@ -541,11 +589,12 @@ impl Peer {
                 .collect(),
             wake_from,
             mid,
+            video_mids,
             audio_mid,
             channel,
             events: event_sender,
             commands: command_receiver,
-            last_keyframe_request: None,
+            last_keyframe_request: Vec::new(),
             turn,
             extras,
             arrived,
@@ -726,6 +775,17 @@ impl Peer {
         self.command(Command::RequestKeyframe);
     }
 
+    /// The same for video track `track` (`PeerEvent::TrackVideo`).
+    pub fn request_keyframe_on(&self, track: u8) {
+        self.command(Command::RequestKeyframeOn(track));
+    }
+
+    /// How many video tracks besides the picture's both sides have, for more of the agent's screens at once (0: the
+    /// viewer offered none; known once connected).
+    pub fn extra_tracks(&self) -> u8 {
+        self.sending.extra_tracks.load(Ordering::Relaxed) as u8
+    }
+
     /// This side's system says its network changed (Android's network callback): checked at once instead of at the
     /// next `NETWORK_CHECK` (up to 2 s later), so a phone that left Wi-Fi starts its ICE restart sooner.
     pub fn check_network_now(&self) {
@@ -851,10 +911,62 @@ impl Peer {
         })
     }
 
+    /// A handle another thread can send video on its own track with, data-channel messages and keyframe requests
+    /// (a screen of the agent's in a window of its own: its capture and encoder, or the viewer's window, run on their
+    /// own threads).
+    pub fn track_sender(&self) -> TrackSender {
+        TrackSender {
+            commands: self.commands.clone(),
+            wake: self.wake.clone(),
+            sending: self.sending.clone(),
+        }
+    }
+
     fn command(&self, command: Command) {
         if self.commands.send(command).is_ok() {
             self.wake.wake();
         }
+    }
+}
+
+/// See [`Peer::track_sender`].
+#[derive(Clone)]
+pub struct TrackSender {
+    commands: Sender<Command>,
+    wake: Wake,
+    sending: Arc<Sending>,
+}
+
+impl TrackSender {
+    fn command(&self, command: Command) {
+        if self.commands.send(command).is_ok() {
+            self.wake.wake();
+        }
+    }
+
+    /// One frame on video track `track` (as [`Peer::send_video`] for the picture's).
+    pub fn send_video(&self, track: u8, data: Vec<u8>, time_90khz: u64, codec: VideoCodec) {
+        self.command(Command::TrackVideo {
+            track,
+            data,
+            time_90khz,
+            codec,
+        });
+    }
+
+    /// A message on the data channel (in order with the session's own).
+    pub fn send_data(&self, bytes: Vec<u8>) {
+        self.command(Command::Data(bytes));
+    }
+
+    /// A keyframe asked for on video track `track`.
+    pub fn request_keyframe(&self, track: u8) {
+        self.command(Command::RequestKeyframeOn(track));
+    }
+
+    /// As [`Peer::video_backlog`]: the video of every track waits in the same queue.
+    pub fn video_backlog(&self) -> Duration {
+        Duration::from_micros(self.sending.backlog_us.load(Ordering::Relaxed))
     }
 }
 
@@ -1437,6 +1549,9 @@ struct Network {
     local: SocketAddr,
     wake_from: SocketAddr,
     mid: Option<Mid>,
+    /// Every video track in the order offered: the last is the picture's (`mid`), those before it show more of the
+    /// agent's screens (track 1, 2, ...).
+    video_mids: Vec<Mid>,
     audio_mid: Option<Mid>,
     channel: Option<ChannelId>,
     streams: [Option<ChannelId>; STREAMS],
@@ -1451,7 +1566,8 @@ struct Network {
     stream_pending: [VecDeque<Vec<u8>>; STREAMS],
     events: Sender<PeerEvent>,
     commands: Receiver<Command>,
-    last_keyframe_request: Option<Instant>,
+    /// When a keyframe was last asked for on each video track.
+    last_keyframe_request: Vec<(Mid, Instant)>,
     turn: Option<TurnClient>,
     /// The other uplinks' sockets, what they received, and the flag that ends their threads.
     extras: Vec<Extra>,
@@ -1877,7 +1993,18 @@ impl Network {
             Event::MediaAdded(added) => {
                 match added.kind {
                     MediaKind::Audio => self.audio_mid = Some(added.mid),
-                    MediaKind::Video => self.mid = Some(added.mid),
+                    // In the offer's order: the last is the picture's (see `connect`).
+                    MediaKind::Video => {
+                        if !self.video_mids.contains(&added.mid) {
+                            self.video_mids.push(added.mid);
+                        }
+                        self.mid = self.video_mids.last().copied();
+                        let extra = self.video_mids.len().saturating_sub(1);
+                        self.sending.extra_tracks.store(
+                            extra.min(usize::from(MAX_SCREEN_STREAMS)) as u64,
+                            Ordering::Relaxed,
+                        );
+                    }
                 }
                 None
             }
@@ -1894,13 +2021,23 @@ impl Network {
                     str0m::format::Codec::H265 => VideoCodec::H265,
                     _ => VideoCodec::H264,
                 };
-                Some(PeerEvent::Video {
-                    data: data.data,
-                    time_90khz: data.time.numer(),
-                    contiguous: data.contiguous,
-                    received: Instant::now(),
-                    codec,
-                })
+                match self.track_of(data.mid) {
+                    Some(track) => Some(PeerEvent::TrackVideo {
+                        track,
+                        data: data.data,
+                        time_90khz: data.time.numer(),
+                        contiguous: data.contiguous,
+                        received: Instant::now(),
+                        codec,
+                    }),
+                    None => Some(PeerEvent::Video {
+                        data: data.data,
+                        time_90khz: data.time.numer(),
+                        contiguous: data.contiguous,
+                        received: Instant::now(),
+                        codec,
+                    }),
+                }
             }
             Event::ChannelOpen(id, label) => match Stream::from_label(&label) {
                 Some(stream) => {
@@ -2051,7 +2188,10 @@ impl Network {
                     )
                 })
             }
-            Event::KeyframeRequest(_) => Some(PeerEvent::KeyframeRequested),
+            Event::KeyframeRequest(request) => Some(match self.track_of(request.mid) {
+                Some(track) => PeerEvent::TrackKeyframeRequested(track),
+                None => PeerEvent::KeyframeRequested,
+            }),
             Event::EgressBitrateEstimate(
                 BweKind::Twcc { estimate, .. } | BweKind::Remb { estimate, .. },
             ) => {
@@ -2098,6 +2238,39 @@ impl Network {
                 };
                 let time = MediaTime::from_90khz(time_90khz);
                 writer.write(pt, now, time, data).map_err(err)?;
+            }
+            Command::TrackVideo {
+                track,
+                data,
+                time_90khz,
+                codec,
+            } => {
+                let Some(mid) = self.track_mid(track) else {
+                    return Ok(true);
+                };
+                let now = self.clock(Instant::now());
+                let Some(writer) = self.rtc.writer(mid) else {
+                    return Ok(true);
+                };
+                let wanted = match codec {
+                    VideoCodec::H264 => str0m::format::Codec::H264,
+                    VideoCodec::Av1 => str0m::format::Codec::Av1,
+                    VideoCodec::H265 => str0m::format::Codec::H265,
+                };
+                let Some(pt) = writer
+                    .payload_params()
+                    .find(|params| params.spec().codec == wanted)
+                    .map(|params| params.pt())
+                else {
+                    return Ok(true);
+                };
+                let time = MediaTime::from_90khz(time_90khz);
+                writer.write(pt, now, time, data).map_err(err)?;
+            }
+            Command::RequestKeyframeOn(track) => {
+                if let Some(mid) = self.track_mid(track) {
+                    self.ask_keyframe(mid);
+                }
             }
             Command::Audio { data, time_48khz } => {
                 let Some(mid) = self.audio_mid else {
@@ -2873,11 +3046,16 @@ impl Network {
         let Some(header) = fec::rtp(datagram) else {
             return Vec::new();
         };
-        if self.video_pts.is_empty()
-            && let Some(mid) = self.mid
-            && let Some(writer) = self.rtc.writer(mid)
-        {
-            self.video_pts = writer.payload_params().map(|params| *params.pt()).collect();
+        if self.video_pts.is_empty() {
+            for mid in self.video_mids.clone() {
+                if let Some(writer) = self.rtc.writer(mid) {
+                    for params in writer.payload_params() {
+                        if !self.video_pts.contains(&*params.pt()) {
+                            self.video_pts.push(*params.pt());
+                        }
+                    }
+                }
+            }
         }
         if !self.video_pts.contains(&header.pt) {
             return Vec::new();
@@ -2965,14 +3143,33 @@ impl Network {
         let now = Instant::now();
         if self
             .last_keyframe_request
-            .is_some_and(|last| now - last < KEYFRAME_REQUEST_GAP)
+            .iter()
+            .any(|(asked, last)| *asked == mid && now - *last < KEYFRAME_REQUEST_GAP)
         {
             return;
         }
         if let Some(mut writer) = self.rtc.writer(mid) {
             let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
-            self.last_keyframe_request = Some(now);
+            self.last_keyframe_request
+                .retain(|(asked, _)| *asked != mid);
+            self.last_keyframe_request.push((mid, now));
         }
+    }
+
+    /// The video track `mid` is (1, 2, ...), or None: the picture's (or not video).
+    fn track_of(&self, mid: Mid) -> Option<u8> {
+        if Some(mid) == self.mid {
+            return None;
+        }
+        let at = self.video_mids.iter().position(|video| *video == mid)?;
+        Some((at + 1).min(usize::from(u8::MAX)) as u8)
+    }
+
+    /// Video track `track`'s mid (1, 2, ...: the tracks before the picture's).
+    fn track_mid(&self, track: u8) -> Option<Mid> {
+        let extra = self.video_mids.len().checked_sub(1)?;
+        let at = usize::from(track).checked_sub(1).filter(|at| *at < extra)?;
+        self.video_mids.get(at).copied()
     }
 }
 

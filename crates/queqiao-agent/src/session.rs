@@ -75,6 +75,9 @@ pub(crate) fn adapted_bitrate(estimate: u64, max: u32) -> u32 {
 pub(crate) struct RateFit {
     frames: VecDeque<Instant>,
     factor: f64,
+    /// The picture's share of the estimate: 1, or less while more screens are shown in windows of their own
+    /// (streams.rs: each has as much).
+    pub(crate) share: f64,
     /// The highest factor used (the report).
     pub(crate) highest: f64,
 }
@@ -89,6 +92,7 @@ impl RateFit {
         RateFit {
             frames: VecDeque::new(),
             factor: 1.0,
+            share: 1.0,
             highest: 1.0,
         }
     }
@@ -123,6 +127,7 @@ impl RateFit {
 
     /// The encoder's bitrate for `estimate`: the share of it the picture may use, raised by the factor.
     pub(crate) fn target(&self, estimate: u64, max: u32) -> u32 {
+        let estimate = (estimate as f64 * self.share) as u64;
         (f64::from(adapted_bitrate(estimate, max)) * self.factor).min(f64::from(u32::MAX)) as u32
     }
 
@@ -295,6 +300,8 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
         PeerEvent::StreamOpen(_) => "stream open",
         PeerEvent::StreamData(..) => "stream data",
         PeerEvent::KeyframeRequested => "keyframe request",
+        PeerEvent::TrackKeyframeRequested(_) => "keyframe request (another screen's track)",
+        PeerEvent::TrackVideo { .. } => "video (another screen's track)",
         PeerEvent::Path(_) => "path",
         PeerEvent::Note(_) => "note",
         PeerEvent::Bitrate(_) => "bitrate",
@@ -529,7 +536,8 @@ fn waits_for_gate(command: &Command) -> bool {
         | Command::Restart
         | Command::RestartQueqiao
         | Command::CtrlAltDel
-        | Command::AddScreen { .. } => true,
+        | Command::AddScreen { .. }
+        | Command::StreamScreen { .. } => true,
         // Turning them off stays allowed: the microphone's capture stops, and the speakers get back only a mute this
         // session made.
         Command::Microphone(on) | Command::MuteSpeakers(on) => on,
@@ -590,6 +598,8 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::VideoCodec { .. }
         | Command::AddScreen { .. }
         | Command::RemoveScreen(_)
+        | Command::StreamScreen { .. }
+        | Command::StopStream(_)
         | Command::Picture { .. } => "changed".into(),
     }
 }
@@ -1816,6 +1826,9 @@ fn session_with(
     // go when the session ends (with Super Screen's, leave_super_screen) or when Super Screen comes on.
     #[cfg(windows)]
     let mut added_screens: Vec<(u32, queqiao_vdisplay::MonitorInfo)> = Vec::new();
+    // More screens shown at once, each in a window of its own on the viewer's side, on video tracks of their own
+    // (streams.rs; Command::StreamScreen). They end with the session or when Super Screen comes on.
+    let mut streams = crate::streams::Streams::new();
     // That PC's screens for the viewer's tabs and menu: their sizes and the one shown, then what each is and how many
     // more may be added (an agent before 2026-12-03 sent the sizes once, when the channel opened).
     macro_rules! send_screens {
@@ -1846,6 +1859,11 @@ fn session_with(
                     *kind = queqiao_core::protocol::SCREEN_VIRTUAL;
                 }
                 peer.send_data(Message::ScreenKinds { kinds, more }.encode());
+                // The screens in windows of their own, as counted now.
+                for (track, screen) in streams.screens() {
+                    let screen = screen.min(255) as u8;
+                    peer.send_data(Message::TrackScreen { track, screen }.encode());
+                }
             }
         }};
     }
@@ -2162,6 +2180,7 @@ fn session_with(
                         controller_told = true;
                     }
                 }
+                PeerEvent::TrackKeyframeRequested(track) => streams.keyframe(track),
                 PeerEvent::KeyframeRequested => {
                     stats.keyframe_requests += 1;
                     // Answered by the keyframe still on its way, if one is (narrow.rs).
@@ -2174,6 +2193,19 @@ fn session_with(
                     }
                 }
                 PeerEvent::Data(bytes) => match Message::decode(&bytes) {
+                    Some(Message::TrackInput { .. }) if gate.closed() => {}
+                    // Input in the window of a screen shown on a track of its own: on that screen. Not while another
+                    // desktop takes input (sign-in, lock, UAC): that screen's window keeps its last picture then.
+                    Some(Message::TrackInput { track, event }) => {
+                        stats.inputs += 1;
+                        if duplicator.is_some()
+                            && let Some(injector) = streams.injector(track)
+                            && let Err(error) = injector.inject(&event)
+                        {
+                            stats.inject_failures += 1;
+                            stats.last_inject_error = error;
+                        }
+                    }
                     Some(Message::Input(_)) if gate.closed() => {}
                     Some(Message::Input(event)) => 'input: {
                         stats.inputs += 1;
@@ -2544,8 +2576,21 @@ fn session_with(
                                 if let Some(line) = changed_mode.restore() {
                                     lines.push(line);
                                 }
-                                // Super Screen is the only screen: the screens added beside this PC's own go first
-                                // (the one shown then is the main screen, for Super Screen to come back to).
+                                // Super Screen is the only screen: the screens in windows of their own end, and the
+                                // screens added beside this PC's own go first (the one shown then is the main screen,
+                                // for Super Screen to come back to).
+                                for (track, line) in streams.stop_all() {
+                                    lines.push(line);
+                                    peer.send_data(
+                                        Message::StreamEnded {
+                                            track,
+                                            reason: "Super Screen came on: the screens are back in the session window."
+                                                .into(),
+                                        }
+                                        .encode(),
+                                    );
+                                }
+                                rate_fit.share = streams.share();
                                 if !added_screens.is_empty() {
                                     let shown_added = screen_kinds(&added_screens)
                                         .get(screen_index)
@@ -2702,6 +2747,75 @@ fn session_with(
                             }
                         }
                         send_screens!();
+                    }
+                    Some(Message::Command(Command::StreamScreen { track, screen })) => {
+                        let count = queqiao_capture::screens().map_or(0, |list| list.len());
+                        let refused = if !cfg!(windows) {
+                            Some(
+                                "Screens can be shown in windows of their own from a Windows PC only for now.",
+                            )
+                        } else if track == 0 || track > peer.extra_tracks() {
+                            Some("No more screens can be shown in windows of their own.")
+                        } else if super_screen.is_some() {
+                            Some(
+                                "Super Screen is on: turn it off to show a screen in a window of its own.",
+                            )
+                        } else if usize::from(screen) >= count {
+                            Some("That screen is not there any more.")
+                        } else {
+                            None
+                        };
+                        match refused {
+                            Some(reason) => {
+                                lines.push(format!(
+                                    "command from the viewer: screen {} on track {track} refused: {reason}",
+                                    usize::from(screen) + 1
+                                ));
+                                peer.send_data(
+                                    Message::StreamEnded {
+                                        track,
+                                        reason: reason.into(),
+                                    }
+                                    .encode(),
+                                );
+                            }
+                            None => {
+                                let start = crate::streams::StreamStart {
+                                    fps,
+                                    limit: resolution_limit,
+                                    codec: encoder.codec(),
+                                    format: encoder.format(),
+                                };
+                                if let Some(line) = streams.start(
+                                    track,
+                                    usize::from(screen),
+                                    start,
+                                    peer.track_sender(),
+                                ) {
+                                    lines.push(line);
+                                }
+                                lines.push(format!(
+                                    "{} ms: command from the viewer: screen {} shown on track {track} ({} screens in windows of their own)",
+                                    started.elapsed().as_millis(),
+                                    usize::from(screen) + 1,
+                                    streams.count()
+                                ));
+                                rate_fit.share = streams.share();
+                                let _ = encoder
+                                    .set_bitrate(rate_fit.target(last_estimate, max_bitrate));
+                            }
+                        }
+                    }
+                    Some(Message::Command(Command::StopStream(track))) => {
+                        if let Some(line) = streams.stop(track) {
+                            lines.push(format!(
+                                "{} ms: command from the viewer: {line}",
+                                started.elapsed().as_millis()
+                            ));
+                            rate_fit.share = streams.share();
+                            let _ =
+                                encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
+                        }
                     }
                     Some(Message::Command(Command::RemoveScreen(index))) => {
                         #[cfg(windows)]
@@ -3318,7 +3432,8 @@ fn session_with(
                         estimate_guard.estimate(
                             Instant::now(),
                             estimate,
-                            encoder.bitrate(),
+                            // What every screen's encoder sends together (each has the picture's share).
+                            (f64::from(encoder.bitrate()) / rate_fit.share) as u32,
                             peer.video_backlog(),
                         )
                     }) {
@@ -3380,6 +3495,16 @@ fn session_with(
                     peer.send_data(
                         display_modes_message(screen_index, &changed_mode, helper).encode(),
                     );
+                    // And more of them at once, in windows of their own (Windows for now), on the video tracks it
+                    // offered besides the picture's.
+                    if cfg!(windows) && peer.extra_tracks() > 0 {
+                        let tracks = peer.extra_tracks();
+                        peer.send_data(Message::ScreenStreams { tracks }.encode());
+                        lines.push(format!(
+                            "{} ms: up to {tracks} more screens may be shown in windows of their own",
+                            started.elapsed().as_millis()
+                        ));
+                    }
                 }
                 PeerEvent::StreamOpen(Stream::Files) => {
                     report_files(transfers.opened(), viewer, lines, started.elapsed())
@@ -3438,7 +3563,7 @@ fn session_with(
                         microphone_packets += 1;
                     }
                 }
-                PeerEvent::Video { .. } => {}
+                PeerEvent::Video { .. } | PeerEvent::TrackVideo { .. } => {}
             }
             watch.event_done(event_started);
         }
@@ -3576,6 +3701,20 @@ fn session_with(
         }
 
         watch.mark("files, clipboard, command lines, sound, the channel's first seconds");
+        // The screens in windows of their own: the estimate for their share; a track whose screen went (or could not
+        // be captured) is told to the viewer, which puts that screen back as a tab of the session window.
+        streams.update(last_estimate, max_bitrate, gate.closed());
+        for (track, reason, line) in streams.take_ended() {
+            lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+            rate_fit.share = streams.share();
+            let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
+            let reason = if reason.is_empty() {
+                "That screen's window ended.".to_string()
+            } else {
+                reason
+            };
+            peer.send_data(Message::StreamEnded { track, reason }.encode());
+        }
         // Capture: wait for a screen change, at most until the next frame is due and at most 5 ms, so
         // input from the viewer is handled quickly.
         let now = Instant::now();
@@ -4031,6 +4170,9 @@ fn session_with(
         lines.push(format!(
             "the viewer's app left its screen {pauses} times (no pictures meanwhile)"
         ));
+    }
+    for (_, line) in streams.stop_all() {
+        lines.push(line);
     }
     // The drawing on this PC's screen goes with the session.
     let drawing_report = drawing.report();

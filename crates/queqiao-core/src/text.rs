@@ -184,6 +184,11 @@ pub fn tr_known(text: &str) -> String {
     }
 }
 
+/// Whether `text` (one the other side sent) is one of the texts translated here.
+pub fn is_known(text: &str) -> bool {
+    CHINESE.iter().any(|(source, _)| *source == text)
+}
+
 /// [`tr`] with each `{name}` replaced by its value.
 pub fn trf(english: &'static str, values: &[(&str, &str)]) -> String {
     fill(tr(english), values)
@@ -870,6 +875,27 @@ const CHINESE: &[(&str, &str)] = &[
         "在那台电脑自己的屏幕旁边添加一块屏幕，大小与本窗口所在的屏幕相同；会话结束时移除。",
     ),
     ("Remove this virtual screen", "移除这块虚拟屏幕"),
+    (
+        "Screens can be shown in windows of their own from a Windows PC only for now.",
+        "目前只有 Windows 电脑的屏幕可以在单独的窗口中显示。",
+    ),
+    (
+        "No more screens can be shown in windows of their own.",
+        "无法在单独的窗口中显示更多屏幕。",
+    ),
+    (
+        "Super Screen is on: turn it off to show a screen in a window of its own.",
+        "超级屏幕已开启：关闭后才能在单独的窗口中显示屏幕。",
+    ),
+    ("That screen is not there any more.", "那块屏幕已不存在。"),
+    (
+        "Super Screen came on: the screens are back in the session window.",
+        "超级屏幕已开启：各屏幕已回到会话窗口。",
+    ),
+    (
+        "That screen's window went back into the session window.",
+        "那块屏幕的窗口已回到会话窗口。",
+    ),
     (
         "Someone helping from another account cannot add screens to this PC.",
         "从其他账号协助的人不能给这台电脑添加屏幕。",

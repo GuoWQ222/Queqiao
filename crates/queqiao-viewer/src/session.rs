@@ -467,6 +467,8 @@ fn window_step(event: &WindowEvent) -> (&'static str, u32) {
 fn peer_step(event: &PeerEvent) -> &'static str {
     match event {
         PeerEvent::Video { .. } => "a network event: video",
+        PeerEvent::TrackVideo { .. } => "a network event: video of a screen's own window",
+        PeerEvent::TrackKeyframeRequested(_) => "a network event: a keyframe request",
         PeerEvent::Audio { .. } => "a network event: sound",
         PeerEvent::Data(_) => "a network event: a message",
         PeerEvent::StreamData(..) => "a network event: stream data",
@@ -1079,6 +1081,12 @@ pub(crate) fn run_session(
     let mut screen_sizes: Vec<(u16, u16)> = Vec::new();
     let mut screen_kinds: Vec<u8> = Vec::new();
     let mut screens_more = 0u8;
+    // That PC's screens in windows of their own (Windows, detached.rs: a tab dragged off the title bar): how many it
+    // may show at once besides the session window's (Message::ScreenStreams; none from an older Queqiao), and the
+    // windows.
+    let mut stream_tracks = 0u8;
+    #[cfg(windows)]
+    let mut detached: Vec<crate::detached::Detached> = Vec::new();
     // Which of that PC's screens, and its resolution, as the person last chose them with it (SessionChoices::screen
     // and ::display): asked for again once that PC told its screens and their sizes, unless a Super Screen is.
     let mut screen_wanted = saved.screen;
@@ -1237,15 +1245,31 @@ pub(crate) fn run_session(
                 &super_state,
                 &relay_panel,
             );
+            // The tabs: the screens not in windows of their own; dragged off, one more may be (Windows).
+            #[cfg(windows)]
+            let away: Vec<u8> = detached.iter().map(|one| one.screen).collect();
+            #[cfg(not(windows))]
+            let away: Vec<u8> = Vec::new();
             let tabs: Vec<ScreenTab> = labels
                 .into_iter()
-                .map(|(label, kind)| ScreenTab { label, kind })
+                .enumerate()
+                .map(|(index, (label, kind))| ScreenTab {
+                    label,
+                    kind,
+                    screen: index.min(255) as u8,
+                })
+                .filter(|tab| !away.contains(&tab.screen))
                 .collect();
-            window.set_screen_tabs(
-                agent,
-                &tabs,
-                usize::from(current_screen),
-                screen_list.can_add,
+            let current_tab = tabs
+                .iter()
+                .position(|tab| tab.screen == current_screen)
+                .unwrap_or(0);
+            window.set_screen_tabs(agent, &tabs, current_tab, screen_list.can_add);
+            window.set_detach(
+                stream_tracks as usize > away.len()
+                    && tabs.len() >= 2
+                    && !super_state.on
+                    && !side_only,
             );
         }};
     }
@@ -1255,12 +1279,116 @@ pub(crate) fn run_session(
     macro_rules! screen_picked {
         ($index:expr) => {{
             current_screen = $index;
+            // A screen in a window of its own chosen here: back in this window (Windows).
+            #[cfg(windows)]
+            if let Some(at) = detached.iter().position(|one| one.screen == current_screen) {
+                let one = detached.remove(at);
+                peer.send_data(Message::Command(Command::StopStream(one.track)).encode());
+                for line in one.close() {
+                    lines.push(format!("screen {}'s window: {line}", current_screen + 1));
+                }
+                lines.push(format!(
+                    "{} ms: screen {} chosen here: back in the session window",
+                    started.elapsed().as_millis(),
+                    current_screen + 1
+                ));
+            }
             // That PC puts the screen left at its own resolution: the one chosen went with it.
             display_wanted = None;
             if screen_kinds.get(usize::from(current_screen)) != Some(&SCREEN_ADDED) {
                 screen_wanted = Some(current_screen);
             }
             show_screens!();
+        }};
+    }
+    // A screen's own window goes back into the session window (Windows): its track stops, its tab comes back; shown
+    // there when the person asked for it back (its button, or dropped on the bar), not when it ended by itself.
+    #[cfg(windows)]
+    macro_rules! merge {
+        ($at:expr, $why:expr, $show:expr) => {{
+            let one = detached.remove($at);
+            let (screen, track) = (one.screen, one.track);
+            peer.send_data(Message::Command(Command::StopStream(track)).encode());
+            for line in one.close() {
+                lines.push(format!("screen {}'s window: {line}", screen + 1));
+            }
+            lines.push(format!(
+                "{} ms: screen {} back in the session window ({})",
+                started.elapsed().as_millis(),
+                screen + 1,
+                $why
+            ));
+            if $show && screen < screen_count {
+                screen_picked!(screen);
+                peer.send_data(Message::Command(Command::Screen(screen)).encode());
+                let _ = window.take_keyboard_from_queqiao();
+            } else {
+                show_screens!();
+            }
+        }};
+    }
+    // A tab dragged off the title bar (Windows): that screen on a track of its own, in a window of its own following
+    // the pointer; the session window shows another of the screens if it showed that one.
+    #[cfg(windows)]
+    macro_rules! detach {
+        ($screen:expr) => {{
+            let screen: u8 = $screen;
+            let used: Vec<u8> = detached.iter().map(|one| one.track).collect();
+            let free = (1..=stream_tracks).find(|track| !used.contains(track));
+            let labels = screen_labels(&screen_sizes, &screen_kinds, super_state.on);
+            let label = labels.into_iter().nth(usize::from(screen));
+            match (free, label) {
+                (Some(track), Some((label, kind)))
+                    if !super_state.on && !detached.iter().any(|one| one.screen == screen) =>
+                {
+                    // As large as the screen fits into most of this window's picture.
+                    let (width, height) = screen_sizes
+                        .get(usize::from(screen))
+                        .map_or((1920, 1080), |(width, height)| {
+                            (u32::from(*width).max(1), u32::from(*height).max(1))
+                        });
+                    let room = window.client_size();
+                    let scale = (f64::from(room.0) * 0.75 / f64::from(width))
+                        .min(f64::from(room.1) * 0.75 / f64::from(height))
+                        .min(1.0);
+                    let size = (
+                        ((f64::from(width) * scale) as u32).max(480),
+                        ((f64::from(height) * scale) as u32).max(270),
+                    );
+                    let tab = ScreenTab { label, kind, screen };
+                    detached.push(crate::detached::Detached::open(
+                        agent,
+                        tab,
+                        size,
+                        track,
+                        peer.track_sender(),
+                    ));
+                    lines.push(format!(
+                        "{} ms: screen {} dragged off the title bar: in a window of its own ({}x{}, track {track})",
+                        started.elapsed().as_millis(),
+                        screen + 1,
+                        size.0,
+                        size.1
+                    ));
+                    // The session window showed it: the first screen not in a window of its own instead.
+                    let away: Vec<u8> = detached.iter().map(|one| one.screen).collect();
+                    match (0..screen_count).find(|index| !away.contains(index)) {
+                        Some(next) if screen == current_screen => {
+                            screen_picked!(next);
+                            peer.send_data(Message::Command(Command::Screen(next)).encode());
+                        }
+                        _ => show_screens!(),
+                    }
+                    // Then that PC shows it on its track (after the picture left it: never captured twice).
+                    let command = Command::StreamScreen { track, screen };
+                    peer.send_data(Message::Command(command).encode());
+                }
+                _ => lines.push(format!(
+                    "screen {} dragged off the title bar: not now ({} of {stream_tracks} more screens shown)",
+                    screen + 1,
+                    detached.len()
+                )),
+            }
         }};
     }
     // A choice in the Network group: kept for the next sessions, and this session gathers again as it says and restarts
@@ -1853,6 +1981,15 @@ pub(crate) fn run_session(
                     WindowEvent::Menu(MENU_SCREENS + 16 * u16::from(index))
                 }
                 WindowEvent::Screen(ScreenAction::Add) => WindowEvent::Menu(MENU_ADD_SCREEN),
+                WindowEvent::Screen(ScreenAction::Detach { screen, .. }) => {
+                    #[cfg(windows)]
+                    detach!(screen);
+                    #[cfg(not(windows))]
+                    let _ = screen;
+                    continue;
+                }
+                // Only a screen's own window asks it (detached.rs).
+                WindowEvent::Screen(ScreenAction::Merge) => continue,
                 WindowEvent::Screen(ScreenAction::Remove(index)) => {
                     if screen_kinds.get(usize::from(index)) == Some(&SCREEN_ADDED) {
                         let command = Command::RemoveScreen(index);
@@ -2425,6 +2562,36 @@ pub(crate) fn run_session(
                 }
             }
         }
+        // The screens' own windows (Windows): dragged over this window's title bar it shows where they would go; let go
+        // there, their button, closed or failed: back in this window.
+        #[cfg(windows)]
+        {
+            let mut back: Vec<(usize, String, bool)> = Vec::new();
+            let mut hint = None;
+            for (at, one) in detached.iter_mut().enumerate() {
+                for asked in one.take() {
+                    use crate::detached::FromWindow;
+                    match asked {
+                        FromWindow::Moving { x, y } => hint = Some(window.bar_contains(x, y)),
+                        FromWindow::Dropped { x, y } => {
+                            hint = Some(false);
+                            if window.bar_contains(x, y) {
+                                back.push((at, "let go over its title bar".into(), true));
+                            }
+                        }
+                        FromWindow::Merge => back.push((at, "its button".into(), true)),
+                        FromWindow::Failed(error) => back.push((at, error, false)),
+                    }
+                }
+            }
+            if let Some(on) = hint {
+                window.set_drop_hint(on);
+            }
+            back.dedup_by_key(|(at, _, _)| *at);
+            for (at, why, show) in back.into_iter().rev() {
+                merge!(at, why, show);
+            }
+        }
         // The last position of a move, once its turn has come (no newer one followed).
         for message in move_gate.due(Instant::now()) {
             peer.send_data(message.encode());
@@ -2975,6 +3142,22 @@ pub(crate) fn run_session(
                         peer.send_stream(Stream::Files, reply);
                     }
                 }
+                // A screen in a window of its own (Windows): its window decodes and shows it.
+                PeerEvent::TrackVideo {
+                    track,
+                    data,
+                    time_90khz,
+                    contiguous,
+                    codec,
+                    ..
+                } => {
+                    #[cfg(windows)]
+                    if let Some(one) = detached.iter_mut().find(|one| one.track == track) {
+                        one.frame(data, time_90khz, contiguous, codec);
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (track, data, time_90khz, contiguous, codec);
+                }
                 PeerEvent::Video {
                     data,
                     time_90khz,
@@ -3226,6 +3409,63 @@ pub(crate) fn run_session(
                                 .collect();
                             lines.push(format!("screens of that PC: {}", english.join(", ")));
                         }
+                    }
+                    // How many more of its screens it may show at once, each in a window of its own (Windows here).
+                    Some(Message::ScreenStreams { tracks }) => {
+                        stream_tracks = if cfg!(windows) {
+                            tracks
+                                .min(queqiao_core::protocol::MAX_SCREEN_STREAMS)
+                                .min(peer.extra_tracks())
+                        } else {
+                            0
+                        };
+                        lines.push(format!(
+                            "that PC may show {tracks} more screens at once; {stream_tracks} here (a tab dragged off the title bar)"
+                        ));
+                        show_screens!();
+                    }
+                    // A screen's own window that ended there (its screen went, Super Screen came on, refused): back
+                    // in this window as a tab.
+                    Some(Message::StreamEnded { track, reason }) => {
+                        lines.push(format!("that PC ended track {track}: {reason}"));
+                        #[cfg(windows)]
+                        if let Some(at) = detached.iter().position(|one| one.track == track) {
+                            // Its reason when it is one for people (refused, Super Screen), else that it went back.
+                            if queqiao_core::text::is_known(&reason) {
+                                status.notice(&queqiao_core::text::tr_known(&reason));
+                            } else {
+                                status.notice(tr(
+                                    "That screen's window went back into the session window.",
+                                ));
+                            }
+                            merge!(at, format!("ended there: {reason}"), false);
+                        }
+                    }
+                    // The screen of a window of its own as that PC counts its screens now.
+                    Some(Message::TrackScreen { track, screen }) => {
+                        #[cfg(windows)]
+                        if let Some(one) = detached.iter_mut().find(|one| one.track == track)
+                            && one.screen != screen
+                        {
+                            let labels =
+                                screen_labels(&screen_sizes, &screen_kinds, super_state.on);
+                            if let Some((label, kind)) = labels.into_iter().nth(usize::from(screen))
+                            {
+                                lines.push(format!(
+                                    "track {track}: screen {} is screen {} now",
+                                    one.screen + 1,
+                                    screen + 1
+                                ));
+                                one.set_tab(ScreenTab {
+                                    label,
+                                    kind,
+                                    screen,
+                                });
+                                show_screens!();
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        let _ = (track, screen);
                     }
                     // Which of them are its own and which are virtual screens added beside them, and how many more
                     // it would add (none: it adds none, or not now).
@@ -3586,7 +3826,7 @@ pub(crate) fn run_session(
                     }
                     _ => {}
                 },
-                PeerEvent::KeyframeRequested => {}
+                PeerEvent::KeyframeRequested | PeerEvent::TrackKeyframeRequested(_) => {}
                 PeerEvent::Path(path) => {
                     watchdog.note(&format!("path: {path}"));
                     status.relayed = path.starts_with("relayed");

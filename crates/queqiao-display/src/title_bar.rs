@@ -12,6 +12,13 @@
 //! In full screen there is no bar: the picture fills the window, and Queqiao's floating bar shows instead (only
 //! then). The window's title is the other PC's name; a notice of the session's shows in the bar's free room for a few
 //! seconds.
+//!
+//! A tab dragged off the bar (up or down, or out at a side) becomes a window of its own showing that screen, which
+//! goes on following the pointer until the button is let go (the session makes it; `tear_off`). Such a window's bar
+//! (`begin(true)`) has its one tab, which drags it as the caption does, and no "+" or control center; at the top
+//! right, where the close button was, a button that puts the screen back into the session window as a tab again
+//! (closing the window does the same). Dragged onto the session window's bar it goes back too: the bar shows where
+//! (`set_drop_hint`).
 
 use std::cell::RefCell;
 
@@ -54,6 +61,8 @@ const SHOWN_TAB: u32 = 0x0024_2D66;
 const DIVIDER: u32 = 0x003A_4370;
 const CLOSE_RED: u32 = 0x00C4_2B1C;
 const CLOSE_RED_PRESSED: u32 = 0x009B_2216;
+/// How far (pixels at 100 %) past the bar a pressed tab is dragged before it comes off as a window of its own.
+const TEAR_OFF: i32 = 24;
 
 /// A part of the bar the mouse can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +76,8 @@ pub(crate) enum Part {
     Minimize,
     Maximize,
     Close,
+    /// A screen's own window: back into the session window (where the close button is in the session window).
+    Merge,
 }
 
 /// Each part of the bar and its place (client coordinates).
@@ -92,6 +103,12 @@ struct Bar {
     layout: Option<((i32, u32), Parts)>,
     /// A notice for a few seconds (the session's, as the window title had them), in the bar's free room.
     notice: Option<String>,
+    /// The bar of a screen's own window (a tab dragged off the session window's).
+    detached: bool,
+    /// The tabs may be dragged off (the session window, while another screen may be shown at once).
+    can_detach: bool,
+    /// A screen's own window is dragged over this bar: let go there, it comes back as a tab.
+    drop_hint: bool,
 }
 
 thread_local! {
@@ -112,8 +129,8 @@ fn px(value: i32, scale: f64) -> i32 {
 }
 
 /// The session window about to be made has the bar (called before CreateWindowEx: Windows asks for its frame while
-/// making it).
-pub(crate) fn begin() {
+/// making it); `detached`: a screen's own window.
+pub(crate) fn begin(detached: bool) {
     BAR.with_borrow_mut(|bar| {
         *bar = Some(Bar {
             hwnd: HWND::default(),
@@ -129,6 +146,9 @@ pub(crate) fn begin() {
             icon: None,
             layout: None,
             notice: None,
+            detached,
+            can_detach: false,
+            drop_hint: false,
         })
     });
 }
@@ -235,6 +255,84 @@ pub(crate) fn set_notice(hwnd: HWND, text: Option<&str>) {
     }
 }
 
+/// Whether `hwnd` is a screen's own window (its bar's).
+pub(crate) fn detached(hwnd: HWND) -> bool {
+    with_bar(hwnd, |bar| bar.detached).unwrap_or(false)
+}
+
+/// Whether the tabs may be dragged off the bar.
+pub(crate) fn set_detach(hwnd: HWND, on: bool) {
+    with_bar(hwnd, |bar| bar.can_detach = on);
+}
+
+/// A screen's own window over the bar (or not).
+pub(crate) fn set_drop_hint(hwnd: HWND, on: bool) {
+    let changed =
+        with_bar(hwnd, |bar| std::mem::replace(&mut bar.drop_hint, on) != on).unwrap_or(false);
+    if changed {
+        invalidate(hwnd);
+    }
+}
+
+/// Whether `point` (on the screen) is over the bar of `hwnd`, as it is shown now (not minimised, not full screen).
+pub(crate) fn contains(hwnd: HWND, point: POINT) -> bool {
+    if !shown(hwnd)
+        || unsafe { IsIconic(hwnd) }.as_bool()
+        || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+    {
+        return false;
+    }
+    let mut at = point;
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut area) };
+    at.x >= 0 && at.x < area.right && at.y >= 0 && at.y < height(hwnd)
+}
+
+/// A part's place in the client area.
+pub(crate) fn part_place(hwnd: HWND, part: Part) -> Option<RECT> {
+    layout(hwnd)?
+        .into_iter()
+        .find(|(found, _)| *found == part)
+        .map(|(_, place)| place)
+}
+
+/// The pointer at `point` (client coordinates) while a tab is pressed: dragged far enough off the bar, the tab comes
+/// off (the bar lets the mouse go): the screen it shows. None: not (yet), or not allowed.
+pub(crate) fn tear_off(hwnd: HWND, point: POINT) -> Option<u8> {
+    if !shown(hwnd) {
+        return None;
+    }
+    let margin = px(TEAR_OFF, scale(hwnd));
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut area) };
+    let off = point.y < -margin
+        || point.y >= height(hwnd) + margin
+        || point.x < -margin
+        || point.x >= area.right + margin;
+    if !off {
+        return None;
+    }
+    let screen = with_bar(hwnd, |bar| {
+        let Some(Part::Tab(index)) = bar.pressed else {
+            return None;
+        };
+        if !bar.can_detach || bar.detached {
+            return None;
+        }
+        let screen = bar.tabs.get(index)?.screen;
+        bar.pressed = None;
+        bar.hover = None;
+        Some(screen)
+    })
+    .flatten()?;
+    if unsafe { GetCapture() } == hwnd {
+        let _ = unsafe { ReleaseCapture() };
+    }
+    invalidate(hwnd);
+    Some(screen)
+}
+
 /// The bar's tabs as shown now (tests).
 pub(crate) fn tabs(hwnd: HWND) -> (Vec<ScreenTab>, usize, bool) {
     with_bar(hwnd, |bar| (bar.tabs.clone(), bar.current, bar.can_add)).unwrap_or_default()
@@ -333,8 +431,11 @@ pub(crate) fn hit_test(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
         };
         return Some(LRESULT(code as isize));
     }
+    let detached = with_bar(hwnd, |bar| bar.detached).unwrap_or(false);
     Some(LRESULT(match part_at(hwnd, point) {
         Some(Part::Maximize) => HTMAXBUTTON,
+        // A screen's own window: its one tab is where it is dragged by (as a browser's).
+        Some(Part::Tab(_)) if detached => HTCAPTION,
         Some(_) => HTCLIENT,
         None => HTCAPTION,
     } as isize))
@@ -460,6 +561,8 @@ struct Placed {
     icon: RECT,
     name: RECT,
     divider: Option<RECT>,
+    /// Where a screen's own window would go back as a tab (`set_drop_hint`).
+    drop: RECT,
     /// The free room after the tabs and "+" (a notice goes there).
     free: RECT,
 }
@@ -476,10 +579,12 @@ fn place(
     let mut area = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut area) };
     let (width, h) = (area.right, height(hwnd));
+    let detached = with_bar(hwnd, |bar| bar.detached).unwrap_or(false);
     let mut parts = Vec::new();
-    // The window's buttons, from the right.
+    // The window's buttons, from the right (a screen's own window: back into the session window, not closed).
     let button = px(46, s);
-    for (index, part) in [Part::Close, Part::Maximize, Part::Minimize]
+    let last = if detached { Part::Merge } else { Part::Close };
+    for (index, part) in [last, Part::Maximize, Part::Minimize]
         .into_iter()
         .enumerate()
     {
@@ -495,15 +600,26 @@ fn place(
         ));
     }
     let buttons_left = width - button * 3;
-    // The control center: its glyph and name.
-    let center_width = px(12 + 16 + 6 + 12, s) + text_width(dc, fonts.text, tr("Control center"));
-    let center = RECT {
-        left: buttons_left - px(6, s) - center_width,
-        top: px(4, s),
-        right: buttons_left - px(6, s),
-        bottom: h - px(4, s),
+    // The control center: its glyph and name (none in a screen's own window).
+    let center = if detached {
+        RECT {
+            left: buttons_left,
+            top: px(4, s),
+            right: buttons_left,
+            bottom: h - px(4, s),
+        }
+    } else {
+        let center_width =
+            px(12 + 16 + 6 + 12, s) + text_width(dc, fonts.text, tr("Control center"));
+        let center = RECT {
+            left: buttons_left - px(6, s) - center_width,
+            top: px(4, s),
+            right: buttons_left - px(6, s),
+            bottom: h - px(4, s),
+        };
+        parts.push((Part::ControlCenter, center));
+        center
     };
-    parts.push((Part::ControlCenter, center));
     // The icon and the other PC's name.
     let icon_size = px(16, s);
     let icon = RECT {
@@ -563,7 +679,7 @@ fn place(
             break;
         }
         parts.push((Part::Tab(index), place));
-        if tab.kind == TabKind::Added && tab_width >= px(72, s) {
+        if tab.kind == TabKind::Added && tab_width >= px(72, s) && !detached {
             let size = px(18, s);
             let right = place.right - px(8, s);
             let middle = (place.top + place.bottom) / 2;
@@ -579,7 +695,7 @@ fn place(
         }
         x = place.right + px(2, s);
     }
-    if can_add && x + px(28, s) <= center.left - px(8, s) {
+    if can_add && !detached && x + px(28, s) <= center.left - px(8, s) {
         let size = px(28, s);
         let top = (h - size) / 2 + px(2, s);
         parts.push((
@@ -593,11 +709,19 @@ fn place(
         ));
         x += px(4 + 28, s);
     }
+    // Where a screen's own window dragged over the bar would go back as a tab.
+    let drop = RECT {
+        left: x + px(4, s),
+        top: tab_top,
+        right: (x + px(4 + 120, s)).min(center.left - px(8, s)),
+        bottom: h,
+    };
     Placed {
         parts,
         icon,
         name: name_place,
         divider,
+        drop,
         free: RECT {
             left: x + px(16, s),
             top: 0,
@@ -612,17 +736,20 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
     if !shown(hwnd) {
         return false;
     }
-    let Some((name, tabs, current, can_add, hover, pressed, notice)) = with_bar(hwnd, |bar| {
-        (
-            bar.name.clone(),
-            bar.tabs.clone(),
-            bar.current,
-            bar.can_add,
-            bar.hover,
-            bar.pressed,
-            bar.notice.clone(),
-        )
-    }) else {
+    let Some((name, tabs, current, can_add, hover, pressed, notice, drop_hint)) =
+        with_bar(hwnd, |bar| {
+            (
+                bar.name.clone(),
+                bar.tabs.clone(),
+                bar.current,
+                bar.can_add,
+                bar.hover,
+                bar.pressed,
+                bar.notice.clone(),
+                bar.drop_hint,
+            )
+        })
+    else {
         return false;
     };
     let mut paint = PAINTSTRUCT::default();
@@ -686,8 +813,30 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
         if let Some(divider) = placed.divider {
             fill(dc, divider, DIVIDER);
         }
+        // Where a screen's own window dragged over the bar goes back: a tab's outline in gold.
+        if drop_hint && placed.drop.right - placed.drop.left >= px(32, s) {
+            let pen = CreatePen(PS_SOLID, px(2, s).max(1), rgb(GOLD));
+            let brush = CreateSolidBrush(rgb(HOVER));
+            let old_pen = SelectObject(dc, pen.into());
+            let old_brush = SelectObject(dc, brush.into());
+            let round = px(8, s);
+            let _ = RoundRect(
+                dc,
+                placed.drop.left,
+                placed.drop.top,
+                placed.drop.right,
+                placed.drop.bottom + round,
+                round,
+                round,
+            );
+            SelectObject(dc, old_pen);
+            SelectObject(dc, old_brush);
+            let _ = DeleteObject(pen.into());
+            let _ = DeleteObject(brush.into());
+        }
         // A notice in the free room (cut short with "..." where it does not fit).
         if let Some(notice) = notice.as_deref()
+            && !drop_hint
             && placed.free.right - placed.free.left >= px(60, s)
         {
             text(dc, fonts.text, notice, placed.free, GOLD, DT_LEFT);
@@ -823,7 +972,7 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
                     };
                     text(dc, fonts.text, tr("Control center"), label, colour, DT_LEFT);
                 }
-                Part::Minimize | Part::Maximize | Part::Close => {
+                Part::Minimize | Part::Maximize | Part::Close | Part::Merge => {
                     let red = *part == Part::Close;
                     if let Some(pressed) = hot(*part) {
                         let colour = match (red, pressed) {
@@ -838,6 +987,8 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
                         Part::Minimize => "\u{E921}",
                         Part::Maximize if maximised => "\u{E923}",
                         Part::Maximize => "\u{E922}",
+                        // Segoe MDL2's BackToWindow.
+                        Part::Merge => "\u{E73F}",
                         _ => "\u{E8BB}",
                     };
                     let colour = if hot(*part).is_some() || active {
@@ -1004,7 +1155,8 @@ pub(crate) fn mouse_left(hwnd: HWND) {
     set_hover(hwnd, None);
 }
 
-/// The left button down at `point`: true when it is the bar's (it holds the mouse until the button comes up).
+/// The left button down at `point`: true when it is the bar's (it holds the mouse until the button comes up; a tab
+/// held may be dragged off, `tear_off`).
 pub(crate) fn press(hwnd: HWND, point: POINT) -> bool {
     if !shown(hwnd) || point.y < 0 || point.y >= height(hwnd) {
         return false;

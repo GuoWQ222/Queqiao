@@ -154,6 +154,30 @@ pub enum Message {
         kinds: Vec<u8>,
         more: u8,
     },
+    /// Agent -> viewer, once the channel is open: up to `tracks` more of its screens can be shown at once, each in a
+    /// window of its own (`Command::StreamScreen`; 2026-12-03, a screen's tab dragged out of the session window). 0, or
+    /// never sent (an agent before it, or a viewer that offered no more video tracks): only the screen shown.
+    ScreenStreams {
+        tracks: u8,
+    },
+    /// Viewer -> agent: input in the window showing the screen of video track `track` (`Command::StreamScreen`): a
+    /// pointer position there is on that screen (0 to 65535 across it), not the one the session window shows.
+    TrackInput {
+        track: u8,
+        event: InputEvent,
+    },
+    /// Agent -> viewer: track `track` shows no screen any more (it was taken away, Super Screen came on, its capture or
+    /// encoder failed: `reason`); the viewer puts its window's screen back as a tab of the session window.
+    StreamEnded {
+        track: u8,
+        reason: String,
+    },
+    /// Agent -> viewer, with `Message::Screens` after that PC's screens changed: track `track` shows screen `screen`
+    /// as `Message::Screens` counts them now (a screen added or taken away moves the ones after it).
+    TrackScreen {
+        track: u8,
+        screen: u8,
+    },
 }
 
 /// `Message::ScreenKinds`: one of that PC's own screens (a monitor, a laptop's panel).
@@ -166,6 +190,9 @@ pub const SCREEN_VIRTUAL: u8 = 2;
 /// The most virtual screens a session adds beside that PC's own (Queqiao's display driver holds four monitors; one is
 /// Super Screen's).
 pub const MAX_ADDED_SCREENS: u8 = 3;
+/// The most screens shown in windows of their own beside the session window's (`Command::StreamScreen`): the viewer
+/// offers this many video tracks besides the picture's.
+pub const MAX_SCREEN_STREAMS: u8 = 3;
 
 /// One step of drawing on that PC's screen (`Message::Annotate`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,6 +484,15 @@ pub enum Command {
     /// Takes the virtual screen `n` (counted as in `Message::Screens`) away again, if this session added it; the
     /// windows on it go to that PC's other screens. Answered by `Screens` and `ScreenKinds`.
     RemoveScreen(u8),
+    /// Shows screen `screen` (counted as in `Message::Screens`) on video track `track` (1 to the agent's
+    /// `Message::ScreenStreams`), in a window of its own beside the session window's picture, until `StopStream` or
+    /// the session's end. A track showing a screen already shows this one instead. Refused with `StreamEnded`.
+    StreamScreen {
+        track: u8,
+        screen: u8,
+    },
+    /// Track `track` shows no screen any more (its window went back into the session window).
+    StopStream(u8),
 }
 
 /// How the bitrate is spent: fewer bits (slow networks), the size-based amount, or twice that (sharp text).
@@ -522,6 +558,10 @@ const ANNOTATE_STATE: u8 = 71;
 const SUPER_SCREEN_STATE: u8 = 72;
 const POINTER_SHAPE_AGAIN: u8 = 73;
 const SCREEN_KINDS: u8 = 74;
+const SCREEN_STREAMS: u8 = 75;
+const TRACK_INPUT: u8 = 76;
+const STREAM_ENDED: u8 = 77;
+const TRACK_SCREEN: u8 = 78;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -641,6 +681,8 @@ impl Message {
                         out.extend_from_slice(&scale.to_le_bytes());
                     }
                     Command::RemoveScreen(index) => out.extend([21, index]),
+                    Command::StreamScreen { track, screen } => out.extend([22, track, screen]),
+                    Command::StopStream(track) => out.extend([23, track]),
                     Command::DisplayMode { width, height } => {
                         out.push(17);
                         out.extend_from_slice(&width.to_le_bytes());
@@ -688,6 +730,16 @@ impl Message {
                 out.extend([SCREEN_KINDS, more]);
                 out.extend(kinds.iter().take(16));
             }
+            Message::ScreenStreams { tracks } => out.extend([SCREEN_STREAMS, tracks]),
+            Message::TrackInput { track, event } => {
+                out.extend([TRACK_INPUT, track]);
+                out.extend(Message::Input(event).encode());
+            }
+            Message::StreamEnded { track, ref reason } => {
+                out.extend([STREAM_ENDED, track]);
+                out.extend_from_slice(reason.as_bytes());
+            }
+            Message::TrackScreen { track, screen } => out.extend([TRACK_SCREEN, track, screen]),
             Message::PointerShape(ref shape) => {
                 out.push(POINTER_SHAPE);
                 out.push(match shape.kind {
@@ -912,6 +964,11 @@ impl Message {
                     scale: u16::from_le_bytes(rest.get(5..7)?.try_into().ok()?),
                 },
                 21 => Command::RemoveScreen(*rest.get(1)?),
+                22 => Command::StreamScreen {
+                    track: *rest.get(1)?,
+                    screen: *rest.get(2)?,
+                },
+                23 => Command::StopStream(*rest.get(1)?),
                 17 => Command::DisplayMode {
                     width: u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?),
                     height: u16::from_le_bytes(rest.get(3..5)?.try_into().ok()?),
@@ -988,6 +1045,35 @@ impl Message {
             }),
             POINTER_SHAPE_AGAIN => {
                 Message::PointerShapeAgain(u64::from_le_bytes(rest.try_into().ok()?))
+            }
+            SCREEN_STREAMS => Message::ScreenStreams {
+                tracks: *rest.first()?,
+            },
+            TRACK_INPUT => {
+                let (&track, event) = rest.split_first()?;
+                // Only an input event inside (never decoded further: one nested in another and so on would recurse
+                // as deep as the message is long).
+                if !matches!(
+                    event.first(),
+                    Some(&(INPUT_MOVE | INPUT_BUTTON | INPUT_WHEEL | INPUT_KEY | INPUT_DELTA))
+                ) {
+                    return None;
+                }
+                match Message::decode(event)? {
+                    Message::Input(event) => Message::TrackInput { track, event },
+                    _ => return None,
+                }
+            }
+            TRACK_SCREEN => Message::TrackScreen {
+                track: *rest.first()?,
+                screen: *rest.get(1)?,
+            },
+            STREAM_ENDED => {
+                let (&track, reason) = rest.split_first()?;
+                Message::StreamEnded {
+                    track,
+                    reason: String::from_utf8(reason.to_vec()).ok()?,
+                }
             }
             SCREEN_KINDS => {
                 let (&more, kinds) = rest.split_first()?;
@@ -1284,6 +1370,36 @@ mod tests {
     }
 
     #[test]
+    fn track_input_holds_only_an_input_event() {
+        // Nested as deep as a message may be long: refused at once, never decoded down.
+        let wheel = Message::Input(InputEvent::Wheel {
+            delta: 120,
+            horizontal: false,
+        })
+        .encode();
+        let nested: Vec<u8> = std::iter::repeat_n([TRACK_INPUT, 1], 100_000)
+            .flatten()
+            .chain(wheel.iter().copied())
+            .collect();
+        assert_eq!(Message::decode(&nested), None);
+        let ping = Message::Ping { id: 1, sent_us: 2 }.encode();
+        assert_eq!(
+            Message::decode(&[&[TRACK_INPUT, 1][..], &ping].concat()),
+            None
+        );
+        assert_eq!(
+            Message::decode(&[&[TRACK_INPUT, 1][..], &wheel].concat()),
+            Some(Message::TrackInput {
+                track: 1,
+                event: InputEvent::Wheel {
+                    delta: 120,
+                    horizontal: false,
+                },
+            })
+        );
+    }
+
+    #[test]
     fn every_message_round_trips() {
         let messages = [
             Message::Input(InputEvent::MouseMove { x: 0, y: 65535 }),
@@ -1406,6 +1522,31 @@ mod tests {
                 scale: 0,
             }),
             Message::Command(Command::RemoveScreen(2)),
+            Message::Command(Command::StreamScreen {
+                track: 1,
+                screen: 2,
+            }),
+            Message::Command(Command::StopStream(3)),
+            Message::ScreenStreams { tracks: 3 },
+            Message::TrackInput {
+                track: 2,
+                event: InputEvent::MouseMove { x: 1, y: 65535 },
+            },
+            Message::TrackInput {
+                track: 1,
+                event: InputEvent::Wheel {
+                    delta: -120,
+                    horizontal: false,
+                },
+            },
+            Message::StreamEnded {
+                track: 1,
+                reason: "Super Screen came on".into(),
+            },
+            Message::TrackScreen {
+                track: 2,
+                screen: 4,
+            },
             Message::ScreenKinds {
                 kinds: vec![SCREEN_OWN, SCREEN_OWN, SCREEN_ADDED],
                 more: 2,

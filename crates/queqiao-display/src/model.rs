@@ -291,6 +291,16 @@ pub enum ScreenAction {
     Show(u8),
     Add,
     Remove(u8),
+    /// A screen's tab dragged off the title bar (`Window::set_detach`): that screen in a window of its own, the
+    /// pointer (still pressed) at `x`, `y` on this PC's screen.
+    Detach {
+        screen: u8,
+        x: i32,
+        y: i32,
+    },
+    /// A screen's own window asked back into the session window: its button at the top right, or closed (Alt+F4, the
+    /// taskbar).
+    Merge,
 }
 
 /// One of that PC's screens as a tab of the session window's title bar.
@@ -298,6 +308,8 @@ pub enum ScreenAction {
 pub struct ScreenTab {
     pub label: String,
     pub kind: TabKind,
+    /// The screen it shows, as `Message::Screens` counts them (the tabs leave out screens in windows of their own).
+    pub screen: u8,
 }
 
 /// What a screen tab shows: one of that PC's own screens, a virtual one this session added beside them (it has a

@@ -843,6 +843,17 @@ impl Window {
         false
     }
 
+    /// Screens in windows of their own: Windows only for now (the tabs are Windows' own title bar).
+    pub fn set_detach(&self, _on: bool) {}
+
+    /// See `set_detach`.
+    pub fn set_drop_hint(&self, _on: bool) {}
+
+    /// See `set_detach`.
+    pub fn bar_contains(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+
     /// Tests: the title bar's tabs (Windows only: none here).
     pub fn screen_tabs(&self) -> (Vec<crate::model::ScreenTab>, usize, bool) {
         (Vec::new(), 0, false)
