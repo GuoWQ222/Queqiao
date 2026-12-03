@@ -1,11 +1,10 @@
-//! The login window on Windows (the user, 2026-11-26:
-//! "Omit the QR code and add a copyright notice at the bottom. Use a single username and password
-//! form for both sign-in and registration"): a pale blue sky fading to white, the magpie and Queqiao's name, the user
-//! name and password on underlines, one button, the server's fields only when none is built in or saved, the copyright
-//! at the foot. Logging in and signing up are two pages (the user, 2026-11-27: "separate the login and signup page"):
-//! "Log in" for an account that exists; "Create account" with the password typed twice; a link under the button goes
-//! from one to the other. The same API as the plain form before it, polled with `next`; Tab, Enter and Esc as in a
-//! dialog.
+//! The login window on Windows (the user, 2026-11-26: a new login screen without a QR code, a copyright notice at the
+//! bottom, one user name and password form for both sign-in and registration): a pale blue sky fading to white, the
+//! magpie and Queqiao's name, the user name and password on underlines, one button, the server's fields only when none
+//! is built in or saved, the copyright at the foot. Logging in and signing up are two pages (the user, 2026-11-27:
+//! "separate the login and signup page"): "Log in" for an account that exists; "Create account" with the password typed
+//! twice; a link under the button goes from one to the other. The same API as the plain form before it, polled with
+//! `next`; Tab, Enter and Esc as in a dialog.
 
 use std::cell::RefCell;
 use std::ffi::c_void;

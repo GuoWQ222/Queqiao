@@ -1416,7 +1416,7 @@ fn help_ask(probe: &mut Probe, server: &str, pin: &str, users: [(&str, &str); 2]
         matches!(declined, Err(ref e) if e.0.contains("declined")),
         format!("{declined:?}"),
     );
-    // Right after a no, not again: refused before the person is asked.
+    // Right after a no, not again ("too many requests"): refused before the person is asked.
     open(&mut helped, "ASKCODE4");
     let again = helper.request_help(&help_id, "");
     probe.check(

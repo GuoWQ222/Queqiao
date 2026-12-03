@@ -1,6 +1,6 @@
-# One device controls a PC at a time (the user, 2026-11-26), end to end on Windows (run as an
-# administrator; the programs run in the signed-in person's session, as run_m7_agent_login.ps1 does): a queqiao-server
-# of its own on 127.0.0.1, a throwaway agent device pcA, viewers of the same account (--test-device):
+# One device controls a PC at a time (the user, 2026-11-26), end to end on Windows (run as an administrator; the
+# programs run in the signed-in person's session, as run_m7_agent_login.ps1 does): a queqiao-server of its own on
+# 127.0.0.1, a throwaway agent device pcA, viewers of the same account (--test-device):
 #   1. viewer A connects; the device list says pcA is controlled by viewerA; another device's main window is pictured
 #      (main_devices.bmp: the being-controlled banner and the list's chip);
 #   2. viewer B without taking over: told viewerA controls it;

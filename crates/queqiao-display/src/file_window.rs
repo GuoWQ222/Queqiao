@@ -1,4 +1,4 @@
-//! The file transfer window on Windows (Linux: linux/file_window.rs), laid out: this PC's files on the
+//! The file transfer window on Windows (Linux: linux/file_window.rs), laid out in two panes: this PC's files on the
 //! left and the other PC's on the right, each with back, up, refresh, a folder box (its list: the person's folders
 //! and the drives) and the folder's entries with check boxes; "Send →" sends what is checked on the left into the
 //! folder shown on the right, "← Send" the other way; files dropped from Explorer go to the right-hand folder. Below,

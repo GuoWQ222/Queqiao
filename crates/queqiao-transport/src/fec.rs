@@ -1,5 +1,5 @@
-//! Forward error correction for the video (Reed-Solomon parity,
-//! 5 % to 35 % by the loss measured).
+//! Forward error correction for the video, beside WebRTC's retransmissions (Reed-Solomon parity, 5 % to 35 % by
+//! the loss measured).
 //!
 //! Measured over the PC -> the test laptop path (2026-11-23): 77 of 37,000 video packets lost in 40 s; NACK repaired
 //! most, but 5 frames still came incomplete, and the viewer showed them broken (blocks out of place, doubled text)

@@ -94,8 +94,8 @@ struct ToolChip: View {
 }
 
 extension View {
-    /// "Taking control will disconnect {controller}. Do you want to continue?" with Take Control and Cancel:
-    /// one device controls a PC at a time.
+    /// "Taking control will disconnect {controller}. Do you want to continue?" with Take Control and Cancel: one
+    /// device controls a PC at a time.
     func takeOverAlert(controller: String, isPresented: Binding<Bool>, onCancel: @escaping () -> Void,
                        onTakeOver: @escaping () -> Void) -> some View {
         alert("Take Control", isPresented: isPresented) {

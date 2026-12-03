@@ -1,9 +1,9 @@
 //! The Settings page's contents, the same on Windows, Linux and macOS (which adds its keyboard options and a tab of
-//! the system permissions Queqiao needs): tabs (General, Security,
-//! Keyboard; Queqiao's own "Sessions" for what this PC allows while it is controlled; no proxy), each a column of
-//! cards. A card has an icon, a title, a line on what it does, and on the right a switch (with "On" / "Off"), a choice,
-//! buttons, or the keys of a shortcut with a pencil. A click gives a tray menu id, handled by `Presence::choose` (the
-//! settings password and the lock while someone helps apply as in the tray menu).
+//! the system permissions Queqiao needs): tabs (General, Security, Keyboard; "Sessions" for what this PC allows while
+//! it is controlled; no proxy), each a column of cards. A card has an icon, a title, a line on what it does, and on the
+//! right a switch (with "On" / "Off"), a choice, buttons, or the keys of a shortcut with a pencil. A click gives a tray
+//! menu id, handled by `Presence::choose` (the settings password and the lock while someone helps apply as in the tray
+//! menu).
 
 use queqiao_core::hotkeys::Keys;
 use queqiao_core::text::{LanguageChoice, tr, trf};

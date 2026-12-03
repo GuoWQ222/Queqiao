@@ -850,8 +850,8 @@ pub(crate) fn run_account(
                         continue;
                     }
                 }
-                // Someone of another account is asked about, unless this PC lets the help code alone in or the
-                // person allowed their request a moment ago.
+                // Someone of another account is asked about, unless this PC lets the help code alone in (help mode
+                // "code") or the person allowed their request a moment ago.
                 let asked_already = helper.is_some()
                     && helper_allowed
                         .as_ref()
@@ -1054,7 +1054,7 @@ pub(crate) fn run_account(
                 user,
             }) => {
                 // A request without a code: only while this PC takes help requests, only when it lets them in without a
-                // code, and the person decides.
+                // code (help mode "ask"), and the person decides.
                 let takes_asks =
                     help_mode(options, &settings) == queqiao_display::HelpMode::AskOnly;
                 let allowed = help_code.is_some() && takes_asks && {

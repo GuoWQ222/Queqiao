@@ -36,7 +36,7 @@
 //!     only between its own allocations, so none of its traffic leaves it as UDP (TCP --turn-port must be open).
 //! --capacity-mbps (serve and relay): what the server may send in all; nearly full, it shares that fairly.
 //! queqiao-server punch [on|off] [--rounds <n>] [--reports on|off] [--data <folder>]
-//!     Punching for the sessions from now on: on or off, the most rounds a
+//!     Punching for the sessions from now on, switched on the server alone: on or off, the most rounds a
 //!     relayed session punches (0: no limit), whether the sessions' anonymous path reports are collected (on until set).
 //! queqiao-server path-stats [--days 30] [--data <folder>]
 //!     Those reports summed: per pair of NAT kinds, how many sessions went direct, how, how long it took. A report holds

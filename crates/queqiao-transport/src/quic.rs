@@ -1,7 +1,7 @@
-//! The file channel over QUIC. SCTP (the data
-//! channels) sends without pacing and recovers a lost burst tail only by its retransmission timer, which left file
-//! transfers idle for a third of their time (2026-11-23: 4.9 MB/s where the link carries 11.3). QUIC (quinn-proto,
-//! RFC 9000/9002) paces, detects losses within a round trip and probes instead of waiting.
+//! The file channel over QUIC, beside the session's WebRTC media. SCTP (the data channels) sends without pacing and
+//! recovers a lost burst tail only by its retransmission timer, which left file transfers idle for a third of their
+//! time (2026-11-23: 4.9 MB/s where the link carries 11.3). QUIC (quinn-proto, RFC 9000/9002) paces, detects losses
+//! within a round trip and probes instead of waiting.
 //!
 //! On the session's own path: QUIC's datagrams go over the pair ICE selected (whatever it is now: direct, through an
 //! uplink's socket or through TURN), each after the byte [`MAGIC`], and come back the same way; QUIC is told of one

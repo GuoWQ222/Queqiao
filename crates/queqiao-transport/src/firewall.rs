@@ -1,8 +1,8 @@
 //! Windows' firewall asks the person, once per program, whether it may take connections from other computers: its
 //! "Allow access" dialog (Private and Public networks) appears when a program without a rule starts listening.
 //! Allowed, the firewall lets in a session's packets from any port of the other side, so a session reaches this PC
-//! directly whatever NAT the other side is behind.
-//! Refused, or decided before, nothing shows. Punching (`punch`) finds direct paths without it.
+//! directly whatever NAT the other side is behind (the rules this dialog makes allow any address and port, checked
+//! 2026-11-27). Refused, or decided before, nothing shows. Punching (`punch`) finds direct paths without it.
 
 use std::net::TcpListener;
 use std::time::Duration;

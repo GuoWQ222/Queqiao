@@ -1,7 +1,7 @@
 //! The H.264 encoder used by the agent. First choice: the GPU's hardware encoder through Media
-//! Foundation (any vendor). Fallback: OpenH264 on the CPU, which works on every PC (hardware encoders
-//! first, OpenH264 last). `QUEQIAO_FORCE=encode:software` or
-//! `encode:hardware` forces one kind, so both paths can be tested on any machine.
+//! Foundation (any vendor). Fallback: OpenH264 on the CPU, which works on every PC: hardware
+//! encoders first, OpenH264 last. `QUEQIAO_FORCE=encode:software` or `encode:hardware` forces one
+//! kind, so both paths can be tested on any machine.
 
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};

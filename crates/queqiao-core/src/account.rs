@@ -114,8 +114,8 @@ pub struct Standby {
     pub pin: String,
 }
 
-/// Punching as the account server's operator set it (`ServerMessage::IceServers`), for each session:
-/// server switches its punching, so a change needs no new program.
+/// Punching as the account server's operator set it (`ServerMessage::IceServers`), for each session: the
+/// server switches it, so a change needs no new program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PunchSettings {
     /// Punching at all (off: ICE alone).

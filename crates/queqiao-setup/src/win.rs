@@ -2,11 +2,10 @@
 //!
 //! queqiao-setup: installs Queqiao for the person using this PC (no administrator needed), and removes it again.
 //!
-//! - `queqiao-setup` (as downloaded): a wizard (welcome, where to install, installing, done)
-//!   (queqiao_display::SetupWizard), then Install. The Queqiao service always comes
-//!   with it (the user, 2026-11-27: "Mandatory install service"): it is what shows the
-//!   sign-in, lock and UAC screens to a viewer, so Windows asks for an administrator once; refused, nothing is
-//!   installed (or the earlier version stays).
+//! - `queqiao-setup` (as downloaded): a wizard (welcome, where to install, installing, done;
+//!   queqiao_display::SetupWizard), then Install. The Queqiao service always comes with it (the user, 2026-11-27:
+//!   "Mandatory install service"): it is what shows the sign-in, lock and UAC screens to a viewer, so Windows asks for
+//!   an administrator once; refused, nothing is installed (or the earlier version stays).
 //! - `--quiet [--report <file>]`: the same without a window. (`--service` is still taken and changes nothing.) Test
 //!   builds (`test-switches`) also take `--no-service [--autostart]`: the person's own installation alone, as before
 //!   the service was mandatory, for the update tests.

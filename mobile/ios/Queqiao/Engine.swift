@@ -9,7 +9,7 @@ struct Device: Identifiable, Equatable {
     let name: String
     let online: Bool
     let controllable: Bool
-    /// Another device of the account controlling it now, empty for none.
+    /// Another device of the account controlling it now ("being controlled"), empty for none.
     var controlledBy = ""
 }
 

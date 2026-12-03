@@ -72,8 +72,8 @@ object Keys {
     /**
      * A key of a keyboard attached to the phone (USB, Bluetooth) by its Android key code: the PC's scancode and whether
      * it is an extended one, or null for a key the PC has no counterpart of. Such keys go down and up as keys (not as
-     * typed text): shortcuts (Ctrl+C), held keys in games, and the
-     * PC's own layout and input method decide the characters.
+     * typed text): shortcuts (Ctrl+C) and held keys in games work, and the PC's own layout and input method decide
+     * the characters.
      */
     fun forPhysical(code: Int): Pair<Int, Boolean>? {
         PHYSICAL[code]?.let { return it }

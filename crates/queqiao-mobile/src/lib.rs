@@ -246,9 +246,9 @@ impl DecodeLimit {
     }
 }
 
-/// The limits of the phone's decoders (2026-11-29): the PC
-/// is never asked for a picture the phone cannot decode as fast as it comes (a 4K screen, or a Super Screen at a QHD+
-/// phone's size, on a phone whose decoder does 1080p at 60).
+/// The limits of the phone's decoders, sent to the PC as the phone connects (2026-11-29): the PC is never asked for a
+/// picture the phone cannot decode as fast as it comes (a 4K screen, or a Super Screen at a QHD+ phone's size, on a
+/// phone whose decoder does 1080p at 60).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecodeLimits {
     pub h264: DecodeLimit,
@@ -1011,7 +1011,7 @@ impl Engine {
                     "rtt_ms": session.rtt_ms.map(|ms| (ms * 10.0).round() / 10.0),
                     "relayed": session.relayed,
                     // The incoming video's packet loss (percent), the PC's time per frame (capture to sent, ms), the
-                    // data received since the start (MB): the figures show the first two.
+                    // data received since the start (MB).
                     "loss": session.peer.video_loss().map(|loss| (f64::from(loss) * 1000.0).round() / 10.0),
                     "agent_ms": agent_ms.map(|ms| (ms * 10.0).round() / 10.0),
                     "mb_total": (session.bytes_total as f64 / 1e5).round() / 10.0,
@@ -1293,10 +1293,9 @@ impl Engine {
         }
     }
 
-    /// The app left the phone's screen, or came back:
-    /// the PC makes no pictures and sends no sound meanwhile (no data, battery or
-    /// PC encoder spent on a picture nobody sees); back, it sends a keyframe at once, and the sound if the app wants it.
-    /// Before the channel opens it is told when it does.
+    /// The app left the phone's screen, or came back: the PC makes no pictures and sends no sound meanwhile (no data,
+    /// battery or PC encoder spent on a picture nobody sees); back, it sends a keyframe at once, and the sound if the
+    /// app wants it. Before the channel opens it is told when it does.
     fn pause(&mut self, paused: bool, sound: bool) {
         let Some(session) = self.session.as_mut() else {
             return;
@@ -1562,7 +1561,7 @@ impl Engine {
         }
     }
 
-    /// A session with `device`. One device controls a PC at a time (2026-11-26): when another device of
+    /// A session with `device`. One device controls a PC at a time (the user, 2026-11-26): when another device of
     /// the account has it, the session's "busy" event names that device ("controller"; empty for someone of another
     /// account helping, who cannot be taken over); the app asks the person and connects again with `take_over`.
     /// It reaches the PC as the relay choice says (`direct_once`: without "always through a relay server" this once);

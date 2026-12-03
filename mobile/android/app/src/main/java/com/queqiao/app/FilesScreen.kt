@@ -52,10 +52,10 @@ import androidx.compose.ui.unit.sp
 import kotlin.concurrent.thread
 
 /*
- * The session's file transfer screen: the PC's folders, from its places (drives,
- * Desktop, Documents, Downloads) down; files and folders chosen there come to the phone's Download/Queqiao; the phone's
- * documents go up into the folder shown (from the places: the PC's Downloads\Queqiao). The transfers list shows each
- * with its progress, pause, cancel, and opens what came.
+ * The session's file transfer screen: the PC's folders, from its places (drives, Desktop, Documents, Downloads) down;
+ * files and folders chosen there come to the phone's Download/Queqiao; the phone's documents go up into the folder
+ * shown (from the places: the PC's Downloads\Queqiao). The transfers list shows each with its progress, pause, cancel,
+ * and opens what came.
  */
 
 @Composable

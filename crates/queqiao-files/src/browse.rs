@@ -1,4 +1,4 @@
-//! Folders for the file transfer window (this PC's files on the left, the other PC's on the
+//! Folders for the file transfer window (two panes: this PC's files on the left, the other PC's on the
 //! right): what a folder holds, the places to start from (the person's own folders and the drives), and a worker
 //! thread that reads them, so a slow disk or a network drive never holds the session (its picture and input).
 //!

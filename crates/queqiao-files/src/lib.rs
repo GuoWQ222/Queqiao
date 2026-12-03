@@ -8,7 +8,7 @@
 //! 3. the sender ends with the file's SHA-256; the receiver checks size and hash, then renames the file from
 //!    its `.queqiao-part` name and confirms (or deletes it and cancels).
 //!
-//! The file transfer window (browse.rs) adds browsing: the controlling side lists the other
+//! The file transfer window (two panes, browse.rs) adds browsing: the controlling side lists the other
 //! side's folders (`List`, answered by `Listing`), fetches files from there into a folder of its own (`Fetch`: the
 //! files then come, each after a `From` naming the request) and sends files into a folder there (`Into` before the
 //! offer). Only the controlled side answers these, and only while it allows files ([`Transfers::serve_browsing`]);

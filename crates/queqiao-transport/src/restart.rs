@@ -1,5 +1,5 @@
-//! A session kept through a network change (Wi-Fi to a phone's mobile data, a new address, a lost uplink)
-//! keeps one: ICE starts again inside the session (the DTLS session goes on, so nothing is set up again).
+//! A session kept through a network change (Wi-Fi to a phone's mobile data, a new address, a lost uplink): ICE starts
+//! again inside the session (the DTLS session goes on, so nothing is set up again).
 //!
 //! - The side whose network changed ([`PeerEvent::NetworkChanged`]) waits for its server connection (made again by the
 //!   account in the background), gathers on the new network ([`Peer::regather`]: new sockets, relay allocation, NAT

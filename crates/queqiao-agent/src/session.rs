@@ -333,9 +333,10 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
 /// 13.8 ms median screen change -> shown against 14.9 ms), else H.265 (fewer bits than H.264 for the same picture),
 /// else H.264. But H.265 before AV1 when the viewer wants 4:4:4 colour and both ends do H.265 4:4:4 (`hevc444`): our
 /// AV1 is 4:2:0, one colour for each 2x2 pixels, and text drawn with ClearType (coloured edge pixels made for the
-/// panel's red, green and blue stripes) then came out yellow (2026-11-28, the user's laptop). Without any of them, AV1 on this PC's CPU (`av1_software`:
-/// SVT-AV1 at the screen's own size, the viewer decoding it on its GPU) before H.264 from OpenH264 (scaled to 1080p,
-/// 30 frames: blurry text on a PC whose GPUs refuse NVENC, 2026-12-02); never before a GPU encoder.
+/// panel's red, green and blue stripes) then came out yellow (2026-11-28, the user's laptop; in 4:4:4 it stays black).
+/// Without any of them, AV1 on this PC's CPU (`av1_software`: SVT-AV1 at the screen's own size, the viewer decoding it
+/// on its GPU) before H.264 from OpenH264 (scaled to 1080p, 30 frames: blurry text on a PC whose GPUs refuse NVENC,
+/// 2026-12-02); never before a GPU encoder.
 pub(crate) fn automatic_codec(
     av1: bool,
     hevc: bool,
@@ -1706,7 +1707,7 @@ fn session_with(
     let mut waiting: Option<(i64, i64)> = Some((0, qpc_now()));
     let mut force_keyframe = false;
     // The viewer's app is not on its screen (Command::Pause, a phone's app in the background): no pictures are made
-    // until it is shown again. How often, for the report.
+    // until it is shown again (no data, battery or encoder spent on a picture nobody sees). How often, for the report.
     let mut paused = false;
     let mut pauses = 0u32;
     let mut last_encode: Option<Instant> = None;
@@ -2011,7 +2012,7 @@ fn session_with(
             }
         }
         // Once a second: a viewer taken out of the account, or this PC's login ended (the password was changed), ends
-        // the session (a device taken out of the account is logged out).
+        // the session: a device taken out of the account is logged out.
         if trust_checked.elapsed() >= Duration::from_secs(1) {
             trust_checked = Instant::now();
             if !signal.peer_trusted() {

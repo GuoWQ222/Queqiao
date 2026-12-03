@@ -1,7 +1,7 @@
 //! The session window's control center on Windows (what it shows: panel.rs; Linux: linux/control_center.rs). Opened by
-//! the bar's "Control center" button: a column of groups and commands under the button, the group
-//! under the pointer opening its choices beside it (check marks, dots, a line of explanation, the keys that do the
-//! same, the volume as a slider). In Queqiao's night ink and gold, like the bar.
+//! the bar's "Control center" button: a column of groups and commands under the button, the group under the pointer
+//! opening its choices beside it (check marks, dots, a line of explanation, the keys that do the same, the volume as a
+//! slider). In Queqiao's night ink and gold, like the bar.
 //!
 //! Three layered popups owned by the session window (the column, the open group beside it, and a group inside that
 //! one beside it in turn: Screen's "Other resolutions"), drawn with GDI as the bar is. The column holds the mouse (capture) while open, so a click elsewhere closes it and never reaches the other

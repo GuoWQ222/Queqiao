@@ -1,6 +1,6 @@
-//! The lock screen: while this PC is locked, a viewer sees and operates nothing of it until
-//! it gives this PC's Windows password ("verify that it is you; this does not unlock it"), with a few tries. Someone
-//! helping from another account is never asked (the person at the PC unlocks it).
+//! The lock screen: while this PC is locked, a viewer sees and operates nothing of it until it gives this PC's Windows
+//! password ("verify that it is you; this does not unlock it"), with a few tries. Someone helping from another account
+//! is never asked (the person at the PC unlocks it).
 //!
 //! The account's own devices are no longer asked on Windows and Linux (the user, 2026-12-02: "No Queqiao check"; a
 //! laptop's lock screen showed Queqiao's own password prompt, and its owner did not know which password it wanted, and a

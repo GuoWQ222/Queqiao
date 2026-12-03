@@ -586,7 +586,7 @@ try {
         if ($text[-1] -ne 'RESULT PASS') { $failed += 'help-fixed agent' }
         if (@($text | Where-Object { $_ -match 'of account alice was let in \(code given or ask allowed\)$' }).Count -ne 2) { $failed += 'help-fixed agent (expected two helpers let in)' }
         if (-not ($text | Where-Object { $_ -eq 'help: open again with the fixed code' })) { $failed += 'help-fixed agent (the fixed code did not take requests again)' }
-        # The code alone: no prompt (none is answered here), no "allowed" line.
+        # The code alone (help mode "code"): no prompt (none is answered here), no "allowed" line.
         if ($text | Where-Object { $_ -match '^the person at this PC allowed ' }) { $failed += 'help-fixed agent (asked although the code alone lets in)' }
     }
     # The default way in (the code, then the person allows it): a request without the code is declined at once, with no

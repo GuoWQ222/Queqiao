@@ -307,7 +307,7 @@ fun DevicesScreen(engine: Engine) {
     var menu by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<Device?>(null) }
     var renaming by remember { mutableStateOf<Device?>(null) }
-    // Connect on a PC another device of the account controls: asked first.
+    // Connect on a PC another device of the account controls: asked first (Take Control).
     var takingOver by remember { mutableStateOf<Device?>(null) }
     // The device to take over is for files only (Files in its menu).
     var takingOverFiles by remember { mutableStateOf(false) }
@@ -636,8 +636,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             onLeave()
         }
     }
-    // The app leaving the phone's screen (another app, the home screen, the screen off) pauses the session:
-    // the PC makes no pictures and sends no sound until the app is back; then a keyframe at once.
+    // The app leaving the phone's screen (another app, the home screen, the screen off) pauses the session: the PC
+    // makes no pictures and sends no sound until the app is back; then a keyframe at once.
     androidx.compose.runtime.DisposableEffect(Unit) {
         val lifecycle = (context as? androidx.activity.ComponentActivity)?.lifecycle
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -934,9 +934,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
 }
 
 /**
- * The session's small window (Android's picture in picture)
- * apps: [shown] while in it (the session's tools hide), [auto] when it opens by itself on leaving the app, [aspect] the
- * picture's shape.
+ * The session's small window (Android's picture in picture), the picture kept over other apps: [shown] while in it
+ * (the session's tools hide), [auto] when it opens by itself on leaving the app, [aspect] the picture's shape.
  */
 object SmallWindow {
     val shown = kotlinx.coroutines.flow.MutableStateFlow(false)

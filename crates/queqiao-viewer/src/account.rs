@@ -880,9 +880,8 @@ fn ask_for_help_target(
     }
 }
 
-/// Says hello to `target`'s agent on a new session (its id), taking control from the device that has it when the
-/// person says so: one device controls a PC at a time (the user, 2026-11-26). None: the person let the
-/// other device keep it.
+/// Says hello to `target`'s agent on a new session (its id), taking control from the device that has it when the person
+/// says so: one device controls a PC at a time (the user, 2026-11-26). None: the person let the other device keep it.
 fn hello_to(
     account: &mut Account,
     target: &Device,

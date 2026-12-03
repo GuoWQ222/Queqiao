@@ -12,9 +12,9 @@ import android.os.Build
 import android.os.IBinder
 
 /**
- * Keeps the app running while files move (a foreground service of the data-sync kind
- * one for its transfers): out of the app, Android would otherwise stop or freeze it and the transfer with it. It shows
- * a quiet notification with the progress, and stops when the last transfer finishes or the session ends.
+ * Keeps the app running while files move (a foreground service of the data-sync kind): out of the app, Android would
+ * otherwise stop or freeze it and the transfer with it. It shows a quiet notification with the progress, and stops
+ * when the last transfer finishes or the session ends.
  */
 class FileTransferService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null

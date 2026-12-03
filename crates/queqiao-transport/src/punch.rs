@@ -551,7 +551,7 @@ pub(crate) struct Puncher {
 }
 
 /// After round `round` ended without a direct path, how long until the next: a new round every minute for the first
-/// five minutes, then every five minutes, for as long as the session is relayed.
+/// five minutes, then every five minutes, for as long as the session is relayed (round after round until it is direct).
 fn gap_after(round: u32) -> Duration {
     if round < 4 {
         Duration::from_secs(30)

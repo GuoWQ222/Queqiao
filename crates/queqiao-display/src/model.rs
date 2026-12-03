@@ -150,7 +150,7 @@ pub enum PresenceEvent {
     SetHelpFiles(bool),
 }
 
-/// How someone of another account may start helping this PC with its help ID: the three ways.
+/// How someone of another account may start helping this PC with its help ID: three ways.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HelpMode {
     /// The help code, then the person at this PC allows it (the default).
@@ -185,7 +185,7 @@ pub struct MainDevice {
     pub controlled_by: String,
 }
 
-/// The device page's banner while a device of the account controls that PC: its label and
+/// The device page's banner while a device of the account controls that PC ("Being controlled"): its label and
 /// text.
 pub fn controlled_banner() -> (&'static str, &'static str) {
     (
@@ -625,7 +625,7 @@ pub struct DeviceRow {
     pub name: String,
     pub status: String,
 }
-/// A size ("1.30 KB", "9.32 MB").
+/// A size in bytes, or in KB, MB, GB or TB (of 1024) with two decimals ("1.30 KB", "9.32 MB").
 pub fn size_text(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;

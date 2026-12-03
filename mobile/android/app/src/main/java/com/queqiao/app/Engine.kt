@@ -26,7 +26,7 @@ data class Device(
     val name: String,
     val online: Boolean,
     val controllable: Boolean,
-    /** Another device of the account controlling it now, empty for none. */
+    /** Another device of the account controlling it now ("being controlled"), empty for none. */
     val controlledBy: String = "",
 )
 
@@ -418,9 +418,9 @@ class Engine private constructor(context: Context) {
     }
 
     /**
-     * The phone's default network watched (Android's callback): a new one during a
-     * session makes the core look at its network at once (not at its next check, up to 2 s later); and whether it is
-     * metered (mobile data, a hotspot) for the data warning.
+     * The phone's default network watched (Android's NetworkCallback): a new one during a session makes the core look
+     * at its network at once (not at its next check, up to 2 s later); and whether it is metered (mobile data, a
+     * hotspot) for the data warning.
      */
     private fun watchNetwork() {
         val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return

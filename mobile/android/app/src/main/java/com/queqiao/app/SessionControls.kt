@@ -131,7 +131,7 @@ class SessionChoices(context: Context) {
     var fps by mutableStateOf(prefs.getInt(FPS, 60))
     /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
     var resolution by mutableStateOf(prefs.getInt(RESOLUTION, 0))
-    /** The highest bitrate, kbit/s, instead of the quality's; 0: the quality's. */
+    /** The highest bitrate, kbit/s, instead of the quality's (a custom bitrate); 0: the quality's. */
     var maxBitrate by mutableStateOf(prefs.getInt(MAX_BITRATE, 0))
 
     /** The kept choices written as they are now. */
@@ -374,9 +374,8 @@ class SessionActions(
 
     /**
      * Super Screen on: a virtual screen on the PC of this phone's own resolution as it is now, held on its side (long
-     * side x short side; even numbers, as encoders want);
-     * at the session's frame rate, the chosen scale or one from its size. Off: the PC's
-     * own screens again.
+     * side x short side; even numbers, as encoders want; the user, 2026-11-29: the phone's own size); at the session's
+     * frame rate, the chosen scale or one from its size. Off: the PC's own screens again.
      */
     fun superScreen(on: Boolean) {
         if (!on) {

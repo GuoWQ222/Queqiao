@@ -1,5 +1,5 @@
 //! The H.264 decoder used by the viewer. First choice: Windows' H.264 decoder with D3D11 video
-//! acceleration (it decodes on the GPU of any vendor). Fallback: OpenH264 on the CPU.
+//! acceleration (it decodes on the GPU of any vendor). Fallback: OpenH264 on the CPU, on any PC.
 //! Both hand out NV12 textures on our device. `QUEQIAO_FORCE=decode:software` or `decode:hardware`
 //! forces one kind.
 

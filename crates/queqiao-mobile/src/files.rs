@@ -1,7 +1,7 @@
 //! Files between the phone and the PC, over the session's files stream (QUIC where both sides offer it), with the
-//! desktop viewer's protocol and jobs (`queqiao_files::Transfers`). The phone
-//! lists the PC's folders, fetches files and folders from them, and sends its own files into them (the PC's Queqiao
-//! downloads folder by default). The phone never serves: the PC cannot list, fetch from or name folders on it.
+//! desktop viewer's protocol and jobs (`queqiao_files::Transfers`). The phone lists the PC's folders, fetches files
+//! and folders from them, and sends its own files into them (the PC's Queqiao downloads folder by default). The phone
+//! never serves: the PC cannot list, fetch from or name folders on it.
 //!
 //! What the phone sends are documents the person picked: the app opens them (Android's document picker gives no path)
 //! and hands the open files over ([`Pick::Open`]). What comes goes into the folder the app named (`files_folder`), a

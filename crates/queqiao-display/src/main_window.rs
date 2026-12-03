@@ -1,11 +1,11 @@
-//! Queqiao's main window, in Queqiao's own look: a night-blue title bar and sidebar (the
-//! account's devices, then Help, Transfers and Settings, the account at the bottom) and a white page beside it. A
-//! device chosen in the sidebar gets its page: whether it is online, a card joining this PC to it by a bridge of
-//! magpies (Connect, or Wake up when it is offline), its tools (files, a command line, waking it, more) and the
-//! latest connections to it from this PC. It lives on the agent's UI thread with the tray icon (presence.rs) and is
-//! polled from there; its settings go through the same `Presence::choose` as the tray menu (so the settings password
-//! and the lock while someone helps apply to both). Painted with GDI (the sidebar, the device page, the owner-drawn
-//! lists), with standard controls for what is typed or ticked.
+//! Queqiao's main window, in Queqiao's own look: a night-blue title bar and sidebar (the account's devices, then Help,
+//! Transfers and Settings, the account at the bottom) and a white page beside it. A device chosen in the sidebar gets
+//! its page: whether it is online, a card joining this PC to it by a bridge of magpies (Connect, or Wake up when it is
+//! offline), its tools (files, a command line, waking it, more) and the latest connections to it from this PC. It lives
+//! on the agent's UI thread with the tray icon (presence.rs) and is polled from there; its settings go through the same
+//! `Presence::choose` as the tray menu (so the settings password and the lock while someone helps apply to both).
+//! Painted with GDI (the sidebar, the device page, the owner-drawn lists), with standard controls for what is typed or
+//! ticked.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -1222,8 +1222,8 @@ fn chosen(state: &State) -> Option<&MainDevice> {
     state.devices.get(state.selected?)
 }
 
-/// Under the heading while a device of the account controls the chosen one (the user,
-/// 2026-11-26): the banner, its Disconnect, and how far it moves the page's parts below it down.
+/// Under the heading while a device of the account controls the chosen one (the user, 2026-11-26): the banner, its
+/// Disconnect, and how far it moves the page's parts below it down.
 fn banner() -> [i32; 4] {
     [LEFT, 90, content(), 46]
 }

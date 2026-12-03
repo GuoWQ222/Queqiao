@@ -1,4 +1,4 @@
-//! What a vendor encoder (NVENC, oneVPL) makes: H.264 or H.265, 4:2:0 or 4:4:4 chroma,
+//! What a vendor encoder (NVENC, oneVPL) makes, the choices a session offers: H.264 or H.265, 4:2:0 or 4:4:4 chroma,
 //! 8 or 10 bits. Also the YUV texture the converter makes for it (BT.709 limited range, as for every format):
 //! NV12, P010, AYUV (4:4:4) or Y410 (4:4:4 10-bit). RGB input instead, converted by the encoder, was measured
 //! wrong on Intel (2026-11-23): 8-bit RGB came out as 4:2:0, 10-bit RGB with red and blue swapped.

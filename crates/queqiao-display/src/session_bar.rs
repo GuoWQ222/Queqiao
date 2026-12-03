@@ -695,7 +695,7 @@ impl Bar {
             x = 14;
             bar.text(&self.name, x, height / 2, NAME_SIZE, TEXT);
             x += self.name_width + 10;
-            // The delay's dot and the session's time.
+            // The delay's dot (its colour by the delay) and the session's time.
             let dot = match self.figures.delay_ms {
                 Some(ms) if ms < 30.0 => GOOD,
                 Some(ms) if ms < 80.0 => FAIR,

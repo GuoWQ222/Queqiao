@@ -1599,7 +1599,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Off", "关"),
     ("Not set", "未设置"),
     ("Change", "修改"),
-    // One device controls a PC at a time (2026-11-26).
+    // One device controls a PC at a time (the user, 2026-11-26).
     ("Being controlled", "被控中"),
     (
         "A device on your account is currently controlling this computer.",

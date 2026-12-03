@@ -679,8 +679,8 @@ pub(crate) fn run_session(
     ));
     // 4:4:4 colour by default where this PC decodes it: the agent sends H.265 4:4:4 when its encoder makes it too, else
     // 4:2:0 as before. In 4:2:0 (one colour for each 2x2 pixels) text drawn with ClearType, whose edge pixels are
-    // coloured for the panel's red, green and blue stripes, came out yellow (2026-11-28, the user's laptop). The
-    // control center's switch turns it off.
+    // coloured for the panel's red, green and blue stripes, came out yellow (2026-11-28, the user's laptop;
+    // in 4:4:4 it stays black). The control center's switch turns it off.
     let chroma444_decodes = hevc_caps & queqiao_core::protocol::hevc::CHROMA444 != 0;
     let (mut chroma444, mut ten_bit) = (
         options.chroma444
@@ -917,7 +917,7 @@ pub(crate) fn run_session(
     let mut boss_test: Option<(Instant, u8, bool)> = options
         .boss_key_test
         .then(|| (Instant::now() + Duration::from_secs(1), 0, false));
-    // The file transfer window, while open.
+    // The file transfer window (two panes and the transfer list), while open.
     let mut files_ui = crate::files_ui::FilesUi::new(agent);
     if let Some(folder) = &options.browse_test {
         files_ui.test = Some(crate::files_ui::BrowseTest::new(folder));
@@ -1096,7 +1096,7 @@ pub(crate) fn run_session(
     // come first, those of the screen shown before the one asked for).
     let mut display_kept_asked = false;
     let mut display_skip = 0u8;
-    // The control center (the bar's "Control center"): the groups with Queqiao's choices; built again when
+    // The control center (the bar's "Control center"): the menu's choices in groups; built again when
     // that PC's screens or the keys change. Its check marks follow the menu's.
     let mut screen_list = crate::control::ScreenList::default();
     let mut volume = saved.volume.unwrap_or(100);

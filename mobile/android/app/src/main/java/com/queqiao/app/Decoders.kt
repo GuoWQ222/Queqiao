@@ -58,8 +58,8 @@ data class Configured(
 data class VendorKey(val name: String, val value: Int)
 
 /**
- * How fully a decoder is set up, tried in this order when one refuses a format:
- * everything for low latency, then only Android's own low-latency keys, then codec and size only.
+ * How fully a decoder is set up, tried in this order when one refuses a format (the decoder's settings stepped
+ * down): everything for low latency, then only Android's own low-latency keys, then codec and size only.
  */
 enum class Setup { Full, Standard, Plain }
 
@@ -312,9 +312,9 @@ object DeviceCodecs {
     fun hasHardware(mime: String): Boolean = Decoders.hardware(entries(mime, 0, 0)) != null
 
     /**
-     * What the decoder the session would choose for [mime] takes:
-     * its largest size and the largest it decodes at 60 and at 30 frames a second, each [w, h]
-     * landscape; for the core ({"max", "at60", "at30"}). Null when the phone has no such hardware decoder.
+     * What the decoder the session would choose for [mime] takes (told to the PC as the phone connects): its largest
+     * size and the largest it decodes at 60 and at 30 frames a second, each [w, h] landscape; for the core ({"max",
+     * "at60", "at30"}). Null when the phone has no such hardware decoder.
      */
     fun limits(mime: String): JSONObject? = try {
         val name = Decoders.hardware(entries(mime, 0, 0))?.name

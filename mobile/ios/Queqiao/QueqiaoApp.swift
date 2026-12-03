@@ -188,7 +188,7 @@ struct LoginView: View {
 struct DevicesView: View {
     @EnvironmentObject var engine: Engine
     @State private var removing: Device?
-    /// Connect on a PC another device of the account controls: asked first.
+    /// Connect on a PC another device of the account controls: asked first (Take Control).
     @State private var takingOver: Device?
 
     var body: some View {

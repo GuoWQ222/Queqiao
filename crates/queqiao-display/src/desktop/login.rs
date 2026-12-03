@@ -1,4 +1,4 @@
-//! The login form on Linux and macOS, drawn as Windows' (login_window.rs) (the user, 2026-11-26): a
+//! The login form on Linux and macOS, drawn as Windows' (login_window.rs; the user, 2026-11-26): a
 //! pale blue sky fading to white, the magpie and Queqiao's name, the user name and password on underlines, one button,
 //! the server's fields only when none is built in or saved, a status line that wraps (an error is read whole), the
 //! copyright at the foot. Logging in and signing up are two pages, as on Windows (the user, 2026-11-27): "Log in" for

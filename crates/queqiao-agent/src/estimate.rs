@@ -1,5 +1,6 @@
 //! The bandwidth estimate while the screen sends little (the user, 2026-11-29: a window dragged over a phone's 5G
-//! hotspot stopped for half a second to a second right when the drag began).
+//! hotspot stopped for half a second to a second right when the drag began, though that link carries a moving
+//! picture without a stop).
 //!
 //! str0m (Google's congestion control) answers an overuse by setting its estimate to 0.85 of what was acknowledged
 //! lately, at once when that is under half the estimate. On a still screen almost nothing is acknowledged. One delay

@@ -507,12 +507,11 @@ pub struct Settings {
     /// code may ask to help; the person here is asked every time all the same.
     #[serde(default)]
     pub fixed_help_code: String,
-    /// How someone of another account may start helping: "both" (the help code, then the person
+    /// How someone of another account may start helping (three ways): "both" (the help code, then the person
     /// at this PC allows it), "code" (the help code alone), "ask" (no code, the person allows each request).
     #[serde(default = "help_mode_both")]
     pub help_mode: String,
-    /// Files, also copied on the clipboard, while someone of another account helps (off: they go
-    /// neither way).
+    /// Files, also copied on the clipboard, while someone of another account helps (off: they go neither way).
     #[serde(default)]
     pub help_files: bool,
     /// Windows, a laptop: keep working with the lid closed (on by default): the Queqiao service makes closing the lid
@@ -601,7 +600,7 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 
 impl Default for Settings {
     fn default() -> Settings {
-        // your own devices may connect without a prompt (unattended access to your own PCs);
+        // Your own devices may connect without a prompt (unattended access to your own PCs);
         // the banner and the tray icon always show it.
         Settings {
             allow_account_control: true,

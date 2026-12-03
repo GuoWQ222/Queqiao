@@ -192,14 +192,14 @@ enum Command {
     Close,
 }
 
-/// Keyframe requests at most this often.
+/// Keyframe requests at most this often (on loss, one keyframe per 600 ms at most).
 const KEYFRAME_REQUEST_GAP: Duration = Duration::from_millis(600);
-/// The bandwidth estimate starts here. 8 Mbit/s before 2026-11-28 (desktop text needs bits
-/// at once), but str0m probes at 3 and 6 times the start as soon as it can, and
-/// those bursts, with a first keyframe made for 8 Mbit/s, filled a mobile uplink of a few Mbit/s at once: the estimate
-/// fell to 0.3 Mbit/s and took 10-15 s to come back. On a 1 Mbit/s link the probes were dropped before they measured
-/// anything. From 2.5 the probes (7.5 and 15 Mbit/s, about 40 kB together) find a fast link within a few hundred ms,
-/// and the first picture waits for that measurement (the agent's narrow.rs).
+/// The bandwidth estimate starts here. 8 Mbit/s before 2026-11-28 (desktop text needs bits at once), but str0m probes
+/// at 3 and 6 times the start as soon as it can, and those bursts, with a first keyframe made for 8 Mbit/s, filled a
+/// mobile uplink of a few Mbit/s at once: the estimate fell to 0.3 Mbit/s and took 10-15 s to come back. On a 1 Mbit/s
+/// link the probes were dropped before they measured anything. From 2.5 the probes (7.5 and 15 Mbit/s, about 40 kB
+/// together) find a fast link within a few hundred ms, and the first picture waits for that measurement (the agent's
+/// narrow.rs).
 const START_BITRATE: u64 = 2_500_000;
 
 /// Where the bandwidth estimate starts ([`START_BITRATE`]; tests: QUEQIAO_FORCE=start:<kbit/s>): the sender should
@@ -1508,7 +1508,7 @@ fn gather_all(
     // The candidates added first are preferred (str0m's local preference goes down by the order of each kind).
     // The server connection may leave through a VPN or a proxy's tunnel holding the route (Clash Verge's
     // Mihomo on the test laptop, 2026-11-23: the session went through it): then this PC's own uplinks come first
-    // and the tunnel is the fallback.
+    // and the tunnel is the fallback (a VPN's network counts as costlier).
     let mut uplink_candidates = Vec::new();
     // What each IPv4 socket's NAT does, for the other side (in the SDP) and for punching.
     let mut nats: Vec<NatInfo> = gathered.nat.into_iter().collect();

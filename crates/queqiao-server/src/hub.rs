@@ -1118,7 +1118,7 @@ impl Hub {
             return;
         };
         if !allow {
-            // The same viewer may ask again only after ASK_AFTER_NO.
+            // The same viewer may ask again only after ASK_AFTER_NO ("too many requests" until then).
             if let Ok(mut declined) = self.declined.lock() {
                 declined.retain(|_, at| at.elapsed() < ASK_AFTER_NO);
                 declined.insert(
@@ -1253,7 +1253,7 @@ impl Hub {
             if asks.contains_key(&agent_id) {
                 return refuse("that PC is answering another request: try again in a minute");
             }
-            // Not again and again: after a no, the same viewer waits ASK_AFTER_NO;
+            // Not again and again ("too many requests"): after a no, the same viewer waits ASK_AFTER_NO;
             // a PC is asked ASKS_PER_WINDOW times in ASK_WINDOW at most.
             let declined_lately = self.declined.lock().is_ok_and(|declined| {
                 declined

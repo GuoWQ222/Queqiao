@@ -1,5 +1,5 @@
 //! NVIDIA's encoder (NVENC) on Windows, driven directly through the Video Codec SDK API beside the Media
-//! Foundation path: the shared session (nvenc_core.rs) on the D3D11
+//! Foundation path (each GPU maker's own SDK, as oneVPL and AMF): the shared session (nvenc_core.rs) on the D3D11
 //! device, fed with the converter's textures. The driver's `nvEncodeAPI64.dll` is loaded at run time, so the
 //! program still starts on PCs without NVIDIA graphics.
 //!

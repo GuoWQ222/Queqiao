@@ -19,8 +19,8 @@ import java.io.File
 
 /*
  * Files between the phone and the PC (the core's files.rs): the PC's folders listed, its files and folders fetched to
- * the phone, the phone's documents sent to it; the transfers as the core reports them. With
- * Queqiao's own protocol: the phone never lets the PC into its own storage.
+ * the phone, the phone's documents sent to it; the transfers as the core reports them. The phone never lets the PC
+ * into its own storage.
  */
 
 /** One transfer as the core reports it: a file or folder sent or fetched, and how far it got. */

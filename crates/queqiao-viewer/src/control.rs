@@ -1,8 +1,8 @@
-//! The session window's control center (the bar's "Control center"): Screen, Picture,
-//! Window, Sound, Security, Input, Tools, Network and More, each opening its choices beside the column, then Full
-//! screen and End session. Queqiao's choices, grouped: including what few others have (codecs and their
-//! colour, game mouse, command lines, opacity, hotkeys and the boss key) sits where a person would look for it.
-//! The ids are the session window's menu ids (session.rs), so each choice works as its system-menu item does.
+//! The session window's control center (the bar's "Control center"), in groups: Screen, Picture, Window, Sound,
+//! Security, Input, Tools, Network and More, each opening its choices beside the column, then Full screen and End
+//! session. Each choice sits where a person would look for it, the less common ones too (codecs and their colour, game
+//! mouse, command lines, opacity, hotkeys and the boss key). The ids are the session window's menu ids (session.rs), so
+//! each choice works as its system-menu item does.
 
 use queqiao_core::text::{relay_place, tr};
 use queqiao_core::viewer_settings::RelayChoice;

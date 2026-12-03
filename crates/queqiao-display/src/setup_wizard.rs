@@ -1,8 +1,8 @@
 //! The installer's window on Windows, a wizard (the user, 2026-11-27: "redesign the windows installer, make it like other
-//! software's installer and make it beautiful ... next page ... previous page ... installation location", then "redesign the installation package, making it different
-//! and beautiful"). The steps (welcome, where to install, installing with its steps, done), drawn as Queqiao's other
-//! windows: a blue side panel with the magpie, Queqiao's name and the steps, white pages, rounded buttons. Polled with
-//! `next` as the other forms; Tab, Enter and Esc as in a dialog.
+//! software's installer and make it beautiful ... next page ... previous page ... installation location", then
+//! "making it different and beautiful"). The usual steps (welcome, where to install, installing with its steps, done),
+//! drawn as Queqiao's other windows: a blue side panel with the magpie, Queqiao's name and the steps, white pages,
+//! rounded buttons. Polled with `next` as the other forms; Tab, Enter and Esc as in a dialog.
 
 use std::cell::RefCell;
 use std::ffi::c_void;

@@ -1,4 +1,4 @@
-//! The session's file transfer window (the window itself: queqiao-display's FileWindow): this
+//! The session's file transfer window (two panes; the window itself: queqiao-display's FileWindow): this
 //! PC's folders read here on a worker thread, the other PC's asked over the files channel (queqiao-files' List), each
 //! pane with its history; Send turns checked entries into jobs (sent into the other pane's folder, or fetched into
 //! this pane's), and the transfer list shows the session's jobs.

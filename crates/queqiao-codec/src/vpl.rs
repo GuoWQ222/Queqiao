@@ -1,4 +1,4 @@
-//! Intel's encoders driven directly through oneVPL (and Queqiao does NVENC for NVIDIA): through
+//! Intel's encoders driven directly through oneVPL, as NVIDIA's through NVENC (nvenc.rs): through
 //! Media Foundation, Intel's Quick Sync encoder ignored bitrate changes in constant-bitrate mode and offers neither
 //! H.265 4:4:4 nor 10-bit. oneVPL gives H.264 and H.265, 4:4:4 and 10-bit (H.265), the bitrate changed in place, and
 //! keyframes on request.

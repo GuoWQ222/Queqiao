@@ -1,4 +1,4 @@
-//! AMD's encoders driven directly through AMF (and Queqiao NVENC and oneVPL).
+//! AMD's encoders driven directly through AMF, as NVIDIA's through NVENC and Intel's through oneVPL.
 //! AMD's hardware encodes 4:2:0 only: H.264, and H.265 in 8 or 10 bits (AV1 on newer cards, not used yet).
 //!
 //! The runtime is the graphics driver's own: `amfrt64.dll` in System32, installed with AMD's driver. Nothing of AMD's
