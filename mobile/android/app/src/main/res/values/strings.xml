@@ -246,4 +246,6 @@
     <string name="caption_screens">The screen shown on this phone. The mark moves as soon as you tap; if that PC cannot show it, the one before comes back and the PC says why.</string>
     <string name="screen_not_now">The screen can be changed once that PC shows its own desktop again (not while its sign-in, lock or administrator screen is up).</string>
     <string name="screen_failed">That screen (%1$d) cannot be shown: the one before (%2$d) is shown again.</string>
+    <string name="keyboard_service">Queqiao keyboard</string>
+    <string name="keyboard_service_description">During a Queqiao session, sends every key of a keyboard attached to this phone to the PC, also those Android keeps for its own shortcuts (the Windows key alone, Alt+Tab, Win+letters, Ctrl+Space). It takes keys only while a session\'s picture is in front, and only a real keyboard\'s keys and a mouse\'s side buttons: volume and power keys work as always. It reads nothing on the screen and keeps nothing.</string>
 </resources>

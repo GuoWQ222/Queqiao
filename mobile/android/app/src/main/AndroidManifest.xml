@@ -55,6 +55,20 @@
             android:name=".FileTransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Queqiao keyboard: an accessibility service the person may turn on, so a keyboard's keys that Android keeps
+             for its own shortcuts reach the PC during a session (KeyboardService). -->
+        <service
+            android:name=".KeyboardService"
+            android:exported="false"
+            android:label="@string/keyboard_service"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/keyboard_service" />
+        </service>
         <!-- Received files opened in another app. -->
         <provider
             android:name="androidx.core.content.FileProvider"

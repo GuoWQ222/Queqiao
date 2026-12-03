@@ -243,4 +243,6 @@
     <string name="caption_screens">手机上显示的那块屏幕。轻点后标记立即移动；如果那台电脑无法显示它，会回到之前的屏幕，并说明原因。</string>
     <string name="screen_not_now">要等那台电脑重新显示自己的桌面后才能切换屏幕（登录、锁屏或管理员确认界面显示时不行）。</string>
     <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>
+    <string name="keyboard_service">鹊桥键盘</string>
+    <string name="keyboard_service_description">在鹊桥会话中，把连接到这部手机的键盘上的每个按键都发送给电脑，包括 Android 自己的快捷键占用的按键（单独按 Windows 键、Alt+Tab、Win+字母、Ctrl+空格）。它只在会话画面位于前台时接收按键，并且只接收实体键盘的按键和鼠标侧键：音量键和电源键照常工作。它不读取屏幕上的任何内容，也不保存任何内容。</string>
 </resources>

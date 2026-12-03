@@ -30,11 +30,20 @@ import kotlin.math.roundToInt
 
 /**
  * The remote screen: the decoded picture fitted into the view (zoomed and moved with two fingers), and the touches
- * and typing turned into the PC's mouse and keys. Two ways to use the mouse: touch (a finger is the
- * pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a pointer drawn here, in that PC's
- * own pointer shape). While that PC hides its pointer (a game looking around, a video) moves go as movement, not as
- * positions ("smart mouse"). A mouse and a keyboard attached to the phone work as on a PC: the mouse
- * moves that PC's pointer, its buttons and wheel click and scroll, the keyboard's keys go as keys.
+ * and typing turned into the PC's mouse and keys. Two ways to use the mouse: touch (a finger is the pointer: tap to
+ * click where it lands) and mouse (the screen is a touchpad moving a pointer drawn here, in that PC's own pointer
+ * shape). While that PC hides its pointer (a game looking around, a video) moves go as movement, not as positions
+ * ("game mouse").
+ *
+ * A mouse, a touchpad and a keyboard attached to the phone work as on a PC. The mouse and the touchpad are told by
+ * their source, not by the tool Android names (a touchpad's fingers come as fingers): they move that PC's pointer,
+ * their buttons are that PC's (from the buttons' state, so no press counts twice), the wheel and a touchpad's
+ * two-finger swipe scroll, a touchpad's pinch is Ctrl+wheel. The keyboard's keys are taken before the phone's input
+ * method sees them ([dispatchKeyEventPreIme]): they go to that PC as keys, and that PC's own layout and input method
+ * make the characters. The view is a text field to the input method only while the phone's own keyboard is asked for
+ * ([showKeyboard]), so an input method never composes a keyboard's keys over the picture. Keys Android keeps for itself
+ * (the Windows key alone, Alt+Tab, Win+letters) reach the view only through [KeyboardService], when the person
+ * turned it on.
  *
  * The picture: a [VideoDecoder] for as long as the view is on a window, writing into its own texture, and a [Renderer]
  * drawing that onto the [SurfaceView], which always fills the view. The SurfaceView's surface changing (the phone
@@ -67,8 +76,14 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     private fun key(code: Int, down: Boolean, extended: Boolean = Keys.extended(code)) {
-        if (!viewOnly) engine.key(code, extended, down)
+        if (viewOnly) return
+        val held = code to extended
+        if (down) heldKeys.add(held) else heldKeys.remove(held)
+        engine.key(code, extended, down)
     }
+
+    /** The keys down on that PC now: let go when the app loses the focus (Android took a shortcut's last key). */
+    private val heldKeys = LinkedHashSet<Pair<Int, Boolean>>()
 
     /** Relative movement in mouse counts, the fractions kept for the next move. */
     private var deltaRestX = 0f
@@ -146,7 +161,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             updateCapture()
         }
 
-    /** Movement instead of positions while that PC's pointer is hidden. */
+    /** Movement instead of positions while that PC's pointer is hidden (the "game mouse"; on by default). */
     var smartMouse = true
 
     /**
@@ -173,7 +188,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /** A mouse attached to the phone moved lately: its pointer is drawn and the phone's own pointer hidden. */
     private var mouseInUse = false
-    /** The mouse kept inside the picture (pointer capture: the "immersive mouse", Ctrl+Alt+Enter). */
+    /** The mouse kept inside the picture (pointer capture, "immersive mouse": Ctrl+Alt+Enter). */
     private var immersive = false
 
     /** While moves go as movement. */
@@ -214,9 +229,20 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startPicture()
+        // A keyboard's keys come to the focused view: this one from the start, not only after a first touch.
+        post { if (!hasFocus()) requestFocus() }
+        // A mouse's, a touchpad's and a controller's events as they come, not gathered once a frame (Android 11+).
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            requestUnbufferedDispatch(
+                InputDevice.SOURCE_CLASS_POINTER or InputDevice.SOURCE_CLASS_TRACKBALL or
+                    InputDevice.SOURCE_CLASS_JOYSTICK,
+            )
+        }
     }
 
     override fun onDetachedFromWindow() {
+        letGo()
+        KeyboardFilter.leave(this)
         stopPicture()
         super.onDetachedFromWindow()
     }
@@ -316,7 +342,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private val density = resources.displayMetrics.density
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return mouseTouch(event)
+        if (fromMouse(event)) return mouseTouch(event)
         val x = event.x
         val y = event.y
         when (event.actionMasked) {
@@ -510,57 +536,231 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         button(button, false)
     }
 
-    // A mouse attached to the phone (USB, Bluetooth): it moves that PC's pointer where it points on the picture, its
-    // buttons and wheel are that PC's. Its presses come as ACTION_BUTTON_PRESS (onGenericMotionEvent); its touch
-    // events only move.
+    // A mouse or a touchpad attached to the phone (USB, Bluetooth, a tablet's keyboard cover): it moves that PC's
+    // pointer where it points on the picture, its buttons and wheel are that PC's.
+
+    /**
+     * A mouse's or a touchpad's event, by its source: a touchpad's fingers come as TOOL_TYPE_FINGER from the mouse
+     * source (its two-finger swipe as a finger dragged, its tap as a finger down and up), which the touch gestures took
+     * for a finger on the screen: a swipe meant to scroll clicked and dragged instead.
+     */
+    private fun fromMouse(event: MotionEvent): Boolean =
+        event.isFromSource(InputDevice.SOURCE_MOUSE) || event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+
+    /** The mouse's buttons down on that PC now (MotionEvent.BUTTON_* bits), and when the secondary one last went down. */
+    private var mouseButtonsDown = 0
+    private var secondaryAt = 0L
+
+    /**
+     * The mouse's buttons as [state] says they are now: those that changed go down or up on that PC. Every event of a
+     * mouse carries this state (a press comes as ACTION_DOWN and ACTION_BUTTON_PRESS both, through different paths), so
+     * each change is sent once whatever path brought it.
+     */
+    private fun mouseButtons(state: Int) {
+        val wanted = state and MOUSE_BUTTONS
+        val changed = wanted xor mouseButtonsDown
+        if (changed == 0) return
+        for ((bit, name) in BUTTON_NAMES) {
+            if (changed and bit == 0) continue
+            val down = wanted and bit != 0
+            if (down && bit == MotionEvent.BUTTON_SECONDARY) secondaryAt = SystemClock.uptimeMillis()
+            button(name, down)
+        }
+        mouseButtonsDown = wanted
+    }
+
+    // A touchpad's gesture on the way (fingers, no button): where it was, whether it moved, its pinch so far.
+    private var padLastX = 0f
+    private var padLastY = 0f
+    private var padDownAt = 0L
+    private var padMoved = false
+    private var padButtons = false
+    private var padScrollX = 0f
+    private var padScrollY = 0f
+    private var padPinch = 0f
 
     private fun mouseTouch(event: MotionEvent): Boolean {
         requestFocus()
-        mouseAt(event.x, event.y)
+        val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+        if (!finger) {
+            mouseAt(event.x, event.y)
+            mouseButtons(event.buttonState)
+            return true
+        }
+        touchpad(event)
         return true
+    }
+
+    /**
+     * A touchpad's fingers without a button: a two-finger swipe scrolls both ways (the fingers' movement, as the phone's
+     * own lists follow it, so the phone's "reverse scrolling" setting holds), a pinch is Ctrl+wheel (zoom in most PC
+     * programs), a tap (older Android: a finger down and up, no button) clicks. With a button (a click, a drag, or the
+     * tap of Android 14 and later, which comes as the primary button) the pointer moves and the buttons follow.
+     */
+    private fun touchpad(event: MotionEvent) {
+        val gesture = touchpadGesture(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                padLastX = event.x
+                padLastY = event.y
+                padDownAt = event.eventTime
+                padMoved = false
+                padButtons = event.buttonState != 0
+                padScrollX = 0f
+                padScrollY = 0f
+                padPinch = 0f
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - padLastX
+                val dy = event.y - padLastY
+                if (dx != 0f || dy != 0f) padMoved = true
+                padLastX = event.x
+                padLastY = event.y
+                if (event.buttonState != 0) padButtons = true
+                when {
+                    padButtons -> mouseAt(event.x, event.y)
+                    gesture == Gesture.Pinch -> pinchWheel(event)
+                    gesture == Gesture.Swipe -> padScroll(dx, dy)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val quick = event.eventTime - padDownAt < TOUCHPAD_TAP_MS
+                if (!padButtons && !padMoved && quick && gesture == Gesture.Swipe && !touchpadClassified) {
+                    mouseAt(event.x, event.y)
+                    button("left", true)
+                    button("left", false)
+                }
+            }
+        }
+        if (padButtons || event.buttonState != 0 || mouseButtonsDown != 0) mouseButtons(event.buttonState)
+    }
+
+    private enum class Gesture { Swipe, Pinch, Other }
+
+    /** Whether Android said which gesture its touchpad makes (14 and later), and which. */
+    private var touchpadClassified = false
+
+    private fun touchpadGesture(event: MotionEvent): Gesture {
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            val classification = event.classification
+            val gesture = when {
+                classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE -> Gesture.Swipe
+                classification == MotionEvent.CLASSIFICATION_PINCH -> Gesture.Pinch
+                // Three or more fingers (Android's own gestures; the SDK names it from 35 on).
+                classification == CLASSIFICATION_MULTI_FINGER_SWIPE -> Gesture.Other
+                else -> null
+            }
+            touchpadClassified = gesture != null
+            if (gesture != null) return gesture
+            return if (event.pointerCount >= 2) Gesture.Other else Gesture.Swipe
+        }
+        touchpadClassified = false
+        // Older Android: one finger dragged is the two-finger swipe; two or more apart, a pinch or a free gesture.
+        return if (event.pointerCount >= 2) Gesture.Other else Gesture.Swipe
+    }
+
+    /** A touchpad's swipe: about one notch per 40 dp of the fingers, both ways (positive: up, and right). */
+    private fun padScroll(dx: Float, dy: Float) {
+        padScrollY += dy / (40f * density) * 120f
+        padScrollX -= dx / (40f * density) * 120f
+        val v = padScrollY.toInt()
+        if (v != 0) {
+            wheel(v)
+            padScrollY -= v
+        }
+        val h = padScrollX.toInt()
+        if (h != 0 && !viewOnly) {
+            engine.wheel(h, true)
+            padScrollX -= h
+        }
+    }
+
+    /** A touchpad's pinch (Android 14+): Ctrl+wheel, a notch for each 10% of zoom. */
+    private fun pinchWheel(event: MotionEvent) {
+        if (android.os.Build.VERSION.SDK_INT < 34) return
+        val factor = event.getAxisValue(MotionEvent.AXIS_GESTURE_PINCH_SCALE_FACTOR)
+        if (factor <= 0f) return
+        padPinch += kotlin.math.ln(factor) / kotlin.math.ln(1.1f) * 120f
+        val notches = padPinch.toInt()
+        if (notches == 0 || viewOnly) return
+        padPinch -= notches
+        key(Keys.CTRL, true)
+        wheel(notches)
+        key(Keys.CTRL, false)
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (!event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(event)
+        val mouse = fromMouse(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_ENTER -> {
-                if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) mouseAt(event.x, event.y)
+                // A mouse's, or a touchpad's (its fingers are fingers): a stylus over the screen moves nothing.
+                if (!mouse) return super.onGenericMotionEvent(event)
+                mouseAt(event.x, event.y)
+                mouseButtons(event.buttonState)
             }
             MotionEvent.ACTION_SCROLL -> mouseScroll(event)
-            MotionEvent.ACTION_BUTTON_PRESS -> mouseButton(event.actionButton, true)
-            MotionEvent.ACTION_BUTTON_RELEASE -> mouseButton(event.actionButton, false)
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                if (mouse) mouseAt(event.x, event.y)
+                mouseButtons(event.buttonState)
+            }
             else -> return super.onGenericMotionEvent(event)
         }
         return true
     }
 
+    // A captured touchpad (Android 14+ gives its fingers' own positions on the pad): where its first finger was.
+    private var capturedPad: Pair<Float, Float>? = null
+    private var capturedFingers = 0
+
     /** The mouse kept inside the picture (pointer capture): its movement comes relative, as a PC's does. */
     override fun onCapturedPointerEvent(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            capturedTouchpad(event)
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> {
-                if (event.x != 0f || event.y != 0f) {
-                    if (relative) {
-                        delta(event.x * sensitivity, event.y * sensitivity)
-                    } else {
-                        // That PC shows its pointer: the movement moves the pointer drawn here and that PC's.
-                        val s = shown()
-                        pointerX = (pointerX + event.x / s.width).coerceIn(0f, 1f)
-                        pointerY = (pointerY + event.y / s.height).coerceIn(0f, 1f)
-                        move(pointerX, pointerY)
-                        overlay.invalidate()
-                    }
-                }
+                if (event.x != 0f || event.y != 0f) capturedMove(event.x, event.y)
             }
             MotionEvent.ACTION_SCROLL -> mouseScroll(event)
-            MotionEvent.ACTION_BUTTON_PRESS -> mouseButton(event.actionButton, true)
-            MotionEvent.ACTION_BUTTON_RELEASE -> mouseButton(event.actionButton, false)
         }
+        mouseButtons(event.buttonState)
         return true
+    }
+
+    private fun capturedMove(dx: Float, dy: Float) {
+        if (relative) {
+            delta(dx * sensitivity, dy * sensitivity)
+        } else {
+            // That PC shows its pointer: the movement moves the pointer drawn here and that PC's.
+            val s = shown()
+            pointerX = (pointerX + dx / s.width).coerceIn(0f, 1f)
+            pointerY = (pointerY + dy / s.height).coerceIn(0f, 1f)
+            move(pointerX, pointerY)
+            overlay.invalidate()
+        }
+    }
+
+    /** A captured touchpad: one finger moves, two scroll; its button (a click of the pad) is the left one. */
+    private fun capturedTouchpad(event: MotionEvent) {
+        val fingers = if (event.actionMasked == MotionEvent.ACTION_UP) 0 else event.pointerCount
+        val at = if (fingers > 0) event.getX(0) to event.getY(0) else null
+        val before = capturedPad
+        if (before != null && at != null && fingers == capturedFingers) {
+            val dx = at.first - before.first
+            val dy = at.second - before.second
+            if (fingers == 1) capturedMove(dx, dy) else if (fingers == 2) padScroll(dx, dy)
+        }
+        capturedPad = at
+        capturedFingers = fingers
+        mouseButtons(event.buttonState)
     }
 
     override fun onPointerCaptureChange(hasCapture: Boolean) {
         super.onPointerCaptureChange(hasCapture)
         if (!hasCapture) immersive = false
+        capturedPad = null
     }
 
     private fun mouseAt(x: Float, y: Float) {
@@ -578,6 +778,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private var scrollRest = 0f
     private var scrollRestH = 0f
 
+    /** The wheel: one notch of a mouse's is 120 (a fine-stepping wheel gives parts of one), both ways. */
     private fun mouseScroll(event: MotionEvent) {
         scrollRest += event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120f
         scrollRestH += event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120f
@@ -593,16 +794,24 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         }
     }
 
-    private fun mouseButton(which: Int, down: Boolean) {
-        val name = when (which) {
-            MotionEvent.BUTTON_PRIMARY -> "left"
-            MotionEvent.BUTTON_SECONDARY -> "right"
-            MotionEvent.BUTTON_TERTIARY -> "middle"
-            MotionEvent.BUTTON_BACK -> "x1"
-            MotionEvent.BUTTON_FORWARD -> "x2"
-            else -> return
+    /**
+     * A mouse's side buttons as keys (KEYCODE_BACK and KEYCODE_FORWARD from the mouse's source, which Android sends
+     * with or instead of the buttons): that PC's back and forward buttons, never the phone's Back (leaving the
+     * session). Some phones also send Back for the right button: a Back right after it is dropped.
+     */
+    private fun mouseSideKey(event: KeyEvent) {
+        val back = event.keyCode == KeyEvent.KEYCODE_BACK
+        val bit = if (back) MotionEvent.BUTTON_BACK else MotionEvent.BUTTON_FORWARD
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (back && down && (mouseButtonsDown and MotionEvent.BUTTON_SECONDARY != 0 ||
+                SystemClock.uptimeMillis() - secondaryAt < RIGHT_AS_BACK_MS)
+        ) {
+            return
         }
-        button(name, down)
+        when {
+            down && event.repeatCount == 0 && mouseButtonsDown and bit == 0 -> mouseButtons(mouseButtonsDown or bit)
+            !down && mouseButtonsDown and bit != 0 -> mouseButtons(mouseButtonsDown and bit.inv())
+        }
     }
 
     /** The phone's own pointer is hidden over the picture: that PC's is drawn (or hidden) here. */
@@ -624,31 +833,63 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) updateCapture()
-    }
-
-    // The keyboard: the phone's keyboard types into the PC.
-
-    fun showKeyboard(show: Boolean) {
-        val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (show) {
-            requestFocus()
-            manager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        if (hasWindowFocus) {
+            updateCapture()
+            KeyboardFilter.enter(this)
         } else {
-            manager.hideSoftInputFromWindow(windowToken, 0)
+            // Android took the focus (a shortcut it keeps, the notification shade, another app): nothing stays held.
+            letGo()
+            KeyboardFilter.leave(this)
         }
     }
 
-    override fun onCheckIsTextEditor(): Boolean = true
+    /** Every key and mouse button down on that PC let go. */
+    private fun letGo() {
+        for ((code, extended) in heldKeys.toList()) engine.key(code, extended, false)
+        heldKeys.clear()
+        winForMeta = false
+        metaDown = false
+        if (mouseButtonsDown != 0) {
+            for ((bit, name) in BUTTON_NAMES) if (mouseButtonsDown and bit != 0) engine.button(name, false)
+            mouseButtonsDown = 0
+        }
+    }
+
+    // The keyboard: the phone's own keyboard types text into the PC; a keyboard attached to the phone sends keys.
+
+    /** The phone's own keyboard is asked for: only then is the view a text field to the input method. */
+    private var softKeyboard = false
+
+    /** A keyboard attached to the phone was typed on while the phone's own keyboard was up: it was put away. */
+    var onKeyboardTyped: () -> Unit = {}
+
+    fun showKeyboard(show: Boolean) {
+        val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        softKeyboard = show
+        if (show) {
+            requestFocus()
+            manager.restartInput(this)
+            manager.showSoftInput(this, 0)
+        } else {
+            manager.hideSoftInputFromWindow(windowToken, 0)
+            // The input method lets go of the view: a keyboard's keys are never its to compose.
+            manager.restartInput(this)
+        }
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = softKeyboard
 
     /**
-     * A plain text field to the phone's keyboard: every keyboard composes as it does
-     * anywhere (Pinyin and other input methods, handwriting, voice), and only what it commits goes to the PC, as
-     * typed text. (Until 2026-11-29 a password field without an editor: many keyboards switch to Latin letters and
-     * stop composing in a password field, so Chinese could not be typed.) After each commit the field is empty again,
-     * so the keyboard has nothing of its own to correct; deleting with nothing composed is the PC's Backspace.
+     * While the phone's keyboard is asked for, a plain text field to it: every keyboard composes as it does anywhere
+     * (Pinyin and other input methods, handwriting, voice), and only what it commits goes to the PC, as typed text.
+     * (Until 2026-11-29 a password field without an editor: many keyboards switch to Latin letters and stop composing
+     * in a password field, so Chinese could not be typed.) After each commit the field is empty again, so the keyboard
+     * has nothing of its own to correct; deleting with nothing composed is the PC's Backspace. Otherwise no field at
+     * all: until 2026-12-03 the view was always one, and an input method (a Pinyin one most of all) composed a
+     * keyboard's keys over the picture.
      */
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        if (!softKeyboard) return null
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_ACTION_NONE
@@ -713,42 +954,79 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            // A mouse's right button can come as Back: it is the PC's right button here, not leaving the session.
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
-            return super.onKeyDown(keyCode, event)
-        }
-        return handleKey(event) || super.onKeyDown(keyCode, event)
-    }
+    /** A keyboard's keys before the input method sees them ([hardwareKey]). */
+    override fun dispatchKeyEventPreIme(event: KeyEvent): Boolean =
+        hardwareKey(event) || super.dispatchKeyEventPreIme(event)
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
-            return super.onKeyUp(keyCode, event)
-        }
-        return handleKey(event) || super.onKeyUp(keyCode, event)
-    }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        hardwareKey(event) || handleKey(event) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        hardwareKey(event) || handleKey(event) || super.onKeyUp(keyCode, event)
+
+    /** The Windows key sent down for keys that came with Meta held while Android kept the Meta key's own events. */
+    private var winForMeta = false
+    /** The Meta key's own events came (through [KeyboardService]): it is the Windows key itself. */
+    private var metaDown = false
 
     /**
-     * A key: from a keyboard attached to the phone, as that PC's key going down and up ([Keys.forPhysical]); from the
-     * soft keyboard, its own keys (Enter, Backspace, arrows) as keys and anything else as typed text.
+     * A key of a keyboard attached to the phone, or a mouse's side button: true when it went to that PC (in view only
+     * mode a keyboard's keys are left to the phone). Called before the input method
+     * ([dispatchKeyEventPreIme]), and by [KeyboardService] before Android's own shortcuts.
+     *
+     * Keys go down and up as that PC's keys ([Keys.forPhysical]), repeats as repeats. Ctrl+Alt+Enter keeps the mouse
+     * inside the picture or lets it out. Android keeps the Meta (Windows) key's own events without the service, but
+     * the keys typed with it come with Meta held: the Windows key is sent down before such a key and up after it, so
+     * Win+E, Win+R, Win+Shift+S and the like still work.
      */
-    private fun handleKey(event: KeyEvent): Boolean {
-        val down = event.action == KeyEvent.ACTION_DOWN
-        if (physical(event)) {
-            // Ctrl+Alt+Enter: the mouse kept inside the picture, or let out.
-            if (event.keyCode == KeyEvent.KEYCODE_ENTER && event.isCtrlPressed && event.isAltPressed) {
-                if (down && event.repeatCount == 0) {
-                    immersive = !immersive
-                    updateCapture()
-                }
-                return true
-            }
-            val (code, extended) = Keys.forPhysical(event.keyCode) ?: return false
-            key(code, down, extended)
+    fun hardwareKey(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_FORWARD) &&
+            event.isFromSource(InputDevice.SOURCE_MOUSE)
+        ) {
+            if (!viewOnly) mouseSideKey(event)
             return true
         }
+        if (viewOnly || !physical(event) || event.action == KeyEvent.ACTION_MULTIPLE) return false
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (code == KeyEvent.KEYCODE_ENTER && event.isCtrlPressed && event.isAltPressed) {
+            if (down && event.repeatCount == 0) {
+                immersive = !immersive
+                updateCapture()
+            }
+            return true
+        }
+        val (scancode, extended) = Keys.forPhysical(code) ?: return false
+        if (softKeyboard && down) {
+            showKeyboard(false)
+            onKeyboardTyped()
+        }
+        val meta = code == KeyEvent.KEYCODE_META_LEFT || code == KeyEvent.KEYCODE_META_RIGHT
+        if (meta) {
+            metaDown = down
+        } else if (!metaDown) {
+            val metaHeld = event.metaState and KeyEvent.META_META_ON != 0
+            if (metaHeld && down && !winForMeta) {
+                key(Keys.WIN, true)
+                winForMeta = true
+            } else if (!metaHeld && winForMeta) {
+                key(Keys.WIN, false)
+                winForMeta = false
+            }
+        }
+        key(scancode, down, extended)
+        // The Windows key let go with the key typed with it: Android may keep the Meta key's release too.
+        if (!down && winForMeta && !KeyEvent.isModifierKey(code)) {
+            key(Keys.WIN, false)
+            winForMeta = false
+        }
+        return true
+    }
+
+    /** The phone's own keyboard's keys (Enter, Backspace, arrows) as keys; anything else it sends as typed text. */
+    private fun handleKey(event: KeyEvent): Boolean {
+        if (physical(event)) return false
+        val down = event.action == KeyEvent.ACTION_DOWN
         val code = Keys.forKeyCode(event.keyCode)
         if (code != null) {
             key(code, down)
@@ -843,6 +1121,21 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     companion object {
+        /** MotionEvent's classification of a touchpad's swipe with three or more fingers (Android 14). */
+        private const val CLASSIFICATION_MULTI_FINGER_SWIPE = 4
+        /** A touchpad's tap (older Android: a finger down and up from the mouse's source) is shorter than this. */
+        const val TOUCHPAD_TAP_MS = 300L
+        /** A mouse's Back this soon after its right button is the right button's echo (some phones send both). */
+        const val RIGHT_AS_BACK_MS = 300L
+        /** The mouse's buttons, as that PC names them. */
+        private val BUTTON_NAMES = listOf(
+            MotionEvent.BUTTON_PRIMARY to "left",
+            MotionEvent.BUTTON_SECONDARY to "right",
+            MotionEvent.BUTTON_TERTIARY to "middle",
+            MotionEvent.BUTTON_BACK to "x1",
+            MotionEvent.BUTTON_FORWARD to "x2",
+        )
+        private val MOUSE_BUTTONS = BUTTON_NAMES.fold(0) { all, (bit, _) -> all or bit }
         const val LONG_PRESS_MS = 500L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_FINGER_TAP_MS = 250L

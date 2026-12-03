@@ -743,7 +743,13 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     }
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
         androidx.compose.ui.viewinterop.AndroidView(
-            factory = { context -> SessionView(context, engine).also { view = it } },
+            factory = { context ->
+                SessionView(context, engine).also {
+                    view = it
+                    // A keyboard attached to the phone typed on: the phone's own keyboard was put away.
+                    it.onKeyboardTyped = { choices.keyboard = false }
+                }
+            },
             modifier = Modifier.fillMaxSize().testTag("picture"),
             update = {
                 it.mode = choices.mode
