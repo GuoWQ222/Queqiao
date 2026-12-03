@@ -1,13 +1,15 @@
-# Tests: a File Explorer window of its own (C:\Windows\System32, many icons), moved round the screen 60 times a second
+# Tests: a File Explorer window of its own (C:\Windows\System32, many icons), moved round the screen 60 times a second (-Rate)
 # (a Stopwatch keeps the beat: a 16 ms sleep made it about 30, Windows' timer rounding it up) for -Seconds after
 # -Delay, as when a person drags it; then closed. The person's own windows are not touched.
 # Runs in the desktop session (scripts\run_m4_local.ps1 starts it as a session task). Prints DRAG_DONE <moves> or
 # DRAG_FAIL <reason>. ASCII only.
 # -Period: seconds for one circle (4: an ordinary drag; under 1: flung about as fast as a hand can).
+# -Rate: moves a second (60; 500 changes the screen at every refresh of a 240 or 320 Hz monitor, for frame-rate tests
+#   that need no input from the viewer).
 # -Place: the window is not moved here: 80 % of the screen wide and 75 % high, its top-left at 10 % of each, held still
 #   for -Seconds, for the viewer to drag it by its title bar (the viewer's --drag-test presses at 50 % across, 11.4 %
 #   down: the title bar on the test laptop's 2240x1400 screen).
-param([double]$Delay = 0, [double]$Seconds = 10, [double]$Period = 4, [switch]$Place)
+param([double]$Delay = 0, [double]$Seconds = 10, [double]$Period = 4, [double]$Rate = 60, [switch]$Place)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -64,7 +66,7 @@ while (-not $Place -and $clock.Elapsed.TotalSeconds -lt $Seconds) {
     $y = [int](($screenHeight - $height) / 2 + ($screenHeight - $height) * 0.4 * [Math]::Sin($t * 2 * [Math]::PI / $Period))
     [DragWin]::SetWindowPos($window, [IntPtr]::Zero, $x, $y, $width, $height, 0x10) | Out-Null
     $moves++
-    $next += 1.0 / 60
+    $next += 1.0 / $Rate
     while ($clock.Elapsed.TotalSeconds -lt $next) { [Threading.Thread]::Sleep(0) }
 }
 # WM_CLOSE
