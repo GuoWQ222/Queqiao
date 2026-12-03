@@ -1524,6 +1524,11 @@ fn session_with(
     });
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     lines.push(format!("input through {}", injector.describe()));
+    // A viewer's fingers (a phone's tablet touch mode) and game controllers, where this PC takes them: the viewer
+    // learns which once the channel is open (Message::InputKinds).
+    let mut touch = queqiao_input::Touch::new();
+    let mut gamepads = queqiao_input::Gamepads::new();
+    let gamepads_here = queqiao_input::Gamepads::available();
     // The screen shown (counted as queqiao_capture::screens does) and the picture size the viewer chose.
     // A resolution this session changes: put back when it ends (see ChangedMode).
     let mut changed_mode = ChangedMode(None);
@@ -2291,6 +2296,26 @@ fn session_with(
                             stats.last_inject_error = error;
                         }
                     }
+                    Some(Message::Touch { .. } | Message::Gamepad { .. }) if gate.closed() => {}
+                    // A viewer's fingers on the shown screen. Not while another desktop takes input (sign-in, lock,
+                    // UAC): the desktop helper takes a mouse and keys there; fingers down are lifted.
+                    Some(Message::Touch { points, cancel }) => {
+                        stats.inputs += 1;
+                        if duplicator.is_none() {
+                            touch.lift_all(true);
+                        } else if let Err(error) = touch.touch(injector.screen(), &points, cancel) {
+                            stats.inject_failures += 1;
+                            stats.last_inject_error = error;
+                        }
+                    }
+                    Some(Message::Gamepad { index, state }) => {
+                        if let Err(error) = gamepads.state(index, &state) {
+                            stats.inject_failures += 1;
+                            lines.push(format!("game controller {}: {error}", index + 1));
+                            stats.last_inject_error = error;
+                        }
+                    }
+                    Some(Message::GamepadGone(index)) => gamepads.gone(index),
                     Some(Message::Ping { id, sent_us }) => {
                         peer.send_data(Message::Pong { id, sent_us }.encode());
                     }
@@ -3484,6 +3509,24 @@ fn session_with(
                     }
                     // The viewer can offer the other screens in its menu and tabs.
                     send_screens!();
+                    // Touch and game controllers, where this PC takes them (a viewer before it ignores this).
+                    let kinds = Message::InputKinds {
+                        touch: queqiao_input::Touch::available(),
+                        gamepads: *gamepads_here.as_ref().unwrap_or(&0),
+                    };
+                    peer.send_data(kinds.encode());
+                    lines.push(format!(
+                        "touch {}; game controllers: {}",
+                        if queqiao_input::Touch::available() {
+                            "taken"
+                        } else {
+                            "not taken here"
+                        },
+                        match &gamepads_here {
+                            Ok(most) => format!("up to {most}"),
+                            Err(why) => why.clone(),
+                        }
+                    ));
                     peer.send_data(
                         display_modes_message(screen_index, &changed_mode, helper).encode(),
                     );

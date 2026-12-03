@@ -5,13 +5,17 @@
 //!
 //! The pointer is made as QEMU's USB tablet is (absolute X and Y, three buttons and two more, the wheels): every
 //! compositor that runs in a virtual machine takes such a device, and maps its range onto the screens.
+//!
+//! The one device the agent itself makes here (as the person signed in, never asking for more): game controllers
+//! that play a viewer's ([`Gamepads`]), where `/dev/uinput` is the person's to write (Steam's device rules give it to
+//! whoever sits at the PC). They have buttons and sticks only: no keys, no pointer.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 
-use queqiao_core::protocol::{InputEvent, MouseButton};
+use queqiao_core::protocol::{GamepadState, InputEvent, MAX_GAMEPADS, MouseButton, gamepad};
 
 use crate::scancode::evdev_from_scancode;
 
@@ -34,6 +38,25 @@ const BTN_EXTRA: u16 = 0x114;
 /// The keyboard's keys: KEY_ESC (1) to KEY_MICMUTE (248), the range the scancode table maps into.
 const LAST_KEY: u16 = 248;
 const BUS_VIRTUAL: u16 = 0x06;
+const BUS_USB: u16 = 0x03;
+// A game controller's buttons and axes, as Linux's own driver for the Xbox 360 controller (xpad) gives them.
+const BTN_A: u16 = 0x130;
+const BTN_B: u16 = 0x131;
+const BTN_X: u16 = 0x133;
+const BTN_Y: u16 = 0x134;
+const BTN_TL: u16 = 0x136;
+const BTN_TR: u16 = 0x137;
+const BTN_SELECT: u16 = 0x13a;
+const BTN_START: u16 = 0x13b;
+const BTN_MODE: u16 = 0x13c;
+const BTN_THUMBL: u16 = 0x13d;
+const BTN_THUMBR: u16 = 0x13e;
+const ABS_Z: u16 = 0x02;
+const ABS_RX: u16 = 0x03;
+const ABS_RY: u16 = 0x04;
+const ABS_RZ: u16 = 0x05;
+const ABS_HAT0X: u16 = 0x10;
+const ABS_HAT0Y: u16 = 0x11;
 /// The pointer's range on each axis: the protocol's own (0 = left/top, 65535 = right/bottom).
 const ABS_MAX: i32 = 65535;
 
@@ -95,6 +118,16 @@ impl Device {
         product: u16,
         configure: impl FnOnce(&File) -> std::io::Result<()>,
     ) -> Result<Device, String> {
+        // Not a real vendor's number: 0x5171 ("Qq").
+        Device::create_as(name, (BUS_VIRTUAL, 0x5171, product, 1), configure)
+    }
+
+    /// A device that says it is `(bus, vendor, product, version)`.
+    fn create_as(
+        name: &str,
+        (bustype, vendor, product, version): (u16, u16, u16, u16),
+        configure: impl FnOnce(&File) -> std::io::Result<()>,
+    ) -> Result<Device, String> {
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -102,11 +135,10 @@ impl Device {
             .map_err(|e| format!("/dev/uinput: {e}"))?;
         configure(&file).map_err(|e| format!("{name}: {e}"))?;
         let mut setup = Setup {
-            bustype: BUS_VIRTUAL,
-            // Not a real vendor's number: 0x5171 ("Qq").
-            vendor: 0x5171,
+            bustype,
+            vendor,
             product,
-            version: 1,
+            version,
             name: [0; 80],
             ff_effects_max: 0,
         };
@@ -267,6 +299,166 @@ impl UinputInjector {
     }
 }
 
+fn abs_setup(
+    file: &File,
+    code: u16,
+    (minimum, maximum): (i32, i32),
+    fuzz: i32,
+    flat: i32,
+) -> std::io::Result<()> {
+    let mut axis = AbsSetup {
+        code,
+        value: 0,
+        minimum,
+        maximum,
+        fuzz,
+        flat,
+        resolution: 0,
+    };
+    call(
+        file,
+        UI_ABS_SETUP,
+        &mut axis as *mut AbsSetup as libc::c_ulong,
+    )
+}
+
+/// The buttons of [`GamepadState`] and the key each is.
+const PAD_BUTTONS: [(u16, u16); 11] = [
+    (gamepad::A, BTN_A),
+    (gamepad::B, BTN_B),
+    (gamepad::X, BTN_X),
+    (gamepad::Y, BTN_Y),
+    (gamepad::LEFT_SHOULDER, BTN_TL),
+    (gamepad::RIGHT_SHOULDER, BTN_TR),
+    (gamepad::BACK, BTN_SELECT),
+    (gamepad::START, BTN_START),
+    (gamepad::GUIDE, BTN_MODE),
+    (gamepad::LEFT_THUMB, BTN_THUMBL),
+    (gamepad::RIGHT_THUMB, BTN_THUMBR),
+];
+
+/// A viewer's game controllers played on this PC (`Message::Gamepad`): each a virtual Xbox 360 controller as Linux's
+/// own driver makes one (its USB numbers, so games and Steam take it as such), made with its first state and gone
+/// with `gone` or the session. Rumble is not sent back (yet).
+pub struct Gamepads {
+    pads: Vec<Option<Device>>,
+    /// Making one failed: not tried again until that controller goes.
+    failed: Vec<bool>,
+}
+
+impl Default for Gamepads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gamepads {
+    pub fn new() -> Gamepads {
+        Gamepads {
+            pads: (0..MAX_GAMEPADS).map(|_| None).collect(),
+            failed: vec![false; usize::from(MAX_GAMEPADS)],
+        }
+    }
+
+    /// How many controllers a viewer may play here, or why none: the person's own account must be allowed to make
+    /// devices (`/dev/uinput` writable to it).
+    pub fn available() -> Result<u8, String> {
+        if unsafe { libc::access(c"/dev/uinput".as_ptr(), libc::W_OK) } == 0 {
+            Ok(MAX_GAMEPADS)
+        } else {
+            Err(format!(
+                "game controllers need /dev/uinput writable to this account: {}",
+                std::io::Error::last_os_error()
+            ))
+        }
+    }
+
+    /// Controller `index` is in `state` now (made first if new here).
+    pub fn state(&mut self, index: u8, state: &GamepadState) -> Result<(), String> {
+        let i = usize::from(index);
+        if i >= self.pads.len() || self.failed[i] {
+            return Ok(());
+        }
+        if self.pads[i].is_none() {
+            match make_pad(index) {
+                Ok(pad) => self.pads[i] = Some(pad),
+                Err(error) => {
+                    self.failed[i] = true;
+                    return Err(error);
+                }
+            }
+        }
+        let Some(pad) = self.pads[i].as_mut() else {
+            return Ok(());
+        };
+        pad.send(&pad_events(state))
+    }
+
+    /// Controller `index` went from the viewer: its virtual one goes too.
+    pub fn gone(&mut self, index: u8) {
+        let i = usize::from(index);
+        if i < self.pads.len() {
+            self.pads[i] = None;
+            self.failed[i] = false;
+        }
+    }
+}
+
+fn make_pad(index: u8) -> Result<Device, String> {
+    let name = format!("Queqiao controller {}", index + 1);
+    // Microsoft's Xbox 360 controller (045e:028e, version 0x0110), as xpad says it is.
+    Device::create_as(&name, (BUS_USB, 0x045e, 0x028e, 0x0110), |file| {
+        set_bits(file, UI_SET_EVBIT, [EV_KEY, EV_ABS])?;
+        set_bits(file, UI_SET_KEYBIT, PAD_BUTTONS.map(|(_, key)| key))?;
+        set_bits(
+            file,
+            UI_SET_ABSBIT,
+            [
+                ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y,
+            ],
+        )?;
+        for stick in [ABS_X, ABS_Y, ABS_RX, ABS_RY] {
+            abs_setup(file, stick, (-32768, 32767), 16, 128)?;
+        }
+        for trigger in [ABS_Z, ABS_RZ] {
+            abs_setup(file, trigger, (0, 255), 0, 0)?;
+        }
+        for hat in [ABS_HAT0X, ABS_HAT0Y] {
+            abs_setup(file, hat, (-1, 1), 0, 0)?;
+        }
+        Ok(())
+    })
+}
+
+/// A controller's state as evdev events: every button and axis (the kernel passes on only what changed). Up is
+/// negative on Linux's Y axes, positive in XInput's; the pad's arrows are the hat.
+fn pad_events(state: &GamepadState) -> Vec<(u16, u16, i32)> {
+    let mut events: Vec<(u16, u16, i32)> = PAD_BUTTONS
+        .iter()
+        .map(|&(bit, key)| (EV_KEY, key, i32::from(state.buttons & bit != 0)))
+        .collect();
+    let pressed = |bit: u16| i32::from(state.buttons & bit != 0);
+    events.extend([
+        (EV_ABS, ABS_X, i32::from(state.left_x)),
+        (EV_ABS, ABS_Y, i32::from(!state.left_y)),
+        (EV_ABS, ABS_RX, i32::from(state.right_x)),
+        (EV_ABS, ABS_RY, i32::from(!state.right_y)),
+        (EV_ABS, ABS_Z, i32::from(state.left_trigger)),
+        (EV_ABS, ABS_RZ, i32::from(state.right_trigger)),
+        (
+            EV_ABS,
+            ABS_HAT0X,
+            pressed(gamepad::DPAD_RIGHT) - pressed(gamepad::DPAD_LEFT),
+        ),
+        (
+            EV_ABS,
+            ABS_HAT0Y,
+            pressed(gamepad::DPAD_DOWN) - pressed(gamepad::DPAD_UP),
+        ),
+    ]);
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +472,36 @@ mod tests {
         assert_eq!(UI_DEV_SETUP, 0x405c5503);
         assert_eq!(UI_ABS_SETUP, 0x401c5504);
         assert_eq!(UI_SET_EVBIT, 0x40045564);
+    }
+
+    #[test]
+    fn a_controllers_state_is_xpads_events() {
+        let state = GamepadState {
+            buttons: gamepad::A | gamepad::DPAD_UP | gamepad::DPAD_LEFT | gamepad::GUIDE,
+            left_trigger: 200,
+            right_trigger: 0,
+            left_x: -32768,
+            left_y: 32767,
+            right_x: 5,
+            right_y: -32768,
+        };
+        let events = pad_events(&state);
+        let value = |kind: u16, code: u16| {
+            events
+                .iter()
+                .find(|&&(k, c, _)| k == kind && c == code)
+                .map(|&(_, _, v)| v)
+        };
+        assert_eq!(value(EV_KEY, BTN_A), Some(1));
+        assert_eq!(value(EV_KEY, BTN_B), Some(0));
+        assert_eq!(value(EV_KEY, BTN_MODE), Some(1));
+        // Up in XInput is up on Linux too: its smallest value.
+        assert_eq!(value(EV_ABS, ABS_Y), Some(-32768));
+        assert_eq!(value(EV_ABS, ABS_RY), Some(32767));
+        assert_eq!(value(EV_ABS, ABS_X), Some(-32768));
+        assert_eq!(value(EV_ABS, ABS_Z), Some(200));
+        assert_eq!(value(EV_ABS, ABS_HAT0X), Some(-1));
+        assert_eq!(value(EV_ABS, ABS_HAT0Y), Some(-1));
+        assert_eq!(events.len(), PAD_BUTTONS.len() + 8);
     }
 }

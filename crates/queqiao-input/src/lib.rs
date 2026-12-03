@@ -4,7 +4,8 @@
 //! Pointer positions arrive relative to the captured screen (0..=65535 across its width and height) and are mapped
 //! onto the whole desktop, so any screen of a multi-monitor PC works. Keys arrive as hardware scancodes, so the
 //! controlled PC's keyboard layout decides the characters ([`scancode`] maps them for Linux).
-//! - Windows (`win.rs`): `SendInput`; the clipboard and the local input block too. The process must be per-monitor
+//! - Windows (`win.rs`): `SendInput`; the clipboard and the local input block too. A viewer's touch through
+//!   `InjectTouchInput` (`touch_win.rs`). The process must be per-monitor
 //!   DPI aware (the agent is), so desktop positions are physical pixels.
 //! - Linux under X11 (`x11.rs`): the XTEST extension.
 //! - macOS (`mac.rs`): Quartz events posted at the HID level; positions are points there, not pixels (see mac.rs).
@@ -32,7 +33,9 @@ pub mod mac_keymap;
 #[cfg(any(target_os = "macos", test))]
 mod pasteboard;
 pub mod scancode;
-/// The kernel's virtual devices, for the Queqiao service's desktop helper (root).
+#[cfg(windows)]
+mod touch_win;
+/// The kernel's virtual devices, for the Queqiao service's desktop helper (root), and a viewer's game controllers.
 #[cfg(target_os = "linux")]
 mod uinput;
 #[cfg(target_os = "linux")]
@@ -57,12 +60,74 @@ pub use clipboard_x11::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(windows)]
+pub use touch_win::Touch;
 #[cfg(target_os = "linux")]
-pub use uinput::UinputInjector;
+pub use uinput::{Gamepads, UinputInjector};
 #[cfg(windows)]
 pub use win::*;
 #[cfg(target_os = "linux")]
 pub use x11::*;
+
+/// A viewer's fingers on this PC (`Message::Touch`): Windows only so far (touch_win.rs). Elsewhere none is taken: the
+/// agent says so (`Message::InputKinds`) and the viewer sends none.
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct Touch;
+
+#[cfg(not(windows))]
+impl Touch {
+    pub fn new() -> Touch {
+        Touch
+    }
+
+    pub fn available() -> bool {
+        false
+    }
+
+    pub fn touch(
+        &mut self,
+        _screen: ScreenRect,
+        _points: &[queqiao_core::protocol::TouchPoint],
+        _cancel: bool,
+    ) -> Result<(), String> {
+        Err("touch input is taken on Windows only".into())
+    }
+
+    pub fn lift_all(&mut self, _cancel: bool) {}
+}
+
+/// A viewer's game controllers played on this PC (`Message::Gamepad`): Linux only so far (uinput.rs). Windows has
+/// no way to make a game controller without a driver (an Xbox controller's bus, as ViGEmBus makes one), macOS none
+/// without a DriverKit extension.
+#[cfg(not(target_os = "linux"))]
+#[derive(Default)]
+pub struct Gamepads;
+
+#[cfg(not(target_os = "linux"))]
+impl Gamepads {
+    pub fn new() -> Gamepads {
+        Gamepads
+    }
+
+    pub fn available() -> Result<u8, String> {
+        Err(if cfg!(windows) {
+            "game controllers need a virtual controller driver on Windows, which Queqiao does not have yet".into()
+        } else {
+            "game controllers are not played on this system yet".into()
+        })
+    }
+
+    pub fn state(
+        &mut self,
+        _index: u8,
+        _state: &queqiao_core::protocol::GamepadState,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn gone(&mut self, _index: u8) {}
+}
 
 /// The captured screen's place on the desktop: physical pixels on Windows and Linux, points on macOS (its global
 /// display coordinates; mac.rs also takes a screen's rect in pixels and turns it into points).

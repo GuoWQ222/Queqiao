@@ -178,6 +178,81 @@ pub enum Message {
         track: u8,
         screen: u8,
     },
+    /// Viewer -> agent: the fingers on the viewer's screen now (a phone's tablet touch mode, 2026-12-03), at most
+    /// [`MAX_TOUCH_POINTS`], each at a position on the shown screen as `InputEvent::MouseMove`'s. A finger new in the
+    /// list goes down, one still in it moves, one no longer in it goes up; an empty list lifts them all. `cancel`: the
+    /// fingers are taken away without effect (the viewer's system took the gesture). While fingers rest the list comes
+    /// again unchanged at least every [`TOUCH_AGAIN_MS`]. Sent only to an agent whose `InputKinds` says `touch`.
+    Touch {
+        points: Vec<TouchPoint>,
+        cancel: bool,
+    },
+    /// Agent -> viewer, once the channel is open: the input this PC takes besides a mouse and keys: touch
+    /// (`Message::Touch`) and up to `gamepads` game controllers (`Message::Gamepad`; 0: none). An agent before it never
+    /// sends it, and the viewer then sends neither.
+    InputKinds {
+        touch: bool,
+        gamepads: u8,
+    },
+    /// Viewer -> agent: the viewer's game controller `index` (below [`MAX_GAMEPADS`], as the viewer numbers them) is
+    /// in this state now; the agent makes a virtual controller for it with the first.
+    Gamepad {
+        index: u8,
+        state: GamepadState,
+    },
+    /// Viewer -> agent: the viewer's game controller `index` went (unplugged, switched off): its virtual one goes too.
+    GamepadGone(u8),
+}
+
+/// One finger of `Message::Touch`: its number (the same while it stays down) and where it is on the shown screen
+/// (0..=65535 across it, as `InputEvent::MouseMove`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TouchPoint {
+    pub id: u8,
+    pub x: u16,
+    pub y: u16,
+}
+
+/// The most fingers in one `Message::Touch` (Windows takes ten at once from a program).
+pub const MAX_TOUCH_POINTS: usize = 10;
+/// Fingers resting on the viewer's screen are sent again this often (Windows cancels touch contacts left without an
+/// update for a while).
+pub const TOUCH_AGAIN_MS: u64 = 100;
+
+/// A game controller's state as XInput has it: an Xbox controller's buttons ([`gamepad`] bits), its triggers (0 to
+/// 255) and its sticks (-32768 to 32767, positive to the right and up).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GamepadState {
+    pub buttons: u16,
+    pub left_trigger: u8,
+    pub right_trigger: u8,
+    pub left_x: i16,
+    pub left_y: i16,
+    pub right_x: i16,
+    pub right_y: i16,
+}
+
+/// The most game controllers a viewer plays on one PC (as XInput numbers them).
+pub const MAX_GAMEPADS: u8 = 4;
+
+/// `GamepadState::buttons`: XInput's bits.
+pub mod gamepad {
+    pub const DPAD_UP: u16 = 0x0001;
+    pub const DPAD_DOWN: u16 = 0x0002;
+    pub const DPAD_LEFT: u16 = 0x0004;
+    pub const DPAD_RIGHT: u16 = 0x0008;
+    pub const START: u16 = 0x0010;
+    pub const BACK: u16 = 0x0020;
+    pub const LEFT_THUMB: u16 = 0x0040;
+    pub const RIGHT_THUMB: u16 = 0x0080;
+    pub const LEFT_SHOULDER: u16 = 0x0100;
+    pub const RIGHT_SHOULDER: u16 = 0x0200;
+    /// The Xbox (guide) button.
+    pub const GUIDE: u16 = 0x0400;
+    pub const A: u16 = 0x1000;
+    pub const B: u16 = 0x2000;
+    pub const X: u16 = 0x4000;
+    pub const Y: u16 = 0x8000;
 }
 
 /// `Message::ScreenKinds`: one of that PC's own screens (a monitor, a laptop's panel).
@@ -562,6 +637,10 @@ const SCREEN_STREAMS: u8 = 75;
 const TRACK_INPUT: u8 = 76;
 const STREAM_ENDED: u8 = 77;
 const TRACK_SCREEN: u8 = 78;
+const TOUCH: u8 = 79;
+const INPUT_KINDS: u8 = 80;
+const GAMEPAD: u8 = 81;
+const GAMEPAD_GONE: u8 = 82;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -740,6 +819,27 @@ impl Message {
                 out.extend_from_slice(reason.as_bytes());
             }
             Message::TrackScreen { track, screen } => out.extend([TRACK_SCREEN, track, screen]),
+            Message::Touch { ref points, cancel } => {
+                let points = &points[..points.len().min(MAX_TOUCH_POINTS)];
+                out.extend([TOUCH, u8::from(cancel), points.len() as u8]);
+                for point in points {
+                    out.push(point.id);
+                    out.extend_from_slice(&point.x.to_le_bytes());
+                    out.extend_from_slice(&point.y.to_le_bytes());
+                }
+            }
+            Message::InputKinds { touch, gamepads } => {
+                out.extend([INPUT_KINDS, u8::from(touch), gamepads]);
+            }
+            Message::Gamepad { index, state } => {
+                out.extend([GAMEPAD, index]);
+                out.extend_from_slice(&state.buttons.to_le_bytes());
+                out.extend([state.left_trigger, state.right_trigger]);
+                for axis in [state.left_x, state.left_y, state.right_x, state.right_y] {
+                    out.extend_from_slice(&axis.to_le_bytes());
+                }
+            }
+            Message::GamepadGone(index) => out.extend([GAMEPAD_GONE, index]),
             Message::PointerShape(ref shape) => {
                 out.push(POINTER_SHAPE);
                 out.push(match shape.kind {
@@ -1068,6 +1168,55 @@ impl Message {
                 track: *rest.first()?,
                 screen: *rest.get(1)?,
             },
+            TOUCH => {
+                let [cancel @ (0 | 1), count, points @ ..] = rest else {
+                    return None;
+                };
+                let count = usize::from(*count);
+                if count > MAX_TOUCH_POINTS || points.len() != count * 5 {
+                    return None;
+                }
+                Message::Touch {
+                    points: points
+                        .as_chunks::<5>()
+                        .0
+                        .iter()
+                        .map(|point| TouchPoint {
+                            id: point[0],
+                            x: u16::from_le_bytes([point[1], point[2]]),
+                            y: u16::from_le_bytes([point[3], point[4]]),
+                        })
+                        .collect(),
+                    cancel: *cancel == 1,
+                }
+            }
+            // Later agents may set more bits, and say more after these two bytes.
+            INPUT_KINDS => match rest {
+                [kinds, gamepads, ..] => Message::InputKinds {
+                    touch: kinds & 1 != 0,
+                    gamepads: *gamepads,
+                },
+                _ => return None,
+            },
+            GAMEPAD if rest.len() == 13 && rest[0] < MAX_GAMEPADS => {
+                let i16_at = |i: usize| u16_at(i).map(|v| v as i16);
+                Message::Gamepad {
+                    index: rest[0],
+                    state: GamepadState {
+                        buttons: u16_at(1)?,
+                        left_trigger: rest[3],
+                        right_trigger: rest[4],
+                        left_x: i16_at(5)?,
+                        left_y: i16_at(7)?,
+                        right_x: i16_at(9)?,
+                        right_y: i16_at(11)?,
+                    },
+                }
+            }
+            GAMEPAD_GONE => match rest {
+                [index] if *index < MAX_GAMEPADS => Message::GamepadGone(*index),
+                _ => return None,
+            },
             STREAM_ENDED => {
                 let (&track, reason) = rest.split_first()?;
                 Message::StreamEnded {
@@ -1204,6 +1353,86 @@ mod tests {
         assert!(is_pointer_delta(&by) && !is_pointer_move(&by));
         assert!(!is_pointer_move(&click) && !is_pointer_delta(&click));
         assert!(!is_pointer_move(&[]) && !is_pointer_move(&at[..4]));
+    }
+
+    #[test]
+    fn touch_and_controllers_round_trip_and_bad_ones_are_refused() {
+        let fingers = |n: u8| {
+            (0..n)
+                .map(|id| TouchPoint {
+                    id,
+                    x: 1000 * u16::from(id),
+                    y: 65535 - u16::from(id),
+                })
+                .collect::<Vec<_>>()
+        };
+        for message in [
+            Message::Touch {
+                points: fingers(2),
+                cancel: false,
+            },
+            Message::Touch {
+                points: Vec::new(),
+                cancel: true,
+            },
+            Message::Touch {
+                points: fingers(MAX_TOUCH_POINTS as u8),
+                cancel: false,
+            },
+            Message::InputKinds {
+                touch: true,
+                gamepads: MAX_GAMEPADS,
+            },
+            Message::Gamepad {
+                index: 3,
+                state: GamepadState {
+                    buttons: gamepad::A | gamepad::DPAD_LEFT | gamepad::Y,
+                    left_trigger: 255,
+                    right_trigger: 1,
+                    left_x: -32768,
+                    left_y: 32767,
+                    right_x: -1,
+                    right_y: 0,
+                },
+            },
+            Message::GamepadGone(0),
+        ] {
+            assert_eq!(Message::decode(&message.encode()), Some(message));
+        }
+        // More fingers than that are not sent.
+        let many = Message::Touch {
+            points: fingers(12),
+            cancel: false,
+        };
+        assert_eq!(
+            Message::decode(&many.encode()),
+            Some(Message::Touch {
+                points: fingers(MAX_TOUCH_POINTS as u8),
+                cancel: false
+            })
+        );
+        // A count that does not match the fingers, too many, a controller past the fourth.
+        assert_eq!(Message::decode(&[TOUCH, 0, 2, 1, 0, 0, 0, 0]), None);
+        assert_eq!(Message::decode(&[TOUCH, 2, 0]), None);
+        let mut eleven = vec![TOUCH, 0, 11];
+        eleven.extend([0; 55]);
+        assert_eq!(Message::decode(&eleven), None);
+        assert_eq!(Message::decode(&[GAMEPAD_GONE, MAX_GAMEPADS]), None);
+        let mut fifth = Message::Gamepad {
+            index: 0,
+            state: GamepadState::default(),
+        }
+        .encode();
+        fifth[1] = MAX_GAMEPADS;
+        assert_eq!(Message::decode(&fifth), None);
+        // A later agent's longer InputKinds is read for what this one knows.
+        assert_eq!(
+            Message::decode(&[INPUT_KINDS, 3, 2, 9, 9]),
+            Some(Message::InputKinds {
+                touch: true,
+                gamepads: 2
+            })
+        );
     }
 
     #[test]
@@ -1742,6 +1971,18 @@ mod robustness {
                 width: 5,
             }),
             Message::Annotate(Annotation::Point { x: 300, y: 400 }),
+            Message::Touch {
+                points: vec![TouchPoint { id: 1, x: 2, y: 3 }],
+                cancel: false,
+            },
+            Message::Gamepad {
+                index: 1,
+                state: GamepadState {
+                    buttons: 0x1001,
+                    left_x: -5,
+                    ..GamepadState::default()
+                },
+            },
             Message::AnnotateState {
                 shown: true,
                 strokes: 1,

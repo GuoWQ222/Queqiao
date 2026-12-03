@@ -20,8 +20,9 @@ use queqiao_account::{
 use queqiao_core::account::Role as AccountRole;
 use queqiao_core::moves::MoveGate;
 use queqiao_core::protocol::{
-    CodecPreference, Command as RemoteCommand, InputEvent, Message, MouseButton,
-    POINTER_SHAPES_KEPT, PointerShape, Quality, VideoCodec, hevc,
+    CodecPreference, Command as RemoteCommand, GamepadState, InputEvent, MAX_GAMEPADS,
+    MAX_TOUCH_POINTS, Message, MouseButton, POINTER_SHAPES_KEPT, PointerShape, Quality, TouchPoint,
+    VideoCodec, hevc,
 };
 use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_transport::{
@@ -371,6 +372,9 @@ enum Request {
         hevc: bool,
         limits: DecodeLimits,
     },
+    /// A message for the PC as the app made it: the fingers of the tablet touch mode, a game controller's state.
+    /// Behind any pointer move still waiting (the move gate), as input in order.
+    Send(Message),
     /// The app left the phone's screen (true) or is shown again (false); `sound`: the PC's sound is wanted on the
     /// phone when shown (the app's own switch).
     Pause {
@@ -660,6 +664,48 @@ fn parse(json: &str) -> Option<Request> {
             delta: number("delta").clamp(-32768.0, 32767.0) as i16,
             horizontal: flag("horizontal"),
         }),
+        // Tablet touch mode: the fingers now, each [id, x, y] with x and y 0..1 on the PC's screen.
+        "touch" => Request::Send(Message::Touch {
+            points: body
+                .get("points")
+                .and_then(Value::as_array)
+                .map(|points| {
+                    points
+                        .iter()
+                        .filter_map(|point| {
+                            let at = |i: usize| point.get(i).and_then(Value::as_f64);
+                            Some(TouchPoint {
+                                id: at(0)?.clamp(0.0, 255.0) as u8,
+                                x: (at(1)?.clamp(0.0, 1.0) * 65535.0) as u16,
+                                y: (at(2)?.clamp(0.0, 1.0) * 65535.0) as u16,
+                            })
+                        })
+                        .take(MAX_TOUCH_POINTS)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cancel: flag("cancel"),
+        }),
+        // A game controller of the phone's: buttons as XInput's bits, triggers 0..1, sticks -1..1 (up positive).
+        "gamepad" => {
+            let stick = |key: &str| (number(key).clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            let trigger = |key: &str| (number(key).clamp(0.0, 1.0) * 255.0).round() as u8;
+            Request::Send(Message::Gamepad {
+                index: number("index").clamp(0.0, f64::from(MAX_GAMEPADS - 1)) as u8,
+                state: GamepadState {
+                    buttons: number("buttons").clamp(0.0, 65535.0) as u16,
+                    left_trigger: trigger("lt"),
+                    right_trigger: trigger("rt"),
+                    left_x: stick("lx"),
+                    left_y: stick("ly"),
+                    right_x: stick("rx"),
+                    right_y: stick("ry"),
+                },
+            })
+        }
+        "gamepad_gone" => Request::Send(Message::GamepadGone(
+            body.as_u64()?.min(u64::from(MAX_GAMEPADS - 1)) as u8,
+        )),
         "key" => Request::Input(InputEvent::Key {
             scancode: number("scancode") as u16,
             extended: flag("extended"),
@@ -1100,6 +1146,15 @@ impl Engine {
                     Some(session) => session
                         .move_gate
                         .send(Message::Input(event), Instant::now()),
+                    None => Vec::new(),
+                };
+                for message in messages {
+                    self.send(message);
+                }
+            }
+            Request::Send(message) => {
+                let messages = match self.session.as_mut() {
+                    Some(session) => session.move_gate.send(message, Instant::now()),
                     None => Vec::new(),
                 };
                 for message in messages {
@@ -1744,6 +1799,10 @@ impl Engine {
                     session.rtt_ms = Some(now.saturating_sub(sent_us) as f64 / 1000.0);
                 }
                 Some(Message::ClipboardText(text)) => self.emit(json!({"clipboard": text})),
+                // What that PC takes besides a mouse and keys (a PC's Queqiao before 2026-12-03 never says: neither).
+                Some(Message::InputKinds { touch, gamepads }) => {
+                    self.emit(json!({"input_kinds": {"touch": touch, "gamepads": gamepads}}))
+                }
                 // A switch of screens as that PC tells it in words: which one it shows now (from an older Queqiao
                 // there, the only word of it). "Screen 2 (...) shown" says what the list says, so it is not shown
                 // over the picture; a refusal or a failure is.
@@ -2388,5 +2447,59 @@ mod tests {
         ] {
             assert_eq!(screen_notice(other), None, "{other}");
         }
+    }
+
+    /// The app's fingers and controllers, as the PC is sent them.
+    #[test]
+    fn touches_and_controllers_from_the_app() {
+        use super::{Request, parse};
+        use queqiao_core::protocol::{GamepadState, Message, TouchPoint, gamepad};
+        let Some(Request::Send(touch)) =
+            parse(r#"{"touch":{"points":[[3,0.5,1.0],[7,-1,2]],"cancel":false}}"#)
+        else {
+            panic!("no touch");
+        };
+        assert_eq!(
+            touch,
+            Message::Touch {
+                points: vec![
+                    TouchPoint {
+                        id: 3,
+                        x: 32767,
+                        y: 65535
+                    },
+                    TouchPoint {
+                        id: 7,
+                        x: 0,
+                        y: 65535
+                    }
+                ],
+                cancel: false
+            }
+        );
+        let Some(Request::Send(pad)) = parse(
+            r#"{"gamepad":{"index":9,"buttons":4097,"lt":1,"rt":0.5,"lx":-1,"ly":1,"rx":0,"ry":-0.5}}"#,
+        ) else {
+            panic!("no controller");
+        };
+        assert_eq!(
+            pad,
+            Message::Gamepad {
+                index: 3,
+                state: GamepadState {
+                    buttons: gamepad::A | gamepad::DPAD_UP,
+                    left_trigger: 255,
+                    right_trigger: 128,
+                    left_x: -32767,
+                    left_y: 32767,
+                    right_x: 0,
+                    right_y: -16384,
+                },
+            }
+        );
+        assert!(matches!(
+            parse(r#"{"gamepad_gone":1}"#),
+            Some(Request::Send(Message::GamepadGone(1)))
+        ));
     }
 }
