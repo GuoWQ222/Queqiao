@@ -162,6 +162,22 @@ class SessionChoices(context: Context) {
         mouseButtons = on
         prefs.edit().putBoolean(MOUSE_BUTTONS, on).apply()
     }
+    /** Screen touch: the fingers go to that PC as touch, where it takes it ([SessionView.tabletTouch]; kept, off). */
+    var tabletTouch by mutableStateOf(prefs.getBoolean(TABLET_TOUCH, false))
+        private set
+
+    fun tabletTouch(on: Boolean) {
+        tabletTouch = on
+        prefs.edit().putBoolean(TABLET_TOUCH, on).apply()
+    }
+    /** Screen touch: a small touchpad with the mouse's buttons over the picture ([VirtualMouse]; kept, off). */
+    var virtualMouse by mutableStateOf(prefs.getBoolean(VIRTUAL_MOUSE, false))
+        private set
+
+    fun virtualMouse(on: Boolean) {
+        virtualMouse = on
+        prefs.edit().putBoolean(VIRTUAL_MOUSE, on).apply()
+    }
     /** Mouse counts per dp, times this, while moves go as movement (kept; one of [SENSITIVITIES]). */
     var sensitivity by mutableStateOf(prefs.getFloat(SENSITIVITY, 1f))
         private set
@@ -214,6 +230,8 @@ class SessionChoices(context: Context) {
         private const val SENSITIVITY = "sensitivity"
         private const val MODE = "mode"
         private const val MOUSE_BUTTONS = "mouse_buttons"
+        private const val TABLET_TOUCH = "tablet_touch"
+        private const val VIRTUAL_MOUSE = "virtual_mouse"
         private const val PHONE_SOUND = "phone_sound"
         private const val PC_MUTED = "pc_muted"
         private const val QUALITY = "quality"
@@ -760,7 +778,8 @@ private fun MainPage(
             actions.smallWindow()
         }
     }
-    // 2. The input mode.
+    // 2. How the picture is worked: the screen touched where the finger is, or a mouse pointer moved as on a
+    // touchpad; each with its own choices.
     SectionTitle(stringResource(R.string.input_title))
     Segmented(
         listOf(
@@ -768,9 +787,17 @@ private fun MainPage(
             Triple(stringResource(R.string.mode_mouse), "mode_mouse", choices.mode == SessionView.Mode.Mouse),
         ),
     ) { index -> actions.mode(if (index == 0) SessionView.Mode.Touch else SessionView.Mode.Mouse) }
+    val kinds by engine.inputKinds.collectAsState()
+    val tablet = choices.mode == SessionView.Mode.Touch && choices.tabletTouch && kinds.touch
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            stringResource(if (choices.mode == SessionView.Mode.Touch) R.string.caption_touch else R.string.caption_mouse),
+            stringResource(
+                when {
+                    tablet -> R.string.caption_tablet_touch
+                    choices.mode == SessionView.Mode.Touch -> R.string.caption_touch
+                    else -> R.string.caption_mouse
+                },
+            ),
             color = Q.NightMuted, fontSize = 12.sp, modifier = Modifier.weight(1f),
         )
         Text(
@@ -782,8 +809,26 @@ private fun MainPage(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         )
     }
-    // Mouse mode: its buttons and wheel on the screen.
-    if (choices.mode == SessionView.Mode.Mouse) {
+    if (choices.mode == SessionView.Mode.Touch) {
+        // Real touch on that PC, where it takes it (Windows 8 and later): until that PC said, or where it does not,
+        // the switch says why and stays off in effect.
+        SwitchRow(
+            stringResource(R.string.tablet_touch),
+            stringResource(
+                when {
+                    kinds.touch -> R.string.caption_tablet_touch_switch
+                    kinds.told -> R.string.tablet_touch_not_there
+                    else -> R.string.tablet_touch_older
+                },
+            ),
+            choices.tabletTouch && kinds.touch, "tablet_touch_switch", enabled = kinds.touch,
+        ) { choices.tabletTouch(it) }
+        SwitchRow(
+            stringResource(R.string.virtual_mouse), stringResource(R.string.caption_virtual_mouse),
+            choices.virtualMouse, "virtual_mouse_switch",
+        ) { choices.virtualMouse(it) }
+    } else {
+        // Mouse pointer: its buttons and wheel on the screen.
         SwitchRow(
             stringResource(R.string.mouse_buttons), stringResource(R.string.caption_mouse_buttons), choices.mouseButtons,
             "mouse_buttons_switch",
@@ -953,7 +998,14 @@ private fun PageRow(
 }
 
 @Composable
-private fun SwitchRow(title: String, caption: String, on: Boolean, tag: String, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(
+    title: String,
+    caption: String,
+    on: Boolean,
+    tag: String,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -963,12 +1015,12 @@ private fun SwitchRow(title: String, caption: String, on: Boolean, tag: String, 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = Q.NightText, fontSize = 15.sp)
+            Text(title, color = if (enabled) Q.NightText else Q.NightMuted, fontSize = 15.sp)
             if (caption.isNotEmpty()) Text(caption, color = Q.NightMuted, fontSize = 12.sp)
         }
         Spacer(Modifier.width(10.dp))
         Switch(
-            on, onChange, modifier = Modifier.testTag(tag),
+            on, onChange, modifier = Modifier.testTag(tag), enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Q.OnGold, checkedTrackColor = Q.Gold,
                 uncheckedThumbColor = Q.NightMuted, uncheckedTrackColor = Q.Night, uncheckedBorderColor = Q.NightMuted,

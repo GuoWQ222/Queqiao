@@ -62,6 +62,25 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     /** View only: nothing goes to the PC (taps, moves, scrolls, keys, text); zoom and pan of the picture still do. */
     @Volatile var viewOnly = false
 
+    /**
+     * Tablet touch mode (touch mode, a PC that takes touch): every finger on the picture goes to that PC as a finger
+     * on a touch screen ([Engine.touch]), so its programs get taps, pinches and swipes of their own; nothing is
+     * zoomed here then.
+     */
+    var tabletTouch = false
+        set(value) {
+            if (field == value) return
+            if (field) liftTouches()
+            field = value
+        }
+
+    /** The virtual mouse is out (touch mode): that PC's pointer is drawn here, as the small touchpad moves it. */
+    var virtualMouse = false
+        set(value) {
+            field = value
+            overlay.invalidate()
+        }
+
     // Every input to the PC goes through these.
     private fun move(x: Float, y: Float) {
         if (!viewOnly) engine.move(x, y)
@@ -242,6 +261,8 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     override fun onDetachedFromWindow() {
         letGo()
+        liftTouches()
+        removeCallbacks(touchesAgain)
         KeyboardFilter.leave(this)
         stopPicture()
         super.onDetachedFromWindow()
@@ -343,6 +364,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (fromMouse(event)) return mouseTouch(event)
+        if (tabletTouch && mode == Mode.Touch) {
+            fingers(event)
+            return true
+        }
         val x = event.x
         val y = event.y
         when (event.actionMasked) {
@@ -455,6 +480,71 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             }
         }
         return true
+    }
+
+    // Tablet touch mode: the fingers on the picture as they are now, sent again while they rest.
+    private var touches: List<Triple<Int, Float, Float>> = emptyList()
+    private val touchesAgain = Runnable { if (touches.isNotEmpty()) sendTouches(touches) }
+
+    /**
+     * Each finger on the picture as a finger on that PC's screen: the list of all of them after each change (a finger
+     * going up is left out of it). A finger off the picture (on the bars beside it) is not that PC's.
+     */
+    private fun fingers(event: MotionEvent) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            liftTouches()
+            return
+        }
+        val leaving = when (event.actionMasked) {
+            MotionEvent.ACTION_UP -> -2
+            MotionEvent.ACTION_POINTER_UP -> event.actionIndex
+            else -> -1
+        }
+        val s = shown()
+        val now = ArrayList<Triple<Int, Float, Float>>(event.pointerCount)
+        if (leaving != -2 && s.width > 0f && s.height > 0f) {
+            for (i in 0 until event.pointerCount) {
+                if (i == leaving) continue
+                val x = (event.getX(i) - s.left) / s.width
+                val y = (event.getY(i) - s.top) / s.height
+                if (x in 0f..1f && y in 0f..1f) now.add(Triple(event.getPointerId(i), x, y))
+            }
+        }
+        if (now.isEmpty() && touches.isEmpty()) return
+        if (now == touches && event.actionMasked == MotionEvent.ACTION_MOVE) return
+        sendTouches(now)
+    }
+
+    private fun sendTouches(now: List<Triple<Int, Float, Float>>, cancel: Boolean = false) {
+        touches = now
+        removeCallbacks(touchesAgain)
+        if (!viewOnly) engine.touch(now, cancel)
+        if (now.isNotEmpty()) postDelayed(touchesAgain, TOUCH_AGAIN_MS)
+    }
+
+    /** Every finger taken off that PC's screen without effect (the gesture went to the phone, the mode changed). */
+    private fun liftTouches() {
+        if (touches.isNotEmpty()) sendTouches(emptyList(), cancel = true)
+    }
+
+    /**
+     * The virtual mouse's touchpad moved by [dx], [dy] view pixels over [ms]: that PC's pointer moves as in mouse mode
+     * (faster for a faster finger; as movement while that PC hides its pointer).
+     */
+    fun nudgePointer(dx: Float, dy: Float, ms: Long) {
+        if (relative) {
+            delta(dx / density * COUNTS_PER_DP * sensitivity, dy / density * COUNTS_PER_DP * sensitivity)
+            return
+        }
+        val s = shown()
+        if (s.width <= 0f || s.height <= 0f) return
+        val gain = touchpadGain(hypot(dx, dy) / density / max(1L, ms))
+        pointerX = (pointerX + dx / s.width * gain).coerceIn(0f, 1f)
+        pointerY = (pointerY + dy / s.height * gain).coerceIn(0f, 1f)
+        move(pointerX, pointerY)
+        followPointer()
+        overlay.invalidate()
     }
 
     private fun spread(event: MotionEvent): Float =
@@ -839,6 +929,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         } else {
             // Android took the focus (a shortcut it keeps, the notification shade, another app): nothing stays held.
             letGo()
+            liftTouches()
             KeyboardFilter.leave(this)
         }
     }
@@ -1090,7 +1181,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         }
 
         override fun onDraw(canvas: Canvas) {
-            if ((mode != Mode.Mouse && !mouseInUse) || pointerHidden) return
+            if ((mode != Mode.Mouse && !mouseInUse && !virtualMouse) || pointerHidden) return
             val s = shown()
             val px = s.left + pointerX * s.width
             val py = s.top + pointerY * s.height
@@ -1136,6 +1227,8 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             MotionEvent.BUTTON_FORWARD to "x2",
         )
         private val MOUSE_BUTTONS = BUTTON_NAMES.fold(0) { all, (bit, _) -> all or bit }
+        /** Resting fingers sent again this often (the protocol's TOUCH_AGAIN_MS: Windows lets go of still ones). */
+        const val TOUCH_AGAIN_MS = 100L
         const val LONG_PRESS_MS = 500L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_FINGER_TAP_MS = 250L

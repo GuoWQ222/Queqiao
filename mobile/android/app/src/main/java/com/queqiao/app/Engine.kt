@@ -92,6 +92,12 @@ data class Note(val text: String, val at: Long = System.nanoTime())
 /** That PC's pointer as it last showed it: its picture and the point in it that points (null bitmap: none yet). */
 data class RemotePointer(val bitmap: Bitmap? = null, val hotX: Int = 0, val hotY: Int = 0)
 
+/**
+ * What that PC takes besides a mouse and keys: touch (the tablet touch mode) and up to [gamepads] game controllers.
+ * [told]: that PC said (its Queqiao from 2026-12-03 on); before, neither.
+ */
+data class InputKinds(val told: Boolean = false, val touch: Boolean = false, val gamepads: Int = 0)
+
 /** The PC's screens: their sizes (width, height) and which one is shown (counted from 0). */
 data class Screens(val sizes: List<Pair<Int, Int>> = emptyList(), val current: Int = 0) {
     val count: Int get() = sizes.size.coerceAtLeast(1)
@@ -130,6 +136,10 @@ class Engine private constructor(context: Context) {
     private val _pointerVisible = MutableStateFlow(true)
     /** False while that PC hides its pointer (a game, a video): moves go relative then ("smart mouse"). */
     val pointerVisible: StateFlow<Boolean> = _pointerVisible
+    /** What that PC takes besides a mouse and keys (touch, game controllers): "input_kinds", once the channel opens. */
+    private val _inputKinds = MutableStateFlow(InputKinds())
+    val inputKinds: StateFlow<InputKinds> = _inputKinds
+
     private val _decoderLimit = MutableStateFlow(0)
     /** The picture's short side the phone's decoder holds it to (0: none), for the Display page to say so. */
     val decoderLimit: StateFlow<Int> = _decoderLimit
@@ -274,6 +284,7 @@ class Engine private constructor(context: Context) {
         _figures.value = Figures()
         _superScreen.value = SuperScreen()
         _screens.value = Screens()
+        _inputKinds.value = InputKinds()
         _pointer.value = RemotePointer()
         _pointerVisible.value = true
         _decoderLimit.value = 0
@@ -331,6 +342,13 @@ class Engine private constructor(context: Context) {
     fun typeText(text: String) = command(JSONObject().put("text", text))
 
     /** A relative pointer move in mouse counts (that PC's pointer hidden: games read movement, not positions). */
+    /** Tablet touch mode: the fingers now, each (id, x, y) with x and y 0..1 on that PC's screen; empty: all up. */
+    fun touch(points: List<Triple<Int, Float, Float>>, cancel: Boolean = false) {
+        val list = JSONArray()
+        for ((id, x, y) in points) list.put(JSONArray().put(id).put(x.toDouble()).put(y.toDouble()))
+        command(JSONObject().put("touch", JSONObject().put("points", list).put("cancel", cancel)))
+    }
+
     fun delta(dx: Int, dy: Int) = command(JSONObject().put("delta", JSONObject().put("dx", dx).put("dy", dy)))
 
     /**
@@ -646,6 +664,10 @@ class Engine private constructor(context: Context) {
             }
             event.has("pointer_visible") -> _pointerVisible.value = event.optBoolean("pointer_visible", true)
             event.has("decoder_limit") -> _decoderLimit.value = event.optInt("decoder_limit")
+            event.has("input_kinds") -> {
+                val kinds = event.getJSONObject("input_kinds")
+                _inputKinds.value = InputKinds(true, kinds.optBoolean("touch"), kinds.optInt("gamepads"))
+            }
             event.has("screens") -> {
                 val s = event.getJSONObject("screens")
                 val sizes = s.optJSONArray("sizes") ?: JSONArray()

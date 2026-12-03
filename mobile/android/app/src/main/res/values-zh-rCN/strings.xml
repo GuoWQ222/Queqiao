@@ -19,8 +19,8 @@
     <string name="mouse_left">左键</string>
     <string name="mouse_wheel">滚轮</string>
     <string name="mouse_right">右键</string>
-    <string name="mouse_buttons">屏幕鼠标按键</string>
-    <string name="caption_mouse_buttons">在画面上显示左键、滚轮（拖动滚动，轻点为中键）和右键</string>
+    <string name="mouse_buttons">显示鼠标按键</string>
+    <string name="caption_mouse_buttons">底部显示圆形的左键和右键；侧边显示中键和滚轮条（拖动滚轮条，或轻点它的上半部、下半部）。按住按键的同时可用另一根手指拖动。</string>
     <string name="rename">重命名</string>
     <string name="rename_title">重命名 %1$s</string>
     <string name="rename_hint">你的所有设备都会显示这个名称。留空则使用它自己的名称。</string>
@@ -38,8 +38,8 @@
     <string name="session_connecting">正在连接 %1$s…</string>
     <string name="session_waiting">已连接，正在等待画面…</string>
     <string name="session_failed">无法连接：%1$s</string>
-    <string name="mode_touch">触控</string>
-    <string name="mode_mouse">鼠标</string>
+    <string name="mode_touch">屏幕触控</string>
+    <string name="mode_mouse">鼠标指针</string>
     <string name="keyboard">键盘</string>
     <string name="privacy_screen">隐私屏</string>
     <string name="disconnect">断开</string>
@@ -245,4 +245,12 @@
     <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>
     <string name="keyboard_service">鹊桥键盘</string>
     <string name="keyboard_service_description">在鹊桥会话中，把连接到这部手机的键盘上的每个按键都发送给电脑，包括 Android 自己的快捷键占用的按键（单独按 Windows 键、Alt+Tab、Win+字母、Ctrl+空格）。它只在会话画面位于前台时接收按键，并且只接收实体键盘的按键和鼠标侧键：音量键和电源键照常工作。它不读取屏幕上的任何内容，也不保存任何内容。</string>
+    <string name="mouse_middle">中键</string>
+    <string name="tablet_touch">平板触控模式</string>
+    <string name="caption_tablet_touch_switch">手指作为触摸操作传给那台电脑，就像在触摸屏上一样：电脑上的程序直接接收点按、双指缩放和滑动。期间手机上不缩放画面。</string>
+    <string name="tablet_touch_not_there">那台电脑不接受来自鹊桥的触摸输入：Windows 8 及以上版本支持；macOS 和 Linux 上的鹊桥暂不支持。</string>
+    <string name="tablet_touch_older">那台电脑上的鹊桥版本还不支持触摸：请在那台电脑（Windows）上更新鹊桥后再使用。</string>
+    <string name="caption_tablet_touch">每根手指都是那台电脑触摸屏上的手指：像在平板上一样点按、长按、双指缩放和滑动</string>
+    <string name="virtual_mouse">虚拟鼠标</string>
+    <string name="caption_virtual_mouse">在画面上显示一个小触控板，带左键、中键、右键和滚轮：它移动电脑的指针，同时手指在画面上仍按落点触控。点“–”可将其收起。</string>
 </resources>

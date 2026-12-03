@@ -19,8 +19,8 @@
     <string name="mouse_left">Left</string>
     <string name="mouse_wheel">Wheel</string>
     <string name="mouse_right">Right</string>
-    <string name="mouse_buttons">Mouse buttons on screen</string>
-    <string name="caption_mouse_buttons">Left button, wheel (drag to scroll, tap for the middle button) and right button over the picture</string>
+    <string name="mouse_buttons">Show mouse buttons</string>
+    <string name="caption_mouse_buttons">Round left and right buttons at the bottom; the middle button and a wheel strip at the side (drag it, or tap its upper or lower half). Hold a button while a finger drags.</string>
     <string name="rename">Rename</string>
     <string name="rename_title">Rename %1$s</string>
     <string name="rename_hint">The name all your devices show for it. Leave it empty for its own name.</string>
@@ -38,8 +38,8 @@
     <string name="session_connecting">Connecting to %1$s…</string>
     <string name="session_waiting">Connected, waiting for the picture…</string>
     <string name="session_failed">Could not connect: %1$s</string>
-    <string name="mode_touch">Touch</string>
-    <string name="mode_mouse">Mouse</string>
+    <string name="mode_touch">Screen touch</string>
+    <string name="mode_mouse">Mouse pointer</string>
     <string name="keyboard">Keyboard</string>
     <string name="privacy_screen">Privacy screen</string>
     <string name="disconnect">Disconnect</string>
@@ -248,4 +248,12 @@
     <string name="screen_failed">That screen (%1$d) cannot be shown: the one before (%2$d) is shown again.</string>
     <string name="keyboard_service">Queqiao keyboard</string>
     <string name="keyboard_service_description">During a Queqiao session, sends every key of a keyboard attached to this phone to the PC, also those Android keeps for its own shortcuts (the Windows key alone, Alt+Tab, Win+letters, Ctrl+Space). It takes keys only while a session\'s picture is in front, and only a real keyboard\'s keys and a mouse\'s side buttons: volume and power keys work as always. It reads nothing on the screen and keeps nothing.</string>
+    <string name="mouse_middle">Middle</string>
+    <string name="tablet_touch">Tablet touch mode</string>
+    <string name="caption_tablet_touch_switch">Your fingers go to that PC as touch, as on a touch screen: its programs get taps, pinches and swipes of their own. The picture is not zoomed on the phone meanwhile.</string>
+    <string name="tablet_touch_not_there">That PC does not take touch input from Queqiao: Windows 8 or later takes it; Queqiao on macOS and Linux does not yet.</string>
+    <string name="tablet_touch_older">That PC\'s Queqiao does not take touch yet: update Queqiao on that PC (Windows) to use this.</string>
+    <string name="caption_tablet_touch">Every finger is a finger on that PC\'s touch screen: tap, hold, pinch and swipe as on a tablet</string>
+    <string name="virtual_mouse">Virtual mouse</string>
+    <string name="caption_virtual_mouse">A small touchpad over the picture with left, middle and right buttons and a wheel: it moves the PC\'s pointer while your fingers still touch where they land. Fold it with \"–\".</string>
 </resources>

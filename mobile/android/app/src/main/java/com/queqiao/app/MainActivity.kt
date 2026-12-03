@@ -700,6 +700,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         }
     }
     val pointer by engine.pointer.collectAsState()
+    val inputKinds by engine.inputKinds.collectAsState()
     val pointerVisible by engine.pointerVisible.collectAsState()
     // The small window: its shape follows the picture, and it opens by itself on leaving the app when chosen.
     val small by SmallWindow.shown.collectAsState()
@@ -754,6 +755,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             update = {
                 it.mode = choices.mode
                 it.viewOnly = choices.viewOnly
+                it.tabletTouch = choices.mode == SessionView.Mode.Touch && choices.tabletTouch && inputKinds.touch
+                it.virtualMouse = choices.mode == SessionView.Mode.Touch && choices.virtualMouse && !choices.viewOnly
                 it.smartMouse = choices.gameMouse
                 it.sensitivity = choices.sensitivity
                 it.frameRate = choices.fps
@@ -840,20 +843,14 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),
             )
         }
-        // Mouse mode: the mouse's buttons and wheel over the picture, at the bottom left (the rail is at the right or
-        // the bottom middle).
-        if (choices.mode == SessionView.Mode.Mouse && choices.mouseButtons && !choices.viewOnly && !small && !panel &&
-            !files && state.stage == "picture"
-        ) {
-            androidx.compose.runtime.key(landscape) {
-                MouseButtons(
-                    engine, choices.viewOnly,
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = 12.dp, bottom = if (landscape) 12.dp else 84.dp),
-                )
-            }
+        // Over the picture, not while the control center, the files or a small window cover it: in mouse pointer mode
+        // the mouse's buttons and wheel; in screen touch mode the virtual mouse.
+        val over = !choices.viewOnly && !small && !panel && !files && state.stage == "picture"
+        if (over && choices.mode == SessionView.Mode.Mouse && choices.mouseButtons) {
+            androidx.compose.runtime.key(landscape) { MouseButtons(engine, choices.viewOnly, landscape) }
+        }
+        if (over && choices.mode == SessionView.Mode.Touch && choices.virtualMouse) {
+            androidx.compose.runtime.key(landscape) { VirtualMouse(engine, { view }, choices.viewOnly, landscape) }
         }
         if (!small) QuickRail(
             landscape = landscape,
