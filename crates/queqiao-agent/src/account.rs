@@ -206,10 +206,11 @@ pub(crate) fn run_account(
         // What the person did in the tray (also during the last session).
         deferred.extend(std::iter::from_fn(|| ui.try_event()));
         // What the service handed over by itself (Linux: the sign-in screen was used where no notice could be shown
-        // there): told to the person now.
+        // there): told to the person now, as a security notice (Queqiao's own window: notifications may be held back
+        // by "Do not disturb" or switched off).
         if let Some(service) = links.service.as_mut() {
             for notice in service.notices() {
-                ui.notify(&notice);
+                queqiao_display::show_alert(&notice);
                 lines.push(format!("notice from the Queqiao service: {notice}"));
             }
         }
@@ -967,11 +968,9 @@ pub(crate) fn run_account(
                 // saved login is refused, and it shows logged out); the person here is told why (by the person's own
                 // agent, not the one at the sign-in screen).
                 if tolerant && message.contains("password was changed") {
-                    notify(
-                        true,
-                        tr("The account's password was changed on another device, so this PC was logged out. Log in again with the new password.")
-                            .to_string(),
-                    );
+                    queqiao_display::show_alert(tr(
+                        "The account's password was changed on another device, so this PC was logged out. Log in again with the new password.",
+                    ));
                 }
                 lines.push(format!("server: {message}"));
             }
@@ -997,22 +996,23 @@ pub(crate) fn run_account(
                 ui.notify(&message);
             }
             // A device joined the account, or one came back with a new key: the person is told (if it was not them,
-            // they change the password and take the device out).
+            // they change the password and take the device out), as a security notice (Queqiao's own window, which
+            // "Do not disturb" does not hold back).
             Some(AccountEvent::DeviceJoined(name)) => {
                 let text = trf(
                     "A new device, {name}, logged in to your account. If that was not you, change your password and take it out of the account.",
                     &[("name", &clean_name(&name))],
                 );
-                lines.push(format!("notification: a new device, {name}"));
-                ui.notify(&text);
+                lines.push(format!("security notice: a new device, {name}"));
+                queqiao_display::show_alert(&text);
             }
             Some(AccountEvent::DeviceKeyChanged(name)) => {
                 let text = trf(
                     "{name} logged in again with a new device key. If that was not you, change your password and take it out of the account.",
                     &[("name", &clean_name(&name))],
                 );
-                lines.push(format!("notification: {name} has a new key"));
-                ui.notify(&text);
+                lines.push(format!("security notice: {name} has a new key"));
+                queqiao_display::show_alert(&text);
             }
             Some(AccountEvent::HelpOpen(help_id)) => {
                 lines.push(format!("help: open, help ID {help_id}"));

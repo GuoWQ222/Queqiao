@@ -391,7 +391,8 @@ Open, in this order, all before any release:
 3. **Logins:** **Done 2026-11-21 except TOTP:** 20 failed logins per address in 10 minutes, 5 wrong passwords per
    account name in 15 minutes (names that do not exist count the same, so a lockout tells nothing; saved logins
    keep working; a wrong current password in a password change counts too); a new device is announced to the
-   account's other devices; removing a device ends its saved logins and disconnects it; a password change needs
+   account's other devices (connected then: a security notice in a window of Queqiao's own, not a notification,
+   so "Do not disturb" does not hide it); removing a device ends its saved logins and disconnects it; a password change needs
    the current one, revokes every saved login of the account and closes the other connections. Checked from
    outside by `account_probe` (41 checks). Still open: optional two-factor codes, and leaving the test-only
    `--password` option out of release builds. Was: limits per account and per address with lockout, optional two-factor codes (TOTP), a notice to

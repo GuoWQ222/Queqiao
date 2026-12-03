@@ -3093,7 +3093,8 @@ fn session_with(
         lines.extend(tunnels.notes());
         for target in tunnels.reached() {
             if mapped_to.insert(target.clone()) {
-                ui.notify(&trf(
+                // A security notice (Queqiao's own window, which "Do not disturb" does not hold back).
+                queqiao_display::show_alert(&trf(
                     "{device} reaches {target} from this PC through port mapping.",
                     &[("device", viewer), ("target", &target)],
                 ));
@@ -3366,7 +3367,7 @@ fn session_with(
                             "{} ms: this PC's own desktop takes input again: captured here",
                             started.elapsed().as_millis()
                         ));
-                        tell_afterwards(&mut unseen, viewer, options.logon, ui, links, lines);
+                        tell_afterwards(&mut unseen, viewer, options.logon, links, lines);
                     }
                 }
                 if let Some(link) = links.desktop.as_mut().filter(|_| duplicator.is_none()) {
@@ -3428,7 +3429,7 @@ fn session_with(
         }
         if options.logon && unseen.is_some() && !sign_in_told {
             sign_in_told = true;
-            tell_afterwards(&mut unseen, viewer, options.logon, ui, links, lines);
+            tell_afterwards(&mut unseen, viewer, options.logon, links, lines);
         }
         // While capturing here: the helper's word on desktop changes (and no pictures).
         if duplicator.is_some()
@@ -3646,7 +3647,7 @@ fn session_with(
             "desktop helper: {secure_switches} switches to another desktop, {secure_frames} pictures from it, {secure_inputs} inputs passed to it"
         ));
     }
-    tell_afterwards(&mut unseen, viewer, options.logon, ui, links, lines);
+    tell_afterwards(&mut unseen, viewer, options.logon, links, lines);
     if controller_told {
         signal.set_controller(None);
     }
@@ -3992,13 +3993,12 @@ pub(crate) fn clean_name(name: &str) -> String {
 }
 
 /// Linux: tells the person what a viewer did on the sign-in or lock screen, where no notice could be shown (the
-/// person's choice, 2026-11-25): a notification from this agent, or, from the agent for the sign-in screen, through
+/// person's choice, 2026-11-25): a security notice from this agent, or, from the agent for the sign-in screen, through
 /// the service to whoever signs in next.
 fn tell_afterwards(
     unseen: &mut Option<(String, String)>,
     viewer: &str,
     logon: bool,
-    ui: &ui::Ui,
     links: &mut Links,
     lines: &mut Vec<String>,
 ) {
@@ -4025,8 +4025,9 @@ fn tell_afterwards(
             Err(error) => format!("the notice could not be left with the service: {error}"),
         });
     } else {
-        ui.notify(&notice);
-        lines.push(format!("notice shown: {notice}"));
+        // A security notice (Queqiao's own window, which "Do not disturb" does not hold back).
+        queqiao_display::show_alert(&notice);
+        lines.push(format!("security notice shown: {notice}"));
     }
 }
 

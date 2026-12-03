@@ -262,6 +262,7 @@ fn fill(text: &str, values: &[(&str, &str)]) -> String {
 /// English -> Simplified Chinese.
 const CHINESE: &[(&str, &str)] = &[
     ("Queqiao", "鹊桥"),
+    ("Queqiao security notice", "鹊桥安全提醒"),
     // Logging in and the device list.
     ("Queqiao - log in", "鹊桥 - 登录"),
     ("Server (host:port)", "服务器（主机:端口）"),

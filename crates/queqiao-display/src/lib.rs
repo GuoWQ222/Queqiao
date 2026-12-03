@@ -8,6 +8,8 @@
 
 /// Drawing on the controlled PC's screen (the viewer's pen strokes over it).
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
+mod alert;
 mod annotation;
 #[cfg(windows)]
 mod control_center;
@@ -64,6 +66,8 @@ mod tray;
 mod window;
 mod yuv;
 
+#[cfg(windows)]
+pub use alert::show_alert;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use annotation::{BannerPlace, DrawingArea, DrawingOverlay, POINTS_A_SECOND, STROKES_A_SECOND};
 #[cfg(windows)]
@@ -83,8 +87,8 @@ pub use linux::{
     ConsentPrompt, DeviceList, Error, FileWindow, HelpForm, Hwnd, LoginForm, PICK_CLOSED,
     PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
     SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
-    owner_from_raw, pick_files, popup_menu, save_screen_picture, save_window_picture, show_error,
-    show_in_folder, show_info, show_running_main,
+    owner_from_raw, pick_files, popup_menu, save_screen_picture, save_window_picture, show_alert,
+    show_error, show_in_folder, show_info, show_running_main,
 };
 #[cfg(windows)]
 pub use login_window::LoginForm;
@@ -94,7 +98,7 @@ pub use mac::{
     PasswordAction, PasswordForm, PickList, Presence, Presenter, PrivacyScreen, Rect, RemoteCursor,
     SessionBanner, SessionOverlay, Window, ask_secret, ask_text, confirm, confirm_take_over, fit,
     on_main, on_main_sync, owner_from_raw, pick_files, popup_menu, run_main_loop,
-    save_screen_picture, save_window_picture, show_error, show_in_folder, show_info,
+    save_screen_picture, save_window_picture, show_alert, show_error, show_in_folder, show_info,
     show_running_main,
 };
 pub use model::{
