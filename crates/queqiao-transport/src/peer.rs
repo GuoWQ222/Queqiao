@@ -501,10 +501,14 @@ impl Peer {
         // What the other side's NAT does, and the plan for each pair of sockets (this side's, the other's).
         for info in &remote_nats {
             notes.push(format!(
-                "NAT of the other side's {}: {} (public {})",
+                "NAT of the other side's {}: {} (public {}{})",
                 info.base,
                 info.nat.describe(),
-                info.public
+                info.public,
+                info.others
+                    .iter()
+                    .map(|ip| format!(", also {ip}"))
+                    .collect::<String>()
             ));
         }
         let puncher = match punch_key {
@@ -520,7 +524,7 @@ impl Peer {
                 let mut pairs = Vec::new();
                 for local in &local_nats {
                     for remote in &remote_nats {
-                        pairs.push((*local, *remote));
+                        pairs.push((local.clone(), remote.clone()));
                     }
                 }
                 Some(
@@ -1207,7 +1211,7 @@ pub(crate) fn relayed_candidates(sdp: &str) -> Vec<SocketAddr> {
 }
 
 /// The addresses of an SDP's candidates, of one type (`typ <kind>`) or all.
-fn candidates_of(sdp: &str, kind: Option<&str>) -> Vec<SocketAddr> {
+pub(crate) fn candidates_of(sdp: &str, kind: Option<&str>) -> Vec<SocketAddr> {
     sdp.lines()
         .filter_map(|line| line.trim().strip_prefix("a=candidate:"))
         .filter_map(|candidate| {
@@ -2865,7 +2869,7 @@ impl Network {
                 let mut pairs = Vec::new();
                 for local in &self.restart.local_nats {
                     for remote in &remote_nats {
-                        pairs.push((*local, *remote));
+                        pairs.push((local.clone(), remote.clone()));
                     }
                 }
                 Some(

@@ -229,24 +229,13 @@ pub(crate) fn gather(
     } else {
         punch::classify(host, &in_order)
     };
-    if let Some(info) = nat {
+    if let Some(info) = &nat {
         notes.push(format!(
             "NAT of {host}: {} ({} answer{}{})",
             info.nat.describe(),
             in_order.len(),
             if in_order.len() == 1 { "" } else { "s" },
-            if in_order.len() > 1 {
-                format!(
-                    ": ports {}",
-                    in_order
-                        .iter()
-                        .map(|address| address.port().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
-            } else {
-                String::new()
-            }
+            answers(&in_order)
         ));
     }
 
@@ -463,15 +452,41 @@ pub(crate) fn gather_extra(
         .filter_map(|binding| binding.mapped)
         .collect();
     let nat = punch::classify(host, &in_order);
-    if let Some(info) = nat {
+    if let Some(info) = &nat {
         notes.push(format!(
-            "NAT of {host}: {} ({} answer{})",
+            "NAT of {host}: {} ({} answer{}{})",
             info.nat.describe(),
             in_order.len(),
-            if in_order.len() == 1 { "" } else { "s" }
+            if in_order.len() == 1 { "" } else { "s" },
+            answers(&in_order)
         ));
     }
     (candidates, notes, nat)
+}
+
+/// What the STUN servers saw, for the NAT's note: the ports, or the whole addresses where they differ (a NAT with a
+/// pool of public addresses); nothing for one answer.
+fn answers(in_order: &[SocketAddr]) -> String {
+    let one_address = in_order.windows(2).all(|pair| pair[0].ip() == pair[1].ip());
+    match in_order {
+        [] | [_] => String::new(),
+        _ if one_address => format!(
+            ": ports {}",
+            in_order
+                .iter()
+                .map(|address| address.port().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => format!(
+            ": {}",
+            in_order
+                .iter()
+                .map(SocketAddr::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 /// One STUN Binding request, retransmitted until answered.

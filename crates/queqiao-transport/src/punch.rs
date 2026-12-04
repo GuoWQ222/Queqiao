@@ -11,7 +11,9 @@
 //! NAT, one mapping for every destination, a new mapping per destination with ports a fixed step apart, or at random).
 //! From the two answers each side plans (`plan`): its packets to the other's public address, to the ports the other's
 //! NAT will hand out next (linear), to many random ports of its address (random), and, when its own NAT is random, from
-//! many new sockets at once, so that one of their mappings meets the other side's random ports.
+//! many new sockets at once, so that one of their mappings meets the other side's random ports. A NAT with a pool of
+//! public addresses gives each destination one of them: its line names the others it was seen at too, and the other
+//! side's ports are swept on each.
 //!
 //! The packets are this module's own, 28 bytes, authenticated with a key made from both sides' ICE passwords
 //! (`Key`): one from anyone else is ignored. A packet that comes, or the answer to one, names a path that works: the
@@ -126,24 +128,53 @@ impl Nat {
     }
 }
 
-/// One socket's NAT: its address (`base`), what its NAT does, and its public address (for a linear NAT the latest one
-/// seen: the next destination gets the port after it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One socket's NAT: its address (`base`), what its NAT does, its public address (for a linear NAT the latest one
+/// seen: the next destination gets the port after it), and the other public addresses it was seen at (`others`, at
+/// most `MAX_OTHERS`). A NAT with a pool of addresses gives each destination one of them, so the packets to the other
+/// side may come from any (a user's tablet, 2026-12-04: one address towards the STUN servers, another towards the
+/// relay; a sweep of the first alone found a path in one session of fifteen).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NatInfo {
     pub base: SocketAddr,
     pub nat: Nat,
     pub public: SocketAddr,
+    pub others: Vec<IpAddr>,
+}
+
+/// Other public addresses of one NAT kept at most: each is swept as `public` is (`plan`).
+const MAX_OTHERS: usize = 2;
+
+impl NatInfo {
+    /// Its public addresses: the one seen last, then the others.
+    fn addresses(&self) -> Vec<IpAddr> {
+        std::iter::once(self.public.ip())
+            .chain(self.others.iter().copied())
+            .collect()
+    }
+}
+
+/// The addresses of `ips` other than `public`, each once and in order, at most `MAX_OTHERS`.
+fn others_of(ips: impl IntoIterator<Item = IpAddr>, public: IpAddr) -> Vec<IpAddr> {
+    let mut others = Vec::new();
+    for ip in ips {
+        if others.len() < MAX_OTHERS && ip != public && !others.contains(&ip) {
+            others.push(ip);
+        }
+    }
+    others
 }
 
 /// What `base`'s NAT does, from the public addresses that STUN servers at different addresses saw, in the order they
 /// were asked (the NAT hands out mappings in that order).
 pub(crate) fn classify(base: SocketAddr, mapped: &[SocketAddr]) -> Option<NatInfo> {
     let last = *mapped.last()?;
+    let others = others_of(mapped.iter().map(SocketAddr::ip), last.ip());
     let info = |nat| {
         Some(NatInfo {
             base,
             nat,
             public: last,
+            others: others.clone(),
         })
     };
     if mapped.iter().all(|address| *address == base) {
@@ -170,13 +201,16 @@ pub(crate) fn classify(base: SocketAddr, mapped: &[SocketAddr]) -> Option<NatInf
     info(Nat::Random)
 }
 
-/// `sdp` with a line for each socket's NAT, before its first media section (session level).
+/// `sdp` with a line for each socket's NAT, before its first media section (session level):
+/// `a=x-queqiao-nat:<socket> <kind> <public> [<other public address> ...]`. A Queqiao of before 2026-12-04 reads the
+/// first three and leaves the rest.
 pub(crate) fn add_to_sdp(sdp: &str, infos: &[NatInfo]) -> String {
     let lines: String = infos
         .iter()
         .map(|info| {
+            let others: String = info.others.iter().map(|ip| format!(" {ip}")).collect();
             format!(
-                "a={SDP_ATTRIBUTE}:{} {} {}\r\n",
+                "a={SDP_ATTRIBUTE}:{} {} {}{others}\r\n",
                 info.base,
                 info.nat.word(),
                 info.public
@@ -189,9 +223,17 @@ pub(crate) fn add_to_sdp(sdp: &str, infos: &[NatInfo]) -> String {
     }
 }
 
-/// The other side's NATs from its SDP (none from a Queqiao of before 2026-11-27: then no punching).
+/// The other side's NATs from its SDP (none from a Queqiao of before 2026-11-27: then no punching). A random NAT's
+/// other addresses: those its line names, then those of the other side's server-reflexive candidates (where its
+/// packets to the STUN and relay servers came from; they do not say which socket is theirs), so that a line from a
+/// Queqiao of before 2026-12-04, which names one address, still brings the pool's others.
 pub(crate) fn from_sdp(sdp: &str) -> Vec<NatInfo> {
     let prefix = format!("a={SDP_ATTRIBUTE}:");
+    let reflexive: Vec<IpAddr> = crate::peer::candidates_of(sdp, Some("srflx"))
+        .iter()
+        .map(SocketAddr::ip)
+        .filter(IpAddr::is_ipv4)
+        .collect();
     sdp.lines()
         .filter_map(|line| line.trim().strip_prefix(&prefix))
         .filter_map(|value| {
@@ -199,7 +241,24 @@ pub(crate) fn from_sdp(sdp: &str) -> Vec<NatInfo> {
             let base: SocketAddr = parts.next()?.parse().ok()?;
             let nat = Nat::parse(parts.next()?)?;
             let public: SocketAddr = parts.next()?.parse().ok()?;
-            (base.is_ipv4() && public.is_ipv4()).then_some(NatInfo { base, nat, public })
+            if !(base.is_ipv4() && public.is_ipv4()) {
+                return None;
+            }
+            let named = parts
+                .filter_map(|part| part.parse::<IpAddr>().ok())
+                .filter(IpAddr::is_ipv4);
+            let seen = if nat == Nat::Random {
+                reflexive.clone()
+            } else {
+                Vec::new()
+            };
+            let others = others_of(named.chain(seen), public.ip());
+            Some(NatInfo {
+                base,
+                nat,
+                public,
+                others,
+            })
         })
         .take(4)
         .collect()
@@ -329,6 +388,18 @@ fn sweep(ip: IpAddr, stride: u16, random: &mut dyn FnMut() -> u16) -> Vec<Socket
         .collect()
 }
 
+/// The lists' addresses in turn, one from each: every list's first ones come early.
+fn interleaved(lists: Vec<Vec<SocketAddr>>) -> Vec<SocketAddr> {
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest)
+        .flat_map(|index| {
+            lists
+                .iter()
+                .filter_map(move |list| list.get(index).copied())
+        })
+        .collect()
+}
+
 /// `count` different random ports (1024 and up) on `ip`.
 fn random_ports(ip: IpAddr, count: usize, random: &mut dyn FnMut() -> u16) -> Vec<SocketAddr> {
     let mut seen = HashSet::new();
@@ -414,15 +485,35 @@ pub(crate) fn plan(
             LIMIT,
         ),
         // Theirs random, ours one mapping: every 32nd port of its address while it sends from many sockets (150 random
-        // ports: one of them is met with 99 % odds).
-        (ours, Nat::Random) if ours.exact() => add(
-            "to every 32nd port of its address",
-            0,
-            sweep(ip, 32, &mut *random),
-            5,
-            second(1) + SWEEP_AFTER,
-            LIMIT,
-        ),
+        // ports: one of them is met with 99 % odds). A pool of addresses: every 32nd port of each in turn, since its
+        // packets to this side come from one of them, which one not known (each list goes round again until the
+        // round ends: three addresses take 12 s a time).
+        (ours, Nat::Random) if ours.exact() => {
+            let addresses = remote.addresses();
+            let what = match addresses.as_slice() {
+                [_] => "to every 32nd port of its address".to_string(),
+                many => format!(
+                    "to every 32nd port of its addresses {}, in turn",
+                    many.iter()
+                        .map(IpAddr::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            add(
+                &what,
+                0,
+                interleaved(
+                    addresses
+                        .into_iter()
+                        .map(|ip| sweep(ip, 32, &mut *random))
+                        .collect(),
+                ),
+                5,
+                second(1) + SWEEP_AFTER,
+                LIMIT,
+            );
+        }
         // Ours random, theirs one mapping: many sockets towards its public address, one of them meets its random ports.
         (Nat::Random, theirs) if theirs.exact() => add(
             "from 150 new sockets to its public address",
@@ -944,6 +1035,10 @@ fn nonce() -> [u8; 8] {
 mod tests {
     use super::*;
 
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
     fn address(text: &str) -> SocketAddr {
         text.parse().unwrap()
     }
@@ -1000,6 +1095,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(info.public, address("122.13.163.201:57658"));
+        assert!(info.others.is_empty());
+        // A pool of public addresses: the others it was seen at come with the last one.
+        let info = classify(
+            base,
+            &[
+                address("203.0.113.45:47663"),
+                address("203.0.113.122:3519"),
+                address("203.0.113.45:28431"),
+                address("203.0.113.93:6449"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(info.nat, Nat::Random);
+        assert_eq!(info.public, address("203.0.113.93:6449"));
+        assert_eq!(info.others, vec![ip("203.0.113.45"), ip("203.0.113.122")]);
     }
 
     #[test]
@@ -1009,11 +1119,13 @@ mod tests {
                 base: address("33.252.114.161:62664"),
                 nat: Nat::Linear(1),
                 public: address("122.13.163.201:57659"),
+                others: Vec::new(),
             },
             NatInfo {
                 base: address("1.2.3.4:52960"),
                 nat: Nat::Open,
                 public: address("1.2.3.4:52960"),
+                others: Vec::new(),
             },
         ];
         let sdp = add_to_sdp("v=0\r\ns=-\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n", &infos);
@@ -1022,6 +1134,39 @@ mod tests {
              a=x-queqiao-nat:1.2.3.4:52960 open 1.2.3.4:52960\r\nm=video"
         ));
         assert_eq!(from_sdp(&sdp), infos);
+        // A pool's other addresses after the public one; a Queqiao of before reads the first three words alone.
+        let pool = [NatInfo {
+            base: address("10.11.12.13:55144"),
+            nat: Nat::Random,
+            public: address("203.0.113.122:28431"),
+            others: vec![ip("203.0.113.45")],
+        }];
+        let sdp = add_to_sdp("v=0\r\n", &pool);
+        assert!(sdp.contains(
+            "a=x-queqiao-nat:10.11.12.13:55144 random 203.0.113.122:28431 203.0.113.45\r\n"
+        ));
+        assert_eq!(from_sdp(&sdp), pool);
+        // A line naming one address (a Queqiao of before): a random NAT's others from the server-reflexive
+        // candidates, its own public address and IPv6 ones left out; a NAT with one mapping gets none.
+        let candidates = "a=candidate:1 1 udp 1694498815 203.0.113.45 47663 typ srflx raddr 0.0.0.0 rport 9\r\n\
+                          a=candidate:2 1 udp 1694498815 203.0.113.122 3519 typ srflx raddr 0.0.0.0 rport 9\r\n\
+                          a=candidate:3 1 udp 1694498815 2001:db8::7 3519 typ srflx raddr :: rport 9\r\n\
+                          a=candidate:4 1 udp 2130706431 10.11.12.13 55144 typ host\r\n";
+        let old = format!(
+            "{candidates}a=x-queqiao-nat:10.11.12.13:55144 random 203.0.113.122:28431\r\n\
+             a=x-queqiao-nat:10.11.12.14:4000 cone 203.0.113.7:4000\r\n"
+        );
+        let read = from_sdp(&old);
+        assert_eq!(read[0].others, vec![ip("203.0.113.45")]);
+        assert!(read[1].others.is_empty());
+        // Named first, at most two.
+        let many = format!(
+            "{candidates}a=x-queqiao-nat:10.11.12.13:55144 random 203.0.113.122:28431 203.0.113.93 203.0.113.122\r\n"
+        );
+        assert_eq!(
+            from_sdp(&many)[0].others,
+            vec![ip("203.0.113.93"), ip("203.0.113.45")]
+        );
         // Nonsense is left out.
         assert!(
             from_sdp("a=x-queqiao-nat:1.2.3.4:5 linear:999 1.2.3.4:6\r\na=x-queqiao-nat:x y z\r\n")
@@ -1064,6 +1209,7 @@ mod tests {
             base: address(base),
             nat,
             public: address(public),
+            others: Vec::new(),
         };
         let pc = info("1.2.3.4:52960", Nat::Open, "1.2.3.4:52960");
         let laptop = info(
@@ -1107,6 +1253,26 @@ mod tests {
         );
         let plans = plan(&random_nat, &pc, false, &mut random);
         assert_eq!(plans[1].sockets, 150);
+        // A pool of addresses: every 32nd port of each, in turn, so that each address's first ports come early.
+        let pool = NatInfo {
+            others: vec![ip("203.0.113.45"), ip("203.0.113.93")],
+            ..info("10.0.0.3:4000", Nat::Random, "203.0.113.122:30000")
+        };
+        let plans = plan(&pc, &pool, true, &mut random);
+        assert_eq!(
+            plans[1].what,
+            "to every 32nd port of its addresses 203.0.113.122, 203.0.113.45, 203.0.113.93, in turn"
+        );
+        let firsts: Vec<IpAddr> = plans[1].targets[..6].iter().map(SocketAddr::ip).collect();
+        assert_eq!(firsts, [pool.addresses(), pool.addresses()].concat());
+        for address in pool.addresses() {
+            let ports = plans[1]
+                .targets
+                .iter()
+                .filter(|target| target.ip() == address)
+                .count();
+            assert!((2015..=2016).contains(&ports), "{address}: {ports}");
+        }
         // Both one mapping: turns taken, the controlling side sweeping first, each sweep a second after the other side's sockets.
         let cone = info("192.168.1.2:4000", Nat::Cone, "8.8.4.4:4000");
         let plans = plan(&pc, &cone, true, &mut random);
@@ -1124,15 +1290,17 @@ mod tests {
             base: address("192.0.2.1:4000"),
             nat: Nat::Open,
             public: address("192.0.2.1:4000"),
+            others: Vec::new(),
         };
         let remote = NatInfo {
             base: address("192.0.2.2:4000"),
             nat: Nat::Cone,
             public: address("198.51.100.2:5000"),
+            others: Vec::new(),
         };
         let started = Instant::now();
         let mut puncher =
-            Puncher::rounds(key, vec![(local, remote)], true, started).limit_rounds(1);
+            Puncher::rounds(key, vec![(local, remote.clone())], true, started).limit_rounds(1);
         let mut out = Vec::new();
         assert!(puncher.poll(started, &mut out).is_some());
         // One round only: over after LIMIT, no next one.
@@ -1154,11 +1322,13 @@ mod tests {
             base: address("192.0.2.1:4000"),
             nat: Nat::Open,
             public: address("192.0.2.1:4000"),
+            others: Vec::new(),
         };
         let remote = NatInfo {
             base: address("192.0.2.2:4000"),
             nat: Nat::Cone,
             public: address("198.51.100.2:5000"),
+            others: Vec::new(),
         };
         let started = Instant::now();
         let mut puncher = Puncher::rounds(key, vec![(local, remote)], true, started);

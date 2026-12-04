@@ -224,7 +224,7 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   front of a public address): the PC controlling the test laptop on its mobile network went through the relay.
   - Each IPv4 socket asks up to three servers (the relay's allocation, then a STUN Binding to the next relays, 25 ms
     apart) and classifies its NAT: none, one mapping for every destination, a new port per destination counting by a
-    fixed step, or at random; the SDP carries it (`a=x-queqiao-nat:<socket> <kind> <public>`).
+    fixed step, or at random; the SDP carries it (`a=x-queqiao-nat:<socket> <kind> <public> [<other public addresses>]`).
   - For each pair of sockets a plan (`punch::plan`): always packets to the other's public address; a predictable NAT:
     its next 50 ports; a random one: every 32nd port of its address while it sends from 150 new sockets (one of their
     mappings is met with 99 % odds); predictable on both sides: 30 sockets each to the port the other's 30th gets; the
@@ -236,6 +236,13 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
     carrier a packet that reaches the NAT at a port before the mapping is made there breaks that port for it (its
     packets still come out, nothing gets in): with the sweep and the sockets starting together, four sessions of four
     found only such a one-way path; with the sweep a second later, five of five went direct.
+  - A NAT with a pool of public addresses (2026-12-04, a user's tablet behind a NAT with random ports): each
+    destination gets one of them, so the address STUN saw last is not always the one its packets to the other side
+    come from (one towards the STUN servers, another towards the relay). A sweep of that one address alone found a
+    direct path in one session of fifteen. The NAT line now names up to two other addresses it was seen at, and the
+    other side adds the addresses of its server-reflexive candidates (so a line from an older Queqiao, naming one,
+    still brings them); the sweep covers every 32nd port of each address in turn, at the same packet rate (three
+    addresses: 12 s a pass, the list going round again until the round ends).
   - Packets: 28 bytes (`0xFA 'Q' 'P'`, request or answer, an 8-byte nonce, a 16-byte HMAC-SHA256 tag with a key from
     both sides' ICE passwords): only the two ends make or accept them. Lists are paced (a round of the targets at most
     every 100 ms, 1 to 5 packets per 10 ms tick), at most 300 new sockets a round.
