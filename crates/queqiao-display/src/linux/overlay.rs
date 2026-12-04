@@ -52,29 +52,6 @@ fn index(which: Which) -> usize {
 }
 
 impl XPieces {
-    /// The top right of the window's picture (below its title bar), on the screen.
-    fn corner(&self) -> Option<(i32, i32)> {
-        let root = self.connection.setup().roots.first()?.root;
-        let geometry = self
-            .connection
-            .get_geometry(self.owner)
-            .ok()?
-            .reply()
-            .ok()?;
-        let at = self
-            .connection
-            .translate_coordinates(
-                self.owner,
-                root,
-                i16::try_from(geometry.width).unwrap_or(i16::MAX),
-                i16::try_from(self.top).unwrap_or(0),
-            )
-            .ok()?
-            .reply()
-            .ok()?;
-        Some((i32::from(at.dst_x), i32::from(at.dst_y)))
-    }
-
     /// Puts the piece's picture on its window (drawn, or exposed again).
     fn put(&self, at: usize) {
         if let Some(canvas) = &self.pictures[at]
@@ -169,16 +146,7 @@ impl Pieces for XPieces {
         } else {
             self.target
         };
-        // To the session window from a screen's own window: where this window's picture's top right is on the screen,
-        // for the control center to open there, under this bar (data: id, 1, x, y).
-        let corner = if to == self.owner {
-            None
-        } else {
-            self.corner()
-        };
-        let (given, x, y) = corner.map_or((0, 0, 0), |(x, y)| (1, x as u32, y as u32));
-        let message =
-            ClientMessageEvent::new(32, to, self.bar_atom, [u32::from(id), given, x, y, 0]);
+        let message = ClientMessageEvent::new(32, to, self.bar_atom, [u32::from(id), 0, 0, 0, 0]);
         let _ = self
             .connection
             .send_event(false, to, EventMask::NO_EVENT, message);
@@ -324,7 +292,7 @@ impl SessionOverlay {
     }
 
     /// A bar on a screen's own window: its buttons' commands go to the session window `target` (`Window::raw_handle`), End
-    /// and the control center included, but for those in `own`, which the window it is on takes (full screen).
+    /// included, but for those in `own`, which the window it is on takes (full screen, its own control center).
     pub fn commands_to(&mut self, target: usize, own: &[u16]) {
         self.x.target = target as u32;
         self.x.own = own.to_vec();

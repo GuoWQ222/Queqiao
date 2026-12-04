@@ -251,7 +251,7 @@ impl SessionOverlay {
     }
 
     /// A bar on a screen's own window: its buttons' commands go to the session window `target` (`Window::raw_handle`), End
-    /// and the control center included, but for those in `own`, which the window it is on takes (full screen).
+    /// included, but for those in `own`, which the window it is on takes (full screen, its own control center).
     pub fn commands_to(&mut self, target: usize, own: &[u16]) {
         BAR.with_borrow_mut(|state| {
             if let Some(state) = state {

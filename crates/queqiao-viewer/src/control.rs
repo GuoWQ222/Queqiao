@@ -9,16 +9,16 @@ use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{PanelIcon, PanelItem};
 
 use crate::session::{
-    MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_ADD_SCREEN, MENU_CHROMA444,
-    MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE, MENU_DISPLAY_MODES,
-    MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS, MENU_FULL_SCREEN,
-    MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MOUSE_SPEED,
-    MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE,
-    MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO,
-    MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO,
-    MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
-    MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
-    MENU_VOLUME,
+    MAX_DISPLAY_MODES, MAX_RELAY_SERVERS, MENU_ACTUAL_SIZE, MENU_ADD_SCREEN, MENU_BACK_TO_SESSION,
+    MENU_CHROMA444, MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE,
+    MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER, MENU_FPS,
+    MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK, MENU_LOCK_AFTER, MENU_MICROPHONE,
+    MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY,
+    MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS,
+    MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART,
+    MENU_RESTART_QUEQIAO, MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND,
+    MENU_SUPER_FIT, MENU_SUPER_OFF, MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES,
+    MENU_TEN_BIT, MENU_TERMINAL, MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
@@ -172,6 +172,55 @@ pub(crate) fn items(
             .icon(PanelIcon::End)
             .danger(),
     ]
+}
+
+/// The control center of a screen's own window (detached.rs; the user, 2026-12-04: each window's settings its own,
+/// the session's shared): the session window's items as `session` has them, with this screen's group in place of the
+/// Screen group, and without the previous and next screen (the session window's). Its Window group, Full screen and
+/// the figures act on that window; the rest are the session's. `added`: the screen is a virtual one this session added.
+pub(crate) fn screen_window_items(session: &[PanelItem], added: bool) -> Vec<PanelItem> {
+    session
+        .iter()
+        .filter_map(|item| match item {
+            PanelItem::Group {
+                icon: PanelIcon::Screen,
+                ..
+            } => Some(PanelItem::group(
+                PanelIcon::Screen,
+                tr("Screen"),
+                this_screen_items(added),
+            )),
+            PanelItem::Action { id, .. }
+                if *id == MENU_PREVIOUS_SCREEN || *id == MENU_NEXT_SCREEN =>
+            {
+                None
+            }
+            other => Some(other.clone()),
+        })
+        .collect()
+}
+
+/// A screen's own window's Screen group: back into the session window, taken away (a virtual screen this session
+/// added), and the picture's size (the session's).
+fn this_screen_items(added: bool) -> Vec<PanelItem> {
+    let mut items = vec![
+        PanelItem::heading(tr("This screen")),
+        PanelItem::action(MENU_BACK_TO_SESSION, tr("Back into the session window")),
+    ];
+    if added {
+        items.push(PanelItem::action(
+            MENU_REMOVE_SCREEN,
+            tr("Remove this virtual screen"),
+        ));
+    }
+    items.push(PanelItem::Separator);
+    items.push(PanelItem::heading(tr("Picture size")));
+    items.extend(
+        MENU_RESOLUTION
+            .iter()
+            .map(|(id, _, text)| PanelItem::radio(*id, tr(text))),
+    );
+    items
 }
 
 /// The Screen group: that PC's screens (one choice each; a virtual one added beside them, or taken away again), its
@@ -588,6 +637,63 @@ mod tests {
         assert_eq!(labels[8], (MENU_RELAY_SERVERS + 96, place("hong-kong")));
         assert_eq!(relay.names()[6], "hong-kong");
         assert!(relay.chosen("Hong-Kong") && !relay.chosen("beijing"));
+    }
+
+    /// A screen's own window: the session's groups, this screen's in place of Screen, no previous or next screen.
+    #[test]
+    fn a_screens_own_window_has_its_screen_and_the_sessions_groups() {
+        use crate::session::{
+            MENU_ADD_SCREEN, MENU_BACK_TO_SESSION, MENU_END, MENU_FULL_SCREEN, MENU_NEXT_SCREEN,
+            MENU_ON_TOP, MENU_PREVIOUS_SCREEN, MENU_REMOVE_SCREEN, MENU_SCREENS, MENU_SOUND,
+        };
+        fn ids(items: &[PanelItem]) -> Vec<u16> {
+            let mut found = Vec::new();
+            for item in items {
+                found.extend(item.id().filter(|id| *id != 0));
+                if let PanelItem::Group { items, .. } = item {
+                    found.extend(ids(items));
+                }
+            }
+            found
+        }
+        let session = super::items(
+            &super::ScreenList {
+                names: vec!["Screen 1".into(), "Virtual screen 1".into()],
+                can_add: true,
+                removable: true,
+            },
+            None,
+            &super::SuperScreen::default(),
+            &super::RelayPanel::default(),
+            &queqiao_core::hotkeys::Keys::default(),
+            100,
+        );
+        for added in [false, true] {
+            let own = super::screen_window_items(&session, added);
+            let found = ids(&own);
+            assert_eq!(own.len(), session.len() - 2);
+            assert!(
+                matches!(&own[0], PanelItem::Group { label, .. } if label == queqiao_core::text::tr("Screen"))
+            );
+            for gone in [
+                MENU_PREVIOUS_SCREEN,
+                MENU_NEXT_SCREEN,
+                MENU_SCREENS,
+                MENU_ADD_SCREEN,
+            ] {
+                assert!(!found.contains(&gone), "{gone:#x}");
+            }
+            for kept in [
+                MENU_BACK_TO_SESSION,
+                MENU_ON_TOP,
+                MENU_SOUND,
+                MENU_FULL_SCREEN,
+                MENU_END,
+            ] {
+                assert!(found.contains(&kept), "{kept:#x}");
+            }
+            assert_eq!(found.contains(&MENU_REMOVE_SCREEN), added);
+        }
     }
 
     #[test]

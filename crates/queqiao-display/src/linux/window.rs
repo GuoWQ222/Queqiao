@@ -183,6 +183,8 @@ pub struct Window {
     /// The control center: its items, the menu's check marks, the window while open.
     panel: RefCell<Vec<PanelItem>>,
     checks: RefCell<HashMap<u16, bool>>,
+    /// How many times the items or check marks changed (`panel_changes`).
+    panel_changes: Cell<u64>,
     center: RefCell<Option<crate::desktop::control_center::ControlCenter>>,
     events: RefCell<Vec<WindowEvent>>,
     slow: Vec<String>,
@@ -388,6 +390,7 @@ impl Window {
             menu: RefCell::new(Vec::new()),
             panel: RefCell::new(Vec::new()),
             checks: RefCell::new(HashMap::new()),
+            panel_changes: Cell::new(0),
             center: RefCell::new(None),
             events: RefCell::new(Vec::new()),
             slow: Vec::new(),
@@ -444,38 +447,54 @@ impl Window {
     /// The control center's items (the floating bar's "Control center" opens it); its check marks follow
     /// `check_menu_item`.
     pub fn set_panel(&self, items: Vec<PanelItem>) {
-        *self.panel.borrow_mut() = items;
+        if *self.panel.borrow() != items {
+            *self.panel.borrow_mut() = items;
+            self.panel_changed();
+        }
     }
 
     /// Changes the control center's items.
     pub fn update_panel(&self, change: impl FnOnce(&mut Vec<PanelItem>)) {
         change(&mut self.panel.borrow_mut());
+        self.panel_changed();
+    }
+
+    /// How many times the control center's items or check marks changed: a screen's own window takes them again when
+    /// this changes (`panel_snapshot`).
+    pub fn panel_changes(&self) -> u64 {
+        self.panel_changes.get()
+    }
+
+    /// The control center's items and check marks as they are now (a screen's own window shows the session's).
+    pub fn panel_snapshot(&self) -> (Vec<PanelItem>, HashMap<u16, bool>) {
+        (self.panel.borrow().clone(), self.checks.borrow().clone())
+    }
+
+    fn panel_changed(&self) {
+        self.panel_changes
+            .set(self.panel_changes.get().wrapping_add(1));
+    }
+
+    /// Tests: the control center's item `id` chosen, as the control center gives it (the window's menu command).
+    pub fn choose_for_test(&self, id: u16) {
+        self.events.borrow_mut().push(WindowEvent::Menu(id));
     }
 
     /// Opens the control center (tests: with `groups` open: a group of the column, then one inside it), or closes it
     /// when it is open. `_anchor`: where Windows puts it; here it opens at the window's top right, under the bar.
     pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
-        self.open_panel_under(None, groups);
-    }
-
-    /// The control center at the top right of this window's picture, under the floating bar, or under the bar of a
-    /// screen's own window, whose picture's top right is `corner` (on the screen).
-    fn open_panel_under(&self, corner: Option<(i32, i32)>, groups: &[usize]) {
         if self.panel_open() {
             *self.center.borrow_mut() = None;
             return;
         }
         // At the top right, under the floating bar (which is below the title bar, in a window).
         let top = if self.bar_shown.get() { HEIGHT } else { 0 };
-        let position = match corner {
-            Some((right, top)) => Some([(right - 610).max(0) as f32, (top + 52) as f32]),
-            None => self.screen_origin().map(|(x, y)| {
-                [
-                    (x + self.size.0 as i32 - 610).max(x) as f32,
-                    (y + top + 52) as f32,
-                ]
-            }),
-        };
+        let position = self.screen_origin().map(|(x, y)| {
+            [
+                (x + self.size.0 as i32 - 610).max(x) as f32,
+                (y + top + 52) as f32,
+            ]
+        });
         let center = crate::desktop::control_center::ControlCenter::open(
             self.panel.borrow().clone(),
             self.checks.borrow().clone(),
@@ -524,6 +543,7 @@ impl Window {
                 crate::desktop::control_center::Choice::Menu(id) => WindowEvent::Menu(id),
                 crate::desktop::control_center::Choice::Value(id, value) => {
                     crate::panel::set_value(&mut self.panel.borrow_mut(), id, value);
+                    self.panel_changed();
                     WindowEvent::Value { id, value }
                 }
             };
@@ -963,13 +983,16 @@ impl Window {
             item.1 = text.to_string();
         }
         crate::panel::rename(&mut self.panel.borrow_mut(), id, text);
+        self.panel_changed();
     }
 
     pub fn check_menu_item(&self, id: u16, checked: bool) {
         if let Some(item) = self.menu.borrow_mut().iter_mut().find(|item| item.0 == id) {
             item.2 = checked;
         }
-        self.checks.borrow_mut().insert(id, checked);
+        if self.checks.borrow_mut().insert(id, checked) != Some(checked) {
+            self.panel_changed();
+        }
     }
 
     /// That PC's pointer shape as this window's cursor (None: the usual arrow).
@@ -1580,16 +1603,11 @@ impl Window {
                 }
             }
             // The session bar: a button's command, as the menu gives it (End closes the window, More opens the menu).
-            // From a screen's own window's bar: the same commands, the control center under that bar (data: 1, then
-            // the top right of that window's picture on the screen).
+            // From a screen's own window's bar: the session's commands (End ends the session).
             Event::ClientMessage(message) if message.type_ == self.atoms._QUEQIAO_BAR => {
-                let data = message.data.as_data32();
-                match data[0] as u16 {
+                match message.data.as_data32()[0] as u16 {
                     crate::model::BAR_END => self.closed.set(true),
-                    crate::model::BAR_MORE => self.open_panel_under(
-                        (data[1] == 1).then_some((data[2] as i32, data[3] as i32)),
-                        &[],
-                    ),
+                    crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
                     id => self.events.borrow_mut().push(WindowEvent::Menu(id)),
                 }
             }

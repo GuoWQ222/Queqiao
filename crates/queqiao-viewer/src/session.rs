@@ -95,6 +95,8 @@ pub(crate) const MENU_PREVIOUS_SCREEN: u16 = 0x17A0;
 /// "+"), and the one shown taken away again (also its tab's close button).
 pub(crate) const MENU_ADD_SCREEN: u16 = 0x17B0;
 pub(crate) const MENU_REMOVE_SCREEN: u16 = 0x17C0;
+/// A screen's own window back into the session window (its control center's; detached.rs).
+pub(crate) const MENU_BACK_TO_SESSION: u16 = 0x1790;
 
 /// End the session (the control center's last item).
 pub(crate) const MENU_END: u16 = 0x1750;
@@ -1094,6 +1096,9 @@ pub(crate) fn run_session(
     let mut stream_tracks = 0u8;
     #[cfg(any(windows, target_os = "linux"))]
     let mut detached: Vec<crate::detached::Detached> = Vec::new();
+    // The control center as the screens' own windows last got it (`Window::panel_changes`; None: send it again).
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut panel_sent: Option<u64> = None;
     // Which of that PC's screens, and its resolution, as the person last chose them with it (SessionChoices::screen
     // and ::display): asked for again once that PC told its screens and their sizes, unless a Super Screen is.
     let mut screen_wanted = saved.screen;
@@ -1132,12 +1137,12 @@ pub(crate) fn run_session(
     // Tests (--screen-tabs-test): 0 waiting, 1 "+" clicked, 2 the added screen shown, 3 the first tab clicked, 4 the
     // added tab closed, 9 done; since when; that PC's screens before.
     let mut tabs_test: (u8, Instant, u8) = (0, Instant::now(), 0);
-    // The tabs test's screen in a window of its own: the window's events it asks for, its bar's test's outcome
-    // (detached.rs), and whether the control center that bar asks for opened here.
-    let mut tabs_test_events: Vec<WindowEvent> = Vec::new();
+    // Events for the session window's next turn, as if they were its own: the session's choices in the screens' own
+    // windows' control centers (detached.rs), and the tabs test's.
+    let mut later_events: Vec<WindowEvent> = Vec::new();
+    // The tabs test's screen in a window of its own: its bar's and control center's test's outcome (detached.rs).
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_mut))]
     let mut detach_test: Option<bool> = None;
-    let mut panel_from_detached = false;
     // Tests (--super-screen-test): 0 nothing asked, 1 asked, 2 on (since then), 3 off asked, 4 done.
     let mut super_test: (u8, Instant) = (0, Instant::now());
     // Tests (--display-mode-test): 0 nothing asked yet, 1 the size asked for, 2 its own asked for again, 3 done.
@@ -1388,9 +1393,11 @@ pub(crate) fn run_session(
                         track,
                         peer.track_sender(),
                         window.raw_handle(),
-                        options.screen_tabs_test.is_some(),
+                        options.screen_tabs_test.clone(),
                     ));
                     pointer_to_windows!();
+                    // The control center to it at once (to all of them again).
+                    panel_sent = None;
                     lines.push(format!(
                         "{} ms: screen {} dragged off the title bar: in a window of its own ({}x{}, track {track})",
                         started.elapsed().as_millis(),
@@ -1944,7 +1951,7 @@ pub(crate) fn run_session(
             }
         }
         // Tests (--annotate-test): drawing through the window's own events, as a person's.
-        let mut test_events = std::mem::take(&mut tabs_test_events);
+        let mut test_events = std::mem::take(&mut later_events);
         if let Some(test) = draw_test.as_mut() {
             let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
             let (events, picture_due) = test.events(
@@ -2579,6 +2586,7 @@ pub(crate) fn run_session(
                             }
                         }
                         FromWindow::Merge => back.push((at, "its button".into(), true)),
+                        FromWindow::Session(event) => later_events.push(event),
                         FromWindow::Failed(error) => back.push((at, error, false)),
                         FromWindow::TestDone(ok) => {
                             detach_test = Some(ok);
@@ -2589,6 +2597,16 @@ pub(crate) fn run_session(
             }
             if let Some(on) = hint {
                 window.set_drop_hint(on);
+            }
+            // The control center to their own as it is now (their own settings in place there), once it changed.
+            if detached.is_empty() {
+                panel_sent = None;
+            } else if panel_sent != Some(window.panel_changes()) {
+                panel_sent = Some(window.panel_changes());
+                let (items, checks) = window.panel_snapshot();
+                for one in detached.iter_mut() {
+                    one.set_panel(items.clone(), checks.clone());
+                }
             }
             back.dedup_by_key(|(at, _, _)| *at);
             for (at, why, show) in back.into_iter().rev() {
@@ -2689,8 +2707,8 @@ pub(crate) fn run_session(
                     tabs_test = (3, Instant::now(), tabs_test.2);
                     click(first, lines);
                 }
-                // The added screen in a window of its own (Windows and Linux), as its tab dragged off: its bar's test
-                // there (detached.rs), the control center that bar opens here; then back in this window.
+                // The added screen in a window of its own (Windows and Linux), as its tab dragged off: its bar's and
+                // control center's test there (detached.rs); then back in this window.
                 3 if !cfg!(any(windows, target_os = "linux")) => {
                     tabs_test = (6, Instant::now(), tabs_test.2);
                 }
@@ -2703,26 +2721,18 @@ pub(crate) fn run_session(
                         "screen tabs test: screen {} dragged off into a window of its own",
                         added + 1
                     ));
-                    tabs_test_events.push(WindowEvent::Screen(ScreenAction::Detach {
+                    later_events.push(WindowEvent::Screen(ScreenAction::Detach {
                         screen: added.min(255) as u8,
                         x: 0,
                         y: 0,
                     }));
                 }
                 5 => {
-                    if window.panel_open() {
-                        panel_from_detached = true;
-                        lines.push(
-                            "screen tabs test: the control center opened from that window's bar (closed again)"
-                                .into(),
-                        );
-                        window.open_panel((0, 0), &[]);
-                    }
                     if detach_test.is_some() {
                         tabs_test = (6, Instant::now(), tabs_test.2);
                     } else if waited > Duration::from_secs(30) {
                         lines.push(
-                            "screen tabs test: FAIL at step 5 (30 s): that window's bar test"
+                            "screen tabs test: FAIL at step 5 (30 s): that window's own test"
                                 .into(),
                         );
                         tabs_test.0 = 9;
@@ -2736,19 +2746,18 @@ pub(crate) fn run_session(
                     click(&close, lines);
                 }
                 4 if added.is_none() && screen_count == tabs_test.2 => {
-                    let detached_ok = !cfg!(any(windows, target_os = "linux"))
-                        || (detach_test == Some(true) && panel_from_detached);
+                    let detached_ok =
+                        !cfg!(any(windows, target_os = "linux")) || detach_test == Some(true);
                     lines.push(format!(
                         "screen tabs test: {} (the added screen went; {screen_count} screens, screen {} shown; in a \
-                         window of its own: its bar {}, the control center from it {})",
+                         window of its own: its bar and control center {})",
                         if detached_ok { "PASS" } else { "FAIL" },
                         current_screen + 1,
                         match detach_test {
                             Some(true) => "passed",
                             Some(false) => "FAILED",
                             None => "not tested",
-                        },
-                        if panel_from_detached { "opened" } else { "NOT opened" }
+                        }
                     ));
                     tabs_test.0 = 9;
                 }
@@ -4975,6 +4984,7 @@ mod tests {
             MENU_PREVIOUS_SCREEN,
             MENU_ADD_SCREEN,
             MENU_REMOVE_SCREEN,
+            MENU_BACK_TO_SESSION,
             MENU_END,
             MENU_LOCK_AFTER,
         ];

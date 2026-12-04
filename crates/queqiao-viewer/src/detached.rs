@@ -10,10 +10,14 @@
 //! dragged by its tab and let go over the session window's title bar, it goes back as well. The session decides each of
 //! these (`FromWindow`), and ends the window with `close`. Below its title bar it has the session window's floating bar
 //! (2026-12-04, the user: the second window had none), its figures from the session; its buttons' commands go to the
-//! session window (the control center opens under this bar, End ends the session), but for full screen, which is this
-//! window's own.
+//! session window (End ends the session), but for full screen and the control center, which are this window's own.
+//! That control center (the user, 2026-12-04: each window's settings its own, the session's shared) has the session
+//! window's items and check marks (`ToWindow::Panel`), this screen's group in place of Screen (control.rs): its Window
+//! group, Full screen, the figures and this screen's choices act on this window, the others go to the session as the
+//! session window's own choices do (`FromWindow::Session`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -23,11 +27,16 @@ use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
 use queqiao_core::protocol::{Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
 use queqiao_display::{
-    Figures, Presenter, ScreenAction, ScreenTab, SessionOverlay, Window, WindowEvent,
+    Figures, PanelItem, Presenter, ScreenAction, ScreenTab, SessionOverlay, TabKind, Window,
+    WindowEvent,
 };
 use queqiao_transport::TrackSender;
 
 use crate::platform::describe;
+use crate::session::{
+    MENU_ACTUAL_SIZE, MENU_BACK_TO_SESSION, MENU_FIGURES, MENU_FULL_SCREEN, MENU_ON_TOP,
+    MENU_OPACITY, MENU_REMOVE_SCREEN,
+};
 
 /// How long the window's loop waits for a frame before it looks at its messages again.
 const WAIT: Duration = Duration::from_millis(4);
@@ -48,6 +57,11 @@ pub(crate) enum ToWindow {
     Pointer(Option<PointerShape>),
     /// The session's figures, for the bar (the delay's dot and the session's time).
     Figures(Figures),
+    /// The session window's control center as it is now: its items and check marks.
+    Panel {
+        items: Vec<PanelItem>,
+        checks: HashMap<u16, bool>,
+    },
     Close,
 }
 
@@ -57,8 +71,12 @@ pub(crate) enum FromWindow {
     Moving { x: i32, y: i32 },
     /// Let go there.
     Dropped { x: i32, y: i32 },
-    /// Its button at the top right, or closed: back into the session window.
+    /// Its button at the top right, its control center's "Back into the session window", or closed: back into the
+    /// session window.
     Merge,
+    /// A choice of its control center that is the session's, as the session window gives it (a menu command, a
+    /// slider's value; this screen taken away).
+    Session(WindowEvent),
     /// It could not be made, or its picture cannot be shown.
     Failed(String),
     /// Tests (the screen tabs test): its bar's test ended, passed or not (its lines say how).
@@ -87,7 +105,7 @@ impl Detached {
         track: u8,
         sender: TrackSender,
         session: usize,
-        test: bool,
+        test: Option<PathBuf>,
     ) -> Detached {
         let (to, inbox) = mpsc::channel();
         let (outbox, from) = mpsc::channel();
@@ -148,6 +166,11 @@ impl Detached {
         let _ = self.to.send(ToWindow::Figures(figures));
     }
 
+    /// The session window's control center as it is now (`Window::panel_snapshot`).
+    pub(crate) fn set_panel(&mut self, items: Vec<PanelItem>, checks: HashMap<u16, bool>) {
+        let _ = self.to.send(ToWindow::Panel { items, checks });
+    }
+
     /// What the window asked since the last call; a window whose thread ended by itself asks to go back.
     pub(crate) fn take(&mut self) -> Vec<FromWindow> {
         let mut asked: Vec<FromWindow> = self.from.try_iter().collect();
@@ -183,6 +206,63 @@ impl Drop for Detached {
     }
 }
 
+/// The control center's choices this window takes itself; the others are the session's (`FromWindow::Session`).
+fn own_choice(id: u16) -> bool {
+    [
+        MENU_FULL_SCREEN,
+        MENU_ACTUAL_SIZE,
+        MENU_ON_TOP,
+        MENU_FIGURES,
+        MENU_BACK_TO_SESSION,
+        MENU_REMOVE_SCREEN,
+    ]
+    .contains(&id)
+        || MENU_OPACITY.iter().any(|(item, _, _)| *item == id)
+}
+
+/// This window's own settings, as its control center shows them.
+struct Own {
+    on_top: bool,
+    opacity: u8,
+    card: bool,
+}
+
+/// The window's control center: the session's items and check marks (`session`), this screen's group in place of
+/// Screen, this window's own settings checked as they are here.
+fn show_panel(
+    window: &Window,
+    session: &(Vec<PanelItem>, HashMap<u16, bool>),
+    tab: &ScreenTab,
+    own: &Own,
+) {
+    window.set_panel(crate::control::screen_window_items(
+        &session.0,
+        tab.kind == TabKind::Added,
+    ));
+    for (id, on) in &session.1 {
+        if !own_choice(*id) {
+            window.check_menu_item(*id, *on);
+        }
+    }
+    window.check_menu_item(MENU_ON_TOP, own.on_top);
+    window.check_menu_item(MENU_FIGURES, own.card);
+    for (id, percent, _) in MENU_OPACITY {
+        window.check_menu_item(id, percent == own.opacity);
+    }
+}
+
+/// Every command id of `items` and of their groups.
+fn panel_ids(items: &[PanelItem]) -> Vec<u16> {
+    let mut ids = Vec::new();
+    for item in items {
+        ids.extend(item.id());
+        if let PanelItem::Group { items, .. } = item {
+            ids.extend(panel_ids(items));
+        }
+    }
+    ids
+}
+
 /// The window's thread: its lines for the session's report.
 #[allow(clippy::too_many_arguments)]
 fn run(
@@ -192,13 +272,22 @@ fn run(
     track: u8,
     sender: TrackSender,
     session: usize,
-    test: bool,
+    test: Option<PathBuf>,
     inbox: Receiver<ToWindow>,
     outbox: Sender<FromWindow>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Err(error) = show(
-        &agent, tab, size, track, &sender, session, test, &inbox, &outbox, &mut lines,
+        &agent,
+        tab,
+        size,
+        track,
+        &sender,
+        session,
+        test.as_deref(),
+        &inbox,
+        &outbox,
+        &mut lines,
     ) {
         lines.push(error.clone());
         let _ = outbox.send(FromWindow::Failed(error));
@@ -214,7 +303,7 @@ fn show(
     track: u8,
     sender: &TrackSender,
     session: usize,
-    test: bool,
+    test: Option<&Path>,
     inbox: &Receiver<ToWindow>,
     outbox: &Sender<FromWindow>,
     lines: &mut Vec<String>,
@@ -238,12 +327,12 @@ fn show(
             FromWindow::Moving { x, y }
         });
     })));
-    // The session window's bar, below the title bar; full screen is this window's (made after the window, so it goes
-    // first).
+    // The session window's bar, below the title bar; full screen and the control center are this window's (made after
+    // the window, so it goes first).
     let mut overlay = match SessionOverlay::new(window.hwnd(), agent, crate::session::bar_buttons())
     {
         Ok(mut overlay) => {
-            overlay.commands_to(session, &[crate::session::MENU_FULL_SCREEN]);
+            overlay.commands_to(session, &[MENU_FULL_SCREEN, queqiao_display::BAR_MORE]);
             Some(overlay)
         }
         Err(error) => {
@@ -273,8 +362,18 @@ fn show(
     let mut pending_move: Option<Message> = None;
     let mut last_move = Instant::now();
     let (mut shown, mut lost, mut held_back) = (0u32, 0u32, 0u32);
-    // Tests: the bar's step, when the last one was taken, and whether all went as it should.
+    // Its control center: the session window's as last told, and this window's own settings.
+    let mut session_panel: (Vec<PanelItem>, HashMap<u16, bool>) = Default::default();
+    let mut own = Own {
+        on_top: false,
+        opacity: 100,
+        card: false,
+    };
+    let screen_name = |tab: &ScreenTab| format!("screen {}", u32::from(tab.screen) + 1);
+    // Tests: the bar's step, when the last one was taken, and whether all went as it should; the session's pointer
+    // shape choice before the test changed it from here.
     let mut bar_test: Option<(Instant, u8, bool)> = None;
+    let mut pointer_shape_before = None;
     loop {
         if !window.pump() {
             // Gone without being asked (it never is: closing it asks to go back): back into the session window.
@@ -286,18 +385,60 @@ fn show(
                 let _ = outbox.send(FromWindow::Merge);
                 continue;
             }
-            // The bar's full screen (its other buttons are the session window's).
-            if let WindowEvent::Menu(id) = event {
-                if id == crate::session::MENU_FULL_SCREEN {
-                    let on = !window.is_full_screen();
-                    window.set_full_screen(on);
-                    lines.push(format!(
-                        "screen {}: full screen {}",
-                        u32::from(tab.screen) + 1,
-                        if on { "on" } else { "off" }
-                    ));
+            // The bar's full screen and the control center's choices: this window's own here, the others the session's.
+            match event {
+                WindowEvent::Menu(id) if own_choice(id) => {
+                    let done = match id {
+                        MENU_FULL_SCREEN => {
+                            let on = !window.is_full_screen();
+                            window.set_full_screen(on);
+                            format!("full screen {}", if on { "on" } else { "off" })
+                        }
+                        MENU_ACTUAL_SIZE => {
+                            if picture_size.0 > 0 {
+                                window.set_client_size(picture_size.0, picture_size.1);
+                            }
+                            format!("actual size ({}x{})", picture_size.0, picture_size.1)
+                        }
+                        MENU_ON_TOP => {
+                            own.on_top = !own.on_top;
+                            window.set_always_on_top(own.on_top);
+                            format!("always on top {}", own.on_top)
+                        }
+                        MENU_FIGURES => {
+                            if let Some(overlay) = overlay.as_mut() {
+                                own.card = !overlay.card_shown();
+                                overlay.set_card(own.card);
+                            }
+                            format!("card of figures {}", own.card)
+                        }
+                        MENU_BACK_TO_SESSION => {
+                            let _ = outbox.send(FromWindow::Merge);
+                            "back into the session window (its control center)".into()
+                        }
+                        MENU_REMOVE_SCREEN => {
+                            let remove = ScreenAction::Remove(tab.screen);
+                            let _ = outbox.send(FromWindow::Session(WindowEvent::Screen(remove)));
+                            "taken away (its control center)".into()
+                        }
+                        opacity => {
+                            own.opacity = MENU_OPACITY
+                                .iter()
+                                .find(|(item, _, _)| *item == opacity)
+                                .map_or(100, |(_, percent, _)| *percent);
+                            window.set_opacity(own.opacity);
+                            format!("opacity {} %", own.opacity)
+                        }
+                    };
+                    lines.push(format!("{}: {done}", screen_name(&tab)));
+                    show_panel(&window, &session_panel, &tab, &own);
+                    continue;
                 }
-                continue;
+                WindowEvent::Menu(_) | WindowEvent::Value { .. } => {
+                    let _ = outbox.send(FromWindow::Session(event));
+                    continue;
+                }
+                _ => {}
             }
             let pointer = matches!(
                 event,
@@ -329,12 +470,18 @@ fn show(
         if let Some(overlay) = overlay.as_mut() {
             overlay.tick();
             // Tests (the screen tabs test), once a picture shows, a step every 1.5 s: the bar kept out and seen on top
-            // there; its control center clicked (the session sees it open); full screen clicked on, then off again.
-            // The window is kept on top meanwhile (its bar with it): a program a scheduled task starts opens behind
-            // the window in front, which then covers the bar (2026-12-04: a browser on the test PC).
-            if test && shown > 0 {
+            // there; its control center clicked: open here, with this screen's group and without the previous and next
+            // screen; an opacity chosen (this window's: checked here only), the pointer shape twice (the session's: its
+            // check mark comes back from there); full screen clicked on, then off again. The window is kept on top
+            // meanwhile (its bar with it): a program a scheduled task starts opens behind the window in front, which
+            // then covers the bar (2026-12-04: a browser on the test PC).
+            if let Some(folder) = test
+                && shown > 0
+            {
+                use crate::session::{MENU_NEXT_SCREEN, MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN};
+                let semi = MENU_OPACITY[1];
                 let (since, step, ok) = bar_test.get_or_insert((Instant::now(), 0, true));
-                if *step < 5 && since.elapsed() >= Duration::from_millis(1500) {
+                if *step < 8 && since.elapsed() >= Duration::from_millis(1500) {
                     *since = Instant::now();
                     match *step {
                         0 => {
@@ -352,14 +499,69 @@ fn show(
                             ));
                         }
                         2 => {
-                            let clicked = overlay.click_for_test(crate::session::MENU_FULL_SCREEN);
+                            let open = window.panel_open();
+                            if open {
+                                // A picture of it open there (where it opened, what it shows).
+                                let picture = folder.join("viewer_screen_window_panel.bmp");
+                                if let Err(error) = window.save_panel_picture(&picture) {
+                                    lines.push(format!("control center test: no picture: {error}"));
+                                }
+                                window.open_panel((0, 0), &[]);
+                            }
+                            let ids = panel_ids(&window.panel_snapshot().0);
+                            let this_screen = ids.contains(&MENU_BACK_TO_SESSION)
+                                && ids.contains(&MENU_ON_TOP)
+                                && !ids.contains(&MENU_PREVIOUS_SCREEN)
+                                && !ids.contains(&MENU_NEXT_SCREEN);
+                            *ok &= open && this_screen;
+                            window.choose_for_test(semi.0);
+                            lines.push(format!(
+                                "control center test: open here {open} (closed again), this screen's items \
+                                 {this_screen} ({} ids); {} % opacity chosen",
+                                ids.len(),
+                                semi.1
+                            ));
+                        }
+                        3 => {
+                            let checks = window.panel_snapshot().1;
+                            let own_checked = checks.get(&semi.0) == Some(&true);
+                            pointer_shape_before =
+                                session_panel.1.get(&MENU_POINTER_SHAPE).copied();
+                            *ok &= own_checked
+                                && own.opacity == semi.1
+                                && pointer_shape_before.is_some();
+                            window.choose_for_test(MENU_POINTER_SHAPE);
+                            lines.push(format!(
+                                "control center test: {} % checked here {own_checked}; the session's pointer shape \
+                                 {pointer_shape_before:?}: chosen here",
+                                semi.1
+                            ));
+                        }
+                        4 => {
+                            let checks = window.panel_snapshot().1;
+                            let pointer_shape = checks.get(&MENU_POINTER_SHAPE).copied();
+                            let followed =
+                                pointer_shape.is_some() && pointer_shape != pointer_shape_before;
+                            let kept = checks.get(&semi.0) == Some(&true)
+                                && session_panel.1.get(&semi.0) != Some(&true);
+                            *ok &= followed && kept;
+                            window.choose_for_test(MENU_POINTER_SHAPE);
+                            window.choose_for_test(MENU_OPACITY[0].0);
+                            lines.push(format!(
+                                "control center test: the pointer shape now {pointer_shape:?} (the session's, back \
+                                 here) {followed}; {} % still this window's only {kept}; both back",
+                                semi.1
+                            ));
+                        }
+                        5 => {
+                            let clicked = overlay.click_for_test(MENU_FULL_SCREEN);
                             *ok &= clicked;
                             lines.push(format!("bar test: full screen clicked {clicked}"));
                         }
-                        3 => {
+                        6 => {
                             let on = window.is_full_screen();
                             let (seen, detail) = overlay.bar_seen_for_test();
-                            let clicked = overlay.click_for_test(crate::session::MENU_FULL_SCREEN);
+                            let clicked = overlay.click_for_test(MENU_FULL_SCREEN);
                             *ok &= on && seen && clicked;
                             lines.push(format!(
                                 "bar test: full screen {on}, bar seen {seen} ({detail}); full screen clicked again \
@@ -419,6 +621,7 @@ fn show(
                     tab = new;
                     window.set_title(&title(&tab));
                     window.set_screen_tabs(agent, std::slice::from_ref(&tab), 0, false);
+                    show_panel(&window, &session_panel, &tab, &own);
                 }
                 ToWindow::Pointer(shape) => {
                     window.set_remote_cursor(
@@ -431,6 +634,10 @@ fn show(
                     if let Some(overlay) = overlay.as_mut() {
                         overlay.set_figures(figures);
                     }
+                }
+                ToWindow::Panel { items, checks } => {
+                    session_panel = (items, checks);
+                    show_panel(&window, &session_panel, &tab, &own);
                 }
                 ToWindow::Frame {
                     data,

@@ -875,6 +875,8 @@ const CHINESE: &[(&str, &str)] = &[
         "在那台电脑自己的屏幕旁边添加一块屏幕，大小与本窗口所在的屏幕相同；会话结束时移除。",
     ),
     ("Remove this virtual screen", "移除这块虚拟屏幕"),
+    ("This screen", "这块屏幕"),
+    ("Back into the session window", "放回会话窗口"),
     (
         "Screens can be shown in windows of their own from a Windows PC only for now.",
         "目前只有 Windows 电脑的屏幕可以在单独的窗口中显示。",

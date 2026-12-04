@@ -47,6 +47,8 @@ thread_local! {
     /// The control center's items, and which menu items are checked (one session window per thread).
     static PANEL: RefCell<Vec<PanelItem>> = const { RefCell::new(Vec::new()) };
     static CHECKS: RefCell<HashMap<u16, bool>> = RefCell::new(HashMap::new());
+    /// How many times the control center's items or check marks changed (`Window::panel_changes`).
+    static PANEL_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The mouse buttons held down on the picture (bits 0 to 4): the title bar leaves the mouse to that PC meanwhile.
     static HELD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Told where the pointer is while the window is dragged, and where it was let go (`Window::set_move_watch`); and
@@ -326,12 +328,44 @@ impl Window {
     /// The control center's items (the bar's "Control center" button opens it): groups of choices with the ids of
     /// this window's menu items. Its check marks follow [`Window::check_menu_item`].
     pub fn set_panel(&self, items: Vec<PanelItem>) {
-        PANEL.with_borrow_mut(|panel| *panel = items);
+        PANEL.with_borrow_mut(|panel| {
+            if *panel != items {
+                *panel = items;
+                panel_changed();
+            }
+        });
     }
 
     /// Changes the control center's items (a group filled in later, an item greyed).
     pub fn update_panel(&self, change: impl FnOnce(&mut Vec<PanelItem>)) {
         PANEL.with_borrow_mut(change);
+        panel_changed();
+    }
+
+    /// How many times the control center's items or check marks changed: a screen's own window takes them again when
+    /// this changes (`panel_snapshot`).
+    pub fn panel_changes(&self) -> u64 {
+        PANEL_CHANGES.get()
+    }
+
+    /// The control center's items and check marks as they are now (a screen's own window shows the session's).
+    pub fn panel_snapshot(&self) -> (Vec<PanelItem>, HashMap<u16, bool>) {
+        (
+            PANEL.with_borrow(Clone::clone),
+            CHECKS.with_borrow(Clone::clone),
+        )
+    }
+
+    /// Tests: the control center's item `id` chosen, as the control center gives it (the window's menu command).
+    pub fn choose_for_test(&self, id: u16) {
+        let _ = unsafe {
+            PostMessageW(
+                Some(self.hwnd),
+                WM_SYSCOMMAND,
+                WPARAM(usize::from(id)),
+                LPARAM(0),
+            )
+        };
     }
 
     /// Opens the control center under the bar's button (tests: with `groups` open beside it: a group of the column,
@@ -364,6 +398,7 @@ impl Window {
     /// New text for a menu item added with [`Window::add_menu_items`] (and the control center's item).
     pub fn rename_menu_item(&self, id: u16, text: &str) {
         PANEL.with_borrow_mut(|panel| crate::panel::rename(panel, id, text));
+        panel_changed();
         let menu = unsafe { GetSystemMenu(self.hwnd, false) };
         let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         let _ = unsafe {
@@ -437,7 +472,9 @@ impl Window {
 
     /// Puts a check mark on a menu item added with [`Window::add_menu_items`], or takes it off.
     pub fn check_menu_item(&self, id: u16, checked: bool) {
-        CHECKS.with_borrow_mut(|checks| checks.insert(id, checked));
+        if CHECKS.with_borrow_mut(|checks| checks.insert(id, checked)) != Some(checked) {
+            panel_changed();
+        }
         let menu = unsafe { GetSystemMenu(self.hwnd, false) };
         let flags = MF_BYCOMMAND | if checked { MF_CHECKED } else { MF_UNCHECKED };
         let _ = unsafe { CheckMenuItem(menu, u32::from(id), flags.0) };
@@ -976,6 +1013,11 @@ fn clip_to_client(hwnd: HWND) {
     let _ = unsafe { ClipCursor(Some(&screen)) };
 }
 
+/// The control center's items or check marks changed (`Window::panel_changes`).
+fn panel_changed() {
+    PANEL_CHANGES.set(PANEL_CHANGES.get().wrapping_add(1));
+}
+
 /// The windows `owner` owns (the floating bar, the card of figures, the tip), shown or not.
 fn owned_windows(owner: HWND) -> Vec<HWND> {
     unsafe extern "system" fn add(window: HWND, found: LPARAM) -> windows::core::BOOL {
@@ -1282,6 +1324,7 @@ extern "system" fn window_proc(
         crate::control_center::WM_PANEL_VALUE => {
             let (id, value) = (wparam.0 as u16, lparam.0.clamp(0, 100) as u8);
             PANEL.with_borrow_mut(|panel| crate::panel::set_value(panel, id, value));
+            panel_changed();
             push(WindowEvent::Value { id, value });
             LRESULT(0)
         }
