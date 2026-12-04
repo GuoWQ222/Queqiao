@@ -8,8 +8,10 @@ import re
 import sys
 
 W, H = 1280, 720
-# SessionTest.GESTURE_POINTS: tap, two-finger tap, long press, drag from, drag to, the tap in the zoomed picture.
-POINTS = [(0.60, 0.30), (0.70, 0.50), (0.75, 0.40), (0.55, 0.70), (0.85, 0.75), (0.55, 0.45)]
+# SessionTest.GESTURE_POINTS: tap, two-finger tap, long press, drag from, drag to, the tap in the zoomed picture, the
+# mouse's left click, its right click.
+POINTS = [(0.60, 0.30), (0.70, 0.50), (0.75, 0.40), (0.55, 0.70), (0.85, 0.75), (0.55, 0.45), (0.45, 0.60),
+          (0.65, 0.65)]
 NAMES = [
     "tap: a left click there",
     "two-finger tap: a right click",
@@ -23,6 +25,9 @@ NAMES = [
     "mouse mode, a finger moved right: the pointer right, no button",
     "mouse mode, tap then double tap held and moved: a click, then a drag right",
     "touch mode, the rail's tab dragged twice and tapped twice: nothing at all",
+    "a mouse's clicks on the control center and on the scrim beside it: no button",
+    "a mouse's left click on the picture: a left click there",
+    "a mouse's right click on the picture: a right click there",
 ]
 EVENT = re.compile(
     r"^(ButtonPress|ButtonRelease|MotionNotify) event,[^\n]*\n[^\n]*root:\((-?\d+),(-?\d+)\),\n\s*state 0x[0-9a-f]+, "
@@ -119,6 +124,14 @@ def check(n, seg):
         return click_ok and drag_ok, f"click at {at(p[0])}; down at {at(p[1])}, {len(moved)} moves, up at {at(r[1])}"
     if n == 11:
         return not seg, f"{len(presses(seg))} buttons down, {len(releases(seg))} up, {len(motions(seg))} moves"
+    if n == 12:
+        # The pointer may move (a mouse over the picture moves it once the control center is gone), no button.
+        p, r = presses(seg), releases(seg)
+        return not p and not r, f"buttons {[e[1] for e in p]} down, {[e[1] for e in r]} up"
+    if n == 13:
+        return one_click(seg, 1, point(6), 8)
+    if n == 14:
+        return one_click(seg, 3, point(7), 8)
     return False, "?"
 
 

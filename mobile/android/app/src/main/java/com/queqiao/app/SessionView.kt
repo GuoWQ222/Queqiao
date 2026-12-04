@@ -659,6 +659,29 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private var secondaryAt = 0L
 
     /**
+     * Whether the mouse's press now under way began on the picture: its ACTION_DOWN came to this view, which Compose
+     * gives it only where nothing drawn over the picture takes it (the control center, the scrim behind it, the rail,
+     * its tab). A press's ACTION_BUTTON_PRESS does not tell: Compose passes such events on to the views by their place
+     * alone, and this view lies under all it draws (a user's report, 2026-12-04: a mouse click on the control center's
+     * "Screen touch" also clicked a link on the PC's page under it). Android sends ACTION_DOWN before ACTION_BUTTON_PRESS.
+     */
+    private var pressHere = false
+
+    /**
+     * The mouse's buttons as an event that is no touch says (ACTION_BUTTON_PRESS and _RELEASE, hover): they go down on
+     * that PC only within a press begun here ([pressHere]), and come up whatever the press. A right click elsewhere still
+     * counts as one for the Back some phones send with it ([mouseSideKey] drops that Back).
+     */
+    private fun mouseButtonsGeneric(state: Int) {
+        if (pressHere) {
+            mouseButtons(state)
+            return
+        }
+        if (state and MotionEvent.BUTTON_SECONDARY != 0) secondaryAt = SystemClock.uptimeMillis()
+        mouseButtons(state and mouseButtonsDown)
+    }
+
+    /**
      * The mouse's buttons as [state] says they are now: those that changed go down or up on that PC. Every event of a
      * mouse carries this state (a press comes as ACTION_DOWN and ACTION_BUTTON_PRESS both, through different paths), so
      * each change is sent once whatever path brought it.
@@ -688,13 +711,17 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     private fun mouseTouch(event: MotionEvent): Boolean {
         requestFocus()
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) pressHere = true
         val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
         if (!finger) {
             mouseAt(event.x, event.y)
             mouseButtons(event.buttonState)
-            return true
+        } else {
+            touchpad(event)
         }
-        touchpad(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            pressHere = false
+        }
         return true
     }
 
@@ -805,14 +832,16 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 // A mouse's, or a touchpad's (its fingers are fingers): a stylus over the screen moves nothing.
                 if (!mouse) return super.onGenericMotionEvent(event)
                 mouseAt(event.x, event.y)
-                mouseButtons(event.buttonState)
+                mouseButtonsGeneric(event.buttonState)
             }
             MotionEvent.ACTION_SCROLL -> mouseScroll(event)
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
-                // A mouse's or a touchpad's (a stylus's buttons are not the PC's mouse buttons).
+                // A mouse's or a touchpad's (a stylus's buttons are not the PC's mouse buttons). One pressed on what
+                // is drawn over the picture is not the PC's (pressHere); still taken here, so that Android makes no
+                // Back of a right click.
                 if (!mouse) return super.onGenericMotionEvent(event)
-                mouseAt(event.x, event.y)
-                mouseButtons(event.buttonState)
+                if (pressHere) mouseAt(event.x, event.y)
+                mouseButtonsGeneric(event.buttonState)
             }
             else -> return super.onGenericMotionEvent(event)
         }

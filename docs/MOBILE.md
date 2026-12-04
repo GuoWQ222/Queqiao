@@ -211,8 +211,10 @@ Status (this file records what is done as it lands):
   - The touch gestures checked end to end (the user tests with a cloud phone, which cannot make two-finger gestures):
     the emulator test injects each one through the system's input as fingers make it (tap, two-finger tap, long press,
     drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
-    double tap held and dragged), a middle click between them, and the test PC's display records what it got (xev
-    over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel direction there.
+    double tap held and dragged; a mouse's clicks on the control center and its scrim, which must not reach the PC,
+    then its left and right clicks on the picture), a middle click between them, and the test PC's display records
+    what it got (xev over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel
+    direction there.
 - 2026-11-30: the phone's bars hidden again after the notification shade on Android 12: the hide asked for as the
   shade closed was not applied there and the status bar stayed over the picture's top edge (where a drag then opens
   the shade again); the session looks again 0.3, 1 and 2.5 s after getting the focus back and asks anew (shown, then
@@ -279,7 +281,11 @@ Status (this file records what is done as it lands):
     before accessibility services stay the phone's in any case.
   - Mice and touchpads are told by their source: a touchpad's two-finger swipe scrolls both ways (it came as a finger
     and clicked or dragged), a pinch is Ctrl+wheel (Android 14+), a tap clicks; buttons follow the button state of
-    every event (no press twice), Back and Forward from a mouse are its side buttons.
+    every event (no press twice), Back and Forward from a mouse are its side buttons. A click on what is drawn over the
+    picture (the control center, the scrim beside it, the rail and its tab) is not the PC's (2026-12-04, a user's
+    report: a click on the control center's "Screen touch" also clicked a link on the PC's page under it): Compose
+    passes a mouse's ACTION_BUTTON_PRESS to the views by place alone, so the session view under it got it; its buttons
+    now go down only within a press whose ACTION_DOWN came to it.
   - Controllers (Bluetooth, USB) are that PC's controllers 1 to 4 where it plays them (Message::InputKinds):
     virtual Xbox 360 controllers through uinput on Linux, where the signed-in account may write /dev/uinput (Steam's
     device rules give it); on Windows virtual Xbox 360 controllers on ViGEmBus, which Queqiao's installer puts in

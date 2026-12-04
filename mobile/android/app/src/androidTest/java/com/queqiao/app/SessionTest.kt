@@ -370,7 +370,10 @@ class SessionTest {
      * out: no button (the phone zooms; checked here); 8 a tap in the zoomed picture: a left click where the finger is
      * on it; 9 pinch in: no button (back to the whole picture); mouse mode: 10 a finger's move: the pointer right, no
      * button; 11 a tap, then a double tap held and moved: a click, then the left button down, moved right, up; touch
-     * mode again: 12 the rail put away, its tab dragged and tapped ([railTab]): nothing at all.
+     * mode again: 12 the rail put away, its tab dragged and tapped ([railTab]): nothing at all; an external mouse
+     * ([Mouse]): 13 its clicks on the open control center's "Screen touch" and on the picture beside it (which closes
+     * the control center): no button; 14 its left click on the picture: a left click there; 15 its right click: a right
+     * click there.
      */
     private fun gestures() {
         val engine = Engine.get(rule.activity)
@@ -496,6 +499,34 @@ class SessionTest {
         // 12 The rail's tab, in touch mode (where a finger's down alone moves the PC's pointer).
         railTab(touch)
         mark()
+        // 13 A mouse on the control center (a user's report, 2026-12-04: a click on its "Screen touch" also clicked a
+        // link on the PC's page under it): its press goes to the control center, its ACTION_BUTTON_PRESS to the view
+        // under it (Compose passes those to the views by place alone); neither is the PC's. "Screen touch" is chosen
+        // already: nothing changes. Then a click on the picture beside it closes it (the scrim's), again not the PC's.
+        val mouse = Mouse(rule.activity)
+        press("rail_controls")
+        rule.waitUntil(5_000) { rule.exists("mode_touch") }
+        val segment = rule.onNodeWithTag("mode_touch").fetchSemanticsNode().boundsInWindow.center
+        val panel = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInWindow
+        mouse.click(PointF(segment.x, segment.y), MotionEvent.BUTTON_PRIMARY)
+        Thread.sleep(300)
+        assertTrue("the control center stays open after a mouse click on it", rule.exists("tools"))
+        // Beside it: it lies at the right edge (landscape) or at the bottom (portrait).
+        val (windowWide, windowHigh) =
+            onMain { rule.activity.window.decorView.width to rule.activity.window.decorView.height }
+        val beside = if (panel.left > windowWide * 0.3f) {
+            PointF(panel.left * 0.4f, windowHigh * 0.5f)
+        } else {
+            PointF(windowWide * 0.5f, panel.top * 0.4f)
+        }
+        mouse.click(beside, MotionEvent.BUTTON_PRIMARY)
+        rule.waitUntil(5_000) { !rule.exists("tools") }
+        mark()
+        // 14 and 15 The mouse's left and right clicks on the picture: each the PC's once, where it points.
+        mouse.click(mouse.inWindow(at(GESTURE_POINTS[6].x, GESTURE_POINTS[6].y)), MotionEvent.BUTTON_PRIMARY)
+        mark()
+        mouse.click(mouse.inWindow(at(GESTURE_POINTS[7].x, GESTURE_POINTS[7].y)), MotionEvent.BUTTON_SECONDARY)
+        mark()
         Log.i(TAG, "gestures: done")
     }
 
@@ -601,6 +632,61 @@ class SessionTest {
             )
         } finally {
             onMain { findSession()?.setOnTouchListener(null) }
+        }
+    }
+
+    /**
+     * An external mouse's click as Android's input reader makes it (a move there; ACTION_DOWN and ACTION_BUTTON_PRESS;
+     * ACTION_BUTTON_RELEASE and ACTION_UP; a move again), given to the activity's window on the main thread as the
+     * system gives it (the window's pixels): the press and its button events take ways of their own through Compose to
+     * the views, which is what the mouse's gestures test. (UiAutomation cannot send ACTION_BUTTON_PRESS: its action
+     * button cannot be set from an app.)
+     */
+    private class Mouse(private val activity: android.app.Activity) {
+        private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+        /** A point on the screen in the window's pixels. */
+        fun inWindow(screen: PointF): PointF {
+            val origin = IntArray(2)
+            instrumentation.runOnMainSync { activity.window.decorView.getLocationOnScreen(origin) }
+            return PointF(screen.x - origin[0], screen.y - origin[1])
+        }
+
+        fun click(at: PointF, button: Int) {
+            val downTime = SystemClock.uptimeMillis()
+            fun send(vararg steps: Pair<Int, Int>) = instrumentation.runOnMainSync {
+                val decor = activity.window.decorView
+                for ((action, buttons) in steps) {
+                    val properties = arrayOf(
+                        MotionEvent.PointerProperties().apply {
+                            id = 0
+                            toolType = MotionEvent.TOOL_TYPE_MOUSE
+                        },
+                    )
+                    val coords = arrayOf(
+                        MotionEvent.PointerCoords().apply {
+                            x = at.x
+                            y = at.y
+                            pressure = if (buttons != 0) 1f else 0f
+                        },
+                    )
+                    val event = MotionEvent.obtain(
+                        downTime, SystemClock.uptimeMillis(), action, 1, properties, coords, 0, buttons, 1f, 1f, 0, 0,
+                        InputDevice.SOURCE_MOUSE, 0,
+                    )
+                    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP) {
+                        decor.dispatchTouchEvent(event)
+                    } else {
+                        decor.dispatchGenericMotionEvent(event)
+                    }
+                    event.recycle()
+                }
+            }
+            send(MotionEvent.ACTION_HOVER_MOVE to 0)
+            Thread.sleep(50)
+            send(MotionEvent.ACTION_DOWN to button, MotionEvent.ACTION_BUTTON_PRESS to button)
+            Thread.sleep(80)
+            send(MotionEvent.ACTION_BUTTON_RELEASE to 0, MotionEvent.ACTION_UP to 0, MotionEvent.ACTION_HOVER_MOVE to 0)
         }
     }
 
@@ -874,11 +960,12 @@ class SessionTest {
 
         /**
          * Where the gestures land on the PC's screen (fractions of it): tap, two-finger tap (the first finger), long
-         * press, drag from, drag to, the tap in the zoomed picture. Clear of the test PC's clock window (its upper left).
+         * press, drag from, drag to, the tap in the zoomed picture, the mouse's left click, its right click. Clear of the
+         * test PC's clock window (its upper left).
          */
         val GESTURE_POINTS = listOf(
             PointF(0.60f, 0.30f), PointF(0.70f, 0.50f), PointF(0.75f, 0.40f), PointF(0.55f, 0.70f),
-            PointF(0.85f, 0.75f), PointF(0.55f, 0.45f),
+            PointF(0.85f, 0.75f), PointF(0.55f, 0.45f), PointF(0.45f, 0.60f), PointF(0.65f, 0.65f),
         )
     }
 }
