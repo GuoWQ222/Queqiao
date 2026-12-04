@@ -6,10 +6,13 @@
 //! decoded luma (Y) is compared with the encoder's input (PSNR).
 //!
 //! Usage: codec_probe [width=1920] [height=1080] [frames=120] [fps=60] [codec=h264|h265|av1] [bitrate=KBIT/S]
-//!   [step=ROWS] [force=STAGE:CHOICE,...]
+//!   [step=ROWS] [paced=1] [force=STAGE:CHOICE,...]
 //!   bitrate: a fixed bitrate instead of the screen's default, to compare codecs at one bitrate (the PSNR is then
 //!   reported, not checked); step: rows the page moves per frame (default height/180; more is faster motion);
-//!   force: encode:software|hardware, decode:software|hardware, convert:cpu, adapter:warp
+//!   paced: the frames given at the frame rate (as a screen changes), each one encoded before the next is given (one
+//!   frame in flight, as in a session): the encode time (handed over -> out of the encoder) is reported
+//!   force: encode:software|hardware|mf|nvenc, decode:software|hardware, convert:cpu, adapter:warp
+//!   (QUEQIAO_NVENC_PRESET=1..7 picks NVENC's preset, for measurements)
 //! Prints the report; exit code 0 = PASS.
 
 use std::collections::HashMap;
@@ -38,6 +41,10 @@ struct Stats {
     /// The first frames' sizes in bytes (the keyframe first).
     first_sizes: Vec<usize>,
     decode_ms: Vec<f64>,
+    /// Paced: from a frame handed to the encoder to its output.
+    encode_ms: Vec<f64>,
+    /// Paced: frames not out of the encoder 100 ms after they went in.
+    encode_late: usize,
     mismatched: usize,
     first_nal_types: Vec<u8>,
 }
@@ -73,7 +80,10 @@ fn main() {
         .and_then(|v| v.parse::<u32>().ok())
         .map(|kbit| kbit.saturating_mul(1000));
     let step = options.get("step").and_then(|v| v.parse::<usize>().ok());
-    let passed = match run(width, height, frames, fps, codec, bitrate, step, &mut lines) {
+    let paced = options.get("paced").is_some_and(|v| v == "1");
+    let passed = match run(
+        width, height, frames, fps, codec, bitrate, step, paced, &mut lines,
+    ) {
         Ok(passed) => passed,
         Err(error) => {
             lines.push(format!("ERROR {error}"));
@@ -96,6 +106,7 @@ fn run(
     codec: VideoCodec,
     bitrate: Option<u32>,
     step: Option<usize>,
+    paced: bool,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
     lines.push(format!("codec: {}", codec.name()));
@@ -156,7 +167,16 @@ fn run(
     lines.push(format!("motion: {step} rows a frame"));
     let duration = 10_000_000 / i64::from(fps);
     let started = Instant::now();
+    let period = Duration::from_secs_f64(1.0 / f64::from(fps));
     for i in 0..frames {
+        if paced {
+            // The screen changes at the frame rate: the GPU idles between frames as it does in a session.
+            let due = started + period * i;
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            }
+        }
         let offset = (i as usize * step) % h;
         let rows = &canvas[offset * w * 4..];
         unsafe { context.UpdateSubresource(&bgra, 0, None, rows.as_ptr().cast(), width * 4, 0) };
@@ -174,8 +194,25 @@ fn run(
             }
             std::thread::yield_now();
         }
+        let handed = Instant::now();
         encoder.encode(nv12, time, i == 0).map_err(describe)?;
         encoder.poll(&mut pending).map_err(describe)?;
+        if paced {
+            // This frame out before the next goes in.
+            let give_up = handed + Duration::from_millis(100);
+            loop {
+                if pending.iter().any(|frame| frame.time == time) {
+                    stats.encode_ms.push(handed.elapsed().as_secs_f64() * 1e3);
+                    break;
+                }
+                if Instant::now() > give_up {
+                    stats.encode_late += 1;
+                    break;
+                }
+                std::thread::yield_now();
+                encoder.poll(&mut pending).map_err(describe)?;
+            }
+        }
         let ready = std::mem::take(&mut pending);
         decode_and_compare(
             &mut decoder,
@@ -245,6 +282,13 @@ fn run(
             .join(" ")
     ));
     lines.push(format!("luma PSNR, dB: {}", summary(&mut stats.psnr)));
+    if paced {
+        lines.push(format!(
+            "encode, ms (handed over -> out, one frame at a time): {}; {} not out within 100 ms",
+            summary(&mut stats.encode_ms),
+            stats.encode_late
+        ));
+    }
     let min_psnr = stats.psnr.first().copied().unwrap_or(0.0);
     let all_decoded = stats.decoded == frames as usize && stats.mismatched == 0;
     // At a fixed bitrate the PSNR is what is compared, not a pass mark.
