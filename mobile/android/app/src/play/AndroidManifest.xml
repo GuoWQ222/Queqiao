@@ -1,14 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Google Play build (-Pqueqiao.play=true, app/build.gradle.kts): laid over the main manifest, it takes Queqiao
      keyboard (the service below) out, as Google Play restricts accessibility services that are not for people with
-     disabilities. Its accessibility configuration (src/keyboard/res) is not in that build either. (The class's name
-     stays out of this comment: the merger keeps it at the top of the Play build's merged manifest.) -->
+     disabilities. Its accessibility configuration (src/keyboard/res) is not in that build either. It takes out the
+     app's own updates too (the permission to install apps and the installer's receiver): Google Play updates its
+     build, and does not allow an app to install itself. (The classes' names stay out of this comment: the merger
+     keeps it at the top of the Play build's merged manifest.) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES"
+        tools:node="remove" />
 
     <application>
         <service
             android:name="com.queqiao.app.KeyboardService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.queqiao.app.UpdateReceiver"
             tools:node="remove" />
     </application>
 </manifest>

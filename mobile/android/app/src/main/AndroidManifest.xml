@@ -20,6 +20,9 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!-- "Check for updates" installs the new APK over the app (Updates.kt: PackageInstaller; Android asks the person
+         to allow it once, and to confirm each install). The Google Play build takes it out (src/play). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -81,6 +84,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/keyboard_service" />
         </service>
+        <!-- What Android's installer says of an update (Updates.kt); only its PendingIntent reaches it. -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
         <!-- Received files opened in another app. -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -107,7 +107,12 @@ class MainActivity : ComponentActivity() {
                 }
                 when (val s = screen) {
                     Screen.Login -> LoginScreen(engine)
-                    Screen.Devices -> DevicesScreen(engine)
+                    Screen.Devices -> {
+                        // The update page in place of the device list while an update is looked for, downloaded
+                        // or installed ("Check for updates" in its menu).
+                        val update by Updates.state.collectAsState()
+                        if (update == UpdateState.Idle) DevicesScreen(engine) else UpdatePage()
+                    }
                     is Screen.Session -> {
                         // The phone stays awake while it shows the PC.
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -319,6 +324,13 @@ fun DevicesScreen(engine: Engine) {
                     modifier = Modifier.clickable { menu = true }.padding(8.dp).testTag("menu"),
                 )
                 DropdownMenu(menu, { menu = false }) {
+                    // The app's own updates, with its version (not in the Google Play build: Google Play updates it).
+                    if (BuildConfig.SELF_UPDATE) {
+                        DropdownMenuItem({ Text(stringResource(R.string.update_check, BuildConfig.VERSION_NAME)) }, {
+                            menu = false
+                            Updates.check(context)
+                        }, Modifier.testTag("check_updates"))
+                    }
                     DropdownMenuItem({ Text(stringResource(R.string.log_out)) }, {
                         menu = false
                         engine.logOut()

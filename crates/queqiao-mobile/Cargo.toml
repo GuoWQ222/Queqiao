@@ -16,6 +16,8 @@ queqiao-account.workspace = true
 queqiao-transport.workspace = true
 # Files both ways over the session's files stream (QUIC), as the desktop viewer sends and fetches them.
 queqiao-files.workspace = true
+# The Android app's "Check for updates": the APK's manifest checked as the desktops check theirs (src/update.rs).
+queqiao-update.workspace = true
 serde_json = { workspace = true }
 # libopus built from its source (CMake; on Android with the NDK's toolchain file): the PC's sound decoded and made up
 # where packets are missing, behind the jitter buffer (src/jitter.rs, src/pcm.rs).

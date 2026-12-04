@@ -12,6 +12,27 @@ plugins {
 val play = providers.gradleProperty("queqiao.play").orNull == "true"
 if (play) layout.buildDirectory.set(layout.projectDirectory.dir("build-play"))
 
+// The app's version is the workspace's (Cargo.toml's [workspace.package] version, which the desktop programs carry),
+// so a release has one version everywhere and "Check for updates" compares the feed's with it. versionCode, which
+// Android compares to refuse a downgrade: major * 10000 + minor * 100 + patch (minor and patch under 100).
+val workspaceVersion: Triple<Int, Int, Int> = run {
+    val cargo = rootProject.file("../../Cargo.toml")
+    val pattern = Regex("version\\s*=\\s*\"(\\d{1,4})\\.(\\d{1,2})\\.(\\d{1,2})\"")
+    var section = ""
+    var found: Triple<Int, Int, Int>? = null
+    for (line in cargo.readLines()) {
+        val text = line.trim()
+        if (text.startsWith("[")) {
+            section = text
+        } else if (section == "[workspace.package]" && Regex("version\\s*=.*").matches(text)) {
+            val (major, minor, patch) = pattern.matchEntire(text)?.destructured
+                ?: throw GradleException("$cargo: the workspace version is not major.minor.patch (minor and patch under 100): $text")
+            found = Triple(major.toInt(), minor.toInt(), patch.toInt())
+        }
+    }
+    found ?: throw GradleException("$cargo: no version in [workspace.package]")
+}
+
 android {
     namespace = "com.queqiao.app"
     compileSdk = 35
@@ -20,14 +41,16 @@ android {
         applicationId = "com.queqiao.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = workspaceVersion.first * 10000 + workspaceVersion.second * 100 + workspaceVersion.third
+        versionName = "${workspaceVersion.first}.${workspaceVersion.second}.${workspaceVersion.third}"
         // The server a build is made for, as the desktop installers have it (QUEQIAO_DEFAULT_SERVER and
         // QUEQIAO_DEFAULT_PIN when the APK is built; empty otherwise: typed in the login form).
         buildConfigField("String", "DEFAULT_SERVER", "\"${System.getenv("QUEQIAO_DEFAULT_SERVER") ?: ""}\"")
         buildConfigField("String", "DEFAULT_PIN", "\"${System.getenv("QUEQIAO_DEFAULT_PIN") ?: ""}\"")
         // Queqiao keyboard in this build: the Keyboards page offers it only then.
         buildConfigField("boolean", "KEYBOARD_SERVICE", "${!play}")
+        // "Check for updates" from the update feed (Updates.kt): not in the Google Play build, which Google Play updates.
+        buildConfigField("boolean", "SELF_UPDATE", "${!play}")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -71,7 +94,7 @@ android {
 }
 
 // The Google Play build lays src/play/AndroidManifest.xml over the main manifest, for every build type: it takes the
-// service out (tools:node="remove").
+// service out, and the permission to install apps with the updates' receiver (tools:node="remove").
 androidComponents {
     onVariants { variant ->
         if (play) variant.sources.manifests.addStaticManifestFile("src/play/AndroidManifest.xml")

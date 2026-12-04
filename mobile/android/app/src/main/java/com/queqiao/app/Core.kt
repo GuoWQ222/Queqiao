@@ -34,4 +34,15 @@ object Core {
      * when it has been idle a while (nothing came, or the session paused), -1 if [out] is too small.
      */
     @JvmStatic external fun pullAudio(handle: Long, out: ByteBuffer, frames: Int): Int
+
+    /** The update feed's address: the APK's manifest is the feed and its name (Updates.kt), its signature beside it. */
+    @JvmStatic external fun updateFeed(): String
+
+    /**
+     * The APK's [manifest] (its exact bytes) and [signature] (hex) checked as the desktops check theirs, for the app
+     * at version [current] that has seen manifests published up to [newestSeen] (Unix seconds). JSON: {"offer":
+     * {version, installer, size, sha256, notes, published, url}, "published"} for a later version, {"latest": true,
+     * "published"} when up to date, {"error"} when refused.
+     */
+    @JvmStatic external fun checkUpdate(manifest: ByteArray, signature: String, current: String, newestSeen: Long): String
 }

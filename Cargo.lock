@@ -3135,6 +3135,7 @@ dependencies = [
  "queqiao-core",
  "queqiao-files",
  "queqiao-transport",
+ "queqiao-update",
  "serde_json",
 ]
 

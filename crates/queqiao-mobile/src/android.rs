@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use jni::JNIEnv;
-use jni::objects::{JByteBuffer, JClass, JLongArray, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JLongArray, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 
 use crate::Core;
@@ -188,4 +188,40 @@ pub extern "system" fn Java_com_queqiao_app_Core_pullAudio(
         playing
     };
     jint::from(playing)
+}
+
+/// The update feed's address (queqiao-update's `FEED`): the APK's manifest is `<feed>queqiao-update-apk.json`, its
+/// signature `<feed>queqiao-update-apk.json.sig`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_updateFeed(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    env.new_string(queqiao_update::FEED)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// The APK's manifest as fetched (`manifest`, its exact bytes) and its signature, checked for the app at version
+/// `current` that has seen manifests up to `newest_seen` (Unix seconds): JSON (`crate::update::update_offer`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_checkUpdate(
+    mut env: JNIEnv,
+    _class: JClass,
+    manifest: JByteArray,
+    signature: JString,
+    current: JString,
+    newest_seen: jlong,
+) -> jstring {
+    let manifest = env.convert_byte_array(&manifest).unwrap_or_default();
+    let signature: String = env
+        .get_string(&signature)
+        .map(Into::into)
+        .unwrap_or_default();
+    let current: String = env.get_string(&current).map(Into::into).unwrap_or_default();
+    let answer =
+        crate::update::update_offer(&manifest, &signature, &current, newest_seen.max(0) as u64);
+    env.new_string(answer)
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }

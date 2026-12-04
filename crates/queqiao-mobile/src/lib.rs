@@ -36,6 +36,7 @@ pub mod ffi;
 pub mod files;
 pub mod jitter;
 pub mod pcm;
+pub mod update;
 
 /// Why a session ended when the PC left it.
 const PC_LEFT: &str = "the PC ended the session";
