@@ -870,6 +870,8 @@ pub(crate) fn run_session(
     let mut stats = Stats::default();
     let (mut connected_after, mut first_picture_after) = (None, None);
     let mut channel_open = false;
+    // This PC's game controllers played there (pads.rs), once the agent says it takes them (Message::InputKinds).
+    let mut pads: Option<crate::pads::PadThread> = None;
     // The clipboard both ways (text); the last text from the agent is neither set again nor sent back.
     let clipboard = Clipboard::start()
         .map_err(|error| lines.push(format!("clipboard: not shared ({error})")))
@@ -4227,6 +4229,21 @@ pub(crate) fn run_session(
                             None => pointer_unknown += 1,
                         }
                     }
+                    // What that PC takes besides a mouse and keys: this PC's game controllers go there (not for files
+                    // or a command line only, nor with the scripted controller test).
+                    Some(Message::InputKinds { gamepads, .. }) => {
+                        if gamepads > 0 && pads.is_none() && !side_only && !options.gamepad_test {
+                            pads = crate::pads::PadThread::start(peer.track_sender(), gamepads);
+                            lines.push(format!(
+                                "game controllers: that PC takes {gamepads}; this PC's {}",
+                                if pads.is_some() {
+                                    "go there while this viewer is in front"
+                                } else {
+                                    "cannot be read (no XInput here)"
+                                }
+                            ));
+                        }
+                    }
                     Some(Message::PointerVisible(visible)) => {
                         pointer_hidden = !visible;
                         window.set_pointer_hidden(
@@ -4491,6 +4508,9 @@ pub(crate) fn run_session(
     ));
     watchdog.step("the session's end", 0);
     watchdog.finish(lines);
+    if let Some(pads) = pads.take() {
+        lines.push(format!("game controllers: {} changes sent", pads.stop()));
+    }
     let test_steps = input_test_steps(options).len();
     let test_done = !options.input_test || test_step == test_steps;
     if options.gamepad_test {

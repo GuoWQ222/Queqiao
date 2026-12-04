@@ -30,6 +30,7 @@ mod files_ui;
 mod link;
 use queqiao_core::hotkeys;
 mod options;
+mod pads;
 mod pointer;
 /// Recovery from a lost frame without a keyframe (the agent's recovery frames).
 mod recover;

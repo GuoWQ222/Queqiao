@@ -46,6 +46,9 @@ mod wayland;
 mod win;
 #[cfg(target_os = "linux")]
 mod x11;
+/// This PC's game controllers, for the desktop viewer to play on that PC.
+#[cfg(windows)]
+mod xinput;
 
 #[cfg(windows)]
 pub use block::LocalInputBlock;
@@ -72,6 +75,8 @@ pub use vigem::Gamepads;
 pub use win::*;
 #[cfg(target_os = "linux")]
 pub use x11::*;
+#[cfg(windows)]
+pub use xinput::{XInputPads, foreground_is_ours};
 
 /// A viewer's fingers on this PC (`Message::Touch`): Windows only so far (touch_win.rs). Elsewhere none is taken: the
 /// agent says so (`Message::InputKinds`) and the viewer sends none.
