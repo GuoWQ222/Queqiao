@@ -26,8 +26,9 @@ pub(crate) enum Ask {
 }
 
 /// Whether the encoder is to be made again (at the next keyframe) since the viewer's decoder takes recovery frames
-/// (`takes`) or no longer does: NVIDIA's encoders keep long-term references when asked (Windows' encoder for NVIDIA
-/// GPUs is replaced by NVIDIA's own then), others cannot; AV1 is left as it is.
+/// (`takes`) or no longer does: NVIDIA's encoder driven directly (NVENC, the first choice on NVIDIA GPUs) keeps
+/// long-term references when asked, others cannot (Windows' encoder for an NVIDIA GPU, when a test forces it); AV1 is
+/// left as it is.
 pub(crate) fn remake(
     takes: bool,
     recovers: bool,
@@ -36,8 +37,7 @@ pub(crate) fn remake(
 ) -> bool {
     match (takes, recovers) {
         (true, false) => {
-            codec != queqiao_core::protocol::VideoCodec::Av1
-                && (encoder.contains("NVIDIA") || encoder.contains("NVENC"))
+            codec != queqiao_core::protocol::VideoCodec::Av1 && encoder.contains("NVENC")
         }
         (false, true) => true,
         _ => false,
@@ -145,6 +145,13 @@ mod tests {
     fn only_nvidia_encoders_are_made_again_for_recovery_frames() {
         use queqiao_core::protocol::VideoCodec;
         assert!(remake(
+            true,
+            false,
+            VideoCodec::H264,
+            "NVIDIA NVENC H.264 4:2:0 (direct, API 12.0), preset P1"
+        ));
+        // Windows' encoder for an NVIDIA GPU, forced by a test: made again it would be the same.
+        assert!(!remake(
             true,
             false,
             VideoCodec::H264,

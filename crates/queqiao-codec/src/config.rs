@@ -88,7 +88,7 @@ pub enum EncoderChoice {
     Auto,
     /// Hardware only, through Media Foundation (any vendor).
     Hardware,
-    /// NVIDIA's encoder driven directly (NVENC SDK), for comparison with Media Foundation.
+    /// NVIDIA's encoder driven directly (NVENC SDK): `Auto`'s first choice on an NVIDIA GPU too.
     Nvenc,
     /// Intel's encoder driven directly (oneVPL, the graphics driver's runtime).
     Vpl,

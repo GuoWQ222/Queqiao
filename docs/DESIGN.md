@@ -72,6 +72,13 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    2x gave a 19 dB first picture). So on NVIDIA the direct path saves about 0.5 ms only with the fastest,
    lowest-quality preset; Media Foundation stays the default. What the direct SDK adds is control Media
    Foundation does not expose (bitrate changes without a keyframe, intra refresh, 4:4:4 for sharp text).
+   **Since 2026-12-04 direct NVENC is the default for H.264 on NVIDIA GPUs too** (user decision: "use direct NVENC
+   for every viewer"): under fast motion (a window flung round the 2560x1440 screen, on a shaped link) NVIDIA's Media
+   Foundation encoder went far over its bitrate (frames of 54 kB at 4 to 10 Mbit/s), the send queue filled, about 50
+   frames a second were held back and the estimate fell to 3 Mbit/s: 7 to 10 frames a second shown, freezes up to
+   6 s; direct NVENC kept to its bitrate and to 60 frames a second, 22 to 23 shown on an 8 Mbit/s link losing 2 %
+   and on a 30 Mbit/s link losing 8 %, and with recovery frames (long-term references, which Media Foundation cannot
+   keep) 39 to 42 on the latter. `QUEQIAO_FORCE=encode:mf` still forces Media Foundation's encoder.
    **AV1 is the default where both ends can (user decision 2026-11-25: "AV1 encoding as the default, the existing
    encoding as fallback"):** with the viewer's codec on Automatic (its default) the agent makes AV1 when the viewer's
    GPU decodes it and the agent has an AV1 encoder: NVENC directly (API 12; Windows and Linux), else on Windows the

@@ -139,13 +139,13 @@ impl H264Encoder {
             }
             return Err(Error::new(E_FAIL, skipped.join("; ")));
         }
-        // H.264 for a viewer that takes recovery frames (`EncoderConfig::recover`) on an NVIDIA GPU: NVIDIA's encoder
-        // directly, which keeps long-term references; Windows' encoder for it has no way to make a frame from an older
-        // one, and after a loss sent a keyframe each time.
-        if config.recover
-            && matches!(choice, EncoderChoice::Auto | EncoderChoice::Hardware)
-            && nvidia_gpu(device)
-        {
+        // H.264 on an NVIDIA GPU: NVIDIA's encoder directly. Windows' encoder for it (the NVIDIA H.264 Encoder MFT) went
+        // far over its bitrate while the picture moved fast (a window flung round a 2560x1440 screen, 2026-12-04: frames
+        // of 54 kB at 4 to 10 Mbit/s): the send queue filled, about 50 frames a second were held back, the estimate
+        // fell to 3 Mbit/s and 7 to 10 frames a second were shown; NVENC driven directly kept to the bitrate and to 60
+        // frames a second on the same links. It also keeps long-term references for a viewer that takes recovery
+        // frames (`EncoderConfig::recover`), which Windows' encoder cannot. `encode:mf` still forces Windows' encoder.
+        if choice == EncoderChoice::Auto && nvidia_gpu(device) {
             match open_vendor(EncoderChoice::Nvenc, device, config, config.format) {
                 Ok(backend) => return Ok(Self { backend, skipped }),
                 Err(error) => skipped.push(format!("Nvenc: {}", error.message())),
