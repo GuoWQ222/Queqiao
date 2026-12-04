@@ -966,6 +966,16 @@ fn save_picture(hwnd: HWND, path: &Path, from_screen: bool) -> std::io::Result<(
         let _ = DeleteDC(memory);
         ReleaseDC(None, screen);
     }
+    write_bmp(path, width, height, &pixels)
+}
+
+/// Writes `pixels` (BGRA, top row first) as a BMP file.
+pub(crate) fn write_bmp(
+    path: &Path,
+    width: i32,
+    height: i32,
+    pixels: &[u8],
+) -> std::io::Result<()> {
     // BMP: file header, info header (top-down rows), BGRA pixels.
     let mut file = Vec::with_capacity(54 + pixels.len());
     file.extend_from_slice(b"BM");
@@ -978,7 +988,7 @@ fn save_picture(hwnd: HWND, path: &Path, from_screen: bool) -> std::io::Result<(
     file.extend_from_slice(&1u16.to_le_bytes());
     file.extend_from_slice(&32u16.to_le_bytes());
     file.extend_from_slice(&[0; 24]);
-    file.extend_from_slice(&pixels);
+    file.extend_from_slice(pixels);
     std::fs::write(path, file)
 }
 
