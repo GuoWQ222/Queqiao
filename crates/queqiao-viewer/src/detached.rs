@@ -8,7 +8,10 @@
 //! (`Message::TrackInput`), the keyboard to that PC as the session window's does. Its title bar has the screen's tab and,
 //! at the top right, a button that puts the screen back into the session window (closing the window does the same);
 //! dragged by its tab and let go over the session window's title bar, it goes back as well. The session decides each of
-//! these (`FromWindow`), and ends the window with `close`.
+//! these (`FromWindow`), and ends the window with `close`. Below its title bar it has the session window's floating bar
+//! (2026-12-04, the user: the second window had none), its figures from the session; its buttons' commands go to the
+//! session window (the control center opens under this bar, End ends the session), but for full screen, which is this
+//! window's own.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,7 +22,9 @@ use std::time::{Duration, Instant};
 use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
 use queqiao_core::protocol::{Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
-use queqiao_display::{Presenter, ScreenAction, ScreenTab, Window, WindowEvent};
+use queqiao_display::{
+    Figures, Presenter, ScreenAction, ScreenTab, SessionOverlay, Window, WindowEvent,
+};
 use queqiao_transport::TrackSender;
 
 use crate::platform::describe;
@@ -41,6 +46,8 @@ pub(crate) enum ToWindow {
     Tab(ScreenTab),
     /// That PC's pointer shape, as the session window shows it (None: the usual arrow).
     Pointer(Option<PointerShape>),
+    /// The session's figures, for the bar (the delay's dot and the session's time).
+    Figures(Figures),
     Close,
 }
 
@@ -54,6 +61,8 @@ pub(crate) enum FromWindow {
     Merge,
     /// It could not be made, or its picture cannot be shown.
     Failed(String),
+    /// Tests (the screen tabs test): its bar's test ended, passed or not (its lines say how).
+    TestDone(bool),
 }
 
 /// A screen's own window, on its thread.
@@ -70,13 +79,15 @@ pub(crate) struct Detached {
 
 impl Detached {
     /// The window for `tab` (on video track `track`), as large as `size` (its picture), following the pointer from
-    /// where the tab was dragged off.
+    /// where the tab was dragged off; its bar's commands go to the session window `session` (`Window::raw_handle`).
     pub(crate) fn open(
         agent: &str,
         tab: ScreenTab,
         size: (u32, u32),
         track: u8,
         sender: TrackSender,
+        session: usize,
+        test: bool,
     ) -> Detached {
         let (to, inbox) = mpsc::channel();
         let (outbox, from) = mpsc::channel();
@@ -85,7 +96,11 @@ impl Detached {
         let failed = outbox.clone();
         let thread = std::thread::Builder::new()
             .name(format!("queqiao-screen{}", u32::from(screen) + 1))
-            .spawn(move || run(agent, tab, size, track, sender, inbox, outbox))
+            .spawn(move || {
+                run(
+                    agent, tab, size, track, sender, session, test, inbox, outbox,
+                )
+            })
             .map_err(|error| {
                 let _ = failed.send(FromWindow::Failed(format!("no thread: {error}")));
             })
@@ -128,6 +143,11 @@ impl Detached {
         let _ = self.to.send(ToWindow::Pointer(shape));
     }
 
+    /// The session's figures, for its bar.
+    pub(crate) fn set_figures(&mut self, figures: Figures) {
+        let _ = self.to.send(ToWindow::Figures(figures));
+    }
+
     /// What the window asked since the last call; a window whose thread ended by itself asks to go back.
     pub(crate) fn take(&mut self) -> Vec<FromWindow> {
         let mut asked: Vec<FromWindow> = self.from.try_iter().collect();
@@ -164,18 +184,21 @@ impl Drop for Detached {
 }
 
 /// The window's thread: its lines for the session's report.
+#[allow(clippy::too_many_arguments)]
 fn run(
     agent: String,
     tab: ScreenTab,
     size: (u32, u32),
     track: u8,
     sender: TrackSender,
+    session: usize,
+    test: bool,
     inbox: Receiver<ToWindow>,
     outbox: Sender<FromWindow>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Err(error) = show(
-        &agent, tab, size, track, &sender, &inbox, &outbox, &mut lines,
+        &agent, tab, size, track, &sender, session, test, &inbox, &outbox, &mut lines,
     ) {
         lines.push(error.clone());
         let _ = outbox.send(FromWindow::Failed(error));
@@ -190,6 +213,8 @@ fn show(
     size: (u32, u32),
     track: u8,
     sender: &TrackSender,
+    session: usize,
+    test: bool,
     inbox: &Receiver<ToWindow>,
     outbox: &Sender<FromWindow>,
     lines: &mut Vec<String>,
@@ -213,6 +238,19 @@ fn show(
             FromWindow::Moving { x, y }
         });
     })));
+    // The session window's bar, below the title bar; full screen is this window's (made after the window, so it goes
+    // first).
+    let mut overlay = match SessionOverlay::new(window.hwnd(), agent, crate::session::bar_buttons())
+    {
+        Ok(mut overlay) => {
+            overlay.commands_to(session, &[crate::session::MENU_FULL_SCREEN]);
+            Some(overlay)
+        }
+        Err(error) => {
+            lines.push(format!("bar: {}", describe(error)));
+            None
+        }
+    };
     let followed = window.follow_pointer();
     lines.push(format!(
         "window for screen {} made in {} ms on {gpu} ({}), decoder {}",
@@ -235,6 +273,8 @@ fn show(
     let mut pending_move: Option<Message> = None;
     let mut last_move = Instant::now();
     let (mut shown, mut lost, mut held_back) = (0u32, 0u32, 0u32);
+    // Tests: the bar's step, when the last one was taken, and whether all went as it should.
+    let mut bar_test: Option<(Instant, u8, bool)> = None;
     loop {
         if !window.pump() {
             // Gone without being asked (it never is: closing it asks to go back): back into the session window.
@@ -244,6 +284,19 @@ fn show(
         for event in window.take_events() {
             if let WindowEvent::Screen(ScreenAction::Merge) = event {
                 let _ = outbox.send(FromWindow::Merge);
+                continue;
+            }
+            // The bar's full screen (its other buttons are the session window's).
+            if let WindowEvent::Menu(id) = event {
+                if id == crate::session::MENU_FULL_SCREEN {
+                    let on = !window.is_full_screen();
+                    window.set_full_screen(on);
+                    lines.push(format!(
+                        "screen {}: full screen {}",
+                        u32::from(tab.screen) + 1,
+                        if on { "on" } else { "off" }
+                    ));
+                }
                 continue;
             }
             let pointer = matches!(
@@ -271,6 +324,64 @@ fn show(
                     sender.send_data(earlier.encode());
                 }
                 sender.send_data(message.encode());
+            }
+        }
+        if let Some(overlay) = overlay.as_mut() {
+            overlay.tick();
+            // Tests (the screen tabs test), once a picture shows, a step every 1.5 s: the bar kept out and seen on top
+            // there; its control center clicked (the session sees it open); full screen clicked on, then off again.
+            // The window is kept on top meanwhile (its bar with it): a program a scheduled task starts opens behind
+            // the window in front, which then covers the bar (2026-12-04: a browser on the test PC).
+            if test && shown > 0 {
+                let (since, step, ok) = bar_test.get_or_insert((Instant::now(), 0, true));
+                if *step < 5 && since.elapsed() >= Duration::from_millis(1500) {
+                    *since = Instant::now();
+                    match *step {
+                        0 => {
+                            let (_, detail) = overlay.bar_seen_for_test();
+                            lines.push(format!("bar test: before on top: {detail}"));
+                            window.set_always_on_top(true);
+                            overlay.keep_bar_out(true);
+                        }
+                        1 => {
+                            let (seen, detail) = overlay.bar_seen_for_test();
+                            let clicked = overlay.click_for_test(queqiao_display::BAR_MORE);
+                            *ok &= seen && clicked;
+                            lines.push(format!(
+                                "bar test: bar seen {seen} ({detail}); control center clicked {clicked}"
+                            ));
+                        }
+                        2 => {
+                            let clicked = overlay.click_for_test(crate::session::MENU_FULL_SCREEN);
+                            *ok &= clicked;
+                            lines.push(format!("bar test: full screen clicked {clicked}"));
+                        }
+                        3 => {
+                            let on = window.is_full_screen();
+                            let (seen, detail) = overlay.bar_seen_for_test();
+                            let clicked = overlay.click_for_test(crate::session::MENU_FULL_SCREEN);
+                            *ok &= on && seen && clicked;
+                            lines.push(format!(
+                                "bar test: full screen {on}, bar seen {seen} ({detail}); full screen clicked again \
+                                 {clicked}"
+                            ));
+                        }
+                        _ => {
+                            // No longer on top: the bar out of the topmost windows with it, still seen (the window is
+                            // at the top of the others now).
+                            window.set_always_on_top(false);
+                            let off = !window.is_full_screen();
+                            let (seen, detail) = overlay.bar_seen_for_test();
+                            *ok &= off && seen;
+                            lines.push(format!(
+                                "bar test: full screen off again {off}, not on top: bar seen {seen} ({detail}): {}",
+                                if *ok { "PASS" } else { "FAIL" }
+                            ));
+                            let _ = outbox.send(FromWindow::TestDone(*ok));
+                        }
+                    }
+                    *step += 1;
+                }
             }
         }
         if pending_move.is_some() && last_move.elapsed() >= MOVE_EVERY {
@@ -315,6 +426,11 @@ fn show(
                             .as_ref()
                             .and_then(queqiao_display::RemoteCursor::from_shape),
                     );
+                }
+                ToWindow::Figures(figures) => {
+                    if let Some(overlay) = overlay.as_mut() {
+                        overlay.set_figures(figures);
+                    }
                 }
                 ToWindow::Frame {
                     data,

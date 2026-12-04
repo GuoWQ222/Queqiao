@@ -61,6 +61,10 @@ const TAB_REACH: (i32, i32) = (16, 20);
 /// What the bar's window procedure needs: its layout and the session window it serves.
 struct BarState {
     owner: HWND,
+    /// Where its buttons' commands go: the window it is on, or the session window for a bar on a screen's own window
+    /// (`commands_to`), but for the commands in `own`.
+    target: HWND,
+    own: Vec<u16>,
     scale: f64,
     /// Each button's place (pixels, in the bar) and id.
     places: Vec<(RECT, u16)>,
@@ -200,6 +204,8 @@ impl SessionOverlay {
         BAR.with_borrow_mut(|state| {
             *state = Some(BarState {
                 owner,
+                target: owner,
+                own: Vec::new(),
                 scale,
                 places: Vec::new(),
                 hover: None,
@@ -242,6 +248,17 @@ impl SessionOverlay {
         };
         overlay.measure();
         Ok(overlay)
+    }
+
+    /// A bar on a screen's own window: its buttons' commands go to the session window `target` (`Window::raw_handle`), End
+    /// and the control center included, but for those in `own`, which the window it is on takes (full screen).
+    pub fn commands_to(&mut self, target: usize, own: &[u16]) {
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.target = HWND(target as *mut _);
+                state.own = own.to_vec();
+            }
+        });
     }
 
     /// Shows or hides the card of figures.
@@ -346,7 +363,7 @@ impl SessionOverlay {
 
     /// Tests: whether the bar is seen on the screen: the window Windows finds on top at a point of it near its left end
     /// (beside the name) is the bar itself (a copy of the screen cannot tell: it leaves the layered bar out over the
-    /// picture), with where it is.
+    /// picture), and it is always on top just when its window is; with where it is.
     pub fn bar_seen_for_test(&self) -> (bool, String) {
         let mut place = RECT::default();
         let _ = unsafe { GetWindowRect(self.bar, &mut place) };
@@ -373,14 +390,60 @@ impl SessionOverlay {
                 }
             )
         };
+        let mut window = RECT::default();
+        let _ = unsafe { GetWindowRect(self.owner, &mut window) };
+        // Whether the bar is above the window it belongs to (as an owned window always should be), and which is
+        // topmost.
+        let mut above = None;
+        let mut next = unsafe { GetWindow(self.bar, GW_HWNDNEXT) }.ok();
+        for _ in 0..2000 {
+            match next {
+                Some(window) if window == self.owner => {
+                    above = Some(true);
+                    break;
+                }
+                Some(window) if !window.0.is_null() => {
+                    next = unsafe { GetWindow(window, GW_HWNDNEXT) }.ok()
+                }
+                _ => {
+                    above = Some(false);
+                    break;
+                }
+            }
+        }
+        let topmost = crate::window::is_topmost;
+        let order = format!(
+            "bar {} its window (bar topmost {}, window topmost {})",
+            match above {
+                Some(true) => "above",
+                Some(false) => "BELOW",
+                None => "?",
+            },
+            topmost(self.bar),
+            topmost(self.owner)
+        );
+        let (corner, client) = crate::window::picture_area(self.owner);
         (
-            on_top == self.bar,
+            on_top == self.bar && topmost(self.bar) == topmost(self.owner),
             format!(
-                "bar at {},{} {}x{}, on top there: {what}",
+                "bar at {},{} {}x{}{}, on top there: {what}; its window at {},{} {}x{}, picture at {},{} {}x{}; {order}",
                 place.left,
                 place.top,
                 place.right - place.left,
-                place.bottom - place.top
+                place.bottom - place.top,
+                if unsafe { IsWindowVisible(self.bar) }.as_bool() {
+                    ""
+                } else {
+                    " (hidden)"
+                },
+                window.left,
+                window.top,
+                window.right - window.left,
+                window.bottom - window.top,
+                corner.x,
+                corner.y,
+                client.right,
+                client.bottom
             ),
         )
     }
@@ -1259,7 +1322,12 @@ extern "system" fn overlay_proc(
                 let (place, id) = state.places.iter().find(|(place, _)| {
                     (place.left..place.right).contains(&x) && (place.top..place.bottom).contains(&y)
                 })?;
-                Some((state.owner, *id, *place, state.scale))
+                let to = if state.own.contains(id) {
+                    state.owner
+                } else {
+                    state.target
+                };
+                Some((to, *id, *place, state.scale))
             });
             if let Some((owner, id, place, _)) = hit {
                 unsafe {

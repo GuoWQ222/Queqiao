@@ -148,6 +148,7 @@ Programs that capture the screen or show windows must run in the signed-in perso
 | Script | What it runs |
 |---|---|
 | `scripts\run_m2_local.ps1`, `scripts/run_m2_linux.sh` | A viewer and an agent by IP address, with the input test (`queqiao-viewer --listen <ip:port>`, `queqiao-agent --connect <ip:port>`) |
+| `scripts\run_tabs_local.ps1` | The session window's screen tabs on one Windows PC with Queqiao's display driver: a virtual screen added, shown, put in a window of its own (its floating bar there seen on top, its control center opened, full screen on and off), back, and taken away (`queqiao-viewer --screen-tabs-test`) |
 | `scripts\run_gamepad_local.ps1` | Game controllers end to end on one Windows PC with ViGEmBus: the viewer plays the controller test (`--gamepad-test`) to an agent by IP address, and `examples/gamepad_probe --watch` checks that XInput shows each state as sent (`gamepad_probe` alone plays two controllers through the agent's code and reads them back) |
 | `scripts\run_m3_local.ps1`, `scripts/run_m3_linux.sh` | The account mode with a server of its own: sessions, consent, the login window and device list, the main window, codecs |
 | `scripts\run_m4_local.ps1` | Adds a session forced through the relay (`--force network:relay`), helping (a code, a link, a fixed code), two sessions at once, a new account |

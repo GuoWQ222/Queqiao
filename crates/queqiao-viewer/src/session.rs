@@ -1132,6 +1132,12 @@ pub(crate) fn run_session(
     // Tests (--screen-tabs-test): 0 waiting, 1 "+" clicked, 2 the added screen shown, 3 the first tab clicked, 4 the
     // added tab closed, 9 done; since when; that PC's screens before.
     let mut tabs_test: (u8, Instant, u8) = (0, Instant::now(), 0);
+    // The tabs test's screen in a window of its own: the window's events it asks for, its bar's test's outcome
+    // (detached.rs), and whether the control center that bar asks for opened here.
+    let mut tabs_test_events: Vec<WindowEvent> = Vec::new();
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_mut))]
+    let mut detach_test: Option<bool> = None;
+    let mut panel_from_detached = false;
     // Tests (--super-screen-test): 0 nothing asked, 1 asked, 2 on (since then), 3 off asked, 4 done.
     let mut super_test: (u8, Instant) = (0, Instant::now());
     // Tests (--display-mode-test): 0 nothing asked yet, 1 the size asked for, 2 its own asked for again, 3 done.
@@ -1381,6 +1387,8 @@ pub(crate) fn run_session(
                         size,
                         track,
                         peer.track_sender(),
+                        window.raw_handle(),
+                        options.screen_tabs_test.is_some(),
                     ));
                     pointer_to_windows!();
                     lines.push(format!(
@@ -1494,40 +1502,10 @@ pub(crate) fn run_session(
     // window's title bar with the screens' tabs): the other PC's name with the delay's dot
     // and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
-    use queqiao_display::{BAR_END, BAR_MORE, BarButton, Figures, SessionOverlay};
-    let mut overlay = SessionOverlay::new(
-        window.hwnd(),
-        agent,
-        vec![
-            BarButton {
-                glyph: "\u{E8B7}",
-                label: tr("File transfer").to_string(),
-                id: MENU_FILE_TRANSFER,
-            },
-            BarButton {
-                glyph: "\u{E765}",
-                label: "Ctrl+Alt+Del".to_string(),
-                id: MENU_CTRL_ALT_DEL,
-            },
-            BarButton {
-                glyph: "\u{E740}",
-                label: tr("Full screen").to_string(),
-                id: MENU_FULL_SCREEN,
-            },
-            BarButton {
-                glyph: "\u{E713}",
-                label: tr("Control center").to_string(),
-                id: BAR_MORE,
-            },
-            BarButton {
-                glyph: "\u{E711}",
-                label: tr("End").to_string(),
-                id: BAR_END,
-            },
-        ],
-    )
-    .map_err(|e| lines.push(format!("overlay: {}", describe(e))))
-    .ok();
+    use queqiao_display::{BAR_MORE, Figures, SessionOverlay};
+    let mut overlay = SessionOverlay::new(window.hwnd(), agent, bar_buttons())
+        .map_err(|e| lines.push(format!("overlay: {}", describe(e))))
+        .ok();
     // Keys go to that PC for its own input method: this PC's never composes in the session window.
     lines.push(format!(
         "this PC's input method in the session window: {}",
@@ -1884,7 +1862,7 @@ pub(crate) fn run_session(
             };
             // The decoder's own word (NVDEC's name has no "D3D11" in it: the card said "CPU" for it, 2026-11-27).
             let place = if decoder.is_hardware() { "GPU" } else { "CPU" };
-            overlay.set_figures(Figures {
+            let figures = Figures {
                 relayed: status.relayed,
                 transport: status.transport,
                 relay: if status.relayed {
@@ -1905,7 +1883,13 @@ pub(crate) fn run_session(
                 picture: picture_size,
                 elapsed: started.elapsed(),
                 delays: stats.rtt_ms.iter().rev().take(40).rev().copied().collect(),
-            });
+            };
+            // The screens' own windows' bars too (their name's delay dot and the session's time).
+            #[cfg(any(windows, target_os = "linux"))]
+            for one in detached.iter_mut() {
+                one.set_figures(figures.clone());
+            }
+            overlay.set_figures(figures);
         }
         if end.is_some_and(|end| Instant::now() > end) {
             break;
@@ -1960,7 +1944,7 @@ pub(crate) fn run_session(
             }
         }
         // Tests (--annotate-test): drawing through the window's own events, as a person's.
-        let mut test_events = Vec::new();
+        let mut test_events = std::mem::take(&mut tabs_test_events);
         if let Some(test) = draw_test.as_mut() {
             let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
             let (events, picture_due) = test.events(
@@ -1969,7 +1953,7 @@ pub(crate) fn run_session(
                 picture_size,
                 window.client_size(),
             );
-            test_events = events;
+            test_events.extend(events);
             if picture_due {
                 due_pictures.push((Instant::now(), "viewer_annotation.bmp".into()));
             }
@@ -2596,6 +2580,10 @@ pub(crate) fn run_session(
                         }
                         FromWindow::Merge => back.push((at, "its button".into(), true)),
                         FromWindow::Failed(error) => back.push((at, error, false)),
+                        FromWindow::TestDone(ok) => {
+                            detach_test = Some(ok);
+                            back.push((at, "its test ended".into(), false));
+                        }
                     }
                 }
             }
@@ -2701,7 +2689,46 @@ pub(crate) fn run_session(
                     tabs_test = (3, Instant::now(), tabs_test.2);
                     click(first, lines);
                 }
+                // The added screen in a window of its own (Windows and Linux), as its tab dragged off: its bar's test
+                // there (detached.rs), the control center that bar opens here; then back in this window.
+                3 if !cfg!(any(windows, target_os = "linux")) => {
+                    tabs_test = (6, Instant::now(), tabs_test.2);
+                }
                 3 if waited >= Duration::from_secs(4)
+                    && let Some(added) =
+                        added.filter(|added| *added != usize::from(current_screen)) =>
+                {
+                    tabs_test = (5, Instant::now(), tabs_test.2);
+                    lines.push(format!(
+                        "screen tabs test: screen {} dragged off into a window of its own",
+                        added + 1
+                    ));
+                    tabs_test_events.push(WindowEvent::Screen(ScreenAction::Detach {
+                        screen: added.min(255) as u8,
+                        x: 0,
+                        y: 0,
+                    }));
+                }
+                5 => {
+                    if window.panel_open() {
+                        panel_from_detached = true;
+                        lines.push(
+                            "screen tabs test: the control center opened from that window's bar (closed again)"
+                                .into(),
+                        );
+                        window.open_panel((0, 0), &[]);
+                    }
+                    if detach_test.is_some() {
+                        tabs_test = (6, Instant::now(), tabs_test.2);
+                    } else if waited > Duration::from_secs(30) {
+                        lines.push(
+                            "screen tabs test: FAIL at step 5 (30 s): that window's bar test"
+                                .into(),
+                        );
+                        tabs_test.0 = 9;
+                    }
+                }
+                6 if waited >= Duration::from_secs(4)
                     && added.is_some_and(|added| added != usize::from(current_screen)) =>
                 {
                     tabs_test = (4, Instant::now(), tabs_test.2);
@@ -2709,13 +2736,23 @@ pub(crate) fn run_session(
                     click(&close, lines);
                 }
                 4 if added.is_none() && screen_count == tabs_test.2 => {
+                    let detached_ok = !cfg!(any(windows, target_os = "linux"))
+                        || (detach_test == Some(true) && panel_from_detached);
                     lines.push(format!(
-                        "screen tabs test: PASS (the added screen went; {screen_count} screens, screen {} shown)",
-                        current_screen + 1
+                        "screen tabs test: {} (the added screen went; {screen_count} screens, screen {} shown; in a \
+                         window of its own: its bar {}, the control center from it {})",
+                        if detached_ok { "PASS" } else { "FAIL" },
+                        current_screen + 1,
+                        match detach_test {
+                            Some(true) => "passed",
+                            Some(false) => "FAILED",
+                            None => "not tested",
+                        },
+                        if panel_from_detached { "opened" } else { "NOT opened" }
                     ));
                     tabs_test.0 = 9;
                 }
-                1 | 3 | 4 if waited > Duration::from_secs(30) => {
+                1 | 3 | 4 | 6 if waited > Duration::from_secs(30) => {
                     lines.push(format!(
                         "screen tabs test: FAIL at step {} (30 s)",
                         tabs_test.0
@@ -4147,6 +4184,40 @@ pub(crate) fn run_session(
         && test_done
         && pads_done
         && relay_test.is_none_or(|test| test.passed))
+}
+
+/// The session bar's buttons, on the session window and on each screen's own window (detached.rs): the other PC's name
+/// with the delay's dot and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center
+/// (everything else, grouped) and End.
+pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
+    use queqiao_display::{BAR_END, BAR_MORE, BarButton};
+    vec![
+        BarButton {
+            glyph: "\u{E8B7}",
+            label: tr("File transfer").to_string(),
+            id: MENU_FILE_TRANSFER,
+        },
+        BarButton {
+            glyph: "\u{E765}",
+            label: "Ctrl+Alt+Del".to_string(),
+            id: MENU_CTRL_ALT_DEL,
+        },
+        BarButton {
+            glyph: "\u{E740}",
+            label: tr("Full screen").to_string(),
+            id: MENU_FULL_SCREEN,
+        },
+        BarButton {
+            glyph: "\u{E713}",
+            label: tr("Control center").to_string(),
+            id: BAR_MORE,
+        },
+        BarButton {
+            glyph: "\u{E711}",
+            label: tr("End").to_string(),
+            id: BAR_END,
+        },
+    ]
 }
 
 /// Window input -> protocol messages. Pointer positions are mapped from the picture's place in the window

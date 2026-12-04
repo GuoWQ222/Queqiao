@@ -742,6 +742,12 @@ impl Window {
         self.hwnd
     }
 
+    /// The window's handle as a number, for another thread (a screen's own window's bar sends the session window its
+    /// commands: `SessionOverlay::commands_to`).
+    pub fn raw_handle(&self) -> usize {
+        self.hwnd.0 as usize
+    }
+
     /// The picture's child window (below the title bar): the swap chain's.
     pub fn picture_hwnd(&self) -> HWND {
         title_bar::picture(self.hwnd).unwrap_or(self.hwnd)

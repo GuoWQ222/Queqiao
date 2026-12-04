@@ -455,18 +455,27 @@ impl Window {
     /// Opens the control center (tests: with `groups` open: a group of the column, then one inside it), or closes it
     /// when it is open. `_anchor`: where Windows puts it; here it opens at the window's top right, under the bar.
     pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
+        self.open_panel_under(None, groups);
+    }
+
+    /// The control center at the top right of this window's picture, under the floating bar, or under the bar of a
+    /// screen's own window, whose picture's top right is `corner` (on the screen).
+    fn open_panel_under(&self, corner: Option<(i32, i32)>, groups: &[usize]) {
         if self.panel_open() {
             *self.center.borrow_mut() = None;
             return;
         }
         // At the top right, under the floating bar (which is below the title bar, in a window).
         let top = if self.bar_shown.get() { HEIGHT } else { 0 };
-        let position = self.screen_origin().map(|(x, y)| {
-            [
-                (x + self.size.0 as i32 - 610).max(x) as f32,
-                (y + top + 52) as f32,
-            ]
-        });
+        let position = match corner {
+            Some((right, top)) => Some([(right - 610).max(0) as f32, (top + 52) as f32]),
+            None => self.screen_origin().map(|(x, y)| {
+                [
+                    (x + self.size.0 as i32 - 610).max(x) as f32,
+                    (y + top + 52) as f32,
+                ]
+            }),
+        };
         let center = crate::desktop::control_center::ControlCenter::open(
             self.panel.borrow().clone(),
             self.checks.borrow().clone(),
@@ -1388,6 +1397,12 @@ impl Window {
         Hwnd(self.window as usize)
     }
 
+    /// The window's X id as a number, for another thread (a screen's own window's bar sends the session window its
+    /// commands: `SessionOverlay::commands_to`).
+    pub fn raw_handle(&self) -> usize {
+        self.window as usize
+    }
+
     /// Handles what came for the window. False once it was closed.
     pub fn pump(&mut self) -> bool {
         let mut pending = Vec::new();
@@ -1565,10 +1580,16 @@ impl Window {
                 }
             }
             // The session bar: a button's command, as the menu gives it (End closes the window, More opens the menu).
+            // From a screen's own window's bar: the same commands, the control center under that bar (data: 1, then
+            // the top right of that window's picture on the screen).
             Event::ClientMessage(message) if message.type_ == self.atoms._QUEQIAO_BAR => {
-                match message.data.as_data32()[0] as u16 {
+                let data = message.data.as_data32();
+                match data[0] as u16 {
                     crate::model::BAR_END => self.closed.set(true),
-                    crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
+                    crate::model::BAR_MORE => self.open_panel_under(
+                        (data[1] == 1).then_some((data[2] as i32, data[3] as i32)),
+                        &[],
+                    ),
                     id => self.events.borrow_mut().push(WindowEvent::Menu(id)),
                 }
             }
