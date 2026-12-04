@@ -650,6 +650,25 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
+    // Wi-Fi out of power save while the session is in front ([WifiLatency]): its packets come as they are sent, not in
+    // bursts. Let go when the app leaves the screen and when the session ends.
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val wifi = WifiLatency(context)
+        val lifecycle = (context as? androidx.activity.ComponentActivity)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> wifi.hold(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> wifi.hold(false)
+                else -> {}
+            }
+        }
+        // Told ON_START at once when the app is in front already.
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            wifi.hold(false)
+        }
+    }
     // Back in the app during a session: the phone's clipboard to the PC when new (Android lets an app read it only
     // while it has the focus).
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused

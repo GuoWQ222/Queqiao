@@ -290,6 +290,13 @@ Status (this file records what is done as it lands):
     screen, Message::Touch; Windows 8 and later, InjectTouchInput) and a virtual mouse (a small touchpad with the
     three buttons and a wheel, folding into a round button). Mouse pointer shows round left and right buttons at the
     bottom and a middle button and a wheel strip at the side.
+- 2026-12-04: Wi-Fi out of power save during a session on Android. A user's tablet on the same Wi-Fi as the PC (a
+  fast network) was choppy, its delay swinging between low and high. The app took no Wi-Fi lock, so Android let the
+  Wi-Fi chip doze between the router's beacons, and a device that mostly receives then gets its packets in bursts,
+  some held a few hundred milliseconds. Now a Wi-Fi lock is held while a session is in front (`WifiLatency.kt`): the
+  low-latency lock on Android 10 and later (power save off, and the chip's low-latency mode where it has one, while
+  the app is in front with the screen on), the high-performance lock on 8 and 9. It is let go when the app leaves the
+  screen and when the session ends; the e2e test checks both (`dumpsys wifi` lists it while held).
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

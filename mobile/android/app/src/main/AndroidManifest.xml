@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- A Wi-Fi lock while a session is in front (WifiLatency: Wi-Fi out of power save); granted at install. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- File transfers go on out of the app (FileTransferService, a data-sync foreground service) and show their
          progress in a notification (asked with the first transfer on Android 13+). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

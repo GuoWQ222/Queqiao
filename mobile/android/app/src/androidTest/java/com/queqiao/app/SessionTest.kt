@@ -247,6 +247,8 @@ class SessionTest {
         rule.onNodeWithTag("connect:$device").performScrollTo().performClick()
         rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
         picture("session")
+        // Wi-Fi out of power save while the session is in front (WifiLatency): Android lists the app's lock.
+        assertTrue("the session's Wi-Fi lock held", wifiLockHeld())
         turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
         edgeSwipe()
         gestures()
@@ -331,7 +333,15 @@ class SessionTest {
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("rail_controls") }
         picture("after")
+        // The session over: its Wi-Fi lock let go.
+        rule.waitUntil(5_000) { !wifiLockHeld() }
     }
+
+    /** Whether Android's Wi-Fi service lists the session's lock among those held (`dumpsys wifi`, WifiLockManager). */
+    private fun wifiLockHeld(): Boolean =
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys wifi").use { output ->
+            java.io.FileInputStream(output.fileDescriptor).use { String(it.readBytes()) }
+        }.contains("WifiLock{Queqiao:session ")
 
     /**
      * The touch gestures, as fingers make them: each one injected through the system's input (UiAutomation, the
