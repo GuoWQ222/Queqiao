@@ -302,6 +302,7 @@ class Engine private constructor(context: Context) {
         _pointerVisible.value = true
         _decoderLimit.value = 0
         _screen.value = Screen.Session(device)
+        SessionService.start(app, device.name)
         command(
             JSONObject().put(
                 "connect",
@@ -316,6 +317,7 @@ class Engine private constructor(context: Context) {
     fun disconnect() {
         command(JSONObject().put("disconnect", JSONObject()))
         _screen.value = Screen.Devices
+        SessionService.stop(app)
     }
 
     fun removeDevice(device: Device) {
@@ -651,6 +653,7 @@ class Engine private constructor(context: Context) {
                 val stage = s.optString("state")
                 if (stage == "ended" && connectPending) return
                 if (stage == "connecting" || stage == "failed" || stage == "busy") connectPending = false
+                if (stage == "ended" || stage == "failed" || stage == "busy") SessionService.stop(app)
                 _session.value = when (stage) {
                     "path" -> state.copy(
                         relayed = s.optBoolean("relayed"),
@@ -803,6 +806,7 @@ class Engine private constructor(context: Context) {
                 _session.value = SessionState()
                 _figures.value = Figures()
                 _screen.value = Screen.Session(Device(g.optString("id"), g.optString("name"), true, true))
+                SessionService.start(app, g.optString("name"))
             }
         }
     }

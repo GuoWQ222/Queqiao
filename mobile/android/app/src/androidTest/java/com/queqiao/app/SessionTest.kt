@@ -249,6 +249,8 @@ class SessionTest {
         picture("session")
         // Wi-Fi out of power save while the session is in front (WifiLatency): Android lists the app's lock.
         assertTrue("the session's Wi-Fi lock held", wifiLockHeld())
+        // The session's foreground service (SessionService), so that it goes on out of the app.
+        assertTrue("the session's foreground service", sessionServiceForeground())
         turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
         edgeSwipe()
         gestures()
@@ -337,9 +339,19 @@ class SessionTest {
         // offline (Wake up), not Connect.
         rule.waitUntil(20_000) { rule.exists("menu") && !rule.exists("rail_controls") }
         picture("after")
-        // The session over: its Wi-Fi lock let go.
+        // The session over: its Wi-Fi lock let go, its foreground service gone.
         rule.waitUntil(5_000) { !wifiLockHeld() }
+        rule.waitUntil(5_000) { !sessionServiceForeground() }
     }
+
+    /** Whether Android runs the app's SessionService as a foreground service (`dumpsys activity services`). */
+    private fun sessionServiceForeground(): Boolean =
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("dumpsys activity services ${rule.activity.packageName}").use { output ->
+                java.io.FileInputStream(output.fileDescriptor).use { String(it.readBytes()) }
+            }
+            .split("* ServiceRecord{")
+            .any { it.contains(".SessionService}") && it.contains("isForeground=true") }
 
     /** Whether Android's Wi-Fi service lists the session's lock among those held (`dumpsys wifi`, WifiLockManager). */
     private fun wifiLockHeld(): Boolean =

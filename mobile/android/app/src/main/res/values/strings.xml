@@ -241,6 +241,9 @@
     <string name="security_logged_out_title">Logged out</string>
     <string name="security_logged_out">The account\'s password was changed on another device, so this phone was logged out. Log in again with the new password.</string>
     <string name="files_channel">File transfers</string>
+    <string name="session_channel">Sessions</string>
+    <string name="session_notification_title">Connected to %1$s</string>
+    <string name="session_notification_text">Tap to go back to the session</string>
     <string name="files_notification_title">Transferring files</string>
     <plurals name="files_notification_text">
         <item quantity="one">%1$d file on its way</item>

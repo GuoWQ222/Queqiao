@@ -322,6 +322,18 @@ Status (this file records what is done as it lands):
   the phone's default one (that may still be Wi-Fi when the session has moved), and says so again each time the
   session comes onto mobile data; the Network page's path row names the network ("Direct · UDP · Wi-Fi"). The e2e
   test checks that the network is known during a session.
+- 2026-12-04: a session goes on out of the app on Android. The same user's PC log (17 sessions) showed six ending in
+  "ICE disconnected", each about 5 s after the tablet's app left the screen. Leaving the app pauses the session and
+  the session is meant to wait for its return, but Android freezes an app in the background that has no foreground
+  service (Xiaomi's HyperOS within seconds): the tablet answered nothing and the PC ended the session 40 s later. Now
+  a foreground service runs for as long as a session lasts (`SessionService.kt`, of the connected-device kind: no daily
+  limit, where data sync has 6 hours on Android 15; Android 14 lets it start only with one of a few permissions,
+  CHANGE_NETWORK_STATE, granted at install). Its quiet notification names the PC, goes back to the session when
+  tapped and has Disconnect; taking the app out of the recent apps ends the session. The e2e test checks that the
+  service runs during a session and is gone after (an app under test is never frozen, so the freeze itself is not
+  acted out there). The log also showed that the tablet had not been on the PC's network in those sessions (the
+  entries above took the user's word for it): it was behind a NAT with random ports and a pool of public addresses,
+  which punching now sweeps on each (DESIGN.md, "Direct paths past ICE").
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 
