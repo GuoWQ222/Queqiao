@@ -91,8 +91,12 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    GPU decodes it and the agent has an AV1 encoder: NVENC directly (API 12; Windows and Linux), else on Windows the
    GPU's AV1 encoder through Media Foundation (Intel Arc, AMD, NVIDIA with an older driver); otherwise H.265 where
    both GPUs do it (since 2026-11-26: on the test laptop's Iris Xe about 8 dB more than H.264 at 5 Mbit/s, docs/PARITY.md),
-   then H.264. NVENC's AV1 is 8-bit 4:2:0 from NV12; 4:4:4 and 10 bits stay H.265, separate switches (off by
-   default) that never change which codec Automatic takes. NVENC does not apply
+   then H.264. NVENC's AV1 is 8-bit 4:2:0 from NV12; 4:4:4 and 10 bits stay H.265. **Since 2026-11-28 H.265 4:4:4
+   comes before AV1:** the viewer asks for 4:4:4 by default wherever its GPU decodes H.265 4:4:4 (the control
+   center's switch turns it off), and Automatic then takes H.265 4:4:4 when this PC's encoder makes it too
+   (`automatic_codec`): in 4:2:0 text drawn with ClearType came out yellow on the user's laptop. So between two PCs
+   that both do H.265 4:4:4 (the RTX 5080 PC and the Iris Xe laptop) the picture is H.265 4:4:4, and AV1 is taken
+   only where 4:4:4 is not possible at both ends; 10 bits stays a switch, off by default. NVENC does not apply
    the keyframe scale to AV1 (its first picture got one frame's bits: 41 kB, 20.5 dB on the 5080 at 12.4 Mbit/s), so
    the buffer is 8 frames for each AV1 keyframe alone (165 kB, 35.6 dB; H.264 with the scale 255 kB, 33.7 dB) and one
    frame again right after (a larger buffer for every frame let P-frames reach 2.4x their share). Tested: the PC (RTX
