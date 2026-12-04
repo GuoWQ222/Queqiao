@@ -4098,9 +4098,11 @@ pub(crate) fn run_session(
     if relay_test.as_ref().is_some_and(|test| test.step < 4) {
         lines.push("relay test: FAIL (not finished)".into());
     }
+    // Every picture decoded was shown, or passed over for a newer one that was waiting already (not a failure: the
+    // viewer catching up; the report counts them).
     Ok(connected_after.is_some()
         && first_picture_after.is_some()
-        && stats.shown == stats.decoded
+        && stats.shown + stats.passed_over == stats.decoded
         && test_done
         && relay_test.is_none_or(|test| test.passed))
 }
