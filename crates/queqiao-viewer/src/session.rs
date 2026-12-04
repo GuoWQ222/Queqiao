@@ -694,8 +694,11 @@ pub(crate) fn run_session(
         _ => can_decode_av1,
     };
     // H.265: what this PC decodes (Intel's decoder: 4:4:4 and 10-bit too), and whether 4:4:4 and 10 bits are wanted.
-    // And the codecs in which the decoders made below take recovery frames (recover.rs).
+    // And the codecs in which the decoders made below take recovery frames (recover.rs); none with the test switch
+    // QUEQIAO_FORCE=recovery:off (a keyframe after each loss, as before them: to compare).
+    let recovery_off = queqiao_core::forced("recovery").as_deref() == Some("off");
     let (hevc_caps, recovery_caps) = queqiao_codec::decode_caps(device, context);
+    let recovery_caps = if recovery_off { 0 } else { recovery_caps };
     lines.push(format!(
         "H.265 this PC decodes: {}; recovery frames its decoders take: {}",
         queqiao_core::protocol::hevc::describe(hevc_caps),
@@ -803,7 +806,7 @@ pub(crate) fn run_session(
     let mut recovery = crate::recover::Recovery::telling(recovery_caps);
     if let Some(tell) = recovery.decoder_takes(
         decoder_codec,
-        queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
+        !recovery_off && queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
     ) {
         lines.push(format!(
             "recovery frames: {} {} them, unlike what the agent was told",
@@ -3474,7 +3477,8 @@ pub(crate) fn run_session(
                         ));
                         if let Some(tell) = recovery.decoder_takes(
                             codec,
-                            queqiao_codec::takes_recovery_frames(decoder.name(), codec),
+                            !recovery_off
+                                && queqiao_codec::takes_recovery_frames(decoder.name(), codec),
                         ) {
                             lines.push(format!(
                                 "recovery frames: {} {} them, unlike what the agent was told",
