@@ -1533,15 +1533,33 @@ fn gather_all(
                 .filter_map(|ip| extra(ip.into())),
         );
     }
+    // The other lines of this network (lines.rs, 2026-12-04): a few more sockets on the main address; those whose
+    // public address is on another line than the main socket's are kept and offered to ICE beside it (punching stays
+    // on the main socket: ICE checks every pair, and on a line that works it connects within a second).
+    let line_probes: Vec<Extra> =
+        if !relay_only && !main_is_tunnel && !ipv6_only && bind_ip.is_private() {
+            (0..crate::lines::probes(bind_ip))
+                .filter_map(|_| extra(bind_ip.into()))
+                .collect()
+        } else {
+            Vec::new()
+        };
     // The servers each socket asks: the first for its server-reflexive candidate, all of them for what its NAT does.
     let stun = crate::gather::nat_servers(servers);
     let deadline = ExtraDeadline::new(Instant::now());
-    let (gathered, found) = std::thread::scope(|scope| {
+    let (gathered, found, probed) = std::thread::scope(|scope| {
         let jobs: Vec<_> = extras
             .iter()
             .map(|extra| {
                 let (deadline, stun) = (&deadline, &stun);
                 scope.spawn(move || gather_extra(&extra.socket, extra.local, stun, deadline))
+            })
+            .collect();
+        let line_jobs: Vec<_> = line_probes
+            .iter()
+            .map(|probe| {
+                let (deadline, stun) = (&deadline, &stun);
+                scope.spawn(move || gather_extra(&probe.socket, probe.local, stun, deadline))
             })
             .collect();
         // A port on the router for the main socket; not through a VPN's or a proxy's tunnel.
@@ -1554,9 +1572,11 @@ fn gather_all(
         );
         deadline.main_done();
         let found: Vec<_> = jobs.into_iter().filter_map(|job| job.join().ok()).collect();
-        (gathered, found)
+        let probed: Vec<_> = line_jobs.into_iter().map(|job| job.join().ok()).collect();
+        (gathered, found, probed)
     });
     let gathered = gathered?;
+    let main_public = gathered.nat.as_ref().map(|nat| nat.public);
     let mut notes = gathered.notes;
     notes.extend(network_notes);
     // The candidates added first are preferred (str0m's local preference goes down by the order of each kind).
@@ -1574,13 +1594,58 @@ fn gather_all(
     if ipv6_only {
         nats.clear();
     }
+    // The main socket's candidates, then those of the sockets on other lines.
+    let mut own_candidates = gathered.candidates;
+    if let Some(main_public) = main_public
+        && !line_probes.is_empty()
+    {
+        let publics: Vec<Option<SocketAddr>> = probed
+            .iter()
+            .map(|found| {
+                found
+                    .as_ref()
+                    .and_then(|(_, _, nat)| nat.as_ref())
+                    .map(|nat| nat.public)
+            })
+            .collect();
+        let kept = crate::lines::keep(main_public, &publics);
+        if publics.iter().any(Option::is_some) {
+            crate::lines::learned(bind_ip, !kept.is_empty());
+        }
+        notes.push(format!(
+            "lines: {} more sockets on {bind_ip} seen at {}; {}",
+            publics.len(),
+            publics
+                .iter()
+                .map(|public| public.map_or("nothing".to_string(), |public| public.to_string()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if kept.is_empty() {
+                format!("no other line than {main_public}'s")
+            } else {
+                format!(
+                    "{} on other lines than {main_public}'s offered too",
+                    kept.len()
+                )
+            }
+        ));
+        for (index, (probe, found)) in line_probes.into_iter().zip(probed).enumerate() {
+            if let Some((candidates, probe_notes, _)) = found
+                && kept.contains(&index)
+            {
+                own_candidates.extend(candidates);
+                notes.extend(probe_notes);
+                extras.push(probe);
+            }
+        }
+    }
     let (first, then) = if main_is_tunnel {
         notes.push(format!(
             "{bind_ip} (the server connection's) is a tunnel, a VPN or a proxy: this PC's uplinks come first, it is the fallback"
         ));
-        (uplink_candidates, gathered.candidates)
+        (uplink_candidates, own_candidates)
     } else {
-        (gathered.candidates, uplink_candidates)
+        (own_candidates, uplink_candidates)
     };
     let candidates: Vec<Candidate> = first
         .into_iter()
