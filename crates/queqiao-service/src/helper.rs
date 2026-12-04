@@ -5,8 +5,8 @@
 //! - while asked to, captures a screen of that desktop and sends its pictures (at most 30 a second);
 //! - during a session, injects the agent's input there, but never on the person's own desktop ("Default"):
 //!   there the agent injects as the person, with the person's rights;
-//! - during a session, shows the session banner (with End) on any other desktop: the person's own banner is on
-//!   their desktop, out of sight on the sign-in, lock and UAC screens.
+//! - during a session, shows the session banner for 3 s when any other desktop comes up: the person's own banner
+//!   is on their desktop, out of sight on the sign-in, lock and UAC screens.
 //!
 //! It ends when the agent's channel closes, or at the first message it does not know.
 

@@ -300,12 +300,10 @@ impl Presence {
         gui::repaint();
     }
 
-    /// The banner for a session with `viewer`.
-    /// `may_hide`: the banner offers Hide (a device of this PC's own account; never for someone helping from another
-    /// account, who controls the mouse and could otherwise click the notice away).
-    pub fn session_started(&mut self, viewer: &str, may_hide: bool) -> Result<()> {
+    /// The banner for a session with `viewer`, for 3 s.
+    pub fn session_started(&mut self, viewer: &str) -> Result<()> {
         self.menu.viewer = Some(viewer.to_string());
-        self.banner = Some(SessionBanner::show_with(viewer, may_hide)?);
+        self.banner = Some(SessionBanner::show(viewer)?);
         self.end_reported = false;
         self.refresh();
         Ok(())
@@ -330,21 +328,14 @@ impl Presence {
         }
     }
 
-    /// Presses End on the banner (for tests).
+    /// Ends the session as the person at this PC can (for tests).
     pub fn press_end(&self) {
         if let Some(banner) = &self.banner {
             banner.press_end();
         }
     }
 
-    /// Presses Hide on the banner (for tests: the same path as a click).
-    pub fn press_hide(&self) {
-        if let Some(banner) = &self.banner {
-            banner.press_hide();
-        }
-    }
-
-    /// The person at this PC hid the banner for the rest of the session (Hide).
+    /// The banner's 3 s are over (it is not shown again in this session).
     pub fn banner_hidden(&self) -> bool {
         self.banner.as_ref().is_some_and(SessionBanner::hidden)
     }
@@ -352,7 +343,7 @@ impl Presence {
     /// The banner keeps itself above other windows (the GUI thread raises it).
     pub fn raise_banner(&self) {}
 
-    /// The banner stays in sight (it raises itself every 2 s) unless the person hid it; true while one is shown.
+    /// The banner stays in sight for its 3 s (it raises itself every 2 s); true while one is shown.
     pub fn keep_banner_shown(&self) -> bool {
         self.banner.as_ref().is_some_and(|banner| !banner.hidden())
     }

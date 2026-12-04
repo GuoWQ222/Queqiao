@@ -1,9 +1,9 @@
 //! What the person at the controlled PC sees and can do (security point 2: nothing happens unseen):
 //! - a tray icon whenever the agent runs, with a menu: end the session, let this account's devices control
 //!   the PC, ask before each session, quit;
-//! - a banner at the top of the screen during every session, with Hide (the person at the PC hides it for the rest of
-//!   the session: it covered what they were doing, 2026-12-02; the tray icon still shows the session and ends it) and
-//!   End;
+//! - a banner at the top of the screen when a session starts, naming who controls the PC, for 3 s and then gone (no
+//!   buttons: it covered what the person was doing, 2026-12-05; the tray icon shows the session all along and its
+//!   menu ends it);
 //! - a prompt (Allow / Deny, denied after a countdown) before a session when the PC asks first.
 //!
 //! All on one thread (the agent's UI thread), polled with [`Presence::next`].
@@ -32,13 +32,13 @@ use crate::tray::*;
 const TRAY_CALLBACK: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 // The window's own ids (the menu's are in tray.rs).
+/// End on the service helper's banner: only pressed by tests now (the banner has no buttons).
 const ID_END: u16 = 210;
-const ID_HIDE: u16 = 221;
-/// The banner: its size, and where its text and buttons go (Hide left of End).
-const BANNER_SIZE: (i32, i32) = (520, 40);
-const BANNER_TEXT: [i32; 4] = [14, 11, 316, 20];
-const BANNER_HIDE: [i32; 4] = [340, 6, 84, 28];
-const BANNER_END: [i32; 4] = [430, 6, 84, 28];
+/// The banner: its size, and where its text goes.
+const BANNER_SIZE: (i32, i32) = (400, 40);
+const BANNER_TEXT: [i32; 4] = [16, 11, 368, 20];
+/// How long the banner shows when a session starts (the user's call, 2026-12-05).
+pub(crate) const BANNER_SHOWN: Duration = Duration::from_secs(3);
 pub(crate) const ID_NEW_CODE: u16 = 213;
 pub(crate) const ID_HELP_CLOSE: u16 = 214;
 const ID_COPY_INVITATION: u16 = 218;
@@ -70,10 +70,10 @@ pub struct Presence {
     tray: HWND,
     tray_shown: bool,
     banner: Option<Form>,
-    /// The person at this PC hid the banner (Hide): not shown again in this session.
+    /// The banner's 3 s are over: not shown again in this session.
     banner_hidden: bool,
-    /// The banner of this session offers Hide (a device of this PC's own account).
-    banner_may_hide: bool,
+    /// When the banner goes (BANNER_SHOWN after the session started).
+    banner_until: Option<Instant>,
     /// The help window (help ID and code), while help requests are open.
     help: Option<Form>,
     /// The help window's invitation text and its status line.
@@ -156,7 +156,7 @@ impl Presence {
             tray_shown: false,
             banner: None,
             banner_hidden: false,
-            banner_may_hide: false,
+            banner_until: None,
             prompt: None,
             help: None,
             update: None,
@@ -189,15 +189,13 @@ impl Presence {
         self.menu.ask = ask;
     }
 
-    /// The banner for a session with `viewer`.
-    /// `may_hide`: the banner offers Hide (a device of this PC's own account; never for someone helping from another
-    /// account, who controls the mouse and could otherwise click the notice away).
-    pub fn session_started(&mut self, viewer: &str, may_hide: bool) -> Result<()> {
+    /// The banner for a session with `viewer`, for BANNER_SHOWN.
+    pub fn session_started(&mut self, viewer: &str) -> Result<()> {
         self.menu.viewer = Some(viewer.to_string());
         self.banner = None;
         self.banner_hidden = false;
-        self.banner_may_hide = may_hide;
-        let form = banner_form(viewer, may_hide)?;
+        self.banner_until = Some(Instant::now() + BANNER_SHOWN);
+        let form = banner_form(viewer)?;
         form.show();
         // The drawing on this PC's screen lies below it (annotation.rs).
         crate::annotation::set_banner_window(Some(form.hwnd.0 as usize));
@@ -210,6 +208,7 @@ impl Presence {
         self.menu.viewer = None;
         self.banner = None;
         self.banner_hidden = false;
+        self.banner_until = None;
         crate::annotation::set_banner_window(None);
         self.update_tray();
     }
@@ -245,21 +244,12 @@ impl Presence {
         }
     }
 
-    /// Presses End on the banner (for tests).
+    /// Chooses End session in the tray menu (for tests: the same path as the menu).
     pub fn press_end(&self) {
-        if let Some(banner) = &self.banner {
-            banner.post(ID_END);
-        }
+        crate::forms::push_action(self.tray, MENU_END);
     }
 
-    /// Presses Hide on the banner (for tests: the same path as a click).
-    pub fn press_hide(&self) {
-        if let Some(banner) = &self.banner {
-            banner.post(ID_HIDE);
-        }
-    }
-
-    /// The person at this PC hid the banner for the rest of the session (Hide).
+    /// The banner's 3 s are over (it is not shown again in this session).
     pub fn banner_hidden(&self) -> bool {
         self.banner_hidden
     }
@@ -295,11 +285,11 @@ impl Presence {
         }
     }
 
-    /// Shows the session banner again if something hid or minimised it, above the other always-on-top windows (the
-    /// security review of 2026-11-22: a program of the person could hide it; at High integrity their ordinary programs
-    /// cannot reach it, elevated ones still could). True if it had to.
+    /// Shows the session banner again if something hid or minimised it during its 3 s, above the other always-on-top
+    /// windows (the security review of 2026-11-22: a program of the person could hide it; at High integrity their
+    /// ordinary programs cannot reach it, elevated ones still could). True if it had to.
     pub fn keep_banner_shown(&self) -> bool {
-        // Hidden by the person at this PC: theirs to decide (the tray icon still shows the session).
+        // Its 3 s are over (the tray icon still shows the session).
         if self.banner_hidden {
             return false;
         }
@@ -754,6 +744,14 @@ impl Presence {
                 }
             }
         }
+        // The banner goes after its 3 s.
+        if self
+            .banner_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.banner_until = None;
+            self.hide_banner();
+        }
         // The update window's buttons, and its closing.
         if let Some(action) = self.update.as_ref().and_then(|window| window.take()) {
             return Some(match action {
@@ -807,13 +805,7 @@ impl Presence {
                 self.prompt = None;
                 Some(PresenceEvent::Consent(false))
             }
-            ID_END | MENU_END => Some(PresenceEvent::EndSession),
-            // Only where the banner offers it (a posted ID_HIDE elsewhere does nothing).
-            ID_HIDE if self.banner_may_hide => {
-                self.hide_banner();
-                None
-            }
-            ID_HIDE => None,
+            MENU_END => Some(PresenceEvent::EndSession),
             SHOW_MENU => self.show_menu(),
             // "Change password" on an account notice: as in Settings.
             NOTICE_PASSWORD => self.choose(MENU_CHANGE_PASSWORD),
@@ -1123,8 +1115,8 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// The banner's window: who controls this PC, then Hide and End.
-fn banner_form(viewer: &str, may_hide: bool) -> Result<Form> {
+/// The banner's window: who controls this PC, no buttons.
+fn banner_form(viewer: &str) -> Result<Form> {
     let form = Form::create(tr("Queqiao"), BANNER_SIZE.0, BANNER_SIZE.1, Kind::Banner)?;
     form.label(
         &format!(
@@ -1133,31 +1125,38 @@ fn banner_form(viewer: &str, may_hide: bool) -> Result<Form> {
         ),
         BANNER_TEXT,
     )?;
-    if may_hide {
-        form.button(tr("Hide"), ID_HIDE, false, BANNER_HIDE)?;
-    }
-    form.button(tr("End"), ID_END, false, BANNER_END)?;
     Ok(form)
 }
 
-/// The session banner on its own, for the service's desktop helper: on the sign-in, lock and UAC screens there is
-/// no tray, and the person's own banner is on their desktop, out of sight. The same look, with End. Made and
-/// pumped on one thread, which must be on the desktop it is to appear on.
+/// The session banner on its own, for the service's desktop helper: on the sign-in, lock and UAC screens the
+/// person's own banner is on their desktop, out of sight. The same look, for the same 3 s each time one of those
+/// screens comes up. Made and pumped on one thread, which must be on the desktop it is to appear on.
 pub struct SessionBanner {
     form: Form,
+    until: Instant,
+    hidden: std::cell::Cell<bool>,
 }
 
 impl SessionBanner {
-    /// Without Hide: the helper does not know who is controlling (the sign-in, lock and UAC screens are brief).
     pub fn show(viewer: &str) -> Result<SessionBanner> {
-        let form = banner_form(viewer, false)?;
+        let form = banner_form(viewer)?;
         form.show();
-        Ok(SessionBanner { form })
+        Ok(SessionBanner {
+            form,
+            until: Instant::now() + BANNER_SHOWN,
+            hidden: std::cell::Cell::new(false),
+        })
     }
 
-    /// Handles window messages for up to `wait_ms`; true once End was pressed.
+    /// Handles window messages for up to `wait_ms` and hides the banner once its 3 s are over; true once End was
+    /// pressed (only tests do: [`SessionBanner::press_end`]).
     pub fn end_pressed(&self, wait_ms: u32) -> bool {
-        matches!(self.form.next_command(wait_ms), Some(ID_END))
+        let pressed = matches!(self.form.next_command(wait_ms), Some(ID_END));
+        if !self.hidden.get() && Instant::now() >= self.until {
+            self.hidden.set(true);
+            let _ = unsafe { ShowWindow(self.form.hwnd, SW_HIDE) };
+        }
+        pressed
     }
 
     /// Presses End (for tests: the same path as a click).

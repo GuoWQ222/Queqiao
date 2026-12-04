@@ -1437,9 +1437,7 @@ fn session_with(
     } = permissions;
     // Told once per secure desktop that someone helping cannot operate it.
     let mut secure_refused_told = false;
-    // Hide on the banner only for the account's own devices: someone helping from another account controls the mouse
-    // and could click the notice away.
-    ui.session_started(viewer, !helper)
+    ui.session_started(viewer)
         .map_err(|e| format!("the banner could not be shown, so the session is refused: {e}"))?;
     let _banner = BannerGuard(ui);
     // macOS: the display wakes and the Mac stays awake while the session lasts.

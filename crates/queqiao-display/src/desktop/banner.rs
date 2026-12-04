@@ -1,7 +1,7 @@
 //! The banner during a session and the consent prompt on Linux and macOS (Windows: presence.rs), drawn by the GUI.
-//! Nothing happens unseen: the banner stays above other windows during every session, names who controls the PC, and
-//! its End button ends the session. Its Hide button lets the person at the PC hide it for the rest of the session (it
-//! covered what they were doing: the user, 2026-12-02); they chose to, and the tray icon still shows the session. The prompt denies unless Allow is pressed: Enter, Esc, closing it and the
+//! Nothing happens unseen: when a session starts the banner names who controls the PC, above other windows, for 3 s,
+//! then goes (no buttons: it covered what the person was doing, the user, 2026-12-05); the tray icon shows the
+//! session all along and its menu ends it. The prompt denies unless Allow is pressed: Enter, Esc, closing it and the
 //! countdown all deny, as on Windows.
 
 use std::sync::{Arc, Mutex};
@@ -14,13 +14,16 @@ use super::Hwnd;
 use super::Result;
 use super::gui::{self, Opened, View};
 
-/// The banner's look: a dark bar, 520 x 40 as on Windows, at the top in the middle.
-const BANNER_SIZE: [f32; 2] = [520.0, 40.0];
+/// The banner's look: a dark bar, 400 x 40 as on Windows, at the top in the middle.
+const BANNER_SIZE: [f32; 2] = [400.0, 40.0];
+/// How long it shows (as on Windows).
+const BANNER_SHOWN: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct BannerState {
+    /// The window was closed (the window manager's keys), or a test ended the session.
     end_pressed: bool,
-    /// Hide was pressed: not shown again in this session.
+    /// Its 3 s are over: not shown again in this session.
     hidden: bool,
 }
 
@@ -30,10 +33,10 @@ struct BannerView {
     left: f32,
     /// When it was last put above other windows.
     raised: Option<Instant>,
-    /// The window was told to hide (after Hide).
+    /// The window was told to hide (its 3 s are over).
     hidden: bool,
-    /// It offers Hide (a device of this PC's own account).
-    may_hide: bool,
+    /// When it goes.
+    until: Instant,
 }
 
 impl View for BannerView {
@@ -49,7 +52,13 @@ impl View for BannerView {
     }
 
     fn draw(&mut self, ctx: &egui::Context) -> bool {
-        // Hidden by the person at this PC (Hide): neither drawn nor raised again in this session.
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero()
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.hidden = true;
+        }
+        // Its 3 s are over: neither drawn nor raised again in this session.
         if self.state.lock().is_ok_and(|state| state.hidden) {
             if !self.hidden {
                 self.hidden = true;
@@ -98,23 +107,10 @@ impl View for BannerView {
                         egui::RichText::new(&self.text)
                             .color(egui::Color32::from_rgb(0xF0, 0xF0, 0xF0)),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr("End")).clicked()
-                            && let Ok(mut state) = self.state.lock()
-                        {
-                            state.end_pressed = true;
-                        }
-                        // Right to left: Hide comes left of End.
-                        if self.may_hide
-                            && ui.button(tr("Hide")).clicked()
-                            && let Ok(mut state) = self.state.lock()
-                        {
-                            state.hidden = true;
-                            ctx.request_repaint();
-                        }
-                    });
                 });
             });
+        // Drawn again when its time is up, to go.
+        ctx.request_repaint_after(left);
         true
     }
 
@@ -130,17 +126,11 @@ impl View for BannerView {
 pub struct SessionBanner {
     _opened: Opened,
     state: Arc<Mutex<BannerState>>,
-    may_hide: bool,
 }
 
 impl SessionBanner {
-    /// Without Hide (the service's helper at the sign-in or lock screen: it does not know who is controlling).
+    /// The banner for a session with `viewer`, for 3 s.
     pub fn show(viewer: &str) -> Result<SessionBanner> {
-        Self::show_with(viewer, false)
-    }
-
-    /// `may_hide`: with Hide, for a device of this PC's own account.
-    pub fn show_with(viewer: &str, may_hide: bool) -> Result<SessionBanner> {
         let state = Arc::new(Mutex::new(BannerState::default()));
         let width = crate::platform::screen_width().unwrap_or(1280.0);
         let view = BannerView {
@@ -152,12 +142,11 @@ impl SessionBanner {
             left: ((width - BANNER_SIZE[0]) / 2.0).max(0.0),
             raised: None,
             hidden: false,
-            may_hide,
+            until: Instant::now() + BANNER_SHOWN,
         };
         Ok(SessionBanner {
             _opened: gui::open(Box::new(view))?,
             state,
-            may_hide,
         })
     }
 
@@ -166,7 +155,8 @@ impl SessionBanner {
         self._opened.hwnd()
     }
 
-    /// True once End was pressed (`wait_ms`: Windows pumps its window that long; here the GUI thread draws it).
+    /// True once the window was closed or a test ended the session (`wait_ms`: Windows pumps its window that long;
+    /// here the GUI thread draws it).
     pub fn end_pressed(&self, wait_ms: u32) -> bool {
         let pressed = self.state.lock().is_ok_and(|state| state.end_pressed);
         if !pressed && wait_ms > 0 {
@@ -175,24 +165,14 @@ impl SessionBanner {
         pressed || self.state.lock().is_ok_and(|state| state.end_pressed)
     }
 
-    /// Presses End (for tests: the same path as a click).
+    /// Ends the session as closing the banner does (for tests).
     pub fn press_end(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.end_pressed = true;
         }
     }
 
-    /// Presses Hide (for tests: the same path as a click; nothing where it is not offered).
-    pub fn press_hide(&self) {
-        if !self.may_hide {
-            return;
-        }
-        if let Ok(mut state) = self.state.lock() {
-            state.hidden = true;
-        }
-    }
-
-    /// The person at this PC hid it (Hide).
+    /// Its 3 s are over.
     pub fn hidden(&self) -> bool {
         self.state.lock().is_ok_and(|state| state.hidden)
     }

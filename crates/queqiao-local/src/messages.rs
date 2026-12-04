@@ -30,8 +30,8 @@ pub enum ToHelper {
     },
     /// A remote session started (true) or ended (false): input is taken only during one.
     Session(bool),
-    /// The session banner for this viewer (None: none): the helper shows it, with End, whenever the desktop that
-    /// takes input is not the person's own (the person's own banner is on their desktop, out of sight there).
+    /// The session banner for this viewer (None: none): the helper shows it for 3 s whenever the desktop that takes
+    /// input becomes one not the person's own (the person's own banner is on their desktop, out of sight there).
     Banner(Option<String>),
 }
 
