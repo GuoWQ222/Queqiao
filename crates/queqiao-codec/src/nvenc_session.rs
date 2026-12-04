@@ -81,13 +81,24 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> sys::GUID {
     }
 }
 
-/// The preset to use: P1 unless `QUEQIAO_NVENC_PRESET` names another (for measurements).
-fn chosen_preset() -> (usize, sys::GUID) {
+/// Frame rates up to this take preset P4, faster ones P1 (`preset_for`).
+const QUALITY_PRESET_FPS: u32 = 60;
+
+/// The preset for a picture of `fps` frames a second (the user's choice, 2026-12-05, after measuring H.264 at
+/// 2560x1440 on an RTX 5080 with codec_probe and encode_probe): P4 up to `QUALITY_PRESET_FPS`, at the same data rate
+/// about as sharp as Windows' encoder from 4 Mbit/s on (P1 was 4 to 9 dB of luma PSNR below it) for 2.69 ms a 1080p
+/// frame (P1 1.85); P1 above, the fastest, as a 240 Hz screen leaves 4.2 ms a frame.
+fn preset_for(fps: u32) -> usize {
+    if fps <= QUALITY_PRESET_FPS { 4 } else { 1 }
+}
+
+/// The preset to use: `preset_for`, unless `QUEQIAO_NVENC_PRESET` names another (for measurements).
+fn chosen_preset(fps: u32) -> (usize, sys::GUID) {
     let number = std::env::var("QUEQIAO_NVENC_PRESET")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|n| (1..=7).contains(n))
-        .unwrap_or(1);
+        .unwrap_or_else(|| preset_for(fps));
     (number, PRESETS[number - 1])
 }
 
@@ -333,7 +344,7 @@ impl Session {
         preset.presetCfg.version = CONFIG_VER;
         let tuning = sys::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         let get_preset = function(self.api.nvEncGetEncodePresetConfigEx)?;
-        let (preset_number, preset_guid) = chosen_preset();
+        let (preset_number, preset_guid) = chosen_preset(config.fps.max(1));
         let preset_status =
             unsafe { get_preset(self.session, codec, preset_guid, tuning, &mut preset) };
         self.check(preset_status, "preset")?;
@@ -759,6 +770,14 @@ mod recovery_tests {
             }
         }
         (recovery, marked)
+    }
+
+    #[test]
+    fn the_preset_is_p4_up_to_60_frames_a_second_and_p1_above() {
+        assert_eq!(super::preset_for(30), 4);
+        assert_eq!(super::preset_for(60), 4);
+        assert_eq!(super::preset_for(61), 1);
+        assert_eq!(super::preset_for(240), 1);
     }
 
     #[test]

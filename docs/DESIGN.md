@@ -79,6 +79,13 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    6 s; direct NVENC kept to its bitrate and to 60 frames a second, 22 to 23 shown on an 8 Mbit/s link losing 2 %
    and on a 30 Mbit/s link losing 8 %, and with recovery frames (long-term references, which Media Foundation cannot
    keep) 39 to 42 on the latter. `QUEQIAO_FORCE=encode:mf` still forces Media Foundation's encoder.
+   Its preset (2026-12-05, the user's choice): P4 up to 60 frames a second, P1 above. Measured at the same actual data
+   rate (codec_probe, H.264 2560x1440, a scrolling page, median luma PSNR; the rates came out well under the targets,
+   so each encoder was swept over 2 to 16 Mbit/s and compared where the curves meet): normal scrolling at 1.6 / 2.5 /
+   4.0 / 5.5 Mbit/s, Media Foundation 37.6 / 48.7 / 55.3 / 60.1 dB, P1 31.2 / 39.2 / 48.8 / 55.0, P4 34.9 / 44.5 /
+   55.2 / 61.7, P5 37.4 / 47.1 / 57.2 / -; slow scrolling P4 within 0.1 to 2.6 dB of Media Foundation. Encode time
+   for a 1080p frame (encode_probe, median / p95): Media Foundation 2.26 / 3.26 ms, P1 1.85 / 2.57, P3 2.34 / 3.47,
+   P4 2.69 / 3.69, P5 3.22 / 4.13; above 60 frames a second (a 240 Hz screen leaves 4.2 ms a frame) P1 stays.
    **AV1 is the default where both ends can (user decision 2026-11-25: "AV1 encoding as the default, the existing
    encoding as fallback"):** with the viewer's codec on Automatic (its default) the agent makes AV1 when the viewer's
    GPU decodes it and the agent has an AV1 encoder: NVENC directly (API 12; Windows and Linux), else on Windows the
