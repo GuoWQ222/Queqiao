@@ -55,13 +55,13 @@ const NAV_STEP: f32 = 40.0;
 const DEVICE_ROW: f32 = 36.0;
 // The Devices page (the user's design, 2026-12-05; as Windows'): the painting at its top with the chosen device's
 // state, name and line and its gold button on it; the tools under it as cards; the latest connections.
-const PAINTING: f32 = 262.0;
-const PILL_Y: f32 = 52.0;
-const NAME_Y: f32 = 82.0;
-const LINE_Y: f32 = 132.0;
-const GO_BUTTON: [f32; 4] = [LEFT, 174.0, 150.0, 40.0];
+const PAINTING: f32 = 274.0;
+const PILL_Y: f32 = 74.0;
+const NAME_Y: f32 = 100.0;
+const LINE_Y: f32 = 150.0;
+const GO_BUTTON: [f32; 4] = [LEFT, 186.0, 150.0, 40.0];
 /// How wide the name and the line on the painting may go (as Windows': the magpies come in after them).
-const NAME_WIDTH: f32 = 340.0;
+const NAME_WIDTH: f32 = 320.0;
 const LINE_WIDTH: f32 = 430.0;
 fn actions() -> [f32; 4] {
     [LEFT, PAINTING + 18.0, content(), 56.0]
@@ -172,7 +172,7 @@ impl MainView {
         let painter = ui.painter().clone();
         painter.rect_filled(side, CornerRadius::ZERO, theme::SIDE_BG);
         // The magpie and the name.
-        let logo = at(16.0, 8.0, 40.0, 40.0);
+        let logo = at(16.0, 22.0, 40.0, 40.0);
         painter.rect_filled(logo, CornerRadius::same(12), SIDE_BADGE);
         if let Some(texture) = self.pictures.as_ref().and_then(|p| p.logo.as_ref()) {
             painter.image(
@@ -184,20 +184,20 @@ impl MainView {
         }
         theme::text_in(
             &painter,
-            at(66.0, 10.0, SIDEBAR - 76.0, 36.0),
+            at(66.0, 24.0, SIDEBAR - 76.0, 36.0),
             Align2::LEFT_CENTER,
             tr("Queqiao"),
             theme::bold(22.0),
             theme::WHITE,
         );
         // My devices, and their count.
-        let label = at(18.0, 62.0, 186.0, 20.0);
+        let label = at(18.0, 78.0, 186.0, 20.0);
         theme::text_in(
             &painter,
             label,
             Align2::LEFT_CENTER,
             tr("My devices"),
-            theme::regular(12.0),
+            theme::regular(14.0),
             theme::SIDE_MUTED,
         );
         if !shown.devices.is_empty() {
@@ -206,11 +206,11 @@ impl MainView {
                 label,
                 Align2::RIGHT_CENTER,
                 &shown.devices.len().to_string(),
-                theme::regular(12.0),
+                theme::regular(14.0),
                 theme::SIDE_MUTED,
             );
         }
-        let list = at(10.0, 84.0, SIDEBAR - 20.0, 216.0 + taller());
+        let list = at(10.0, 102.0, SIDEBAR - 20.0, 198.0 + taller());
         let chosen = (shown.page == Page::Devices)
             .then(|| self.chosen(shown).map(|device| device.id.clone()))
             .flatten();
@@ -1529,6 +1529,7 @@ pub(crate) fn save_samples(folder: &std::path::Path) -> std::io::Result<Vec<&'st
             now.account = sample.account;
             now.devices = sample.devices;
             now.connections = sample.connections;
+            now.page = sample.page;
         }
         super::gui::repaint();
         std::thread::sleep(std::time::Duration::from_millis(900));

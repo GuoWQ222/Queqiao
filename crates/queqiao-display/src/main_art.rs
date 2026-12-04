@@ -100,11 +100,13 @@ fn stars(out: &mut Pixmap, width: f32, height: f32) {
     }
 }
 
-/// Tests: the Devices page for a made-up account (no real PC's name).
+/// Tests: the main window for a made-up account (no real PC's name).
 #[allow(dead_code)]
 pub(crate) struct Sample {
     /// The picture's name.
     pub name: &'static str,
+    /// The page shown.
+    pub page: crate::model::Page,
     pub user: &'static str,
     pub account: crate::model::AccountState,
     /// This PC first; the page shows the first device that is not this PC.
@@ -113,10 +115,11 @@ pub(crate) struct Sample {
     pub connections: Vec<crate::model::ConnectionRow>,
 }
 
-/// Tests: a device online (with its recent connections), one offline, one being controlled, this PC alone, logged out.
+/// Tests: the Devices page for a device online (with its recent connections), one offline, one being controlled,
+/// this PC alone, logged out; then the other pages (on white, the window's own buttons dark there on Windows).
 #[allow(dead_code)]
 pub(crate) fn samples() -> Vec<Sample> {
-    use crate::model::{AccountState, ConnectionRow, MainDevice};
+    use crate::model::{AccountState, ConnectionRow, MainDevice, Page};
     let device = |id: &str, name: &str, online: bool, this_pc: bool| MainDevice {
         id: id.into(),
         name: name.into(),
@@ -143,6 +146,7 @@ pub(crate) fn samples() -> Vec<Sample> {
     };
     let sample = |name, devices, connections| Sample {
         name,
+        page: Page::Devices,
         user: "lin",
         account: AccountState::Online,
         devices,
@@ -171,11 +175,27 @@ pub(crate) fn samples() -> Vec<Sample> {
             ],
             sessions("2"),
         ),
-        sample("main_this_pc", vec![here], Vec::new()),
+        sample("main_this_pc", vec![here.clone()], Vec::new()),
         Sample {
             user: "",
             account: AccountState::LoggedOut,
             ..sample("main_logged_out", Vec::new(), Vec::new())
+        },
+        Sample {
+            page: Page::Help,
+            ..sample("main_help", vec![here.clone(), studio.clone()], Vec::new())
+        },
+        Sample {
+            page: Page::Transfers,
+            ..sample(
+                "main_transfers",
+                vec![here.clone(), studio.clone()],
+                Vec::new(),
+            )
+        },
+        Sample {
+            page: Page::Settings,
+            ..sample("main_settings", vec![here, studio], Vec::new())
         },
     ]
 }

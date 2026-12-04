@@ -1,7 +1,10 @@
-//! Queqiao's main window, in Queqiao's own look: a night-blue title bar and sidebar (the account's devices, then Help,
-//! Transfers and Settings, the account at the bottom) and a white page beside it. A device chosen in the sidebar gets
-//! its page: whether it is online, a card joining this PC to it by a bridge of magpies (Connect, or Wake up when it is
-//! offline), its tools (files, a command line, waking it, more) and the latest connections to it from this PC. It lives
+//! Queqiao's main window, in Queqiao's own look (the user's design, 2026-12-05): a night-blue sidebar (the account's
+//! devices, then Help, Transfers and Settings, the account at the bottom) and a page beside it, with no title bar of
+//! Windows' (its frame on the other three sides): the window's own buttons at the top right, the rest of the top strip
+//! dragged as a caption. A device chosen in the sidebar gets its page: the painting (main_art.rs) across its top with
+//! whether it is online, its name, where a connection goes and the gold button (Connect, or Wake up when it is
+//! offline) on it; under it, its tools as cards (files, a command line, waking it, more) and the latest connections
+//! to it from this PC. It lives
 //! on the agent's UI thread with the tray icon (presence.rs) and is polled from there; its settings go through the same
 //! `Presence::choose` as the tray menu (so the settings password and the lock while someone helps apply to both).
 //! Painted with GDI (the sidebar, the device page, the owner-drawn lists), with standard controls for what is typed or
@@ -28,7 +31,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
@@ -67,8 +73,8 @@ fn grown() -> (i32, i32) {
     (width - WIDTH, height - HEIGHT)
 }
 // The sidebar: the name, the devices, the pages, the account.
-const DEVICES_LABEL_Y: i32 = 62;
-const DEVICE_LIST: [i32; 4] = [10, 84, SIDEBAR - 20, 216];
+const DEVICES_LABEL_Y: i32 = 78;
+const DEVICE_LIST: [i32; 4] = [10, 102, SIDEBAR - 20, 198];
 const DEVICE_ROW: i32 = 36;
 const NAV_TOP_BASE: i32 = 318;
 
@@ -85,14 +91,14 @@ fn account_area() -> [i32; 4] {
 }
 // The Devices page (the user's design, 2026-12-05): the painting at its top (main_art.rs) with the chosen device's
 // state, name and line and its gold button on it; the tools under it as cards; the latest connections.
-const PAINTING: i32 = 262;
-const PILL_Y: i32 = 52;
-const NAME_Y: i32 = 82;
-const LINE_Y: i32 = 132;
-const GO_BUTTON: [i32; 4] = [LEFT, 174, 150, 40];
-/// How wide the name and the line on the painting may go: the upper magpie's streamer comes in at 340 in the name's
-/// band, the lower magpie at 480 in the line's (measured in the painting at the first window size).
-const NAME_WIDTH: i32 = 340;
+const PAINTING: i32 = 274;
+const PILL_Y: i32 = 74;
+const NAME_Y: i32 = 100;
+const LINE_Y: i32 = 150;
+const GO_BUTTON: [i32; 4] = [LEFT, 186, 150, 40];
+/// How wide the name and the line on the painting may go: the upper magpie's streamer comes in at 326 in the name's
+/// band, the lower magpie at 498 in the line's (measured in the painting at the first window size).
+const NAME_WIDTH: i32 = 320;
 const LINE_WIDTH: i32 = 430;
 fn actions_base() -> [i32; 4] {
     [LEFT, PAINTING + 18, content(), 56]
@@ -131,6 +137,9 @@ const PAPER: u32 = 0x00F1_F6FA;
 const CARD_EDGE: u32 = 0x00E4_E9EE;
 const CARD_SHADOW: u32 = 0x00DB_E2E8;
 const ICON_INK: u32 = 0x0050_342E;
+/// The window's Close button under the mouse, and pressed (as Windows' own).
+const CLOSE_RED: u32 = 0x001C_2BC4;
+const CLOSE_PRESSED: u32 = 0x0016_229B;
 const ON_PAINTING_MUTED: u32 = 0x00EE_D8CF;
 
 // Glyphs of Segoe MDL2 Assets (Windows 10 and later).
@@ -181,11 +190,9 @@ const ID_CLEAR_TRANSFERS: u16 = 332;
 const ID_END_CONTROL: u16 = 340;
 const ID_CLOSE: u16 = 0xFFFF;
 
-// Windows 11's title bar colours (dwmapi.h); earlier Windows ignore them.
+// Windows 11's frame (dwmapi.h): dark, its edge's colour; earlier Windows ignore them.
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
 const DWMWA_BORDER_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(34);
-const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
-const DWMWA_TEXT_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(36);
 
 /// The glyph (Segoe MDL2 Assets) of each page in the navigation.
 fn glyph(page: Page) -> &'static str {
@@ -249,6 +256,18 @@ struct State {
     scroll: i32,
     /// The controls that move or grow with the window: each with its place at the first size.
     anchored: Vec<(HWND, [i32; 4], Grow)>,
+    /// The window's own button under the mouse, and the one pressed; told when the mouse leaves (TrackMouseEvent).
+    window_hover: Option<WindowButton>,
+    window_pressed: Option<WindowButton>,
+    tracking: bool,
+}
+
+/// The window's own buttons at its top right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowButton {
+    Minimize,
+    Maximize,
+    Close,
 }
 
 /// How a control follows the window's size: moved right or down, made wider or taller by what the window gained.
@@ -273,6 +292,8 @@ struct Fonts {
     name: HFONT,
     route: HFONT,
     small_glyph: HFONT,
+    /// The window's buttons' glyphs (Segoe MDL2 Assets, as Windows' own).
+    caption_glyph: HFONT,
 }
 
 thread_local! {
@@ -340,7 +361,7 @@ impl MainWindow {
                 None,
             )
         }?;
-        // The title bar in the sidebar's night blue, with white text (Windows 11; earlier Windows keep their own).
+        // No title bar of Windows' (WM_NCCALCSIZE); the frame's edge in the sidebar's night blue (Windows 11).
         unsafe {
             let dark: i32 = 1;
             let set = |attribute, value: &u32| {
@@ -357,20 +378,12 @@ impl MainWindow {
                 std::ptr::from_ref(&dark).cast(),
                 size_of::<i32>() as u32,
             );
-            set(DWMWA_CAPTION_COLOR, &SIDE_BG);
             set(DWMWA_BORDER_COLOR, &SIDE_BG);
-            set(DWMWA_TEXT_COLOR, &WHITE);
         }
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         let scale = f64::from(dpi) / 96.0;
-        let mut frame = RECT {
-            left: 0,
-            top: 0,
-            right: px(WIDTH, scale),
-            bottom: px(HEIGHT, scale),
-        };
-        unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, ex_style, dpi) }?;
-        let (outer_w, outer_h) = (frame.right - frame.left, frame.bottom - frame.top);
+        let (outer_w, outer_h) =
+            outer_size(hwnd, dpi).unwrap_or((px(WIDTH, scale), px(HEIGHT, scale)));
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -379,7 +392,7 @@ impl MainWindow {
                 0,
                 outer_w,
                 outer_h,
-                SWP_NOMOVE | SWP_NOZORDER,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED,
             )
         }?;
         let fonts = Fonts {
@@ -394,6 +407,7 @@ impl MainWindow {
             name: font(38, 700, crate::update_window::face(), scale),
             route: font(15, 400, crate::update_window::face(), scale),
             small_glyph: font(11, 400, w!("Segoe MDL2 Assets"), scale),
+            caption_glyph: font(10, 400, w!("Segoe MDL2 Assets"), scale),
         };
         let body = fonts.body;
         STATE.with_borrow_mut(|state| {
@@ -413,6 +427,9 @@ impl MainWindow {
                 tab: Tab::default(),
                 scroll: 0,
                 anchored: Vec::new(),
+                window_hover: None,
+                window_pressed: None,
+                tracking: false,
             })
         });
         let make = |class: PCWSTR,
@@ -1121,12 +1138,72 @@ pub(crate) fn save_samples(folder: &Path) -> std::io::Result<Vec<&'static str>> 
         window.set_devices(Vec::new());
         window.set_devices(sample.devices);
         window.set_connections(sample.connections);
-        window.set_page(Page::Devices);
+        window.set_page(sample.page);
         crate::forms::pump(30);
         window.save_painted(&folder.join(format!("{}.bmp", sample.name)))?;
         names.push(sample.name);
     }
     Ok(names)
+}
+
+/// Tests: the window without Windows' title bar, hidden (nothing shows): its client area reaches the window's top,
+/// and Windows is told (WM_NCHITTEST, asked by message: no mouse input) the caption over the top strip where nothing
+/// is, its maximise button over ours, the client area over the other two and below the strip, the sizing edge at
+/// the very top. What is wrong, one line each (none: all well).
+pub(crate) fn check_frame() -> std::io::Result<Vec<String>> {
+    let window = MainWindow::new().map_err(std::io::Error::other)?;
+    let hwnd = window.hwnd;
+    let s = STATE.with_borrow(|state| state.as_ref().map_or(1.0, |state| state.scale));
+    let mut problems = Vec::new();
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    let mut corner = POINT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut outer).map_err(std::io::Error::other)?;
+        GetClientRect(hwnd, &mut client).map_err(std::io::Error::other)?;
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut corner);
+    }
+    if corner.y != outer.top {
+        problems.push(format!(
+            "the inside starts {} px below the window's top",
+            corner.y - outer.top
+        ));
+    }
+    let asked = |x: i32, y: i32| {
+        let (x, y) = (corner.x + x, corner.y + y);
+        let packed = ((y as u16 as u32) << 16) | x as u16 as u32;
+        unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(packed as isize))) }.0 as u32
+    };
+    let middle = px(SIDEBAR, s) + (client.right - px(SIDEBAR, s)) / 2;
+    let strip = px(CAPTION, s) / 2;
+    let button = |from_right: i32| {
+        client.right - px(CAPTION_BUTTON, s) * from_right + px(CAPTION_BUTTON, s) / 2
+    };
+    for (what, x, y, expected) in [
+        ("the painting's top", middle, strip, HTCAPTION),
+        (
+            "the sidebar's top",
+            px(SIDEBAR - 30, s),
+            px(10, s),
+            HTCAPTION,
+        ),
+        ("Minimize", button(3), strip, HTCLIENT),
+        ("Maximize", button(2), strip, HTMAXBUTTON),
+        ("Close", button(1), strip, HTCLIENT),
+        ("the top edge", middle, 1, HTTOP),
+        (
+            "the painting below the strip",
+            middle,
+            px(CAPTION + 40, s),
+            HTCLIENT,
+        ),
+    ] {
+        let found = asked(x, y);
+        if found != expected {
+            problems.push(format!("{what}: {found}, not {expected}"));
+        }
+    }
+    Ok(problems)
 }
 
 impl Drop for MainWindow {
@@ -1147,6 +1224,7 @@ impl Drop for MainWindow {
                     f.name,
                     f.route,
                     f.small_glyph,
+                    f.caption_glyph,
                 ] {
                     let _ = unsafe { DeleteObject(font.into()) };
                 }
@@ -1376,6 +1454,12 @@ fn below_banner(state: &State) -> i32 {
     }
 }
 
+/// The window has no title bar of Windows' (the user's design: the painting reaches the top, as the sidebar does):
+/// the top CAPTION of it is dragged as the caption is, where nothing else is, with the window's own buttons at its
+/// right, each CAPTION_BUTTON wide.
+const CAPTION: i32 = 32;
+const CAPTION_BUTTON: i32 = 46;
+
 /// The tools and the recent connections: lower while the banner shows.
 fn actions(state: &State) -> [i32; 4] {
     [
@@ -1504,6 +1588,152 @@ fn action_cells(state: &State) -> [([i32; 4], u16, &'static str, &'static str, b
 }
 
 fn paint(hwnd: HWND, dc: HDC, state: &State) {
+    paint_contents(hwnd, dc, state);
+    paint_window_buttons(hwnd, dc, state);
+}
+
+/// The window's own buttons at its top right (the window has no title bar of Windows'): over the painting white
+/// glyphs, a white veil under the mouse; over a white page dark ones and a grey veil; Close red under the mouse.
+fn paint_window_buttons(hwnd: HWND, dc: HDC, state: &State) {
+    let on_painting = state.page == Page::Devices;
+    let glyph_color = if on_painting { WHITE } else { TEXT_COLOR };
+    let maximized = unsafe { IsZoomed(hwnd) }.as_bool();
+    for (button, area) in window_buttons(hwnd, state.scale) {
+        let pressed = state.window_pressed == Some(button);
+        let lit = pressed || state.window_hover == Some(button);
+        let mut color = glyph_color;
+        if lit {
+            match button {
+                WindowButton::Close => {
+                    fill(dc, &area, if pressed { CLOSE_PRESSED } else { CLOSE_RED });
+                    color = WHITE;
+                }
+                _ if on_painting => veil(dc, &area, WHITE, if pressed { 0x50 } else { 0x30 }),
+                _ => veil(dc, &area, TEXT_COLOR, if pressed { 0x22 } else { 0x12 }),
+            }
+        }
+        let glyph = match button {
+            WindowButton::Minimize => "\u{E921}",
+            WindowButton::Maximize if maximized => "\u{E923}",
+            WindowButton::Maximize => "\u{E922}",
+            WindowButton::Close => "\u{E8BB}",
+        };
+        text(dc, glyph, area, state.fonts.caption_glyph, color, CENTRED);
+    }
+}
+
+/// `color` laid over `area` at `alpha` (of 255), what is under it showing through.
+fn veil(dc: HDC, area: &RECT, color: u32, alpha: u8) {
+    use windows::Win32::Graphics::Gdi::{AC_SRC_OVER, AlphaBlend, BLENDFUNCTION, SetPixel};
+    unsafe {
+        let one = CreateCompatibleDC(Some(dc));
+        let bitmap = CreateCompatibleBitmap(dc, 1, 1);
+        let old = SelectObject(one, bitmap.into());
+        SetPixel(one, 0, 0, COLORREF(color));
+        let _ = AlphaBlend(
+            dc,
+            area.left,
+            area.top,
+            area.right - area.left,
+            area.bottom - area.top,
+            one,
+            0,
+            0,
+            1,
+            1,
+            BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: 0,
+            },
+        );
+        SelectObject(one, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(one);
+    }
+}
+
+/// The window's buttons and where they are (pixels, client coordinates).
+fn window_buttons(hwnd: HWND, s: f64) -> [(WindowButton, RECT); 3] {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let (width, height) = (px(CAPTION_BUTTON, s), px(CAPTION, s));
+    let place = |from_right: i32| RECT {
+        left: client.right - from_right * width,
+        top: 0,
+        right: client.right - (from_right - 1) * width,
+        bottom: height,
+    };
+    [
+        (WindowButton::Minimize, place(3)),
+        (WindowButton::Maximize, place(2)),
+        (WindowButton::Close, place(1)),
+    ]
+}
+
+/// The window's button at `point` (pixels, client coordinates).
+fn window_button_at(hwnd: HWND, s: f64, point: POINT) -> Option<WindowButton> {
+    window_buttons(hwnd, s)
+        .into_iter()
+        .find(|(_, area)| {
+            point.x >= area.left
+                && point.x < area.right
+                && point.y >= area.top
+                && point.y < area.bottom
+        })
+        .map(|(button, _)| button)
+}
+
+fn invalidate_window_buttons(hwnd: HWND) {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let s = STATE.with_borrow(|state| state.as_ref().map_or(1.0, |state| state.scale));
+    let strip = RECT {
+        left: client.right - px(CAPTION_BUTTON * 3, s),
+        top: 0,
+        right: client.right,
+        bottom: px(CAPTION, s),
+    };
+    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&strip), false) };
+}
+
+/// A window button clicked: Windows minimises, maximises (or restores) and closes the window as from its menu.
+fn window_button_clicked(hwnd: HWND, button: WindowButton) {
+    let command = match button {
+        WindowButton::Minimize => SC_MINIMIZE,
+        WindowButton::Maximize if unsafe { IsZoomed(hwnd) }.as_bool() => SC_RESTORE,
+        WindowButton::Maximize => SC_MAXIMIZE,
+        WindowButton::Close => SC_CLOSE,
+    };
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM(command as usize),
+            LPARAM(0),
+        )
+    };
+}
+
+/// The window's outer size at its first size (its least) at `dpi`: Windows' frame on three sides, the client area
+/// reaching to its top.
+fn outer_size(hwnd: HWND, dpi: u32) -> Option<(i32, i32)> {
+    let scale = f64::from(dpi) / 96.0;
+    let mut frame = RECT {
+        left: 0,
+        top: 0,
+        right: px(WIDTH, scale),
+        bottom: px(HEIGHT, scale),
+    };
+    let style = WINDOW_STYLE(unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32);
+    let ex_style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32);
+    unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, ex_style, dpi) }.ok()?;
+    Some((frame.right - frame.left, frame.bottom))
+}
+
+/// The sidebar and the page shown.
+fn paint_contents(hwnd: HWND, dc: HDC, state: &State) {
     let s = state.scale;
     let mut area = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut area) };
@@ -1549,12 +1779,12 @@ fn paint(hwnd: HWND, dc: HDC, state: &State) {
 fn paint_sidebar(dc: HDC, state: &State) {
     let s = state.scale;
     let f = &state.fonts;
-    rounded(dc, &rect(16, 8, 40, 40, s), px(12, s), BADGE);
+    rounded(dc, &rect(16, 22, 40, 40, s), px(12, s), BADGE);
     unsafe {
         let _ = DrawIconEx(
             dc,
             px(21, s),
-            px(13, s),
+            px(27, s),
             state.icon,
             px(30, s),
             px(30, s),
@@ -1566,7 +1796,7 @@ fn paint_sidebar(dc: HDC, state: &State) {
     text(
         dc,
         tr("Queqiao"),
-        rect(66, 10, SIDEBAR - 76, 36, s),
+        rect(66, 24, SIDEBAR - 76, 36, s),
         f.app,
         WHITE,
         LINE,
@@ -1576,7 +1806,7 @@ fn paint_sidebar(dc: HDC, state: &State) {
         dc,
         tr("My devices"),
         rect(22, DEVICES_LABEL_Y, SIDEBAR - 70, 20, s),
-        f.small,
+        f.body,
         SIDE_MUTED,
         LINE,
     );
@@ -1585,7 +1815,7 @@ fn paint_sidebar(dc: HDC, state: &State) {
             dc,
             &state.devices.len().to_string(),
             rect(SIDEBAR - 60, DEVICES_LABEL_Y, 38, 20, s),
-            f.small,
+            f.body,
             SIDE_MUTED,
             DT_RIGHT.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
         );
@@ -2400,22 +2630,154 @@ extern "system" fn main_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         // Never smaller than the first size (its layout's least).
         WM_GETMINMAXINFO => {
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-            let scale = f64::from(dpi) / 96.0;
-            let mut frame = RECT {
-                left: 0,
-                top: 0,
-                right: px(WIDTH, scale),
-                bottom: px(HEIGHT, scale),
-            };
-            let style = WINDOW_STYLE(unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32);
-            let ex_style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32);
-            if unsafe { AdjustWindowRectExForDpi(&mut frame, style, false, ex_style, dpi) }.is_ok()
-            {
+            if let Some((x, y)) = outer_size(hwnd, dpi) {
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: frame.right - frame.left,
-                    y: frame.bottom - frame.top,
-                };
+                info.ptMinTrackSize = POINT { x, y };
+            }
+            LRESULT(0)
+        }
+        // Windows' frame without its top: the window's top is the sidebar's and the painting's.
+        WM_NCCALCSIZE => crate::title_bar::frame_without_top(hwnd, wparam, lparam),
+        // The top edge resizes; the maximise button is Windows' own (Windows 11's snap layouts show over it); the rest
+        // of the top strip, where nothing is clicked, is the caption (dragged, maximised with a double click, the
+        // window menu with a right click).
+        WM_NCHITTEST => {
+            let found = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            if found.0 as u32 != HTCLIENT {
+                return found;
+            }
+            let mut point = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) };
+            if let Some(edge) = crate::title_bar::top_edge(hwnd, point) {
+                return LRESULT(edge as isize);
+            }
+            let code = STATE.with_borrow(|state| {
+                let state = state.as_ref()?;
+                let s = state.scale;
+                Some(match window_button_at(hwnd, s, point) {
+                    Some(WindowButton::Maximize) => HTMAXBUTTON,
+                    Some(_) => HTCLIENT,
+                    None if point.y < px(CAPTION, s)
+                        && hit(
+                            state,
+                            (f64::from(point.x) / s) as i32,
+                            (f64::from(point.y) / s) as i32,
+                        )
+                        .is_none() =>
+                    {
+                        HTCAPTION
+                    }
+                    None => HTCLIENT,
+                })
+            });
+            LRESULT(code.unwrap_or(HTCLIENT) as isize)
+        }
+        // The window's buttons: lighter (Close red) under the mouse, pressed down, acting when let go over them.
+        WM_MOUSEMOVE => {
+            let point = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let track = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                let over = window_button_at(hwnd, state.scale, point);
+                let changed = std::mem::replace(&mut state.window_hover, over) != over;
+                let track = over.is_some() && !std::mem::replace(&mut state.tracking, true);
+                Some((changed, track))
+            });
+            if let Some((changed, track)) = track {
+                if track {
+                    let mut leave = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = unsafe { TrackMouseEvent(&mut leave) };
+                }
+                if changed {
+                    invalidate_window_buttons(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        crate::title_bar::WM_MOUSELEAVE | crate::title_bar::WM_NCMOUSELEAVE => {
+            let changed = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                state.tracking = false;
+                Some(state.window_hover.take().is_some())
+            });
+            if changed == Some(true) {
+                invalidate_window_buttons(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_NCMOUSEMOVE => {
+            let over = (wparam.0 as u32 == HTMAXBUTTON).then_some(WindowButton::Maximize);
+            let changed = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                state.tracking = false;
+                Some(std::mem::replace(&mut state.window_hover, over) != over)
+            });
+            let mut leave = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = unsafe { TrackMouseEvent(&mut leave) };
+            if changed == Some(true) {
+                invalidate_window_buttons(hwnd);
+            }
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam.0 as u32 == HTMAXBUTTON => {
+            STATE.with_borrow_mut(|state| {
+                if let Some(state) = state.as_mut() {
+                    state.window_pressed = Some(WindowButton::Maximize);
+                }
+            });
+            invalidate_window_buttons(hwnd);
+            LRESULT(0)
+        }
+        WM_NCLBUTTONUP if wparam.0 as u32 == HTMAXBUTTON => {
+            let pressed = STATE.with_borrow_mut(|state| state.as_mut()?.window_pressed.take());
+            invalidate_window_buttons(hwnd);
+            if pressed == Some(WindowButton::Maximize) {
+                window_button_clicked(hwnd, WindowButton::Maximize);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let point = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let pressed = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                let pressed = window_button_at(hwnd, state.scale, point)?;
+                state.window_pressed = Some(pressed);
+                Some(pressed)
+            });
+            if pressed.is_some() {
+                unsafe { SetCapture(hwnd) };
+                invalidate_window_buttons(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let pressed = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                // A press of the maximise button is not held by capture (Windows' own button).
+                (state.window_pressed != Some(WindowButton::Maximize))
+                    .then(|| state.window_pressed.take())
+                    .flatten()
+            });
+            if pressed.is_some() {
+                invalidate_window_buttons(hwnd);
             }
             LRESULT(0)
         }
@@ -2456,6 +2818,29 @@ extern "system" fn main_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_LBUTTONUP => {
+            // A press of a window button's: it acts when let go over it.
+            let point = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let released = STATE.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                let pressed = state.window_pressed.take()?;
+                Some(
+                    (window_button_at(hwnd, state.scale, point) == Some(pressed))
+                        .then_some(pressed),
+                )
+            });
+            if let Some(released) = released {
+                if unsafe { GetCapture() } == hwnd {
+                    let _ = unsafe { ReleaseCapture() };
+                }
+                invalidate_window_buttons(hwnd);
+                if let Some(button) = released {
+                    window_button_clicked(hwnd, button);
+                }
+                return LRESULT(0);
+            }
             let command = STATE.with_borrow(|state| {
                 let state = state.as_ref()?;
                 let (x, y) = scaled_point(lparam, state.scale);

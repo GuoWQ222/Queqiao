@@ -160,6 +160,15 @@ pub fn save_main_samples(folder: &std::path::Path) -> std::io::Result<Vec<&'stat
         Err(std::io::Error::other("no main window on this system"))
     }
 }
+/// Tests: the main window's frame without Windows' title bar (Windows; elsewhere the system's own title bar stays):
+/// what is wrong, one line each.
+#[doc(hidden)]
+pub fn check_main_frame() -> std::io::Result<Vec<String>> {
+    #[cfg(windows)]
+    return main_window::check_frame();
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
 pub use view::{
     Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
     SCROLL_BAR_THUMB, SCROLL_BAR_THUMB_DRAGGED, SCROLL_BAR_THUMB_HOVER, SCROLL_BAR_TRACK,

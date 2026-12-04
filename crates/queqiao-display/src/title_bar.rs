@@ -377,6 +377,12 @@ pub(crate) fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LR
     if !shown(hwnd) {
         return None;
     }
+    Some(frame_without_top(hwnd, wparam, lparam))
+}
+
+/// WM_NCCALCSIZE for a window whose client area reaches up into its caption's place (this bar; the main window's
+/// painting): Windows' frame on the other three sides (resizing, the shadow, snapping), none at the top.
+pub(crate) fn frame_without_top(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The window's rectangle in, its client area out: the first of rgrc (wparam TRUE), or a lone RECT (FALSE: what
     // Windows asks while it makes the window; left to Windows, its caption stayed above the bar, 2026-12-03).
     let area = if wparam.0 == 0 {
@@ -393,7 +399,26 @@ pub(crate) fn calc_size(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         } else {
             0
         };
-    Some(LRESULT(0))
+    LRESULT(0)
+}
+
+/// WM_NCHITTEST at `point` (client coordinates) of such a window: its top edge resizes as Windows' own frame does
+/// there, over its sizing border's width (4 pixels at 100 %). None: not on the edge (or maximised: no edge).
+pub(crate) fn top_edge(hwnd: HWND, point: POINT) -> Option<u32> {
+    let edge =
+        unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, GetDpiForWindow(hwnd).max(96)) }.max(2);
+    if unsafe { IsZoomed(hwnd) }.as_bool() || point.y >= edge {
+        return None;
+    }
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut area) };
+    Some(if point.x < edge * 2 {
+        HTTOPLEFT
+    } else if point.x >= area.right - edge * 2 {
+        HTTOPRIGHT
+    } else {
+        HTTOP
+    })
 }
 
 /// WM_NCHITTEST over the bar: the top edge resizes, the maximise button is Windows' own (snap layouts), the bar's
@@ -414,19 +439,8 @@ pub(crate) fn hit_test(hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
     if point.y >= height(hwnd) {
         return None;
     }
-    // The top edge resizes as Windows' own frame does there: its sizing border's width (4 pixels at 100 %).
-    let edge =
-        unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, GetDpiForWindow(hwnd).max(96)) }.max(2);
-    if !unsafe { IsZoomed(hwnd) }.as_bool() && point.y < edge {
-        let mut area = RECT::default();
-        let _ = unsafe { GetClientRect(hwnd, &mut area) };
-        let code = if point.x < edge * 2 {
-            HTTOPLEFT
-        } else if point.x >= area.right - edge * 2 {
-            HTTOPRIGHT
-        } else {
-            HTTOP
-        };
+    // The top edge resizes as Windows' own frame does there.
+    if let Some(code) = top_edge(hwnd, point) {
         return Some(LRESULT(code as isize));
     }
     let detached = with_bar(hwnd, |bar| bar.detached).unwrap_or(false);
