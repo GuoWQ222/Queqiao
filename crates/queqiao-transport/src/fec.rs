@@ -47,6 +47,7 @@ pub struct Rtp {
     pub seq: u16,
     pub pt: u8,
     pub marker: bool,
+    pub timestamp: u32,
 }
 
 /// The RTP header of `datagram`, if it is an RTP packet (not RTCP: RFC 5761, packet types 64-95 with the marker
@@ -64,6 +65,7 @@ pub fn rtp(datagram: &[u8]) -> Option<Rtp> {
         seq: u16::from_be_bytes([datagram[2], datagram[3]]),
         pt,
         marker: datagram[1] & 0x80 != 0,
+        timestamp: u32::from_be_bytes([datagram[4], datagram[5], datagram[6], datagram[7]]),
     })
 }
 

@@ -22,6 +22,45 @@ pub(crate) const SEND_BACKLOG_LIMIT: Duration = Duration::from_millis(60);
 /// A keyframe request is answered by the keyframe still on its way when it comes within a round trip and this long
 /// after that keyframe left the send queue.
 const KEYFRAME_ANSWER_MARGIN: Duration = Duration::from_millis(100);
+/// Keyframes asked for after a loss go at most this often (the viewer asks at most this often too): a request within it
+/// of the last keyframe waits for it to pass (2026-12-04: 26 requests brought 30 keyframes in 156 s on a path with 2-5 %
+/// loss, a third of all that was sent).
+pub(crate) const KEYFRAME_GAP: Duration = Duration::from_millis(600);
+/// A keyframe goes within this long at the estimate: one that would take longer (from what the last weighed at its
+/// bitrate) is made at a lower bitrate for that frame alone, and sharpened by the frames after it (hold.rs refines any
+/// keyframe once the screen is still). A 350 kB keyframe took 322 ms at 9.4 Mbit/s and seconds at the 0.4 Mbit/s the
+/// estimate fell to (2026-12-04), with every frame and keyframe request waiting behind it.
+pub(crate) const KEYFRAME_TIME: Duration = Duration::from_millis(250);
+/// A keyframe's bitrate is not cut below this share of the encoder's, nor below MIN_KEYFRAME_BITRATE.
+const KEYFRAME_FLOOR_SHARE: f64 = 0.125;
+const MIN_KEYFRAME_BITRATE: f64 = 200_000.0;
+/// str0m sends the video at this many times its estimate (the transport's PACING_FACTOR).
+const PACING: f64 = 1.1;
+
+/// The bitrate to make a keyframe at instead of the encoder's `bitrate`, when one made at it would take longer than
+/// KEYFRAME_TIME to go at `estimate` (bit/s); `weight`: the last keyframe's bytes per bit/s of the bitrate it was made at.
+pub(crate) fn keyframe_bitrate(weight: Option<f64>, bitrate: u32, estimate: u64) -> Option<u32> {
+    let weight = weight?;
+    let bitrate = f64::from(bitrate);
+    let rate = (estimate as f64 * PACING).max(1.0);
+    let time = weight * bitrate * 8.0 / rate;
+    let limit = KEYFRAME_TIME.as_secs_f64();
+    if time <= limit {
+        return None;
+    }
+    let capped = (bitrate * limit / time)
+        .max(bitrate * KEYFRAME_FLOOR_SHARE)
+        .max(MIN_KEYFRAME_BITRATE);
+    (capped < bitrate * 0.9).then_some(capped as u32)
+}
+
+/// Whether the encoder named `name` starts a new sequence, with a keyframe, at a change of bitrate: Windows' encoder for
+/// Intel GPUs (the Quick Sync MFT, measured 2026-11-26; encoder.rs). A keyframe is not made lighter there: the bitrate
+/// put back after it would bring another, at the full bitrate.
+pub(crate) fn bitrate_change_restarts(name: &str) -> bool {
+    name.contains("Intel") && name.contains("MFT")
+}
+
 /// The round trip taken until ICE's checks measured one.
 pub(crate) const ASSUMED_ROUND_TRIP: Duration = Duration::from_millis(200);
 /// The network thread has a frame handed to it in its send queue within this long (it wakes for each).
@@ -67,14 +106,43 @@ impl Held {
 pub(crate) struct KeyframeWay {
     /// When it was handed over, and when the send queue had let it go (all but SEND_BACKLOG_LIMIT of it).
     last: Option<(Instant, Option<Instant>)>,
-    /// Requests it answered.
+    /// Requests it answered, and requests that waited for KEYFRAME_GAP to pass.
     pub(crate) answered: u32,
+    pub(crate) spaced: u32,
+    /// A request waits for KEYFRAME_GAP: answered by the next keyframe, whatever makes it.
+    waiting: bool,
 }
 
 impl KeyframeWay {
     /// A keyframe was handed over to be sent.
     pub(crate) fn sent(&mut self, now: Instant) {
         self.last = Some((now, None));
+        self.waiting = false;
+    }
+
+    /// A keyframe request the keyframe on its way did not answer (`answers`): whether to make one now; if not, it
+    /// waits for KEYFRAME_GAP after the last (`due`).
+    pub(crate) fn request(&mut self, now: Instant) -> bool {
+        let spaced = self
+            .last
+            .is_none_or(|(sent, _)| now.saturating_duration_since(sent) >= KEYFRAME_GAP);
+        if !spaced && !self.waiting {
+            self.waiting = true;
+            self.spaced += 1;
+        }
+        spaced
+    }
+
+    /// Each pass: whether a request that waited may have its keyframe now.
+    pub(crate) fn due(&mut self, now: Instant) -> bool {
+        let due = self.waiting
+            && self
+                .last
+                .is_none_or(|(sent, _)| now.saturating_duration_since(sent) >= KEYFRAME_GAP);
+        if due {
+            self.waiting = false;
+        }
+        due
     }
 
     /// On every pass, with the video's backlog in the send queue now.
@@ -85,6 +153,11 @@ impl KeyframeWay {
         {
             *left = Some(now);
         }
+    }
+
+    /// Whether the last keyframe is still in the send queue (not all but SEND_BACKLOG_LIMIT of it gone yet).
+    pub(crate) fn in_queue(&self) -> bool {
+        self.last.is_some_and(|(_, left)| left.is_none())
     }
 
     /// A keyframe request came: whether the keyframe on its way answers it (counted when so). It does while still
@@ -182,5 +255,49 @@ mod tests {
         assert!(!start_waits(ESTIMATE_WAIT, false, 1));
         assert!(start_waits(ESTIMATE_WAIT, true, 1));
         assert!(!start_waits(CODEC_WAIT, true, 0));
+    }
+
+    #[test]
+    fn keyframe_requests_within_the_gap_wait_for_it() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut way = KeyframeWay::default();
+        assert!(way.request(at(0)));
+        way.sent(at(0));
+        // 200 ms later: waits until 600 ms after the last keyframe, once however many come.
+        assert!(!way.request(at(200)));
+        assert!(!way.request(at(400)));
+        assert!(!way.due(at(500)));
+        assert!(way.due(at(600)));
+        assert!(!way.due(at(700)));
+        assert_eq!(way.spaced, 1);
+        // A keyframe made meanwhile for another reason answers a waiting request.
+        way.sent(at(1_000));
+        assert!(!way.request(at(1_100)));
+        way.sent(at(1_200));
+        assert!(!way.due(at(2_000)));
+    }
+
+    #[test]
+    fn a_keyframe_that_would_go_slowly_is_made_at_a_lower_bitrate() {
+        // The last keyframe: 350 kB at 22 Mbit/s.
+        let weight = Some(350_000.0 / 22_000_000.0);
+        // At 26 Mbit/s it goes in about 98 ms: as it is.
+        assert_eq!(keyframe_bitrate(weight, 22_000_000, 26_000_000), None);
+        // At 3.3 Mbit/s it would take 771 ms: made at about a third of the bitrate, to go in 250 ms.
+        let capped = keyframe_bitrate(weight, 22_000_000, 3_300_000).unwrap();
+        assert!((7_000_000..7_300_000).contains(&capped), "{capped}");
+        // At 0.4 Mbit/s: not below an eighth of the encoder's bitrate.
+        assert_eq!(
+            keyframe_bitrate(weight, 22_000_000, 400_000),
+            Some(2_750_000)
+        );
+        // No keyframe yet: nothing known.
+        assert_eq!(keyframe_bitrate(None, 22_000_000, 400_000), None);
+        assert!(bitrate_change_restarts(
+            "Intel® Quick Sync Video H.264 Encoder MFT"
+        ));
+        assert!(!bitrate_change_restarts("NVIDIA H.264 Encoder MFT"));
+        assert!(!bitrate_change_restarts("Intel oneVPL H.264 (hardware)"));
     }
 }

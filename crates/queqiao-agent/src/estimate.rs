@@ -26,6 +26,15 @@
 //!   and 0.85 of the highest of the PATH_LOOKBACK before; within PATH_SETTLE a fall to under half of that starts it
 //!   again once more (the old path's packets are still being reported then). A new path that really is narrower
 //!   shows as the video waiting in the send queue: the undo above puts back what str0m had found.
+//! - [`Guard::carried`]: str0m's estimate is the lower of a delay-based one and a loss-based one (WebRTC's, which
+//!   cannot be tuned from outside), and both fall to near what was acknowledged lately. After 15 s of a still screen
+//!   the estimate went from 26.6 to 0.4 Mbit/s in the second the picture moved again, while 10.9 Mbit/s went out with
+//!   a few percent lost on a direct path (2026-12-04): the video then waited 2-3.8 s in the send queue for 10 s, and
+//!   each keyframe asked for after a loss waited behind the others. An estimate under a third of what went out in the
+//!   last second, with under 20 % lost and the round trip near its lowest (a queue on the path would lengthen it:
+//!   congestion stays str0m's), starts again from 0.85 of what went out. Undone as the others when the video then
+//!   waits in the send queue, beyond what the keyframe being sent takes there, or when the loss grows (a carrier's
+//!   policer drops without queueing): the link really was narrower.
 //! - [`desired`]: str0m probes toward the "desired" bitrate, on a still screen in bursts of up to twice it. That was
 //!   the ceiling for the picture's size (18.8 Mbit/s at 2240x1400). Now it is twice the encoder's bitrate, between the
 //!   start and that ceiling. Probes find more as the picture needs it, without bursts many times what the link has
@@ -46,6 +55,17 @@ const UNDO_GRACE: Duration = Duration::from_millis(150);
 const SUPPRESS: Duration = Duration::from_secs(12);
 /// The video waiting this long in the send queue already: the link is full, no start again.
 const QUIET_QUEUE: Duration = Duration::from_millis(100);
+/// A fall while sending: under 1/CARRIED_FALL of what went out in the last WINDOW (when that was at least CARRIED_MIN:
+/// a still screen's trickle says nothing), with the other side's last loss report under CARRIED_LOSS and the round trip
+/// at most RTT_GROWTH (or half its lowest) over its lowest in RTT_LOOKBACK, at most once a CARRIED_SPACING.
+const CARRIED_FALL: u64 = 3;
+const CARRIED_MIN: u64 = 1_000_000;
+const CARRIED_LOSS: f32 = 0.2;
+const RTT_GROWTH: Duration = Duration::from_millis(30);
+const RTT_LOOKBACK: Duration = Duration::from_secs(20);
+const CARRIED_SPACING: Duration = Duration::from_secs(2);
+/// A start again from what went out is undone when the loss reported then grows by this much (and at least doubles).
+const LOSS_GROWTH: f32 = 0.05;
 /// At a change of path: the estimates looked back on (an ICE restart takes a few hundred ms, during which the
 /// estimate may fall already), and how long after it a fall still counts as the switch's.
 const PATH_LOOKBACK: Duration = Duration::from_secs(3);
@@ -73,10 +93,16 @@ pub(crate) struct Guard {
     recent: VecDeque<(Instant, u64)>,
     paths: u32,
     path_start: Option<(Instant, u64, bool)>,
-    /// Times the estimate was started again, and times that was undone (the report); of them at a change of path.
+    /// The path's round trips of the last RTT_LOOKBACK, and the loss reported when the estimate last started again
+    /// from what went out (until UNDO_WITHIN has passed).
+    rtts: VecDeque<(Instant, Duration)>,
+    undo_loss: Option<f32>,
+    /// Times the estimate was started again, and times that was undone (the report); of them at a change of path, and
+    /// after a fall while sending.
     pub(crate) restarts: u32,
     pub(crate) undone: u32,
     pub(crate) path_restarts: u32,
+    pub(crate) carried_restarts: u32,
 }
 
 impl Guard {
@@ -142,6 +168,7 @@ impl Guard {
         let restart = highest / 100 * 85;
         self.last_restart = Some(now);
         self.undo = Some((now, estimate));
+        self.undo_loss = None;
         self.restarts += 1;
         // The new start counts as the latest estimate (a fall from it is measured from it).
         self.estimates.clear();
@@ -151,6 +178,60 @@ impl Guard {
 }
 
 impl Guard {
+    /// The path's round trip now (each pass; ICE's checks measure it about once a second).
+    pub(crate) fn round_trip(&mut self, now: Instant, rtt: Option<Duration>) {
+        let Some(rtt) = rtt else { return };
+        let fresh = self.rtts.back().is_some_and(|(at, value)| {
+            *value == rtt && now.saturating_duration_since(*at) < Duration::from_millis(500)
+        });
+        if !fresh {
+            self.rtts.push_back((now, rtt));
+        }
+        while self.rtts.len() > 1
+            && self
+                .rtts
+                .front()
+                .is_some_and(|(at, _)| now.saturating_duration_since(*at) > RTT_LOOKBACK)
+        {
+            self.rtts.pop_front();
+        }
+    }
+
+    /// A new estimate (after [`Guard::estimate`] gave none for it) and the other side's last loss report: the estimate
+    /// to start again from, when it fell to a fraction of what went out while the path showed no queue.
+    pub(crate) fn carried(
+        &mut self,
+        now: Instant,
+        estimate: u64,
+        loss: Option<f32>,
+    ) -> Option<u64> {
+        let sent_bits: u64 = self.sent.iter().map(|(_, bytes)| *bytes as u64 * 8).sum();
+        let highest = self.estimates.iter().map(|(_, value)| *value).max()?;
+        let carried = sent_bits.min(highest);
+        let lowest_rtt = self.rtts.iter().map(|(_, rtt)| *rtt).min()?;
+        let rtt = self.rtts.back().map(|(_, rtt)| *rtt)?;
+        let steady = rtt <= lowest_rtt + RTT_GROWTH.max(lowest_rtt / 2);
+        let moderate = loss.is_none_or(|loss| loss < CARRIED_LOSS);
+        let spaced = self
+            .last_restart
+            .is_none_or(|at| now.saturating_duration_since(at) >= CARRIED_SPACING);
+        let suppressed = self.suppressed_until.is_some_and(|until| now < until);
+        if carried < CARRIED_MIN
+            || estimate.saturating_mul(CARRIED_FALL) >= carried
+            || !steady
+            || !moderate
+            || !spaced
+            || suppressed
+        {
+            return None;
+        }
+        let start = carried / 100 * 85;
+        self.start_again(now, start, estimate);
+        self.undo_loss = Some(loss.unwrap_or(0.0));
+        self.carried_restarts += 1;
+        Some(start)
+    }
+
     /// The session's path changed (`PeerEvent::Path`): the estimate to make str0m's estimator anew from, but not for
     /// the session's first path, nor while the guard rests.
     pub(crate) fn path_changed(&mut self, now: Instant) -> Option<u64> {
@@ -188,24 +269,39 @@ impl Guard {
     fn start_again(&mut self, now: Instant, start: u64, fallen: u64) {
         self.last_restart = Some(now);
         self.undo = Some((now, fallen));
+        self.undo_loss = None;
         self.estimates.clear();
         self.estimates.push_back((now, start));
         self.recent.push_back((now, start));
     }
 
-    /// Each pass: how long the video waits in the send queue now. The estimate to go back to, when a start again
-    /// shortly before was wrong (the link really narrowed).
-    pub(crate) fn queue(&mut self, now: Instant, backlog: Duration) -> Option<u64> {
+    /// Each pass: how long the video waits in the send queue now, how long of that a keyframe being sent takes there
+    /// (its own size, not the link's narrowing: a start again was undone by a 350 kB keyframe's 322 ms, 2026-12-04),
+    /// and the other side's last loss report. The estimate to go back to, when a start again shortly before was wrong
+    /// (the link really narrowed).
+    pub(crate) fn queue(
+        &mut self,
+        now: Instant,
+        backlog: Duration,
+        keyframe_drain: Duration,
+        loss: Option<f32>,
+    ) -> Option<u64> {
         let (at, fallen) = self.undo?;
         let since = now.saturating_duration_since(at);
         if since > UNDO_WITHIN {
             self.undo = None;
+            self.undo_loss = None;
             return None;
         }
-        if since < UNDO_GRACE || backlog < UNDO_QUEUE {
+        let lossier = self
+            .undo_loss
+            .zip(loss)
+            .is_some_and(|(before, now)| now >= before + LOSS_GROWTH && now >= before * 2.0);
+        if !lossier && (since < UNDO_GRACE || backlog < UNDO_QUEUE + keyframe_drain) {
             return None;
         }
         self.undo = None;
+        self.undo_loss = None;
         self.undone += 1;
         self.suppressed_until = Some(now + SUPPRESS);
         self.estimates.clear();
@@ -303,11 +399,17 @@ mod tests {
             Some(5_525_000)
         );
         // Right after it the queue is still timed at the old rate: no judgement yet.
-        assert_eq!(guard.queue(at(125), Duration::from_millis(3_269)), None);
-        // Frames again: a short queue says nothing, a long one says the link is narrower.
-        assert_eq!(guard.queue(at(900), Duration::from_millis(80)), None);
         assert_eq!(
-            guard.queue(at(1_000), Duration::from_millis(400)),
+            guard.queue(at(125), Duration::from_millis(3_269), Duration::ZERO, None),
+            None
+        );
+        // Frames again: a short queue says nothing, a long one says the link is narrower.
+        assert_eq!(
+            guard.queue(at(900), Duration::from_millis(80), Duration::ZERO, None),
+            None
+        );
+        assert_eq!(
+            guard.queue(at(1_000), Duration::from_millis(400), Duration::ZERO, None),
             Some(300_000)
         );
         assert_eq!(guard.undone, 1);
@@ -321,7 +423,10 @@ mod tests {
             guard.estimate(at(100), 300_000, ENCODER, QUIET),
             Some(5_525_000)
         );
-        assert_eq!(guard.queue(at(5_000), Duration::from_millis(400)), None);
+        assert_eq!(
+            guard.queue(at(5_000), Duration::from_millis(400), Duration::ZERO, None),
+            None
+        );
     }
 
     /// The session of 2026-12-01 23:27: direct (3 ms), then the relay in Hong Kong (90 ms); the estimate fell from 29.4
@@ -376,9 +481,12 @@ mod tests {
             None
         );
         assert_eq!(guard.path_changed(at(2_100)), Some(17_000_000));
-        assert_eq!(guard.queue(at(2_200), Duration::from_millis(50)), None);
         assert_eq!(
-            guard.queue(at(2_600), Duration::from_millis(300)),
+            guard.queue(at(2_200), Duration::from_millis(50), Duration::ZERO, None),
+            None
+        );
+        assert_eq!(
+            guard.queue(at(2_600), Duration::from_millis(300), Duration::ZERO, None),
             Some(3_000_000)
         );
         assert_eq!(guard.after_path(at(2_700), 1_000_000), None);
@@ -392,5 +500,97 @@ mod tests {
         assert_eq!(desired(15_000_000, 2_500_000, 18_800_000), 18_800_000);
         // A ceiling under the start (a small picture): the start.
         assert_eq!(desired(1_000_000, 2_500_000, 1_000_000), 2_500_000);
+    }
+
+    /// The session of 2026-12-04: 26.6 Mbit/s after 15 s of a still screen, then 10.9 Mbit/s went out in a second with
+    /// 3 % lost and the round trip steady, and str0m's estimate fell to 0.4 Mbit/s.
+    fn after_a_still_screen(rtt_now: Duration, loss: f32) -> (Guard, Instant, Option<u64>) {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        assert_eq!(guard.estimate(at(0), 26_600_000, ENCODER, QUIET), None);
+        for second in 0..15 {
+            guard.round_trip(at(second * 1_000), Some(Duration::from_millis(30)));
+        }
+        guard.round_trip(at(15_500), Some(rtt_now));
+        // 10.9 Mbit/s within the last second, in frames of ~45 kB.
+        for frame in 0..30 {
+            guard.sent(at(15_000 + frame * 33), 45_400);
+        }
+        // An encoder at 20 Mbit/s: over half of it went out, so the rule for little sent stays out of it.
+        let busy_encoder = 20_000_000;
+        assert_eq!(
+            guard.estimate(at(16_000), 400_000, busy_encoder, QUIET),
+            None
+        );
+        let restart = guard.carried(at(16_000), 400_000, Some(loss));
+        (guard, at(16_000), restart)
+    }
+
+    #[test]
+    fn a_fall_while_sending_with_a_steady_round_trip_starts_again_from_what_went_out() {
+        let (guard, _, restart) = after_a_still_screen(Duration::from_millis(32), 0.03);
+        // 0.85 of the 10.9 Mbit/s that went out.
+        assert_eq!(restart, Some(10_896_000 / 100 * 85));
+        assert_eq!(guard.carried_restarts, 1);
+    }
+
+    #[test]
+    fn a_fall_with_a_queue_on_the_path_or_much_loss_stays_str0ms() {
+        // The round trip grew from 30 to 120 ms: a queue on the path, congestion.
+        assert_eq!(
+            after_a_still_screen(Duration::from_millis(120), 0.03).2,
+            None
+        );
+        // A quarter of the video lost.
+        assert_eq!(
+            after_a_still_screen(Duration::from_millis(30), 0.25).2,
+            None
+        );
+    }
+
+    #[test]
+    fn a_start_again_from_what_went_out_is_undone_when_the_loss_grows() {
+        let (mut guard, now, restart) = after_a_still_screen(Duration::from_millis(30), 0.03);
+        assert!(restart.is_some());
+        let later = |ms: u64| now + Duration::from_millis(ms);
+        // The same loss and a short queue: kept.
+        assert_eq!(
+            guard.queue(
+                later(500),
+                Duration::from_millis(20),
+                Duration::ZERO,
+                Some(0.03)
+            ),
+            None
+        );
+        // 10 % lost now (a policer): back to what str0m had.
+        assert_eq!(
+            guard.queue(
+                later(1_000),
+                Duration::from_millis(20),
+                Duration::ZERO,
+                Some(0.10)
+            ),
+            Some(400_000)
+        );
+    }
+
+    #[test]
+    fn a_keyframe_in_the_send_queue_does_not_undo_a_start_again() {
+        let (mut guard, now, restart) = after_a_still_screen(Duration::from_millis(30), 0.03);
+        assert!(restart.is_some());
+        let later = |ms: u64| now + Duration::from_millis(ms);
+        let keyframe = Duration::from_millis(300);
+        // 322 ms waited, 300 of them the keyframe's own.
+        assert_eq!(
+            guard.queue(later(400), Duration::from_millis(322), keyframe, Some(0.03)),
+            None
+        );
+        // 600 ms: more than the keyframe explains.
+        assert_eq!(
+            guard.queue(later(800), Duration::from_millis(600), keyframe, Some(0.03)),
+            Some(400_000)
+        );
     }
 }

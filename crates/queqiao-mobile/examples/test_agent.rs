@@ -156,6 +156,8 @@ fn run(args: &[String], seconds: u64, report: &mut String) -> Result<(), String>
                     y[row * WIDTH + column] = value;
                 }
             }
+            // OpenH264's first frame is a keyframe too.
+            let sent_keyframe = keyframe || frames == 0;
             if keyframe {
                 encoder.force_intra_frame();
                 keyframe = false;
@@ -168,7 +170,7 @@ fn run(args: &[String], seconds: u64, report: &mut String) -> Result<(), String>
                 .to_vec();
             if !data.is_empty() {
                 let time_90khz = (started.elapsed().as_micros() as u64) * 9 / 100;
-                peer.send_video(data, time_90khz, VideoCodec::H264);
+                peer.send_video(data, time_90khz, VideoCodec::H264, sent_keyframe);
                 frames += 1;
             }
         }

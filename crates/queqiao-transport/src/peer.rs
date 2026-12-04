@@ -158,12 +158,14 @@ enum Command {
         data: Vec<u8>,
         time_90khz: u64,
         codec: VideoCodec,
+        keyframe: bool,
     },
     TrackVideo {
         track: u8,
         data: Vec<u8>,
         time_90khz: u64,
         codec: VideoCodec,
+        keyframe: bool,
     },
     RequestKeyframeOn(u8),
     Audio {
@@ -229,6 +231,8 @@ struct Sending {
     /// The loss of the video coming in (str0m's receiver stats, once a second), in hundredths of a percent plus one:
     /// 0 until measured.
     loss_in: AtomicU64,
+    /// The loss of the video going out, as the other side last reported it (RTCP, once a second), the same way.
+    loss_out: AtomicU64,
 }
 
 pub struct Peer {
@@ -664,6 +668,8 @@ impl Peer {
             video_noted: (0, 0, 0, None),
             fec_tx: None,
             parity_left_out: 0,
+            parity_kept_keyframe: 0,
+            keyframe_times: VecDeque::new(),
             port_mapping,
             stale_sends: (0, false),
             video_pts: Vec::new(),
@@ -735,13 +741,14 @@ impl Peer {
         }
     }
 
-    /// Sends one encoded frame (Annex-B H.264). Dropped while not connected yet.
-    /// Sends one frame of `codec` (both sides offer H.264 and AV1; the viewer says which it can decode).
-    pub fn send_video(&self, data: Vec<u8>, time_90khz: u64, codec: VideoCodec) {
+    /// Sends one frame of `codec` (both sides offer H.264 and AV1; the viewer says which it can decode). Dropped while
+    /// not connected yet. A keyframe's packets keep their parity even while the link is full (`PARITY_BACKLOG`).
+    pub fn send_video(&self, data: Vec<u8>, time_90khz: u64, codec: VideoCodec, keyframe: bool) {
         self.command(Command::Video {
             data,
             time_90khz,
             codec,
+            keyframe,
         });
     }
 
@@ -815,6 +822,15 @@ impl Peer {
     /// next `NETWORK_CHECK` (up to 2 s later), so a phone that left Wi-Fi starts its ICE restart sooner.
     pub fn check_network_now(&self) {
         self.command(Command::CheckNetwork);
+    }
+
+    /// The share of the video's packets this side sent that the other side lost, as it last reported (about the last
+    /// second; None until reported): with the round trip, how the sender tells random loss from congestion.
+    pub fn video_loss_out(&self) -> Option<f32> {
+        match self.sending.loss_out.load(Ordering::Relaxed) {
+            0 => None,
+            n => Some((n - 1) as f32 / 10_000.0),
+        }
     }
 
     /// The share of the incoming video's packets lost, as the receiver counted them over the last second (None until
@@ -989,12 +1005,20 @@ impl TrackSender {
     }
 
     /// One frame on video track `track` (as [`Peer::send_video`] for the picture's).
-    pub fn send_video(&self, track: u8, data: Vec<u8>, time_90khz: u64, codec: VideoCodec) {
+    pub fn send_video(
+        &self,
+        track: u8,
+        data: Vec<u8>,
+        time_90khz: u64,
+        codec: VideoCodec,
+        keyframe: bool,
+    ) {
         self.command(Command::TrackVideo {
             track,
             data,
             time_90khz,
             codec,
+            keyframe,
         });
     }
 
@@ -1682,8 +1706,12 @@ struct Network {
     video_noted: (u64, u64, u64, Option<Instant>),
     /// Parity for the video sent (when the other side uses it), and the video's payload types (its packets).
     fec_tx: Option<fec::Sender>,
-    /// Parity datagrams made but not sent while the link was full (the report).
+    /// Parity datagrams made but not sent while the link was full, and those sent then all the same because they
+    /// protect a keyframe (the report).
     parity_left_out: u64,
+    parity_kept_keyframe: u64,
+    /// The RTP times of the last keyframes written (str0m stamps a frame's packets with its 90 kHz time).
+    keyframe_times: VecDeque<u32>,
     /// The port on the router that leads to `socket` (`portmap`): renewed while kept, removed when dropped (the session
     /// ends or gathers again).
     port_mapping: Option<crate::portmap::Mapping>,
@@ -1937,10 +1965,17 @@ impl Network {
                     // its own queue, and parity (beside str0m's pacing and estimate) only adds to that queue. On a 1
                     // Mbit/s link the losses of the start raised it to 35 % for the whole session, which kept the
                     // link's queue full and lost 10 % of the video.
+                    // A keyframe's parity goes all the same (2026-12-04): a keyframe is what fills the queue, and one
+                    // that arrives broken is asked for again, a bigger burst each time (a session with 2-5 % loss
+                    // sent 30 keyframes in 156 s, half its parity left out while they were queued).
                     let parity = self.video_parity(&packet.contents);
-                    if self.sending.backlog_us.load(Ordering::Relaxed)
-                        < PARITY_BACKLOG.as_micros() as u64
-                    {
+                    let full = self.sending.backlog_us.load(Ordering::Relaxed)
+                        >= PARITY_BACKLOG.as_micros() as u64;
+                    let keyframe = !parity.is_empty() && self.of_keyframe(&packet.contents);
+                    if !full || keyframe {
+                        if full {
+                            self.parity_kept_keyframe += parity.len() as u64;
+                        }
                         for parity in parity {
                             self.send_datagram(packet.source, packet.destination, &parity);
                         }
@@ -2190,6 +2225,10 @@ impl Network {
                 let now = Instant::now();
                 if let Some(loss) = stats.loss {
                     self.losses.push_back((now, loss));
+                    self.sending.loss_out.store(
+                        (f64::from(loss.clamp(0.0, 1.0)) * 10_000.0) as u64 + 1,
+                        Ordering::Relaxed,
+                    );
                 }
                 while self.losses.front().is_some_and(|(at, _)| {
                     now.saturating_duration_since(*at) > Duration::from_secs(10)
@@ -2205,11 +2244,12 @@ impl Network {
                     Some(sender) => {
                         sender.set_rate(fec::rate_for_loss(worst));
                         format!(
-                            "; parity {:.0} %: {} for {} packets ({} of them left out while the link was full)",
+                            "; parity {:.0} %: {} for {} packets ({} of them left out while the link was full, {} kept then for keyframes)",
                             sender.rate() * 100.0,
                             sender.parity_sent,
                             sender.protected,
-                            self.parity_left_out
+                            self.parity_left_out,
+                            self.parity_kept_keyframe
                         )
                     }
                     None => String::new(),
@@ -2304,7 +2344,11 @@ impl Network {
                 data,
                 time_90khz,
                 codec,
+                keyframe,
             } => {
+                if keyframe {
+                    self.keyframe_sent(time_90khz);
+                }
                 let Some(mid) = self.mid else {
                     return Ok(true);
                 };
@@ -2332,7 +2376,11 @@ impl Network {
                 data,
                 time_90khz,
                 codec,
+                keyframe,
             } => {
+                if keyframe {
+                    self.keyframe_sent(time_90khz);
+                }
                 let Some(mid) = self.track_mid(track) else {
                     return Ok(true);
                 };
@@ -3128,6 +3176,19 @@ impl Network {
     }
 
     /// The parity datagrams to send after `datagram` (a video packet leaving, when parity is on).
+    /// A keyframe was written at `time_90khz`: its packets carry that RTP time (the last few kept).
+    fn keyframe_sent(&mut self, time_90khz: u64) {
+        if self.keyframe_times.len() == 8 {
+            self.keyframe_times.pop_front();
+        }
+        self.keyframe_times.push_back(time_90khz as u32);
+    }
+
+    /// Whether `datagram` is a packet of one of the last keyframes (its RTP time).
+    fn of_keyframe(&self, datagram: &[u8]) -> bool {
+        fec::rtp(datagram).is_some_and(|header| self.keyframe_times.contains(&header.timestamp))
+    }
+
     fn video_parity(&mut self, datagram: &[u8]) -> Vec<Vec<u8>> {
         if self.fec_tx.is_none() {
             return Vec::new();

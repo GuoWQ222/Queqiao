@@ -339,6 +339,9 @@ fn run(
     let mut started = Instant::now();
     let mut opened = None;
     let mut force = true;
+    // A keyframe asked for within KEYFRAME_GAP of the last waits for it (narrow.rs).
+    let mut last_keyframe: Option<Instant> = None;
+    let mut keyframe_asked = false;
     let mut changed = true;
     let mut due = Instant::now();
     let mut last_change = Instant::now();
@@ -373,7 +376,7 @@ fn run(
                     &encoder_name,
                 ));
             }
-            Ok(Control::Keyframe) => force = true,
+            Ok(Control::Keyframe) => keyframe_asked = true,
             // Opened again with the picture's new choices (a keyframe first, at its new size or codec).
             Ok(Control::Restyle(new)) => {
                 if new != start {
@@ -482,6 +485,12 @@ fn run(
             refreshed = true;
             force = true;
         }
+        if keyframe_asked
+            && last_keyframe.is_none_or(|at| at.elapsed() >= crate::narrow::KEYFRAME_GAP)
+        {
+            keyframe_asked = false;
+            force = true;
+        }
         let link_full = sender.video_backlog() > crate::narrow::SEND_BACKLOG_LIMIT;
         if (changed || force) && Instant::now() >= due && !link_full {
             let encoded = screen_now
@@ -496,7 +505,17 @@ fn run(
                 frames += 1;
                 bytes += frame.data.len();
                 keyframes += u32::from(frame.keyframe);
-                sender.send_video(track, frame.data, time_90khz, screen_now.encoder.codec());
+                if frame.keyframe {
+                    last_keyframe = Some(Instant::now());
+                    keyframe_asked = false;
+                }
+                sender.send_video(
+                    track,
+                    frame.data,
+                    time_90khz,
+                    screen_now.encoder.codec(),
+                    frame.keyframe,
+                );
             }
         }
     }

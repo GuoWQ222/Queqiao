@@ -1677,6 +1677,10 @@ fn session_with(
     let mut last_estimate = start_bitrate();
     // The last keyframe's size: a still-screen refresh waits until the link carries one quickly (see below).
     let mut last_keyframe_bytes = 0usize;
+    // The last keyframe's bytes per bit/s of the bitrate it was made at, and keyframes made at a lower bitrate to go
+    // within KEYFRAME_TIME (narrow.rs).
+    let mut keyframe_weight: Option<f64> = None;
+    let mut keyframes_lighter = 0u32;
     // The encoder's target follows the frames it really makes (RateFit).
     let mut rate_fit = RateFit::new();
     // The estimate kept from collapsing while little is sent, and str0m's probes kept near what the picture needs
@@ -2278,7 +2282,10 @@ fn session_with(
                     let round_trip = peer
                         .round_trip()
                         .unwrap_or(crate::narrow::ASSUMED_ROUND_TRIP);
-                    if !keyframe_way.answers(Instant::now(), round_trip) {
+                    // Else one now, or once KEYFRAME_GAP has passed since the last (narrow.rs).
+                    if !keyframe_way.answers(Instant::now(), round_trip)
+                        && keyframe_way.request(Instant::now())
+                    {
                         force_keyframe = true;
                         waiting.get_or_insert((0, qpc_now()));
                     }
@@ -3663,7 +3670,28 @@ fn session_with(
                             peer.reset_bitrate(restart);
                             restart
                         }
-                        None => estimate,
+                        // Fallen to a fraction of what went out, with the round trip steady and moderate loss: random
+                        // loss, not a queue on the path; started again from most of what went out (estimate.rs).
+                        None => match estimate_guard.carried(
+                            Instant::now(),
+                            estimate,
+                            peer.video_loss_out(),
+                        ) {
+                            Some(restart) => {
+                                if estimate_guard.carried_restarts <= 20 {
+                                    lines.push(format!(
+                                        "{} ms: the estimate fell to {:.1} Mbit/s while sending, {:.1} % lost and the round trip steady: started again from {:.1}",
+                                        started.elapsed().as_millis(),
+                                        estimate as f64 / 1e6,
+                                        peer.video_loss_out().unwrap_or(0.0) * 100.0,
+                                        restart as f64 / 1e6
+                                    ));
+                                }
+                                peer.reset_bitrate(restart);
+                                restart
+                            }
+                            None => estimate,
+                        },
                     };
                     last_estimate = estimate;
                     estimates += 1;
@@ -3991,13 +4019,27 @@ fn session_with(
         let due = last_encode.map_or(now, |last| last + interval);
         // No frame is made while the send queue is full, nor before the first picture can be made right (narrow.rs).
         let backlog = peer.video_backlog();
-        // A start again of the estimate shortly before, and the video now waits long in the send queue: the link
-        // really narrowed. Back to what str0m had found, the encoder at once too (estimate.rs).
-        if let Some(fallen) = estimate_guard.queue(now, backlog) {
+        // A start again of the estimate shortly before, and the video now waits long in the send queue (beyond what the
+        // keyframe being sent takes there at this estimate), or the loss grew: the link really narrowed. Back to what
+        // str0m had found, the encoder at once too (estimate.rs).
+        estimate_guard.round_trip(now, peer.round_trip());
+        let keyframe_drain = if keyframe_way.in_queue() {
+            Duration::from_micros(
+                last_keyframe_bytes as u64 * 8 * 1_000_000
+                    / (last_estimate.max(1) * 11 / 10).max(1),
+            )
+        } else {
+            Duration::ZERO
+        };
+        if let Some(fallen) =
+            estimate_guard.queue(now, backlog, keyframe_drain, peer.video_loss_out())
+        {
             lines.push(format!(
-                "{} ms: the video waited {} ms in the send queue after a start again: the estimate back to {:.1} Mbit/s, the guard resting 12 s",
+                "{} ms: the video waited {} ms in the send queue after a start again ({} ms of it a keyframe's), or {:.1} % was lost: the estimate back to {:.1} Mbit/s, the guard resting 12 s",
                 started.elapsed().as_millis(),
                 backlog.as_millis(),
+                keyframe_drain.as_millis(),
+                peer.video_loss_out().unwrap_or(0.0) * 100.0,
                 fallen as f64 / 1e6
             ));
             peer.reset_bitrate(fallen);
@@ -4326,6 +4368,11 @@ fn session_with(
         // behind. A frame held back counts for RateFit as one the screen made.
         course_queue = course_queue.max(backlog);
         keyframe_way.tick(Instant::now(), backlog);
+        // A keyframe request that waited for KEYFRAME_GAP (narrow.rs).
+        if keyframe_way.due(Instant::now()) {
+            force_keyframe = true;
+            waiting.get_or_insert((0, qpc_now()));
+        }
         if link_full
             && connected_after.is_some()
             && Instant::now() >= due
@@ -4348,10 +4395,26 @@ fn session_with(
         {
             let budget_bitrate = rate_fit.effective(encoder.bitrate());
             let encode_started = Instant::now();
+            // A keyframe that would take longer than KEYFRAME_TIME to go is made at a lower bitrate, that frame alone
+            // (narrow.rs); not the first picture's.
+            let bitrate = encoder.bitrate();
+            let lighter = if force_keyframe
+                && stats.sent > 0
+                && !crate::narrow::bitrate_change_restarts(encoder.encoder().name())
+            {
+                crate::narrow::keyframe_bitrate(keyframe_weight, bitrate, last_estimate)
+                    .filter(|lighter| encoder.set_bitrate(*lighter).is_ok())
+            } else {
+                None
+            };
             let frames = encoder
                 .encode(&latest, force_keyframe)
                 .map_err(|e| format!("encode: {}", describe(e)))?;
             force_keyframe = false;
+            if lighter.is_some() {
+                keyframes_lighter += 1;
+                let _ = encoder.set_bitrate(bitrate);
+            }
             if stats.encode_ms.len() < TIMING_SAMPLES {
                 stats
                     .encode_ms
@@ -4415,6 +4478,9 @@ fn session_with(
                 if frame.keyframe {
                     refresh.keyframe();
                     last_keyframe_bytes = frame.data.len();
+                    keyframe_weight = Some(
+                        frame.data.len() as f64 / f64::from(lighter.unwrap_or(bitrate).max(1)),
+                    );
                     keyframe_way.sent(Instant::now());
                 }
                 first_frame_after.get_or_insert(started.elapsed());
@@ -4425,7 +4491,7 @@ fn session_with(
                     keyframe_sizes.push(format!("{:.0}", frame.data.len() as f64 / 1e3));
                 }
                 let (frame_bytes, frame_keyframe) = (frame.data.len(), frame.keyframe);
-                peer.send_video(frame.data, time_90khz, encoder.codec());
+                peer.send_video(frame.data, time_90khz, encoder.codec(), frame_keyframe);
                 let origin = if screen_time != 0 {
                     screen_time
                 } else {
@@ -4642,8 +4708,9 @@ fn session_with(
         rate_fit.highest
     ));
     lines.push(format!(
-        "estimate: started again {} times after falling while little was sent and {} times at a change of path ({} undone: the link had narrowed); str0m's probes toward {:.1} Mbit/s at the end",
+        "estimate: started again {} times after falling while little was sent, {} times after falling while sending with the round trip steady, and {} times at a change of path ({} undone: the link had narrowed); str0m's probes toward {:.1} Mbit/s at the end",
         estimate_guard.restarts,
+        estimate_guard.carried_restarts,
         estimate_guard.path_restarts,
         estimate_guard.undone,
         last_desired as f64 / 1e6
@@ -4659,10 +4726,14 @@ fn session_with(
         refine.count
     ));
     lines.push(format!(
-        "narrow link: {} frames held back while the send queue was full (one made then would have waited over {} ms); {} keyframe requests answered by the keyframe still on its way",
+        "narrow link: {} frames held back while the send queue was full (one made then would have waited over {} ms); {} keyframe requests answered by the keyframe still on its way, {} waited for {} ms after the last keyframe; {} keyframes made at a lower bitrate to go within {} ms",
         held.count,
         crate::narrow::SEND_BACKLOG_LIMIT.as_millis(),
-        keyframe_way.answered
+        keyframe_way.answered,
+        keyframe_way.spaced,
+        crate::narrow::KEYFRAME_GAP.as_millis(),
+        keyframes_lighter,
+        crate::narrow::KEYFRAME_TIME.as_millis()
     ));
     lines.push(format!(
         "first picture: sent {} after connecting ({}); bandwidth estimates in the first 5 s (ms: Mbit/s): {}",
