@@ -96,8 +96,22 @@
     <string name="privacy_screen">隐私屏</string>
     <string name="disconnect">断开</string>
     <string name="pc_password_title">电脑已锁定</string>
-    <string name="pc_password_text">输入电脑的 Windows 密码来解锁。</string>
-    <string name="unlock">解锁</string>
+    <string name="pc_password_text">那台电脑已锁定。请输入它的账户密码来验证身份（这不会解锁它：之后请在它的锁屏上解锁）。</string>
+    <string name="pc_password_signed_out">那台电脑上没有人登录。请输入在那里设置 Queqiao 的账户的密码来验证身份。</string>
+    <string name="pc_password_owner_only">那台电脑已锁定：只有那台电脑前的人才能解锁。</string>
+    <plurals name="pc_password_wrong">
+        <item quantity="other">密码错误，还可以再试 %1$d 次。</item>
+    </plurals>
+    <string name="pc_password_verify">验证</string>
+    <string name="login_wrong">用户名或密码错误。</string>
+    <plurals name="login_too_many">
+        <item quantity="other">登录失败次数过多：请 %1$d 分钟后再试。</item>
+    </plurals>
+    <plurals name="signup_too_many">
+        <item quantity="other">这个网络新建的账号过多：请 %1$d 分钟后再试。</item>
+    </plurals>
+    <string name="name_taken">这个用户名已被占用。</string>
+    <string name="devices_full">这个账号的设备数量已达上限：请先移除其中一台。</string>
     <string name="wake_up">唤醒</string>
     <string name="wake_sent">正在唤醒…</string>
     <string name="help_someone">帮助他人</string>

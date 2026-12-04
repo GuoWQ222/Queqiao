@@ -96,8 +96,25 @@
     <string name="privacy_screen">Privacy screen</string>
     <string name="disconnect">Disconnect</string>
     <string name="pc_password_title">The PC is locked</string>
-    <string name="pc_password_text">Type the PC\'s Windows password to unlock it.</string>
-    <string name="unlock">Unlock</string>
+    <string name="pc_password_text">That PC is locked. Type the password of its account to show that it is you (this does not unlock it: unlock it on its own screen then).</string>
+    <string name="pc_password_signed_out">Nobody is signed in on that PC. Type the password of the account that set up Queqiao there to show that it is you.</string>
+    <string name="pc_password_owner_only">That PC is locked: only the person there can unlock it.</string>
+    <plurals name="pc_password_wrong">
+        <item quantity="one">Wrong password: %1$d try left.</item>
+        <item quantity="other">Wrong password: %1$d tries left.</item>
+    </plurals>
+    <string name="pc_password_verify">Verify</string>
+    <string name="login_wrong">Wrong user name or password.</string>
+    <plurals name="login_too_many">
+        <item quantity="one">Too many failed logins: try again in %1$d minute.</item>
+        <item quantity="other">Too many failed logins: try again in %1$d minutes.</item>
+    </plurals>
+    <plurals name="signup_too_many">
+        <item quantity="one">Too many new accounts from this network: try again in %1$d minute.</item>
+        <item quantity="other">Too many new accounts from this network: try again in %1$d minutes.</item>
+    </plurals>
+    <string name="name_taken">That user name is taken.</string>
+    <string name="devices_full">This account has as many devices as it may have: remove one of them first.</string>
     <string name="wake_up">Wake up</string>
     <string name="wake_sent">Waking it up…</string>
     <string name="help_someone">Help someone</string>

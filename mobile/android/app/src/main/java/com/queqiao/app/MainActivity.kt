@@ -51,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -950,19 +951,33 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             title = { Text(stringResource(R.string.pc_password_title)) },
             text = {
                 Column {
-                    Text(stringResource(R.string.pc_password_text))
+                    Text(
+                        stringResource(
+                            if (state.passwordReason == "SignedOut") R.string.pc_password_signed_out
+                            else R.string.pc_password_text,
+                        ),
+                    )
                     OutlinedTextField(
                         password, { password = it }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.testTag("pc_password"),
                     )
+                    if (state.passwordWrong) {
+                        Text(
+                            LocalContext.current.resources.getQuantityString(
+                                R.plurals.pc_password_wrong, state.passwordTries, state.passwordTries,
+                            ),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("pc_password_wrong"),
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton({
                     engine.password(password)
                     password = ""
-                }) { Text(stringResource(R.string.unlock)) }
+                }, enabled = state.passwordTries > 0) { Text(stringResource(R.string.pc_password_verify)) }
             },
             dismissButton = { TextButton({ engine.disconnect() }) { Text(stringResource(R.string.disconnect)) } },
         )

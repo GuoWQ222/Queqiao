@@ -54,7 +54,13 @@ data class SessionState(
     /** Whether that network is paid by the byte; null while unknown (the phone's default network says then). */
     val pathMetered: Boolean? = null,
     val message: String = "",
+    /** The PC waits for its account's password (an older agent, or a Mac): the dialog asks for it. */
     val passwordNeeded: Boolean = false,
+    /** Why: "Locked" or "SignedOut" (nobody signed in there). */
+    val passwordReason: String = "",
+    /** Tries left; after a wrong password the dialog says so. */
+    val passwordTries: Int = 0,
+    val passwordWrong: Boolean = false,
     /** "busy": another device controls the PC (`controller`; empty: someone of another account helping). */
     val controller: String = "",
     /** The person may take control from `controller` (a device of the account, not asked to already). */
@@ -252,6 +258,23 @@ class Engine private constructor(context: Context) {
     /** What the last page was told, cleared (going from the login page to the sign-up page or back). */
     fun clearError() {
         _error.value = ""
+    }
+
+    /**
+     * A login or sign-up the server refused, in the phone's language (the server answers in English words of its own:
+     * a person read "wrong user name or password" as "nothing happens", 2026-12-05). Anything else as it came.
+     */
+    private fun refusalText(message: String): String {
+        val minutes = Regex("^too many failed logins: try again in (\\d+) minutes$").find(message)
+        val signups = Regex("^too many new accounts from this address: try again in (\\d+) minutes$").find(message)
+        return when {
+            message == "wrong user name or password" -> app.getString(R.string.login_wrong)
+            minutes != null -> minutes.groupValues[1].toInt().let { app.resources.getQuantityString(R.plurals.login_too_many, it, it) }
+            signups != null -> signups.groupValues[1].toInt().let { app.resources.getQuantityString(R.plurals.signup_too_many, it, it) }
+            message == "that user name is taken" -> app.getString(R.string.name_taken)
+            message.contains("devices, the most it may have") -> app.getString(R.string.devices_full)
+            else -> message
+        }
     }
 
     /** Why the core did not send the login or sign-up form (its "problem"), in the phone's language. */
@@ -642,7 +665,7 @@ class Engine private constructor(context: Context) {
                 val error = event.getJSONObject("error")
                 _busy.value = false
                 _helping.value = false
-                _error.value = problemText(error.optString("problem")) ?: error.optString("message")
+                _error.value = problemText(error.optString("problem")) ?: refusalText(error.optString("message"))
                 if (error.optString("what") == "server" && _screen.value is Screen.Devices) {
                     _error.value = error.optString("message")
                 }
@@ -686,10 +709,26 @@ class Engine private constructor(context: Context) {
                     else -> state.copy(stage = s.optString("state"))
                 }
             }
-            event.has("password_needed") -> _session.value = _session.value.copy(passwordNeeded = true)
-            event.has("password_result") -> {
-                if (event.getJSONObject("password_result").optBoolean("ok")) {
+            event.has("password_needed") -> {
+                val asked = event.getJSONObject("password_needed")
+                val reason = asked.optString("reason")
+                val tries = asked.optInt("tries_left")
+                if (reason == "OnlyTheOwner" || tries <= 0) {
+                    // Nothing to type here: the person at that PC unlocks it (as the PC's own viewer says).
+                    _note.value = Note(app.getString(R.string.pc_password_owner_only))
                     _session.value = _session.value.copy(passwordNeeded = false)
+                } else {
+                    _session.value = _session.value.copy(
+                        passwordNeeded = true, passwordReason = reason, passwordTries = tries, passwordWrong = false,
+                    )
+                }
+            }
+            event.has("password_result") -> {
+                val result = event.getJSONObject("password_result")
+                _session.value = if (result.optBoolean("ok")) {
+                    _session.value.copy(passwordNeeded = false, passwordWrong = false)
+                } else {
+                    _session.value.copy(passwordTries = result.optInt("tries_left"), passwordWrong = true)
                 }
             }
             event.has("clipboard") -> {
