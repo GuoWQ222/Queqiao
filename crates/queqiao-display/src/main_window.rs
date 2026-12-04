@@ -1206,6 +1206,424 @@ pub(crate) fn check_frame() -> std::io::Result<Vec<String>> {
     Ok(problems)
 }
 
+/// Tests, with the user's word only (real mouse input; run in the user's session with nobody at the PC): the window
+/// without Windows' title bar shown on top (not taking the keyboard) with a made-up account, then the mouse moved and
+/// pressed as a person would (SendInput) over its own buttons, its caption and its top edge: Close red under the
+/// mouse and the other two lighter, all three back once it leaves; the caption drags the window and a double click
+/// on it maximises and restores it; Maximize, Minimize and Close do what they say; the top edge resizes. Before each
+/// press it makes sure the window under the pointer is this one (else it stops: no input goes elsewhere). Pictures
+/// live_*.bmp in `folder`. The pointer and the window in front are put back. One line per step, PASS or FAIL.
+pub(crate) fn live_frame_test(folder: &Path) -> std::io::Result<Vec<String>> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut window = MainWindow::new().map_err(std::io::Error::other)?;
+    if let Some(sample) = crate::main_art::samples().into_iter().next() {
+        window.set_account(sample.user, sample.account);
+        window.set_devices(sample.devices);
+        window.set_connections(sample.connections);
+        window.set_page(sample.page);
+    }
+    let hwnd = window.hwnd;
+    unsafe {
+        let mut work = RECT::default();
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(std::ptr::from_mut(&mut work).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            work.left + 120,
+            work.top + 90,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        // The first ShowWindow of a program started hidden may be taken as hidden (its start-up information).
+        for _ in 0..2 {
+            if !IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+    let closed = Arc::new(AtomicBool::new(false));
+    let driver = {
+        let (handle, folder, closed) = (hwnd.0 as isize, folder.to_path_buf(), closed.clone());
+        std::thread::spawn(move || drive_frame(HWND(handle as *mut c_void), &folder, &closed))
+    };
+    // This thread keeps the window going; Close's action hides it, as Queqiao does.
+    while !driver.is_finished() {
+        crate::forms::pump(15);
+        while let Some(command) = crate::forms::take_action(hwnd) {
+            if command == ID_CLOSE {
+                closed.store(true, Ordering::Relaxed);
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
+        }
+    }
+    driver
+        .join()
+        .map_err(|_| std::io::Error::other("the test's thread failed"))
+}
+
+/// The live test's steps (its own thread: the window's thread keeps handling the window meanwhile).
+fn drive_frame(hwnd: HWND, folder: &Path, closed: &std::sync::atomic::AtomicBool) -> Vec<String> {
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, GetPixel};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    };
+    let wait = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let mut lines = Vec::new();
+    wait(900);
+    let mut home = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut home) };
+    let previous = unsafe { GetForegroundWindow() };
+    let s = f64::from(unsafe { GetDpiForWindow(hwnd) }.max(96)) / 96.0;
+    // The mouse as a person moves and presses it, at (x, y) on the screen.
+    let mouse = |x: i32, y: i32, flags: MOUSE_EVENT_FLAGS| unsafe {
+        let (left, top) = (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        );
+        let (width, height) = (
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+        );
+        let event = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: ((x - left) * 65535 + (width - 1) / 2) / (width - 1),
+                    dy: ((y - top) * 65535 + (height - 1) / 2) / (height - 1),
+                    mouseData: 0,
+                    dwFlags: flags
+                        | MOUSEEVENTF_MOVE
+                        | MOUSEEVENTF_ABSOLUTE
+                        | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        SendInput(&[event], size_of::<INPUT>() as i32);
+    };
+    let move_to = |x: i32, y: i32| mouse(x, y, MOUSE_EVENT_FLAGS(0));
+    // Whether the window under (x, y) is this one (a press anywhere else is never made).
+    let ours = |x: i32, y: i32| {
+        let found = unsafe { WindowFromPoint(POINT { x, y }) };
+        found == hwnd || unsafe { GetAncestor(found, GA_ROOT) } == hwnd
+    };
+    let pixel = |x: i32, y: i32| {
+        let dc = unsafe { GetDC(None) };
+        let color = unsafe { GetPixel(dc, x, y) }.0;
+        let _ = unsafe { ReleaseDC(None, dc) };
+        [color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF].map(|c| c as i32)
+    };
+    let difference = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).sum::<i32>();
+    let window_rect = || {
+        let mut place = RECT::default();
+        let _ = unsafe { GetWindowRect(hwnd, &mut place) };
+        place
+    };
+    // The buttons (screen coordinates), and where in each the colour is read (beside its glyph).
+    let buttons = || {
+        let mut corner = POINT::default();
+        let _ = unsafe { ClientToScreen(hwnd, &mut corner) };
+        window_buttons(hwnd, s).map(|(button, area)| {
+            let area = RECT {
+                left: area.left + corner.x,
+                top: area.top + corner.y,
+                right: area.right + corner.x,
+                bottom: area.bottom + corner.y,
+            };
+            (button, area)
+        })
+    };
+    let centre = |area: &RECT| ((area.left + area.right) / 2, (area.top + area.bottom) / 2);
+    let probe = |area: &RECT| (area.left + px(6, s), area.top + px(6, s));
+    let caption = || {
+        let mut corner = POINT::default();
+        let _ = unsafe { ClientToScreen(hwnd, &mut corner) };
+        let mut client = RECT::default();
+        let _ = unsafe { GetClientRect(hwnd, &mut client) };
+        (
+            corner.x + client.right * 55 / 100,
+            corner.y + px(CAPTION, s) / 2,
+        )
+    };
+    let strip = |name: &str| {
+        let place = window_rect();
+        let area = RECT {
+            left: place.right - px(260, s),
+            top: place.top,
+            right: place.right,
+            bottom: place.top + px(70, s),
+        };
+        let _ = save_screen(&folder.join(format!("live_{name}.bmp")), &area);
+    };
+    fn report(lines: &mut Vec<String>, name: &str, pass: bool, detail: String) {
+        lines.push(format!(
+            "{} {name}: {detail}",
+            if pass { "PASS" } else { "FAIL" }
+        ));
+    }
+    macro_rules! ensure_ours {
+        ($x:expr, $y:expr) => {
+            if !ours($x, $y) {
+                report(
+                    &mut lines,
+                    "stopped",
+                    false,
+                    format!("another window is at ({}, {}): no input there", $x, $y),
+                );
+                move_to(home.x, home.y);
+                return lines;
+            }
+        };
+    }
+
+    let _ = save_screen(&folder.join("live_start.bmp"), &window_rect());
+    // 1. Under the mouse: Close red, the other two lighter; all back when it leaves.
+    let at_rest = buttons().map(|(_, area)| {
+        let (x, y) = probe(&area);
+        pixel(x, y)
+    });
+    for (index, (button, area)) in buttons().into_iter().enumerate() {
+        let (x, y) = centre(&area);
+        ensure_ours!(x, y);
+        move_to(x, y);
+        wait(450);
+        let (px_x, px_y) = probe(&area);
+        let now = pixel(px_x, px_y);
+        let pass = match button {
+            WindowButton::Close => now[0] > 150 && now[1] < 90 && now[2] < 90,
+            _ => (0..3).all(|i| now[i] >= at_rest[index][i] + 8),
+        };
+        strip(&format!("hover_{button:?}").to_lowercase());
+        report(
+            &mut lines,
+            &format!("hover {button:?}"),
+            pass,
+            format!("{:?} -> {:?}", at_rest[index], now),
+        );
+    }
+    let (x, y) = caption();
+    move_to(x, y + px(120, s));
+    wait(450);
+    let back = buttons().map(|(_, area)| {
+        let (x, y) = probe(&area);
+        pixel(x, y)
+    });
+    let worst = (0..3)
+        .map(|i| difference(back[i], at_rest[i]))
+        .max()
+        .unwrap_or(0);
+    report(
+        &mut lines,
+        "mouse gone",
+        worst <= 24,
+        format!("largest change {worst}"),
+    );
+
+    // 2. The caption drags the window.
+    let before = window_rect();
+    let (x, y) = caption();
+    ensure_ours!(x, y);
+    move_to(x, y);
+    wait(150);
+    mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+    for step in 1..=10 {
+        wait(30);
+        move_to(x + 8 * step, y + 5 * step);
+    }
+    wait(60);
+    mouse(x + 80, y + 50, MOUSEEVENTF_LEFTUP);
+    wait(500);
+    let moved = window_rect();
+    let (dx, dy) = (moved.left - before.left, moved.top - before.top);
+    report(
+        &mut lines,
+        "drag by the caption",
+        (dx - 80).abs() <= 2 && (dy - 50).abs() <= 2,
+        format!("moved by ({dx}, {dy}) for (80, 50)"),
+    );
+
+    // 3. A double click on the caption maximises; another restores.
+    let double_click = |x: i32, y: i32| {
+        for _ in 0..2 {
+            mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+            wait(40);
+            mouse(x, y, MOUSEEVENTF_LEFTUP);
+            wait(60);
+        }
+    };
+    let (x, y) = caption();
+    ensure_ours!(x, y);
+    double_click(x, y);
+    wait(900);
+    let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+    strip("maximized");
+    report(&mut lines, "double click maximises", zoomed, String::new());
+    let (x, y) = caption();
+    ensure_ours!(x, y);
+    double_click(x, y);
+    wait(900);
+    let restored = window_rect();
+    report(
+        &mut lines,
+        "double click restores",
+        !unsafe { IsZoomed(hwnd) }.as_bool() && restored == moved,
+        format!("{restored:?}"),
+    );
+
+    // 4. Maximize maximises, then (its glyph now Restore) restores.
+    for (want, name) in [(true, "Maximize maximises"), (false, "Maximize restores")] {
+        let (_, area) = buttons()[1];
+        let (x, y) = centre(&area);
+        ensure_ours!(x, y);
+        move_to(x, y);
+        wait(250);
+        mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+        wait(60);
+        mouse(x, y, MOUSEEVENTF_LEFTUP);
+        wait(900);
+        report(
+            &mut lines,
+            name,
+            unsafe { IsZoomed(hwnd) }.as_bool() == want,
+            String::new(),
+        );
+    }
+
+    // 5. The top edge resizes.
+    let before = window_rect();
+    let (x, y) = ((before.left + before.right) / 2, before.top + 1);
+    ensure_ours!(x, y);
+    move_to(x, y);
+    wait(200);
+    mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+    for step in 1..=8 {
+        wait(30);
+        move_to(x, y - 5 * step);
+    }
+    wait(60);
+    mouse(x, y - 40, MOUSEEVENTF_LEFTUP);
+    wait(500);
+    let taller = window_rect();
+    report(
+        &mut lines,
+        "top edge resizes",
+        (before.top - taller.top - 40).abs() <= 2 && taller.bottom == before.bottom,
+        format!(
+            "top {} -> {}, bottom {} -> {}",
+            before.top, taller.top, before.bottom, taller.bottom
+        ),
+    );
+
+    // 6. Minimize minimises (shown again without the keyboard after).
+    let (_, area) = buttons()[0];
+    let (x, y) = centre(&area);
+    ensure_ours!(x, y);
+    move_to(x, y);
+    wait(250);
+    mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+    wait(60);
+    mouse(x, y, MOUSEEVENTF_LEFTUP);
+    wait(900);
+    report(
+        &mut lines,
+        "Minimize minimises",
+        unsafe { IsIconic(hwnd) }.as_bool(),
+        String::new(),
+    );
+    let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE) };
+    wait(900);
+
+    // 7. Close asks Queqiao to close the window (it hides).
+    let (_, area) = buttons()[2];
+    let (x, y) = centre(&area);
+    ensure_ours!(x, y);
+    move_to(x, y);
+    wait(250);
+    mouse(x, y, MOUSEEVENTF_LEFTDOWN);
+    wait(60);
+    mouse(x, y, MOUSEEVENTF_LEFTUP);
+    wait(900);
+    report(
+        &mut lines,
+        "Close closes",
+        closed.load(std::sync::atomic::Ordering::Relaxed),
+        String::new(),
+    );
+
+    // The pointer and the window in front as they were.
+    move_to(home.x, home.y);
+    wait(100);
+    if !previous.is_invalid() {
+        let _ = unsafe { SetForegroundWindow(previous) };
+    }
+    lines
+}
+
+/// A picture of `area` of the screen as it shows now (what is on top there), as a bitmap file.
+fn save_screen(path: &Path, area: &RECT) -> std::io::Result<()> {
+    use windows::Win32::Graphics::Gdi::{CAPTUREBLT, CreateDIBSection, GdiFlush, ROP_CODE};
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    if width <= 0 || height <= 0 {
+        return Err(std::io::Error::other("nothing to picture"));
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let length = (width * height * 4) as usize;
+    let mut pixels = Vec::with_capacity(length);
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        if let Ok(bitmap) =
+            CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            if !bits.is_null() {
+                let old = SelectObject(memory, bitmap.into());
+                let _ = BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen),
+                    area.left,
+                    area.top,
+                    ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+                );
+                let _ = GdiFlush();
+                pixels.extend_from_slice(std::slice::from_raw_parts(bits.cast::<u8>(), length));
+                SelectObject(memory, old);
+            }
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(memory);
+        let _ = ReleaseDC(None, screen);
+    }
+    if pixels.len() != length {
+        return Err(std::io::Error::other("no picture of the screen"));
+    }
+    crate::forms::write_bmp(path, width, height, &pixels)
+}
+
 impl Drop for MainWindow {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.hwnd) };
@@ -2704,14 +3122,41 @@ extern "system" fn main_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
             }
             LRESULT(0)
         }
+        // The mouse left the inside, or the frame (Maximize): it may be over another of the buttons, since the one
+        // (Maximize is Windows' frame, the other two the inside) is left after the other's move came. The button
+        // under it is taken from where it is now, watched on.
         crate::title_bar::WM_MOUSELEAVE | crate::title_bar::WM_NCMOUSELEAVE => {
-            let changed = STATE.with_borrow_mut(|state| {
+            let mut cursor = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut cursor) };
+            let mut point = cursor;
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) };
+            let on_top = unsafe { GetAncestor(WindowFromPoint(cursor), GA_ROOT) } == hwnd;
+            let found = STATE.with_borrow_mut(|state| {
                 let state = state.as_mut()?;
-                state.tracking = false;
-                Some(state.window_hover.take().is_some())
+                let over = window_button_at(hwnd, state.scale, point).filter(|_| on_top);
+                state.tracking = over.is_some_and(|over| over != WindowButton::Maximize);
+                Some((
+                    std::mem::replace(&mut state.window_hover, over) != over,
+                    over,
+                ))
             });
-            if changed == Some(true) {
-                invalidate_window_buttons(hwnd);
+            if let Some((changed, over)) = found {
+                if let Some(over) = over {
+                    let mut leave = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: if over == WindowButton::Maximize {
+                            TME_LEAVE | TME_NONCLIENT
+                        } else {
+                            TME_LEAVE
+                        },
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = unsafe { TrackMouseEvent(&mut leave) };
+                }
+                if changed {
+                    invalidate_window_buttons(hwnd);
+                }
             }
             LRESULT(0)
         }

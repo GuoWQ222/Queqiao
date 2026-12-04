@@ -169,6 +169,13 @@ pub fn check_main_frame() -> std::io::Result<Vec<String>> {
     #[cfg(not(windows))]
     Ok(Vec::new())
 }
+/// Tests, with the user's word only (real mouse input on the PC's screen): the main window's own title bar used
+/// with the mouse (main_window.rs `live_frame_test`): one line per step, PASS or FAIL; pictures in `folder`.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn live_main_frame_test(folder: &std::path::Path) -> std::io::Result<Vec<String>> {
+    main_window::live_frame_test(folder)
+}
 pub use view::{
     Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
     SCROLL_BAR_THUMB, SCROLL_BAR_THUMB_DRAGGED, SCROLL_BAR_THUMB_HOVER, SCROLL_BAR_TRACK,
