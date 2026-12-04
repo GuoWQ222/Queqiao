@@ -12,70 +12,99 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -89,7 +118,14 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -425,12 +461,41 @@ class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = Updates.installerSaid(context, intent)
 }
 
+/** The update page's colours: the design the user chose (2026-12-04), as the desktops' update window has them. */
+private object Art {
+    val TitleBar = Color(0xFF141938)
+    val SkyTop = Color(0xFF161B4E)
+    val SkyBottom = Color(0xFF252A73)
+    val SkyGlow = Color(0xFF3A40A0)
+    val Gold = Color(0xFFF6C454)
+    val Spark = Color(0xFFFFE6A3)
+    val Dim = Color(0xFF9096E0)
+    val InkBird = Color(0xFF11142B)
+    val FarWing = Color(0xFFD8DBEA)
+    val Beak = Color(0xFF3A3D52)
+    val Altair = Color(0xFFFFD77A)
+    val Vega = Color(0xFFDCE6FF)
+    val StarName = Color(0xFFE4E6F6)
+    val PillText = Color(0xFFE9EBFA)
+    val Ink = Color(0xFF1D2233)
+    val Muted = Color(0xFF5B6177)
+    val Icon = Color(0xFF2E3450)
+    val Rule = Color(0xFFE7E9F0)
+    val Bullet = Color(0xFFF0B445)
+    val Button = Color(0xFFF0B447)
+    val OnButton = Color(0xFF1D1A12)
+    val Outline = Color(0xFFC9CCD8)
+    val Error = Color(0xFFD64545)
+}
+
 /**
- * The update page (the user, 2026-12-05: "Redesign the updating GUI page, show the progress, make it more beautiful
- * and artistic"): the night sky the magpies' bridge crosses, and the magpie inside a gold ring that fills as the APK
- * comes; checking, the new version and what changed, the download (percent, MB, speed), the check of the download,
- * and the handing over to Android's Install dialog, which the page shows only while the app is in front (Android 10
- * and later start no activity from the background, and the person may have left during the download).
+ * The update page (the design the user chose on 2026-12-04, "This is absolutely better for update page"; the
+ * desktops' update window has the same): a navy bar with the way back; the night sky, where magpies build the bridge
+ * from Altair to Vega as the APK comes, with the percent (or the version), what is happening and the versions; a white
+ * panel with the download's figures (or a line on what is happening) and what is new (or a word on updates, or what to
+ * do when it failed); at the bottom a line on what comes next and the buttons. Android's Install dialog is shown only
+ * while the app is in front (Android 10 and later start no activity from the background, and the person may have left
+ * during the download).
  */
 @Composable
 fun UpdatePage() {
@@ -458,174 +523,153 @@ fun UpdatePage() {
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
-    val mb = 1_000_000.0
+    LightStatusIcons(activity)
     val current = BuildConfig.VERSION_NAME
-    val (headline, detail) = when (s) {
-        UpdateState.Idle, UpdateState.Checking ->
-            stringResource(R.string.update_checking) to stringResource(R.string.update_checking_detail, current)
-        is UpdateState.Found -> stringResource(R.string.update_found, s.offer.version) to
-            stringResource(R.string.update_found_detail, current, s.offer.size / mb)
-        is UpdateState.MayNotInstall ->
-            stringResource(R.string.update_allow) to stringResource(R.string.update_allow_detail, s.offer.version)
-        is UpdateState.Downloading -> stringResource(R.string.update_downloading, s.offer.version) to
-            stringResource(R.string.update_progress_detail, s.done / mb, s.offer.size / mb) +
-            if (s.perSecond > 0) " · " + stringResource(R.string.update_speed, s.perSecond / mb) else ""
-        is UpdateState.Verifying ->
-            stringResource(R.string.update_verifying) to stringResource(R.string.update_verifying_detail)
-        is UpdateState.Installing ->
-            stringResource(R.string.update_installing, s.version) to stringResource(R.string.update_installing_detail)
-        is UpdateState.Installed ->
-            stringResource(R.string.update_done) to stringResource(R.string.update_installed, s.version)
-        is UpdateState.UpToDate ->
-            stringResource(R.string.update_up_to_date) to stringResource(R.string.update_up_to_date_detail, s.version)
-        is UpdateState.Failed -> stringResource(R.string.update_failed) to s.message
-    }
-    val notes = when (s) {
-        is UpdateState.Found -> s.offer.notes
-        is UpdateState.MayNotInstall -> s.offer.notes
-        is UpdateState.Downloading -> s.offer.notes
-        is UpdateState.Verifying -> s.offer.notes
-        else -> ""
-    }
-    val ringLabel = if (s is UpdateState.Downloading) {
-        stringResource(R.string.update_progress_description, (s.fraction * 100).toInt())
-    } else {
-        headline
-    }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Q.HeroTop, Q.Night, Q.HeroBottom)))
-            .testTag("update_page"),
-    ) {
-        NightSky(Modifier.fillMaxSize())
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { Updates.close() }.testTag("update_close"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(QIcons.Close, stringResource(R.string.close), tint = Q.NightText, modifier = Modifier.size(22.dp))
+    val time = rememberSkyTime(activity)
+    // The page keeps its white panel in dark mode too: it is part of the picture.
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.White).testTag("update_page")) {
+        val heroHeight = (maxHeight * 0.32f).coerceIn(220.dp, 280.dp)
+        val wide = maxWidth >= 520.dp
+        val tall = maxHeight >= 600.dp
+        Column(Modifier.fillMaxSize()) {
+            TopBar()
+            if (tall) {
+                // The sky stays in view; the panel scrolls under it when it has more than fits.
+                Hero(s, current, time, heroHeight)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Panel(s, current, wide) }
+            } else {
+                // Little height (a phone turned sideways): the sky scrolls away with the panel.
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    Hero(s, current, time, heroHeight)
+                    Panel(s, current, wide)
                 }
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    stringResource(R.string.update_title), color = Q.NightText, fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
-                )
-                Text(stringResource(R.string.update_this_version, current), color = Q.NightMuted, fontSize = 13.sp)
             }
-            Spacer(Modifier.height(28.dp))
-            Ring(s, ringLabel)
-            Spacer(Modifier.height(28.dp))
-            Column(Modifier.widthIn(max = 480.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    headline, color = Q.NightText, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    detail, color = if (s is UpdateState.Failed) Q.GoldHover else Q.NightMuted, fontSize = 14.sp,
-                    textAlign = TextAlign.Center, modifier = Modifier.testTag("update_detail"),
-                )
-                if (s is UpdateState.Found || s is UpdateState.Verifying) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(QIcons.Shield, null, tint = Q.Gold, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.update_signed), color = Q.Gold, fontSize = 13.sp)
-                    }
-                }
-                if (notes.isNotBlank()) {
-                    Spacer(Modifier.height(20.dp))
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(Q.NightChip.copy(alpha = 0.5f)).padding(16.dp),
-                    ) {
-                        Text(stringResource(R.string.update_notes), color = Q.Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(notes.trim(), color = Q.NightText, fontSize = 14.sp)
-                    }
-                }
-                Spacer(Modifier.height(28.dp))
-                Buttons(s, context)
-                Spacer(Modifier.height(24.dp))
-            }
+            Footer(s, current, context)
         }
     }
 }
 
+/** Light status bar icons on the navy bar while the page shows (Android's dark ones are lost on it). */
 @Composable
-private fun Buttons(s: UpdateState, context: Context) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        when (s) {
-            is UpdateState.Found -> {
-                GoldButton(stringResource(R.string.update_download), Modifier.fillMaxWidth().testTag("update_install")) {
-                    Updates.install(context)
-                }
-                NightButton(stringResource(R.string.update_not_now), "update_not_now") { Updates.close() }
-            }
-            is UpdateState.MayNotInstall -> {
-                GoldButton(stringResource(R.string.update_open_settings), Modifier.fillMaxWidth().testTag("update_settings")) {
-                    val own = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-                    runCatching { context.startActivity(own) }
-                        .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) } }
-                }
-                NightButton(stringResource(R.string.update_retry), "update_retry") { Updates.check(context) }
-            }
-            UpdateState.Checking, is UpdateState.Downloading ->
-                NightButton(stringResource(R.string.cancel), "update_cancel") { Updates.close() }
-            is UpdateState.Failed -> {
-                GoldButton(stringResource(R.string.update_retry), Modifier.fillMaxWidth().testTag("update_retry")) {
-                    Updates.check(context)
-                }
-                NightButton(stringResource(R.string.close), "update_done") { Updates.close() }
-            }
-            is UpdateState.Verifying -> {}
-            else -> GoldButton(stringResource(R.string.close), Modifier.fillMaxWidth().testTag("update_done")) { Updates.close() }
-        }
-    }
-}
-
-@Composable
-private fun NightButton(text: String, tag: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick, Modifier.fillMaxWidth().height(46.dp).testTag(tag), shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, Q.NightMuted), colors = ButtonDefaults.outlinedButtonColors(contentColor = Q.NightText),
-    ) {
-        Text(text, fontSize = 16.sp)
+private fun LightStatusIcons(activity: ComponentActivity?) {
+    val view = LocalView.current
+    DisposableEffect(activity, view) {
+        val window = activity?.window ?: return@DisposableEffect onDispose {}
+        val bars = WindowCompat.getInsetsController(window, view)
+        val before = bars.isAppearanceLightStatusBars
+        bars.isAppearanceLightStatusBars = false
+        onDispose { bars.isAppearanceLightStatusBars = before }
     }
 }
 
 /**
- * The magpie in a ring: a gold arc that fills with the download (a spark at its head, the percent under the
- * magpie), a comet going round while the feed or the download is checked, full and glowing once there is something
- * to install or nothing to do, red on an error; sixty small stars around it light up as it fills.
+ * The sky's clock in seconds, ticking about 25 times a second (as the desktops' window) while the page is shown and the
+ * app in front; tests, which stop infinite animations, stop it too.
  */
 @Composable
-private fun Ring(s: UpdateState, label: String) {
-    val transition = rememberInfiniteTransition(label = "ring")
-    val turn by transition.animateFloat(
-        0f, 360f, infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "turn",
-    )
-    val glow by transition.animateFloat(
-        0.45f, 1f, infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glow",
-    )
-    val target = when (s) {
-        UpdateState.Idle, UpdateState.Checking -> 0f
-        is UpdateState.Downloading -> s.fraction
-        else -> 1f
+private fun rememberSkyTime(activity: ComponentActivity?): State<Float> {
+    val time = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(activity) {
+        val tick: suspend () -> Unit = {
+            while (true) {
+                withInfiniteAnimationFrameMillis { time.floatValue = (it % 3_600_000L) / 1000f }
+                delay(28)
+            }
+        }
+        if (activity == null) tick() else activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { tick() }
     }
-    val fraction by animateFloatAsState(target, tween(350), label = "fraction")
+    return time
+}
+
+@Composable
+private fun TopBar() {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Art.TitleBar)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .height(56.dp)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).clickable { Updates.close() }.testTag("update_close"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(QIcons.ChevronLeft, stringResource(R.string.back), tint = Color.White, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier.size(28.dp).clip(RoundedCornerShape(7.dp)).background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.magpie), null, Modifier.size(24.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            stringResource(R.string.update_title), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** The version the page is about, once there is one. */
+private fun newVersion(s: UpdateState): String? = when (s) {
+    is UpdateState.Found -> s.offer.version
+    is UpdateState.MayNotInstall -> s.offer.version
+    is UpdateState.Downloading -> s.offer.version
+    is UpdateState.Verifying -> s.offer.version
+    is UpdateState.Installing -> s.version
+    is UpdateState.Installed -> s.version
+    else -> null
+}
+
+private fun percent(s: UpdateState.Downloading): Int = floor(s.fraction * 100).toInt()
+
+@Composable
+private fun heading(s: UpdateState): String = stringResource(
+    when (s) {
+        UpdateState.Idle, UpdateState.Checking -> R.string.update_checking
+        is UpdateState.Found -> R.string.update_found
+        is UpdateState.MayNotInstall -> R.string.update_allow
+        is UpdateState.Downloading -> R.string.update_downloading
+        is UpdateState.Verifying -> R.string.update_verifying
+        is UpdateState.Installing -> R.string.update_installing
+        is UpdateState.Installed -> R.string.update_done
+        is UpdateState.UpToDate -> R.string.update_up_to_date
+        is UpdateState.Failed -> R.string.update_failed
+    },
+)
+
+/**
+ * The sky: the magpies' bridge as far as the download has come (the gold), the percent or the version above the
+ * heading and the versions' pill. Checking, a light runs along the arch lighting the magpies it passes; once the APK is
+ * in (and when there is nothing to do), the bridge is whole and a light runs along it.
+ */
+@Composable
+private fun Hero(s: UpdateState, current: String, time: State<Float>, height: Dp) {
+    val met = s is UpdateState.Verifying || s is UpdateState.Installing || s is UpdateState.Installed ||
+        s is UpdateState.UpToDate
+    val target = when (s) {
+        is UpdateState.Downloading -> s.fraction
+        else -> if (met) 1f else 0f
+    }
+    val gold = animateFloatAsState(target, tween(if (s is UpdateState.Downloading) 400 else 900), label = "bridge")
+    val lap = when {
+        s == UpdateState.Checking || s == UpdateState.Idle -> 2.4f
+        met -> 3f
+        else -> 0f
+    }
     val spinning = s == UpdateState.Checking || s is UpdateState.Verifying ||
         (s is UpdateState.Installing && s.confirm == null)
-    val failed = s is UpdateState.Failed
-    val color = if (failed) Q.Danger else Q.Gold
-    val dim = s is UpdateState.MayNotInstall
-    Box(
-        Modifier.size(232.dp).testTag("update_progress").semantics {
+    val headline = heading(s)
+    val label = if (s is UpdateState.Downloading) {
+        stringResource(R.string.update_progress_description, percent(s))
+    } else {
+        headline
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().height(height).testTag("update_progress").semantics {
             contentDescription = label
             if (s is UpdateState.Downloading) {
                 progressBarRangeInfo = ProgressBarRangeInfo(s.fraction, 0f..1f)
@@ -633,97 +677,644 @@ private fun Ring(s: UpdateState, label: String) {
                 progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
             }
         },
-        contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val stroke = 9.dp.toPx()
-            val radius = size.minDimension / 2 - stroke - 16.dp.toPx()
-            val arcTopLeft = Offset(center.x - radius, center.y - radius)
-            val arcSize = Size(radius * 2, radius * 2)
-            val halo = if (failed || dim) 0.12f else 0.3f * glow
-            drawCircle(
-                Brush.radialGradient(listOf(color.copy(alpha = halo), Color.Transparent), center, size.minDimension / 2),
-                size.minDimension / 2, center,
-            )
-            drawCircle(Q.NightChip, radius, center, style = Stroke(stroke))
-            val ticks = radius + stroke + 7.dp.toPx()
-            for (i in 0 until 60) {
-                val angle = Math.toRadians(i * 6.0 - 90)
-                val lit = fraction > 0f && i <= fraction * 60 - 0.5f
-                drawCircle(
-                    if (lit) color.copy(alpha = if (dim) 0.5f else 0.9f) else Q.NightMuted.copy(alpha = 0.3f),
-                    (if (i % 5 == 0) 1.7f else 1f).dp.toPx(),
-                    Offset(center.x + ticks * cos(angle).toFloat(), center.y + ticks * sin(angle).toFloat()),
-                )
-            }
-            if (fraction > 0f) {
-                drawArc(
-                    color.copy(alpha = if (dim) 0.5f else 1f), -90f, 360f * fraction, false, arcTopLeft, arcSize,
-                    style = Stroke(stroke, cap = StrokeCap.Round),
-                )
-            }
-            if (s is UpdateState.Downloading && fraction in 0.005f..0.995f) {
-                val head = Math.toRadians(360.0 * fraction - 90)
-                val at = Offset(center.x + radius * cos(head).toFloat(), center.y + radius * sin(head).toFloat())
-                drawCircle(Brush.radialGradient(listOf(Q.GoldHover.copy(alpha = 0.8f), Color.Transparent), at, stroke * 2.2f), stroke * 2.2f, at)
-                drawCircle(Color.White.copy(alpha = 0.9f), stroke * 0.3f, at)
-            }
-            if (spinning) {
-                val comet = if (fraction > 0.5f) Q.NightText else Q.Gold
-                val head = Math.toRadians(119.0)
-                rotate(turn, center) {
-                    drawArc(
-                        Brush.sweepGradient(0f to Color.Transparent, 0.33f to comet, 1f to Color.Transparent, center = center),
-                        0f, 119f, false, arcTopLeft, arcSize, style = Stroke(stroke),
-                    )
-                    drawCircle(
-                        comet, stroke / 2,
-                        Offset(center.x + radius * cos(head).toFloat(), center.y + radius * sin(head).toFloat()),
-                    )
-                }
+        val art = remember(constraints.maxWidth, constraints.maxHeight) {
+            HeroArt(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
+        }
+        Spacer(Modifier.fillMaxSize().drawBehind { drawHero(art, gold.value, lap, met, time.value) })
+        val density = LocalDensity.current
+        // The words are sized with the picture (not with the font size setting), as the picture is.
+        fun sized(px: Float) = with(density) { px.toSp() }
+        val small = sized(art.labelSize)
+        Placed(art.altair.x, art.labelY, 96.dp, with(density) { (art.labelSize * 1.6f).toDp() }) {
+            Text(stringResource(R.string.update_altair), color = Art.StarName, fontSize = small, maxLines = 1)
+        }
+        Placed(art.vega.x, art.labelY, 96.dp, with(density) { (art.labelSize * 1.6f).toDp() }) {
+            Text(stringResource(R.string.update_vega), color = Art.StarName, fontSize = small, maxLines = 1)
+        }
+        Placed(null, art.numberY, null, with(density) { (art.numberSize * 1.3f).toDp() }) {
+            val big = sized(art.numberSize)
+            when (s) {
+                UpdateState.Idle, UpdateState.Checking ->
+                    PulsingDots(time, with(density) { (art.numberSize * 0.2f).toDp() })
+                is UpdateState.Downloading -> BigWords(percentWords(percent(s)), big)
+                is UpdateState.Verifying -> BigWords(percentWords(100), big)
+                is UpdateState.UpToDate -> BigWords(AnnotatedString(s.version), big)
+                is UpdateState.Failed -> {}
+                else -> BigWords(AnnotatedString(newVersion(s) ?: current), big)
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Image(painterResource(R.drawable.magpie), null, Modifier.size(if (s is UpdateState.Downloading) 72.dp else 92.dp))
-            when (s) {
-                is UpdateState.Downloading -> Text(
-                    "${(s.fraction * 100).toInt()}%", color = Q.Gold, fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                )
-                is UpdateState.UpToDate, is UpdateState.Installed ->
-                    Icon(QIcons.Check, null, tint = Q.Gold, modifier = Modifier.size(26.dp))
-                is UpdateState.Failed -> Text("!", color = Q.Danger, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                else -> {}
+        Placed(null, art.headingY, null, with(density) { (art.headingSize * 1.5f).toDp() }) {
+            FitText(headline, sized(art.headingSize), Modifier.padding(horizontal = 16.dp))
+        }
+        val pillHeight = with(density) { art.pillHeight.toDp() }
+        Placed(null, art.pillY, null, pillHeight) {
+            val versions = newVersion(s)?.let { stringResource(R.string.update_versions, current, it) }
+                ?: stringResource(R.string.update_version, current)
+            Box(
+                Modifier.height(pillHeight).clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(versions, color = Art.PillText, fontSize = sized(art.pillText), maxLines = 1)
             }
         }
     }
 }
 
-/** One star of the page's sky: where (0..1 of the page), how big (dp), when it twinkles. */
-private class Star(val x: Float, val y: Float, val radius: Float, val phase: Float, val gold: Boolean)
-
-private val stars = Random(1207).let { random ->
-    List(64) { Star(random.nextFloat(), random.nextFloat(), 0.5f + random.nextFloat() * 1.3f, random.nextFloat() * 6.2832f, it % 9 == 0) }
+/** A box [width] (the hero's width when null) by [height] around ([x], [y]) of the hero (pixels; x null: the middle). */
+@Composable
+private fun Placed(x: Float?, y: Float, width: Dp?, height: Dp, content: @Composable BoxScope.() -> Unit) {
+    val density = LocalDensity.current
+    val halfWidth = width?.let { with(density) { it.toPx() } / 2 } ?: 0f
+    val halfHeight = with(density) { height.toPx() } / 2
+    Box(
+        Modifier
+            .offset { IntOffset(if (x == null) 0 else (x - halfWidth).roundToInt(), (y - halfHeight).roundToInt()) }
+            .then(if (width == null) Modifier.fillMaxWidth() else Modifier.width(width))
+            .height(height),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
 }
 
-/** The night sky behind the update page: the Milky Way as a faint band and stars that twinkle slowly. */
+/** "68%", the percent sign smaller. */
+private fun percentWords(percent: Int) = buildAnnotatedString {
+    append(percent.toString())
+    withStyle(SpanStyle(fontSize = 0.72.em)) { append("%") }
+}
+
 @Composable
-private fun NightSky(modifier: Modifier) {
-    val time by rememberInfiniteTransition(label = "sky").animateFloat(
-        0f, 6.2832f, infiniteRepeatable(tween(7000, easing = LinearEasing)), label = "twinkle",
+private fun BigWords(words: AnnotatedString, size: TextUnit) {
+    Text(words, color = Color.White, fontSize = size, fontWeight = FontWeight.Bold, maxLines = 1, letterSpacing = (-0.5).sp)
+}
+
+/** A line of words in the sky, made smaller until it fits on one line. */
+@Composable
+private fun FitText(text: String, size: TextUnit, modifier: Modifier = Modifier) {
+    var scale by remember(text, size) { mutableFloatStateOf(1f) }
+    var fits by remember(text, size) { mutableStateOf(false) }
+    Text(
+        text,
+        modifier.drawWithContent { if (fits) drawContent() },
+        color = Color.White, fontSize = size * scale, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+        onTextLayout = { if (it.didOverflowWidth && scale > 0.6f) scale *= 0.92f else fits = true },
     )
-    Canvas(modifier) {
-        drawRect(
-            Brush.linearGradient(
-                0f to Color.Transparent, 0.5f to Q.NightText.copy(alpha = 0.08f), 1f to Color.Transparent,
-                start = Offset(size.width * 0.1f, 0f), end = Offset(size.width, size.height * 0.5f),
-            ),
-        )
-        for (star in stars) {
-            val alpha = 0.2f + 0.6f * (0.5f + 0.5f * sin(time + star.phase))
+}
+
+/** Checking: three dots in place of the large words, pulsing one after the other. */
+@Composable
+private fun PulsingDots(time: State<Float>, dot: Dp) {
+    Canvas(Modifier.size(dot * 6, dot * 2)) {
+        val radius = dot.toPx() / 2
+        for (i in 0..2) {
+            val wave = 0.5f + 0.5f * sin(time.value * 5f - i * 0.9f)
             drawCircle(
-                (if (star.gold) Q.GoldHover else Color.White).copy(alpha = alpha),
-                star.radius.dp.toPx(), Offset(star.x * size.width, star.y * size.height),
+                Color.White.copy(alpha = 0.35f + 0.65f * wave), radius * (0.75f + 0.25f * wave),
+                Offset(center.x + (i - 1) * radius * 3.6f, center.y),
             )
         }
+    }
+}
+
+/**
+ * Where the hero's picture is in a hero [width] x [height] (pixels): the desktops' (600 x 180 units: Altair at (70, 104),
+ * Vega at (530, 104), the arch through (300, -30), the large words at 92, the heading at 128, the pill at 156) at most
+ * three heights wide in the middle; on a phone, taller for its width than the desktops' window, the arch rises higher
+ * and the words sit further apart.
+ */
+private class HeroArt(width: Float, val height: Float) {
+    private val artWidth = min(width, height * 3f)
+    private val left = (width - artWidth) / 2
+    private val across = artWidth / 600f
+    /** One unit of what is drawn (stars, magpies): the desktops', a little larger on a narrow phone. */
+    val unit = min(across * 1.25f, height / 180f)
+    /** 0 at the desktops' proportions, 1 at a phone's. */
+    private val phone = ((600f / 180f - artWidth / height) / (600f / 180f - 1.5f)).coerceIn(0f, 1f)
+    private fun at(desktop: Float, phone: Float) = height * (desktop + (phone - desktop) * this.phone)
+    private val base = at(104f / 180f, 0.47f)
+    val altair = Offset(left + 70f * across, base)
+    val vega = Offset(left + 530f * across, base)
+    private val control = Offset(left + 300f * across, 2 * at(37f / 180f, 0.17f) - base)
+    val labelY = base + 22f * unit
+    val labelSize = min(height * 12f / 180f, artWidth * 0.033f)
+    val numberY = at(92f / 180f, 0.45f)
+    val numberSize = min(height * 40f / 180f, artWidth * 0.14f)
+    val headingY = at(128f / 180f, 0.66f)
+    val headingSize = min(height * 18f / 180f, artWidth * 0.055f)
+    val pillY = at(156f / 180f, 0.84f)
+    val pillHeight = min(height * 22f / 180f, artWidth * 0.075f)
+    val pillText = min(height * 13f / 180f, artWidth * 0.037f)
+    val glowAt = Offset(width / 2, at(40f / 180f, 0.17f))
+    val glowRadius = 300f * across
+
+    fun point(t: Float): Offset {
+        val u = 1 - t
+        return altair * (u * u) + control * (2 * u * t) + vega * (t * t)
+    }
+
+    /** The arch's direction at [t], in degrees (0: to the right, negative: rising). */
+    fun angle(t: Float): Float {
+        val d = (control - altair) * (2 * (1 - t)) + (vega - control) * (2 * t)
+        return Math.toDegrees(atan2(d.y, d.x).toDouble()).toFloat()
+    }
+
+    private val lengths = FloatArray(SAMPLES + 1).also {
+        var last = altair
+        for (i in 1..SAMPLES) {
+            val next = point(i.toFloat() / SAMPLES)
+            it[i] = it[i - 1] + (next - last).getDistance()
+            last = next
+        }
+    }
+    val length get() = lengths[SAMPLES]
+
+    fun lengthAt(t: Float): Float {
+        val x = t.coerceIn(0f, 1f) * SAMPLES
+        val i = x.toInt().coerceAtMost(SAMPLES - 1)
+        return lengths[i] + (lengths[i + 1] - lengths[i]) * (x - i)
+    }
+
+    /** The arch's parameter [length] along it from Altair. */
+    fun tAt(length: Float): Float {
+        if (length <= 0f) return 0f
+        if (length >= this.length) return 1f
+        var low = 0
+        var high = SAMPLES
+        while (high - low > 1) {
+            val mid = (low + high) / 2
+            if (lengths[mid] < length) low = mid else high = mid
+        }
+        return (low + (length - lengths[low]) / (lengths[high] - lengths[low])) / SAMPLES
+    }
+
+    /** The arch from Altair to [t]. */
+    fun pathTo(t: Float) = Path().apply {
+        moveTo(altair.x, altair.y)
+        val steps = (t * 60).toInt().coerceAtLeast(1)
+        for (i in 1..steps) {
+            val p = point(t * i / steps)
+            lineTo(p.x, p.y)
+        }
+    }
+
+    private companion object {
+        const val SAMPLES = 240
+    }
+}
+
+/** Where the magpies fly on the arch (its parameter): each is reached when the download is that far. */
+private val magpieAt = floatArrayOf(0.13f, 0.28f, 0.44f, 0.60f, 0.75f, 0.88f)
+
+/** One star of the sky: where (0 to 1 of the hero), how big (units), how bright, when it twinkles. */
+private class SkyStar(val x: Float, val y: Float, val radius: Float, val bright: Float, val phase: Float)
+
+private val skyStars = Random(0x5EED).let { random ->
+    List(95) {
+        SkyStar(
+            0.01f + random.nextFloat() * 0.98f, 0.02f + random.nextFloat() * 0.96f,
+            0.45f + random.nextFloat() * random.nextFloat() * 1.1f, 0.3f + random.nextFloat() * 0.7f,
+            random.nextFloat() * 6.3f,
+        )
+    }
+}
+
+/** The few four-pointed sparkles of the sky, as the desktops' (x, y of 600 x 180; size; phase). */
+private val skySparkles = listOf(
+    floatArrayOf(148f, 38f, 4f, 0f), floatArrayOf(468f, 28f, 3.5f, 1.7f), floatArrayOf(560f, 150f, 3f, 3.1f),
+    floatArrayOf(30f, 58f, 3f, 4.4f), floatArrayOf(396f, 164f, 2.6f, 2.2f), floatArrayOf(226f, 160f, 2.4f, 5f),
+)
+
+/** A four-pointed star, arms 1 long, its waist 0.15 wide: Altair, Vega, the sky's sparkles, the light on the arch. */
+private val sparklePath = Path().apply {
+    val waist = 0.15f
+    moveTo(0f, -1f)
+    quadraticTo(waist, -waist, 1f, 0f)
+    quadraticTo(waist, waist, 0f, 1f)
+    quadraticTo(-waist, waist, -1f, 0f)
+    quadraticTo(-waist, -waist, 0f, -1f)
+    close()
+}
+
+/** The magpie's parts at its own scale (origin the body's middle, facing right, y down), painted in this order. */
+private object Magpie {
+    private fun shape(build: Path.() -> Unit) = Path().apply {
+        build()
+        close()
+    }
+
+    private fun oval(x: Float, y: Float, rx: Float, ry: Float) = Path().apply { addOval(Rect(x - rx, y - ry, x + rx, y + ry)) }
+
+    val tail = shape {
+        moveTo(-6f, 1.2f)
+        lineTo(-21f, 6.8f)
+        quadraticTo(-23.5f, 7.6f, -22.6f, 5.4f)
+        lineTo(-6f, -1.4f)
+    }
+    val farWing = shape {
+        moveTo(-1f, -2.4f)
+        quadraticTo(-6.5f, -8.5f, -10.5f, -15.5f)
+        quadraticTo(-5.5f, -13.6f, 3.2f, -3f)
+    }
+    val farTip = shape {
+        moveTo(-10.5f, -15.5f)
+        quadraticTo(-8.6f, -13.4f, -6.2f, -12.6f)
+        lineTo(-7.6f, -11f)
+        quadraticTo(-9.2f, -12.6f, -10.5f, -15.5f)
+    }
+    val body = oval(0f, 0f, 7.6f, 3.7f)
+    val belly = oval(1.6f, 1.7f, 4.8f, 1.6f)
+    val head = oval(7.4f, -2.3f, 3.1f, 3.1f)
+    val beak = shape {
+        moveTo(10f, -3.1f)
+        lineTo(13.6f, -2.1f)
+        lineTo(10f, -1.3f)
+    }
+    val nearWing = shape {
+        moveTo(-2.2f, -1.8f)
+        quadraticTo(-3.2f, -10.5f, 1.2f, -19f)
+        quadraticTo(4.6f, -12f, 6.2f, -2.2f)
+    }
+    val nearTip = shape {
+        moveTo(1.2f, -19f)
+        quadraticTo(3.6f, -15.2f, 4.5f, -12.8f)
+        lineTo(2.4f, -12.2f)
+        quadraticTo(1f, -15f, 1.2f, -19f)
+    }
+
+    /** The gold streamers from the tail (the desktops'): a curve each (from, two controls, to) and its width. */
+    val streamers = listOf(
+        floatArrayOf(-21.5f, 6.5f, -30f, 8.2f, -40f, 7f, -52f, 2.5f, 1.8f),
+        floatArrayOf(-21f, 5.2f, -28f, 3.5f, -36f, 1f, -45f, -3f, 1f),
+        floatArrayOf(-21f, 7.6f, -29f, 11f, -38f, 12f, -47f, 10f, 0.9f),
+    ).map { c ->
+        Triple(
+            Path().apply {
+                moveTo(c[0], c[1])
+                cubicTo(c[2], c[3], c[4], c[5], c[6], c[7])
+            },
+            Offset(c[0], c[1]) to Offset(c[6], c[7]),
+            c[8],
+        )
+    }
+}
+
+/** A soft light around [at], fading out at [radius]. */
+private fun DrawScope.glow(at: Offset, radius: Float, color: Color, alpha: Float) {
+    if (radius <= 0f || alpha <= 0f) return
+    drawCircle(
+        Brush.radialGradient(
+            0f to color.copy(alpha = alpha), 0.35f to color.copy(alpha = alpha * 0.45f), 1f to color.copy(alpha = 0f),
+            center = at, radius = radius,
+        ),
+        radius, at,
+    )
+}
+
+private fun DrawScope.sparkle(at: Offset, radius: Float, color: Color, alpha: Float) {
+    withTransform({
+        translate(at.x, at.y)
+        scale(radius, radius, Offset.Zero)
+    }) {
+        drawPath(sparklePath, color, alpha = alpha.coerceIn(0f, 1f))
+    }
+}
+
+/**
+ * The hero's picture at [time] (seconds): the sky, Altair and Vega (larger once the update is in), the arch gold as far
+ * as [gold] (its parameter, 0 to 1) and dotted after it, a light running along it every [lap] seconds (0: none), and
+ * the magpies on it.
+ */
+private fun DrawScope.drawHero(art: HeroArt, gold: Float, lap: Float, met: Boolean, time: Float) {
+    val u = art.unit
+    drawRect(Brush.verticalGradient(listOf(Art.SkyTop, Art.SkyBottom)))
+    glow(art.glowAt, art.glowRadius, Art.SkyGlow, 0.3f)
+    for (star in skyStars) {
+        val twinkle = 0.55f + 0.45f * sin(time * 2.25f + star.phase)
+        drawCircle(Color.White, star.radius * u, Offset(star.x * size.width, star.y * size.height), star.bright * twinkle)
+    }
+    for (spark in skySparkles) {
+        val at = Offset(spark[0] / 600f * size.width, spark[1] / 180f * size.height)
+        sparkle(at, spark[2] * u, Color.White, 0.35f + 0.35f * sin(time * 1.75f + spark[3]))
+    }
+    for ((star, color) in listOf(art.altair to Art.Altair, art.vega to Art.Vega)) {
+        val grow = if (met) 1.25f else 1f
+        glow(star, 22f * u * grow, color, 0.45f)
+        sparkle(star, 11f * u * grow, color, 1f)
+        drawCircle(Color.White, 2.3f * u, star)
+    }
+    // The dotted rest of the way.
+    val total = art.length
+    val reached = art.lengthAt(gold)
+    val dot = lerp(Art.SkyBottom, Art.Dim, 0.8f)
+    var along = reached
+    while (along < total) {
+        drawCircle(dot, 0.8f * u, art.point(art.tAt(along)))
+        along += 6.5f * u
+    }
+    // The gold trail: a soft glow, a fine bright line, sparkles twinkling along it; a light at its head.
+    if (gold > 0f) {
+        val trail = art.pathTo(gold)
+        drawPath(trail, Art.Gold, alpha = 0.08f, style = Stroke(7f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(trail, Art.Gold, alpha = 0.18f, style = Stroke(2.6f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(trail, Art.Spark, alpha = 0.55f, style = Stroke(0.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        sparkles(art, 0f, reached, time, 1f)
+        if (gold < 1f) {
+            val head = art.point(gold)
+            glow(head, 13f * u, Art.Gold, 0.55f)
+            sparkle(head, 6.5f * u, Art.Spark, 0.95f)
+        }
+    }
+    // The light running along the arch: from before Altair to past Vega, so that it comes in and goes out.
+    val light = if (lap > 0f) (time % lap) / lap * 1.3f - 0.15f else null
+    if (light != null) {
+        val from = (light - 0.18f).coerceAtLeast(0f)
+        val to = light.coerceAtMost(1f)
+        if (to > from) {
+            sparkles(art, art.lengthAt(from), art.lengthAt(to), time, 0.9f)
+            glow(art.point(to), 12f * u, Art.Gold, 0.5f)
+        }
+    }
+    for (t in magpieAt) {
+        val passing = light?.let { (1f - abs(t - it) / 0.09f).coerceAtLeast(0f) } ?: 0f
+        val lit = max(if (t <= gold + 0.0005f) 1f else 0f, passing)
+        val at = art.point(t) - Offset(0f, 3f * u)
+        magpie(at, art.angle(t) * 0.6f, u, lit)
+    }
+}
+
+/** Twinkling gold sparkles along the arch from [from] to [to] (lengths along it), [strength] 0 to 1. */
+private fun DrawScope.sparkles(art: HeroArt, from: Float, to: Float, time: Float, strength: Float) {
+    val u = art.unit
+    val gap = 3.2f * u
+    var index = ceil(from / gap).toInt()
+    while (index * gap <= to) {
+        val hash = index * -1640531535
+        fun random(shift: Int) = ((hash ushr shift) and 0xFF) / 255f
+        val t = art.tAt(index * gap)
+        val angle = Math.toRadians(art.angle(t).toDouble())
+        val normal = Offset(-sin(angle).toFloat(), cos(angle).toFloat())
+        val twinkle = 0.5f + 0.5f * sin(time * 8.75f + index * 2.1f)
+        drawCircle(
+            lerp(Art.Gold, Art.Spark, random(19)), (0.45f + random(11) * 0.85f) * u,
+            art.point(t) + normal * ((random(3) - 0.5f) * 3.2f * u), ((0.35f + 0.65f * twinkle) * strength).coerceIn(0f, 1f),
+        )
+        index++
+    }
+}
+
+/**
+ * A magpie flying right at [at], turned by [degrees], [unit] pixels to the desktops' unit: black and white with a
+ * gold glow and gold streamers from its tail when [lit] is 1, a faint lavender shape of the sky when 0.
+ */
+private fun DrawScope.magpie(at: Offset, degrees: Float, unit: Float, lit: Float) {
+    val faint = lerp(lerp(Art.SkyTop, Art.SkyBottom, (at.y / size.height).coerceIn(0f, 1f)), Art.Dim, 0.6f)
+    fun tone(color: Color) = lerp(faint, color, lit)
+    if (lit > 0f) glow(at - Offset(0f, 4f * unit), 18f * unit, Art.Gold, 0.3f * lit)
+    val zoom = 1.15f * unit
+    withTransform({
+        translate(at.x, at.y)
+        rotate(degrees, Offset.Zero)
+        scale(zoom, zoom, Offset.Zero)
+    }) {
+        if (lit > 0f) {
+            for ((path, ends, width) in Magpie.streamers) {
+                val fade = Brush.linearGradient(
+                    0f to Art.Spark.copy(alpha = 0.95f * lit), 0.45f to Art.Gold.copy(alpha = 0.6f * lit),
+                    1f to Art.Gold.copy(alpha = 0f), start = ends.first, end = ends.second,
+                )
+                drawPath(path, fade, style = Stroke(width / 1.15f, cap = StrokeCap.Round))
+            }
+        }
+        drawPath(Magpie.tail, tone(Art.InkBird))
+        drawPath(Magpie.farWing, tone(Art.FarWing))
+        drawPath(Magpie.farTip, tone(Art.InkBird))
+        drawPath(Magpie.body, tone(Art.InkBird))
+        drawPath(Magpie.belly, tone(Color.White))
+        drawPath(Magpie.head, tone(Art.InkBird))
+        drawPath(Magpie.beak, tone(Art.Beak))
+        drawPath(Magpie.nearWing, tone(Color.White))
+        drawPath(Magpie.nearTip, tone(Art.InkBird))
+    }
+}
+
+/** The white panel: the download's figures (or a line on what is happening), then what is new. */
+@Composable
+private fun Panel(s: UpdateState, current: String, wide: Boolean) {
+    PanelColumn {
+        if (s is UpdateState.Downloading) DownloadFigures(s, wide) else Detail(s, current)
+        Rule()
+        Spacer(Modifier.height(16.dp))
+        val (title, lines) = notes(s)
+        Text(title, color = Art.Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        for (line in lines) {
+            Row(Modifier.padding(vertical = 5.dp)) {
+                Box(
+                    Modifier.padding(top = 7.dp).size(7.dp).clip(RoundedCornerShape(2.dp)).background(Art.Bullet),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(line, color = Art.Ink, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** The panel's width: the screen's but for its margins and the cut-outs, at most 640 dp in the middle. */
+@Composable
+private fun PanelColumn(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 20.dp), content = content)
+    }
+}
+
+@Composable
+private fun Rule() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Art.Rule))
+}
+
+/** The download's figures in three columns: how much has come, how fast, how long it has left. */
+@Composable
+private fun DownloadFigures(s: UpdateState.Downloading, wide: Boolean) {
+    val mb = 1_000_000L
+    val size = stringResource(R.string.update_progress_detail, s.done / mb, (s.offer.size + mb / 2) / mb)
+    val speed = if (s.perSecond > 0) stringResource(R.string.update_speed, s.perSecond / 1_000_000.0) else "—"
+    val left = if (s.perSecond > 0) {
+        val seconds = (s.offer.size - s.done).coerceAtLeast(0).toDouble() / s.perSecond
+        if (seconds < 60) {
+            stringResource(R.string.update_left_seconds, ceil(seconds).toInt().coerceAtLeast(1))
+        } else {
+            stringResource(R.string.update_left_minutes, ceil(seconds / 60).toInt())
+        }
+    } else {
+        "—"
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Figure(QIcons.Download, size, wide, Modifier.weight(1f))
+        Box(Modifier.width(1.dp).height(30.dp).background(Art.Rule))
+        Figure(QIcons.Speed, speed, wide, Modifier.weight(1f))
+        Box(Modifier.width(1.dp).height(30.dp).background(Art.Rule))
+        Figure(QIcons.Clock, left, wide, Modifier.weight(1f))
+    }
+}
+
+/** A figure with its icon: beside it where the screen is wide, above it on a phone. */
+@Composable
+private fun Figure(icon: ImageVector, text: String, wide: Boolean, modifier: Modifier) {
+    if (wide) {
+        Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Art.Icon, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(text, color = Art.Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    } else {
+        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, tint = Art.Icon, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.height(5.dp))
+            Text(text, color = Art.Ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** The panel's first line where there are no figures: what is happening, or what went wrong (in red). */
+@Composable
+private fun Detail(s: UpdateState, current: String) {
+    val mb = 1_000_000.0
+    val detail = when (s) {
+        UpdateState.Idle, UpdateState.Checking -> stringResource(R.string.update_checking_detail, current)
+        is UpdateState.Found -> stringResource(R.string.update_found_detail, current, s.offer.size / mb)
+        is UpdateState.MayNotInstall -> stringResource(R.string.update_allow_detail, s.offer.version)
+        is UpdateState.Downloading -> ""
+        is UpdateState.Verifying -> stringResource(R.string.update_verifying_detail)
+        is UpdateState.Installing -> stringResource(R.string.update_installing_detail)
+        is UpdateState.Installed -> stringResource(R.string.update_installed, s.version)
+        is UpdateState.UpToDate -> stringResource(R.string.update_up_to_date_detail, s.version)
+        is UpdateState.Failed -> s.message
+    }
+    Text(
+        detail, Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("update_detail"),
+        color = if (s is UpdateState.Failed) Art.Error else Art.Ink, fontSize = 15.sp, lineHeight = 21.sp,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/**
+ * The notes' block: what the later version says changed (its first lines), else a word on updates; when the update
+ * failed, what to do.
+ */
+@Composable
+private fun notes(s: UpdateState): Pair<String, List<String>> {
+    val offer = when (s) {
+        is UpdateState.Found -> s.offer
+        is UpdateState.MayNotInstall -> s.offer
+        is UpdateState.Downloading -> s.offer
+        is UpdateState.Verifying -> s.offer
+        else -> null
+    }
+    val lines = offer?.notes.orEmpty().lines()
+        .map { it.trim().trimStart('-', '*', '•').trim() }
+        .filter { it.isNotEmpty() }
+        .take(3)
+    return when {
+        s is UpdateState.Failed -> stringResource(R.string.update_help) to
+            listOf(stringResource(R.string.update_help_connection), stringResource(R.string.update_help_unchanged))
+        lines.isNotEmpty() -> stringResource(R.string.update_notes) to lines
+        else -> stringResource(R.string.update_about) to
+            listOf(stringResource(R.string.update_about_signed), stringResource(R.string.update_about_confirm))
+    }
+}
+
+/** The bottom: a line on what comes next, and the buttons (the gold one does the next step). */
+@Composable
+private fun Footer(s: UpdateState, current: String, context: Context) {
+    val hint = when (s) {
+        UpdateState.Idle, UpdateState.Checking -> stringResource(R.string.update_hint_checking)
+        is UpdateState.Found -> stringResource(R.string.update_signed)
+        is UpdateState.MayNotInstall -> stringResource(R.string.update_hint_allow)
+        is UpdateState.Downloading, is UpdateState.Verifying -> stringResource(R.string.update_hint_confirm)
+        is UpdateState.Installing -> stringResource(R.string.update_hint_installing)
+        is UpdateState.Installed -> stringResource(R.string.update_hint_installed)
+        is UpdateState.UpToDate -> stringResource(R.string.update_hint_up_to_date)
+        is UpdateState.Failed -> stringResource(R.string.update_hint_failed, current)
+    }
+    PanelColumn(
+        Modifier.background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
+    ) {
+        Rule()
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (s is UpdateState.Found) QIcons.Shield else QIcons.Info, null, tint = Art.Muted,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(hint, color = Art.Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Buttons(s, context)
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun Buttons(s: UpdateState, context: Context) {
+    val side = Modifier.widthIn(min = 104.dp)
+    when (s) {
+        is UpdateState.Found -> ButtonRow {
+            Pill(stringResource(R.string.update_not_now), "update_not_now", false, side) { Updates.close() }
+            Pill(stringResource(R.string.update_download), "update_install", true, Modifier.weight(1f)) {
+                Updates.install(context)
+            }
+        }
+        is UpdateState.MayNotInstall -> ButtonRow {
+            Pill(stringResource(R.string.update_retry), "update_retry", false, side) { Updates.check(context) }
+            Pill(stringResource(R.string.update_open_settings), "update_settings", true, Modifier.weight(1f)) {
+                val own = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+                runCatching { context.startActivity(own) }
+                    .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) } }
+            }
+        }
+        UpdateState.Checking, is UpdateState.Downloading -> ButtonRow {
+            Pill(stringResource(R.string.cancel), "update_cancel", false, Modifier.weight(1f)) { Updates.close() }
+        }
+        is UpdateState.Failed -> ButtonRow {
+            Pill(stringResource(R.string.close), "update_done", false, side) { Updates.close() }
+            Pill(stringResource(R.string.update_retry), "update_retry", true, Modifier.weight(1f)) { Updates.check(context) }
+        }
+        is UpdateState.Verifying -> {}
+        else -> ButtonRow {
+            Pill(stringResource(R.string.close), "update_done", true, Modifier.weight(1f)) { Updates.close() }
+        }
+    }
+}
+
+@Composable
+private fun ButtonRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
+}
+
+/** A pill-shaped button: gold for the next step, white with an outline for the others. */
+@Composable
+private fun Pill(text: String, tag: String, gold: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier
+            .height(48.dp)
+            .clip(shape)
+            .then(
+                if (gold) Modifier.background(Art.Button) else Modifier.background(Color.White).border(1.dp, Art.Outline, shape),
+            )
+            .testTag(tag)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, color = if (gold) Art.OnButton else Art.Ink, fontSize = 16.sp,
+            fontWeight = if (gold) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }

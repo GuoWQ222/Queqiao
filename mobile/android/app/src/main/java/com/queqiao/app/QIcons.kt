@@ -388,4 +388,33 @@ object QIcons {
         lineTo(10f, 17.5f)
         lineTo(19.5f, 7f)
     }
+
+    /** A speedometer (a download's speed): a dial open at the bottom, its needle to the right. */
+    val Speed = icon("speed") {
+        moveTo(4.2f, 18.5f)
+        arcTo(9f, 9f, 0f, true, true, 19.8f, 18.5f)
+        moveTo(12f, 14f)
+        lineTo(16.7f, 8.2f)
+        dot(12f, 14f)
+    }
+
+    /** A clock (the time left). */
+    val Clock = icon("clock") {
+        moveTo(21f, 12f)
+        arcTo(9f, 9f, 0f, false, true, 3f, 12f)
+        arcTo(9f, 9f, 0f, false, true, 21f, 12f)
+        moveTo(12f, 7f)
+        lineTo(12f, 12f)
+        lineTo(15.8f, 14.3f)
+    }
+
+    /** An i in a circle (a word on what comes next). */
+    val Info = icon("info") {
+        moveTo(21f, 12f)
+        arcTo(9f, 9f, 0f, false, true, 3f, 12f)
+        arcTo(9f, 9f, 0f, false, true, 21f, 12f)
+        dot(12f, 7.9f)
+        moveTo(12f, 11f)
+        lineTo(12f, 16.5f)
+    }
 }
