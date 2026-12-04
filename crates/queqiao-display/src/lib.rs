@@ -128,8 +128,9 @@ pub use setup_wizard::{SetupWizard, WizardAction, WizardPage, WizardSetup};
 pub use toast::show_alone as show_notification;
 pub use tray::{MIN_FIXED_CODE, TEST_MENU_LOGIN, TEST_MENU_TERMINAL, TEST_MENU_UPDATE_CHECK};
 pub use view::{
-    Axis, BarPress, PictureScale, Placement, ScrollBar, ScrollBars, Span, fit_span, place,
-    scroll_bars, scroll_range,
+    Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
+    SCROLL_BAR_THUMB, SCROLL_BAR_THUMB_DRAGGED, SCROLL_BAR_THUMB_HOVER, SCROLL_BAR_TRACK,
+    SCROLL_BAR_WHEEL_STEP, ScrollBar, ScrollBars, Span, fit_span, place, scroll_bars, scroll_range,
 };
 #[cfg(windows)]
 pub use window::Window;

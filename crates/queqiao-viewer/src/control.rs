@@ -178,6 +178,8 @@ pub(crate) fn items(
 /// the session's shared): the session window's items as `session` has them, with this screen's group in place of the
 /// Screen group, and without the previous and next screen (the session window's). Its Window group, Full screen and
 /// the figures act on that window; the rest are the session's. `added`: the screen is a virtual one this session added.
+/// A Mac has no screens' own windows yet (detached.rs is Windows' and Linux'): unused there but by the tests.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn screen_window_items(
     session: &[PanelItem],
     added: bool,
@@ -288,6 +290,8 @@ pub(crate) fn resolution_checks(display: &ThatResolution) -> Vec<(u16, bool)> {
 }
 
 /// The size (width, height) the resolution item `id` stands for: None for its own (0 x 0 to that PC), or not one.
+/// A screen's own window's (detached.rs): unused on a Mac but by the tests.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn resolution_of(display: &ThatResolution, id: u16) -> Option<Option<(u16, u16)>> {
     if id == MENU_DISPLAY_OWN {
         return Some(None);
