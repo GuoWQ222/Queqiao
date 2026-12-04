@@ -1182,18 +1182,8 @@ pub(crate) fn run_session(
             );
         }
         if let Some(display) = display {
-            let own = display.current == display.own;
-            window.check_menu_item(MENU_DISPLAY_OWN, own);
-            for (index, size) in display
-                .sizes
-                .iter()
-                .enumerate()
-                .take(usize::from(MAX_DISPLAY_MODES))
-            {
-                window.check_menu_item(
-                    MENU_DISPLAY_MODES + 16 * index as u16,
-                    !own && *size == display.current,
-                );
+            for (id, on) in crate::control::resolution_checks(display) {
+                window.check_menu_item(id, on);
             }
         }
     };
@@ -3569,6 +3559,33 @@ pub(crate) fn run_session(
                         }
                         #[cfg(not(any(windows, target_os = "linux")))]
                         let _ = (track, screen);
+                    }
+                    // The resolutions of a screen in a window of its own: for that window's control center.
+                    Some(Message::TrackDisplayModes {
+                        track,
+                        current,
+                        own,
+                        sizes,
+                        note,
+                    }) => {
+                        lines.push(format!(
+                            "track {track}: its screen at {}x{} (its own {}x{}), {} sizes offered{}",
+                            current.0,
+                            current.1,
+                            own.0,
+                            own.1,
+                            sizes.len(),
+                            if note.is_empty() { String::new() } else { format!(" ({note})") }
+                        ));
+                        #[cfg(any(windows, target_os = "linux"))]
+                        if let Some(one) = detached.iter_mut().find(|one| one.track == track) {
+                            one.set_display(crate::control::ThatResolution {
+                                current,
+                                own,
+                                sizes,
+                                note,
+                            });
+                        }
                     }
                     // Which of them are its own and which are virtual screens added beside them, and how many more
                     // it would add (none: it adds none, or not now).

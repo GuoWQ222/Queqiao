@@ -178,7 +178,11 @@ pub(crate) fn items(
 /// the session's shared): the session window's items as `session` has them, with this screen's group in place of the
 /// Screen group, and without the previous and next screen (the session window's). Its Window group, Full screen and
 /// the figures act on that window; the rest are the session's. `added`: the screen is a virtual one this session added.
-pub(crate) fn screen_window_items(session: &[PanelItem], added: bool) -> Vec<PanelItem> {
+pub(crate) fn screen_window_items(
+    session: &[PanelItem],
+    added: bool,
+    display: Option<&ThatResolution>,
+) -> Vec<PanelItem> {
     session
         .iter()
         .filter_map(|item| match item {
@@ -188,7 +192,7 @@ pub(crate) fn screen_window_items(session: &[PanelItem], added: bool) -> Vec<Pan
             } => Some(PanelItem::group(
                 PanelIcon::Screen,
                 tr("Screen"),
-                this_screen_items(added),
+                this_screen_items(added, display),
             )),
             PanelItem::Action { id, .. }
                 if *id == MENU_PREVIOUS_SCREEN || *id == MENU_NEXT_SCREEN =>
@@ -201,8 +205,8 @@ pub(crate) fn screen_window_items(session: &[PanelItem], added: bool) -> Vec<Pan
 }
 
 /// A screen's own window's Screen group: back into the session window, taken away (a virtual screen this session
-/// added), and the picture's size (the session's).
-fn this_screen_items(added: bool) -> Vec<PanelItem> {
+/// added), its resolution (that window's own: `Message::TrackDisplayModes`), and the picture's size (the session's).
+fn this_screen_items(added: bool, display: Option<&ThatResolution>) -> Vec<PanelItem> {
     let mut items = vec![
         PanelItem::heading(tr("This screen")),
         PanelItem::action(MENU_BACK_TO_SESSION, tr("Back into the session window")),
@@ -214,6 +218,9 @@ fn this_screen_items(added: bool) -> Vec<PanelItem> {
         ));
     }
     items.push(PanelItem::Separator);
+    items.push(PanelItem::heading(tr("This screen's resolution")));
+    items.extend(resolution_items(display));
+    items.push(PanelItem::Separator);
     items.push(PanelItem::heading(tr("Picture size")));
     items.extend(
         MENU_RESOLUTION
@@ -221,6 +228,81 @@ fn this_screen_items(added: bool) -> Vec<PanelItem> {
             .map(|(id, _, text)| PanelItem::radio(*id, tr(text))),
     );
     items
+}
+
+/// A screen's resolutions as that PC told them: its own, and the others in a menu of their own; or why they cannot be
+/// changed.
+fn resolution_items(display: Option<&ThatResolution>) -> Vec<PanelItem> {
+    match display {
+        None => vec![PanelItem::action(0, tr("Not offered by that PC's Queqiao")).disabled()],
+        Some(display) if display.sizes.is_empty() => vec![
+            PanelItem::action(0, tr("Cannot be changed"))
+                .detail(&display.note)
+                .disabled(),
+        ],
+        Some(display) => {
+            let own = format!("{} ({}x{})", tr("Its own"), display.own.0, display.own.1);
+            vec![
+                // No "Fit this window" here: Super Screen's does it (the user, 2026-12-03).
+                PanelItem::radio(MENU_DISPLAY_OWN, &own),
+                // Its sizes in a menu of their own (the user, 2026-11-28: the Screen menu was too long with them).
+                PanelItem::group(
+                    PanelIcon::Screen,
+                    tr("Other resolutions"),
+                    display
+                        .sizes
+                        .iter()
+                        .take(usize::from(MAX_DISPLAY_MODES))
+                        .enumerate()
+                        .map(|(index, (w, h))| {
+                            PanelItem::radio(
+                                MENU_DISPLAY_MODES + 16 * index as u16,
+                                &format!("{w}x{h}"),
+                            )
+                        })
+                        .collect(),
+                ),
+            ]
+        }
+    }
+}
+
+/// The resolution items' marks: its own while it has it, else the size it has.
+pub(crate) fn resolution_checks(display: &ThatResolution) -> Vec<(u16, bool)> {
+    let own = display.current == display.own;
+    let mut checks = vec![(MENU_DISPLAY_OWN, own)];
+    checks.extend(
+        display
+            .sizes
+            .iter()
+            .enumerate()
+            .take(usize::from(MAX_DISPLAY_MODES))
+            .map(|(index, size)| {
+                (
+                    MENU_DISPLAY_MODES + 16 * index as u16,
+                    !own && *size == display.current,
+                )
+            }),
+    );
+    checks
+}
+
+/// The size (width, height) the resolution item `id` stands for: None for its own (0 x 0 to that PC), or not one.
+pub(crate) fn resolution_of(display: &ThatResolution, id: u16) -> Option<Option<(u16, u16)>> {
+    if id == MENU_DISPLAY_OWN {
+        return Some(None);
+    }
+    let range = MENU_DISPLAY_MODES..MENU_DISPLAY_MODES + 16 * MAX_DISPLAY_MODES;
+    range
+        .contains(&id)
+        .then(|| {
+            display
+                .sizes
+                .get(usize::from((id - MENU_DISPLAY_MODES) / 16))
+                .copied()
+        })
+        .flatten()
+        .map(Some)
 }
 
 /// The Screen group: that PC's screens (one choice each; a virtual one added beside them, or taken away again), its
@@ -256,36 +338,7 @@ pub(crate) fn screen_items(
     }
     items.push(PanelItem::Separator);
     items.push(PanelItem::heading(tr("That PC's resolution")));
-    match display {
-        None => items.push(PanelItem::action(0, tr("Not offered by that PC's Queqiao")).disabled()),
-        Some(display) if display.sizes.is_empty() => items.push(
-            PanelItem::action(0, tr("Cannot be changed"))
-                .detail(&display.note)
-                .disabled(),
-        ),
-        Some(display) => {
-            let own = format!("{} ({}x{})", tr("Its own"), display.own.0, display.own.1);
-            // No "Fit this window" here: Super Screen's does it (the user, 2026-12-03).
-            items.push(PanelItem::radio(MENU_DISPLAY_OWN, &own));
-            // Its sizes in a menu of their own (the user, 2026-11-28: the Screen menu was too long with them).
-            items.push(PanelItem::group(
-                PanelIcon::Screen,
-                tr("Other resolutions"),
-                display
-                    .sizes
-                    .iter()
-                    .take(usize::from(MAX_DISPLAY_MODES))
-                    .enumerate()
-                    .map(|(index, (w, h))| {
-                        PanelItem::radio(
-                            MENU_DISPLAY_MODES + 16 * index as u16,
-                            &format!("{w}x{h}"),
-                        )
-                    })
-                    .collect(),
-            ));
-        }
-    }
+    items.extend(resolution_items(display));
     items.push(PanelItem::Separator);
     items.push(PanelItem::heading(tr("Super Screen")));
     items.push(PanelItem::radio(
@@ -643,8 +696,9 @@ mod tests {
     #[test]
     fn a_screens_own_window_has_its_screen_and_the_sessions_groups() {
         use crate::session::{
-            MENU_ADD_SCREEN, MENU_BACK_TO_SESSION, MENU_END, MENU_FULL_SCREEN, MENU_NEXT_SCREEN,
-            MENU_ON_TOP, MENU_PREVIOUS_SCREEN, MENU_REMOVE_SCREEN, MENU_SCREENS, MENU_SOUND,
+            MENU_ADD_SCREEN, MENU_BACK_TO_SESSION, MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END,
+            MENU_FULL_SCREEN, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_PREVIOUS_SCREEN,
+            MENU_REMOVE_SCREEN, MENU_SCREENS, MENU_SOUND,
         };
         fn ids(items: &[PanelItem]) -> Vec<u16> {
             let mut found = Vec::new();
@@ -668,9 +722,38 @@ mod tests {
             &queqiao_core::hotkeys::Keys::default(),
             100,
         );
+        // That screen's resolutions: its own 2560x1440, at 1920x1080 now.
+        let display = super::ThatResolution {
+            current: (1920, 1080),
+            own: (2560, 1440),
+            sizes: vec![(2560, 1440), (1920, 1080), (1280, 720)],
+            note: String::new(),
+        };
+        assert_eq!(
+            super::resolution_checks(&display),
+            vec![
+                (MENU_DISPLAY_OWN, false),
+                (MENU_DISPLAY_MODES, false),
+                (MENU_DISPLAY_MODES + 16, true),
+                (MENU_DISPLAY_MODES + 32, false),
+            ]
+        );
+        assert_eq!(super::resolution_of(&display, MENU_DISPLAY_OWN), Some(None));
+        assert_eq!(
+            super::resolution_of(&display, MENU_DISPLAY_MODES + 32),
+            Some(Some((1280, 720)))
+        );
+        assert_eq!(
+            super::resolution_of(&display, MENU_DISPLAY_MODES + 48),
+            None
+        );
+        assert_eq!(super::resolution_of(&display, MENU_SOUND), None);
         for added in [false, true] {
-            let own = super::screen_window_items(&session, added);
+            let own = super::screen_window_items(&session, added, Some(&display));
             let found = ids(&own);
+            assert!(
+                found.contains(&MENU_DISPLAY_OWN) && found.contains(&(MENU_DISPLAY_MODES + 32))
+            );
             assert_eq!(own.len(), session.len() - 2);
             assert!(
                 matches!(&own[0], PanelItem::Group { label, .. } if label == queqiao_core::text::tr("Screen"))

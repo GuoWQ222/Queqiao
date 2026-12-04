@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
-use queqiao_core::protocol::{Message, PointerShape, VideoCodec};
+use queqiao_core::protocol::{Command, Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
 use queqiao_display::{
     Figures, PanelItem, Presenter, ScreenAction, ScreenTab, SessionOverlay, TabKind, Window,
@@ -32,10 +32,12 @@ use queqiao_display::{
 };
 use queqiao_transport::TrackSender;
 
+use crate::control::ThatResolution;
 use crate::platform::describe;
 use crate::session::{
-    MENU_ACTUAL_SIZE, MENU_BACK_TO_SESSION, MENU_FIGURES, MENU_FULL_SCREEN, MENU_ON_TOP,
-    MENU_OPACITY, MENU_REMOVE_SCREEN,
+    MAX_DISPLAY_MODES, MENU_ACTUAL_SIZE, MENU_BACK_TO_SESSION, MENU_DISPLAY_MODES,
+    MENU_DISPLAY_OWN, MENU_FIGURES, MENU_FULL_SCREEN, MENU_ON_TOP, MENU_OPACITY,
+    MENU_REMOVE_SCREEN,
 };
 
 /// How long the window's loop waits for a frame before it looks at its messages again.
@@ -62,6 +64,8 @@ pub(crate) enum ToWindow {
         items: Vec<PanelItem>,
         checks: HashMap<u16, bool>,
     },
+    /// Its screen's resolutions as that PC told them (`Message::TrackDisplayModes`).
+    Display(ThatResolution),
     Close,
 }
 
@@ -171,6 +175,11 @@ impl Detached {
         let _ = self.to.send(ToWindow::Panel { items, checks });
     }
 
+    /// Its screen's resolutions as that PC told them.
+    pub(crate) fn set_display(&mut self, display: ThatResolution) {
+        let _ = self.to.send(ToWindow::Display(display));
+    }
+
     /// What the window asked since the last call; a window whose thread ended by itself asks to go back.
     pub(crate) fn take(&mut self) -> Vec<FromWindow> {
         let mut asked: Vec<FromWindow> = self.from.try_iter().collect();
@@ -218,13 +227,16 @@ fn own_choice(id: u16) -> bool {
     ]
     .contains(&id)
         || MENU_OPACITY.iter().any(|(item, _, _)| *item == id)
+        || id == MENU_DISPLAY_OWN
+        || (MENU_DISPLAY_MODES..MENU_DISPLAY_MODES + 16 * MAX_DISPLAY_MODES).contains(&id)
 }
 
-/// This window's own settings, as its control center shows them.
+/// This window's own settings, as its control center shows them; its screen's resolutions as that PC last told them.
 struct Own {
     on_top: bool,
     opacity: u8,
     card: bool,
+    display: Option<ThatResolution>,
 }
 
 /// The window's control center: the session's items and check marks (`session`), this screen's group in place of
@@ -238,6 +250,7 @@ fn show_panel(
     window.set_panel(crate::control::screen_window_items(
         &session.0,
         tab.kind == TabKind::Added,
+        own.display.as_ref(),
     ));
     for (id, on) in &session.1 {
         if !own_choice(*id) {
@@ -248,6 +261,14 @@ fn show_panel(
     window.check_menu_item(MENU_FIGURES, own.card);
     for (id, percent, _) in MENU_OPACITY {
         window.check_menu_item(id, percent == own.opacity);
+    }
+    for (id, on) in own
+        .display
+        .as_ref()
+        .map(crate::control::resolution_checks)
+        .unwrap_or_default()
+    {
+        window.check_menu_item(id, on);
     }
 }
 
@@ -368,12 +389,16 @@ fn show(
         on_top: false,
         opacity: 100,
         card: false,
+        display: None,
     };
     let screen_name = |tab: &ScreenTab| format!("screen {}", u32::from(tab.screen) + 1);
     // Tests: the bar's step, when the last one was taken, and whether all went as it should; the session's pointer
     // shape choice before the test changed it from here.
     let mut bar_test: Option<(Instant, u8, bool)> = None;
     let mut pointer_shape_before = None;
+    // The resolution test: the size chosen there; how many times a waiting step looked again.
+    let mut resolution_test: Option<(u16, u16)> = None;
+    let mut step_tries = 0u32;
     loop {
         if !window.pump() {
             // Gone without being asked (it never is: closing it asks to go back): back into the session window.
@@ -420,6 +445,29 @@ fn show(
                             let remove = ScreenAction::Remove(tab.screen);
                             let _ = outbox.send(FromWindow::Session(WindowEvent::Screen(remove)));
                             "taken away (its control center)".into()
+                        }
+                        // That screen's resolution while it is in this window: asked of that PC on its track.
+                        id if !MENU_OPACITY.iter().any(|(item, _, _)| *item == id) => {
+                            match own
+                                .display
+                                .as_ref()
+                                .and_then(|display| crate::control::resolution_of(display, id))
+                            {
+                                Some(size) => {
+                                    let (width, height) = size.unwrap_or((0, 0));
+                                    let command = Command::TrackDisplayMode {
+                                        track,
+                                        width,
+                                        height,
+                                    };
+                                    sender.send_data(Message::Command(command).encode());
+                                    match size {
+                                        Some((w, h)) => format!("resolution {w}x{h} asked"),
+                                        None => "its own resolution asked".into(),
+                                    }
+                                }
+                                None => format!("resolution item {id:#x}: not offered"),
+                            }
                         }
                         opacity => {
                             own.opacity = MENU_OPACITY
@@ -472,7 +520,9 @@ fn show(
             // Tests (the screen tabs test), once a picture shows, a step every 1.5 s: the bar kept out and seen on top
             // there; its control center clicked: open here, with this screen's group and without the previous and next
             // screen; an opacity chosen (this window's: checked here only), the pointer shape twice (the session's: its
-            // check mark comes back from there); full screen clicked on, then off again. The window is kept on top
+            // check mark comes back from there); a smaller resolution of that screen, then its own again (that PC
+            // tells it, the picture comes at it); the session's picture size 720p, then as that screen (the picture
+            // follows); full screen clicked on, then off again. The window is kept on top
             // meanwhile (its bar with it): a program a scheduled task starts opens behind the window in front, which
             // then covers the bar (2026-12-04: a browser on the test PC).
             if let Some(folder) = test
@@ -481,8 +531,10 @@ fn show(
                 use crate::session::{MENU_NEXT_SCREEN, MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN};
                 let semi = MENU_OPACITY[1];
                 let (since, step, ok) = bar_test.get_or_insert((Instant::now(), 0, true));
-                if *step < 8 && since.elapsed() >= Duration::from_millis(1500) {
+                if *step < 13 && since.elapsed() >= Duration::from_millis(1500) {
                     *since = Instant::now();
+                    // A step that waits (a resolution that takes a moment) is taken again, at most 6 times.
+                    let mut again = false;
                     match *step {
                         0 => {
                             let (_, detail) = overlay.bar_seen_for_test();
@@ -553,12 +605,95 @@ fn show(
                                 semi.1
                             ));
                         }
+                        // That screen's resolution from here: another of its sizes, then its own again; the picture
+                        // comes at each (the agent opened the screen again).
                         5 => {
+                            let wanted = own.display.as_ref().and_then(|display| {
+                                display
+                                    .sizes
+                                    .iter()
+                                    .position(|size| size.0 < display.current.0)
+                                    .map(|at| {
+                                        (MENU_DISPLAY_MODES + 16 * at as u16, display.sizes[at])
+                                    })
+                            });
+                            match wanted {
+                                Some((id, size)) => {
+                                    resolution_test = Some(size);
+                                    window.choose_for_test(id);
+                                    lines.push(format!(
+                                        "resolution test: {}x{} chosen here (at {:?} now)",
+                                        size.0,
+                                        size.1,
+                                        own.display.as_ref().map(|display| display.current)
+                                    ));
+                                }
+                                None => {
+                                    *ok = false;
+                                    lines.push(format!(
+                                        "resolution test: FAIL: no smaller size offered ({:?})",
+                                        own.display
+                                    ));
+                                }
+                            }
+                        }
+                        6 | 7 => {
+                            let wanted = if *step == 6 {
+                                resolution_test
+                            } else {
+                                own.display.as_ref().map(|display| display.own)
+                            };
+                            let told = own.display.as_ref().map(|display| display.current);
+                            let picture = (picture_size.0 as u16, picture_size.1 as u16);
+                            let there =
+                                wanted.is_some() && told == wanted && Some(picture) == wanted;
+                            if !there && step_tries < 6 {
+                                again = true;
+                            } else {
+                                *ok &= there;
+                                lines.push(format!(
+                                    "resolution test: {} {wanted:?}: that PC tells {told:?}, the picture {picture:?}: {}",
+                                    if *step == 6 { "the size chosen" } else { "its own again" },
+                                    if there { "there" } else { "NOT there" }
+                                ));
+                                if *step == 6 {
+                                    window.choose_for_test(MENU_DISPLAY_OWN);
+                                } else {
+                                    // The session's picture size from here: 720p, which that PC's threads for the
+                                    // screens in windows of their own take too.
+                                    window.choose_for_test(crate::session::MENU_RESOLUTION[2].0);
+                                }
+                            }
+                        }
+                        // The picture at most 720 high, then (as that screen again) at the screen's own size.
+                        8 | 9 => {
+                            let picture = (picture_size.0 as u16, picture_size.1 as u16);
+                            let screen = own.display.as_ref().map(|display| display.current);
+                            let there = if *step == 8 {
+                                picture.1 > 0 && picture.1 <= 720
+                            } else {
+                                Some(picture) == screen
+                            };
+                            if !there && step_tries < 6 {
+                                again = true;
+                            } else {
+                                *ok &= there;
+                                lines.push(format!(
+                                    "picture size test: {}: the picture {picture:?} (the screen {screen:?}): {}",
+                                    if *step == 8 { "720p chosen here (the session's)" } else { "as that screen again" },
+                                    if there { "there" } else { "NOT there" }
+                                ));
+                                if *step == 8 {
+                                    window.choose_for_test(crate::session::MENU_RESOLUTION[0].0);
+                                }
+                            }
+                        }
+                        10 => {
                             let clicked = overlay.click_for_test(MENU_FULL_SCREEN);
                             *ok &= clicked;
                             lines.push(format!("bar test: full screen clicked {clicked}"));
                         }
-                        6 => {
+                        11 => {
                             let on = window.is_full_screen();
                             let (seen, detail) = overlay.bar_seen_for_test();
                             let clicked = overlay.click_for_test(MENU_FULL_SCREEN);
@@ -582,7 +717,12 @@ fn show(
                             let _ = outbox.send(FromWindow::TestDone(*ok));
                         }
                     }
-                    *step += 1;
+                    if again {
+                        step_tries += 1;
+                    } else {
+                        step_tries = 0;
+                        *step += 1;
+                    }
                 }
             }
         }
@@ -637,6 +777,10 @@ fn show(
                 }
                 ToWindow::Panel { items, checks } => {
                     session_panel = (items, checks);
+                    show_panel(&window, &session_panel, &tab, &own);
+                }
+                ToWindow::Display(display) => {
+                    own.display = Some(display);
                     show_panel(&window, &session_panel, &tab, &own);
                 }
                 ToWindow::Frame {

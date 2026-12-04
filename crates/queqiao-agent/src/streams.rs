@@ -43,6 +43,9 @@ const BITRATE_EVERY: Duration = Duration::from_secs(1);
 
 enum Control {
     Keyframe,
+    /// The picture's choices changed: the screen opened again with these.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Restyle(StreamStart),
     Stop,
 }
 
@@ -77,6 +80,7 @@ pub(crate) struct Streams {
 
 /// What a stream's thread starts from (the picture's own choices, so every window looks alike).
 #[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StreamStart {
     pub(crate) fps: u32,
     pub(crate) limit: Option<(u32, u32)>,
@@ -171,6 +175,26 @@ impl Streams {
             .into_iter()
             .filter_map(|track| self.stop(track).map(|line| (track, line)))
             .collect()
+    }
+
+    /// The picture's choices changed (frame rate, size, codec, colour): every screen is opened again with them.
+    pub(crate) fn restyle(&self, start: &StreamStart) {
+        for worker in &self.workers {
+            let _ = worker.control.send(Control::Restyle(start.clone()));
+        }
+    }
+
+    /// Whether track `track` shows a screen.
+    pub(crate) fn has(&self, track: u8) -> bool {
+        self.workers.iter().any(|worker| worker.track == track)
+    }
+
+    /// The screen track `track` shows (its index as `Message::Screens` counts them now).
+    pub(crate) fn screen_of(&self, track: u8) -> Option<usize> {
+        self.screens()
+            .into_iter()
+            .find(|(shown, _)| *shown == track)
+            .map(|(_, index)| index)
     }
 
     /// The viewer lost a frame of track `track`.
@@ -301,7 +325,7 @@ fn run(
 fn run(
     track: u8,
     screen: Arc<Mutex<(usize, String, Option<ScreenRect>)>>,
-    start: StreamStart,
+    mut start: StreamStart,
     sender: TrackSender,
     commands: Receiver<Control>,
     shared: Arc<Shared>,
@@ -310,7 +334,7 @@ fn run(
         let place = screen.lock().map_err(|_| "its lock broke".to_string())?;
         (place.0, place.1.clone())
     };
-    let interval = Duration::from_secs_f64(1.0 / f64::from(start.fps.max(1)));
+    let mut interval = Duration::from_secs_f64(1.0 / f64::from(start.fps.max(1)));
     let (mut frames, mut bytes, mut keyframes, mut reopened) = (0u32, 0usize, 0u32, 0u32);
     let mut started = Instant::now();
     let mut opened = None;
@@ -350,6 +374,15 @@ fn run(
                 ));
             }
             Ok(Control::Keyframe) => force = true,
+            // Opened again with the picture's new choices (a keyframe first, at its new size or codec).
+            Ok(Control::Restyle(new)) => {
+                if new != start {
+                    interval = Duration::from_secs_f64(1.0 / f64::from(new.fps.max(1)));
+                    start = new;
+                    opened = None;
+                    next_try = Instant::now();
+                }
+            }
             Err(TryRecvError::Empty) => {}
         }
         // Held back (this PC locked): nothing captured or sent; a keyframe first once it goes on.

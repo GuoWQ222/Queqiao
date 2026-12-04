@@ -3,7 +3,7 @@
 //! differs per system comes through `crate::platform` (Windows: win.rs; Linux: linux.rs) and the platform layers
 //! of the crates; moved from win.rs.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -545,9 +545,9 @@ fn locked_reason(gate: &lock_gate::LockGate) -> &'static str {
 /// microphone, muting the speakers, Ctrl+Alt+Del. Turning them off stays allowed.
 fn waits_for_gate(command: &Command) -> bool {
     match *command {
-        Command::SuperScreen { width, height, .. } | Command::DisplayMode { width, height } => {
-            width > 0 && height > 0
-        }
+        Command::SuperScreen { width, height, .. }
+        | Command::DisplayMode { width, height }
+        | Command::TrackDisplayMode { width, height, .. } => width > 0 && height > 0,
         Command::PrivacyOn
         | Command::Restart
         | Command::RestartQueqiao
@@ -616,6 +616,7 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::RemoveScreen(_)
         | Command::StreamScreen { .. }
         | Command::StopStream(_)
+        | Command::TrackDisplayMode { .. }
         | Command::Picture { .. } => "changed".into(),
     }
 }
@@ -734,6 +735,31 @@ fn display_modes_message(index: usize, changed: &ChangedMode, helper: bool) -> M
             sizes: Vec::new(),
             note,
         },
+    }
+}
+
+/// The resolutions of screen `index`, shown on track `track` (a window of its own on the viewer's side); `changed`: its
+/// own size when this session changed it there.
+fn track_display_modes_message(
+    track: u8,
+    index: usize,
+    changed: Option<&ChangedMode>,
+    helper: bool,
+) -> Message {
+    match display_modes_message(index, changed.unwrap_or(&ChangedMode(None)), helper) {
+        Message::DisplayModes {
+            current,
+            own,
+            sizes,
+            note,
+        } => Message::TrackDisplayModes {
+            track,
+            current,
+            own,
+            sizes,
+            note,
+        },
+        other => other,
     }
 }
 
@@ -1705,6 +1731,8 @@ fn session_with(
 
     let pointer_start = cursor_position();
     let mut interval = Duration::from_secs_f64(1.0 / f64::from(config.fps));
+    // The picture's frame rate as the viewer last chose it (the screens in windows of their own take it too).
+    let mut picture_fps = config.fps;
     let screen_fps = (info.refresh_hz.round() as u32).clamp(1, 240);
     let mut stats = Stats::default();
     let mut connected_after: Option<Duration> = None;
@@ -1845,6 +1873,12 @@ fn session_with(
     // More screens shown at once, each in a window of its own on the viewer's side, on video tracks of their own
     // (streams.rs; Command::StreamScreen). They end with the session or when Super Screen comes on.
     let mut streams = crate::streams::Streams::new();
+    // The picture's choices the screens' threads last started from: new ones go to them (Streams::restyle), so every
+    // window looks alike when the viewer changes them during the session.
+    let mut streams_style: Option<crate::streams::StreamStart> = None;
+    // A screen in a window of its own whose resolution the viewer changed there (Command::TrackDisplayMode), by track:
+    // its own resolution back when the track stops or the session ends.
+    let mut track_modes: HashMap<u8, ChangedMode> = HashMap::new();
     // That PC's screens for the viewer's tabs and menu: their sizes and the one shown, then what each is and how many
     // more may be added (an agent before 2026-12-03 sent the sizes once, when the channel opened).
     macro_rules! send_screens {
@@ -2480,6 +2514,7 @@ fn session_with(
                             u32::from(fps).min(screen_fps)
                         };
                         interval = Duration::from_secs_f64(1.0 / f64::from(frames));
+                        picture_fps = frames;
                         quality_factor = quality.bitrate_factor();
                         max_bitrate = custom_bitrate.unwrap_or(
                             ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
@@ -2819,12 +2854,19 @@ fn session_with(
                                 );
                             }
                             None => {
+                                // A resolution changed for the screen the track showed goes back first.
+                                if let Some(line) =
+                                    track_modes.remove(&track).and_then(|mut old| old.restore())
+                                {
+                                    lines.push(line);
+                                }
                                 let start = crate::streams::StreamStart {
-                                    fps,
+                                    fps: picture_fps,
                                     limit: resolution_limit,
                                     codec: encoder.codec(),
                                     format: encoder.format(),
                                 };
+                                streams_style = Some(start.clone());
                                 if let Some(line) = streams.start(
                                     track,
                                     usize::from(screen),
@@ -2833,6 +2875,11 @@ fn session_with(
                                 ) {
                                     lines.push(line);
                                 }
+                                // Its resolutions, for that window's control center.
+                                peer.send_data(
+                                    track_display_modes_message(track, usize::from(screen), None, helper)
+                                        .encode(),
+                                );
                                 lines.push(format!(
                                     "{} ms: command from the viewer: screen {} shown on track {track} ({} screens in windows of their own)",
                                     started.elapsed().as_millis(),
@@ -2845,6 +2892,63 @@ fn session_with(
                             }
                         }
                     }
+                    // A screen in a window of its own: its resolution while it is shown there (its own back when the
+                    // track stops). Its thread opens it again by itself: the display changed.
+                    Some(Message::Command(Command::TrackDisplayMode {
+                        track,
+                        width,
+                        height,
+                    })) => match streams.screen_of(track) {
+                        None => lines.push(format!(
+                            "command from the viewer: a resolution for track {track}, which shows no screen"
+                        )),
+                        // The session window's screen has its own (Command::DisplayMode): never both at once.
+                        Some(index) if index == screen_index => lines.push(format!(
+                            "command from the viewer: a resolution for track {track}, which shows the session window's screen: refused"
+                        )),
+                        Some(index) => {
+                            let changed = track_modes.entry(track).or_insert(ChangedMode(None));
+                            let (width, height) = (u32::from(width), u32::from(height));
+                            let result = if helper {
+                                Err("someone helping from another account cannot change this PC's resolution".to_string())
+                            } else if width == 0 || height == 0 {
+                                Ok(changed
+                                    .restore()
+                                    .unwrap_or_else(|| "the resolution is the screen's own".into()))
+                            } else {
+                                // The screen's own size is noted before the first change, to come back to.
+                                let own = match changed.0 {
+                                    Some((at, own)) if at == index => Ok(own),
+                                    _ => {
+                                        let _ = changed.restore();
+                                        queqiao_capture::display_mode::display_modes(index)
+                                            .map(|m| m.current)
+                                    }
+                                };
+                                own.and_then(|own| {
+                                    queqiao_capture::display_mode::set_display_mode(index, width, height)?;
+                                    changed.0 = Some((index, own));
+                                    Ok(format!(
+                                        "screen {} (track {track}): resolution {width}x{height} while in its own window (its own: {}x{})",
+                                        index + 1,
+                                        own.0,
+                                        own.1
+                                    ))
+                                })
+                            };
+                            match result {
+                                Ok(line) => lines.push(format!("command from the viewer: {line}")),
+                                Err(error) => {
+                                    let notice = format!("the resolution was not changed: {error}");
+                                    lines.push(format!("command from the viewer: {notice}"));
+                                    peer.send_data(Message::Notice(notice).encode());
+                                }
+                            }
+                            peer.send_data(
+                                track_display_modes_message(track, index, Some(changed), helper).encode(),
+                            );
+                        }
+                    },
                     Some(Message::Command(Command::StopStream(track))) => {
                         if let Some(line) = streams.stop(track) {
                             lines.push(format!(
@@ -3784,6 +3888,45 @@ fn session_with(
         // The screens in windows of their own: the estimate for their share; a track whose screen went (or could not
         // be captured) is told to the viewer, which puts that screen back as a tab of the session window.
         streams.update(last_estimate, max_bitrate, gate.closed());
+        // The picture's choices changed (frame rate, size, codec, colour): the screens' threads take them too.
+        if streams.count() == 0 {
+            streams_style = None;
+        } else {
+            let style = crate::streams::StreamStart {
+                fps: picture_fps,
+                limit: resolution_limit,
+                codec: encoder.codec(),
+                format: encoder.format(),
+            };
+            if streams_style.as_ref() != Some(&style) {
+                lines.push(format!(
+                    "{} ms: the screens in windows of their own follow the picture's choices ({} fps, {:?}, {}, {:?})",
+                    started.elapsed().as_millis(),
+                    style.fps,
+                    style.limit,
+                    style.codec.name(),
+                    style.format
+                ));
+                streams.restyle(&style);
+                streams_style = Some(style);
+            }
+        }
+        // A screen whose track stopped gets its own resolution back.
+        if !track_modes.is_empty() {
+            let gone: Vec<u8> = track_modes
+                .keys()
+                .copied()
+                .filter(|track| !streams.has(*track))
+                .collect();
+            for track in gone {
+                if let Some(line) = track_modes
+                    .remove(&track)
+                    .and_then(|mut changed| changed.restore())
+                {
+                    lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+                }
+            }
+        }
         for (track, reason, line) in streams.take_ended() {
             lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
             rate_fit.share = streams.share();
@@ -4293,6 +4436,9 @@ fn session_with(
     }
     for (_, line) in streams.stop_all() {
         lines.push(line);
+    }
+    for (_, mut changed) in track_modes.drain() {
+        lines.extend(changed.restore());
     }
     // The drawing on this PC's screen goes with the session.
     let drawing_report = drawing.report();

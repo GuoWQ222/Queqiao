@@ -178,6 +178,16 @@ pub enum Message {
         track: u8,
         screen: u8,
     },
+    /// Agent -> viewer: the resolutions the screen of track `track` offers, as `DisplayModes` tells them for the shown
+    /// screen (2026-12-04, a screen's own window's control center): when the track starts, and after
+    /// `Command::TrackDisplayMode`. A viewer before it leaves it out.
+    TrackDisplayModes {
+        track: u8,
+        current: (u16, u16),
+        own: (u16, u16),
+        sizes: Vec<(u16, u16)>,
+        note: String,
+    },
     /// Viewer -> agent: the fingers on the viewer's screen now (a phone's tablet touch mode, 2026-12-03), at most
     /// [`MAX_TOUCH_POINTS`], each at a position on the shown screen as `InputEvent::MouseMove`'s. A finger new in the
     /// list goes down, one still in it moves, one no longer in it goes up; an empty list lifts them all. `cancel`: the
@@ -568,6 +578,14 @@ pub enum Command {
     },
     /// Track `track` shows no screen any more (its window went back into the session window).
     StopStream(u8),
+    /// The screen of track `track` to this resolution (one of `Message::TrackDisplayModes`' sizes) while it is shown
+    /// there; 0 x 0: back to its own. Put back when the track stops or the session ends. An agent before it leaves it
+    /// out.
+    TrackDisplayMode {
+        track: u8,
+        width: u16,
+        height: u16,
+    },
 }
 
 /// How the bitrate is spent: fewer bits (slow networks), the size-based amount, or twice that (sharp text).
@@ -641,9 +659,61 @@ const TOUCH: u8 = 79;
 const INPUT_KINDS: u8 = 80;
 const GAMEPAD: u8 = 81;
 const GAMEPAD_GONE: u8 = 82;
+const TRACK_DISPLAY_MODES: u8 = 83;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
+/// A screen's resolutions (`Message::DisplayModes`, `Message::TrackDisplayModes`): the one it has, its own, at most
+/// 24 sizes, and a note of at most 200 bytes, cut between characters.
+fn encode_display_modes(
+    out: &mut Vec<u8>,
+    current: (u16, u16),
+    own: (u16, u16),
+    sizes: &[(u16, u16)],
+    note: &str,
+) {
+    for value in [current.0, current.1, own.0, own.1] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.push(sizes.len().min(24) as u8);
+    for (width, height) in sizes.iter().take(24) {
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+    }
+    let mut end = note.len().min(200);
+    while !note.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.extend_from_slice(&note.as_bytes()[..end]);
+}
+
+/// The other way: (current, own, sizes, note).
+type DisplayModesParts = ((u16, u16), (u16, u16), Vec<(u16, u16)>, String);
+
+fn decode_display_modes(rest: &[u8]) -> Option<DisplayModesParts> {
+    let u16_at = |i: usize| Some(u16::from_le_bytes(rest.get(i..i + 2)?.try_into().ok()?));
+    let current = (u16_at(0)?, u16_at(2)?);
+    let own = (u16_at(4)?, u16_at(6)?);
+    let count = usize::from(*rest.get(8)?);
+    let sizes_end = 9 + count * 4;
+    if count > 24 || rest.len() < sizes_end || rest.len() - sizes_end > 200 {
+        return None;
+    }
+    let sizes = rest[9..sizes_end]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pair| {
+            (
+                u16::from_le_bytes([pair[0], pair[1]]),
+                u16::from_le_bytes([pair[2], pair[3]]),
+            )
+        })
+        .collect();
+    let note = String::from_utf8(rest[sizes_end..].to_vec()).ok()?;
+    Some((current, own, sizes, note))
+}
+
 pub fn is_pointer_move(bytes: &[u8]) -> bool {
     bytes.len() == 5 && bytes[0] == INPUT_MOVE
 }
@@ -762,6 +832,15 @@ impl Message {
                     Command::RemoveScreen(index) => out.extend([21, index]),
                     Command::StreamScreen { track, screen } => out.extend([22, track, screen]),
                     Command::StopStream(track) => out.extend([23, track]),
+                    Command::TrackDisplayMode {
+                        track,
+                        width,
+                        height,
+                    } => {
+                        out.extend([24, track]);
+                        out.extend_from_slice(&width.to_le_bytes());
+                        out.extend_from_slice(&height.to_le_bytes());
+                    }
                     Command::DisplayMode { width, height } => {
                         out.push(17);
                         out.extend_from_slice(&width.to_le_bytes());
@@ -819,6 +898,16 @@ impl Message {
                 out.extend_from_slice(reason.as_bytes());
             }
             Message::TrackScreen { track, screen } => out.extend([TRACK_SCREEN, track, screen]),
+            Message::TrackDisplayModes {
+                track,
+                current,
+                own,
+                ref sizes,
+                ref note,
+            } => {
+                out.extend([TRACK_DISPLAY_MODES, track]);
+                encode_display_modes(&mut out, current, own, sizes, note);
+            }
             Message::Touch { ref points, cancel } => {
                 let points = &points[..points.len().min(MAX_TOUCH_POINTS)];
                 out.extend([TOUCH, u8::from(cancel), points.len() as u8]);
@@ -899,20 +988,7 @@ impl Message {
                 ref note,
             } => {
                 out.push(DISPLAY_MODES);
-                for value in [current.0, current.1, own.0, own.1] {
-                    out.extend_from_slice(&value.to_le_bytes());
-                }
-                out.push(sizes.len().min(24) as u8);
-                for (width, height) in sizes.iter().take(24) {
-                    out.extend_from_slice(&width.to_le_bytes());
-                    out.extend_from_slice(&height.to_le_bytes());
-                }
-                // At most 200 bytes, cut between characters.
-                let mut end = note.len().min(200);
-                while !note.is_char_boundary(end) {
-                    end -= 1;
-                }
-                out.extend_from_slice(&note.as_bytes()[..end]);
+                encode_display_modes(&mut out, current, own, sizes, note);
             }
             Message::Annotate(annotation) => {
                 out.push(ANNOTATE);
@@ -1069,6 +1145,11 @@ impl Message {
                     screen: *rest.get(2)?,
                 },
                 23 => Command::StopStream(*rest.get(1)?),
+                24 => Command::TrackDisplayMode {
+                    track: *rest.get(1)?,
+                    width: u16::from_le_bytes(rest.get(2..4)?.try_into().ok()?),
+                    height: u16::from_le_bytes(rest.get(4..6)?.try_into().ok()?),
+                },
                 17 => Command::DisplayMode {
                     width: u16::from_le_bytes(rest.get(1..3)?.try_into().ok()?),
                     height: u16::from_le_bytes(rest.get(3..5)?.try_into().ok()?),
@@ -1281,29 +1362,23 @@ impl Message {
                 }
             }
             DISPLAY_MODES => {
-                let current = (u16_at(0)?, u16_at(2)?);
-                let own = (u16_at(4)?, u16_at(6)?);
-                let count = usize::from(*rest.get(8)?);
-                let sizes_end = 9 + count * 4;
-                if count > 24 || rest.len() < sizes_end || rest.len() - sizes_end > 200 {
-                    return None;
-                }
-                let sizes = rest[9..sizes_end]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|pair| {
-                        (
-                            u16::from_le_bytes([pair[0], pair[1]]),
-                            u16::from_le_bytes([pair[2], pair[3]]),
-                        )
-                    })
-                    .collect();
+                let (current, own, sizes, note) = decode_display_modes(rest)?;
                 Message::DisplayModes {
                     current,
                     own,
                     sizes,
-                    note: String::from_utf8(rest[sizes_end..].to_vec()).ok()?,
+                    note,
+                }
+            }
+            TRACK_DISPLAY_MODES => {
+                let (&track, rest) = rest.split_first()?;
+                let (current, own, sizes, note) = decode_display_modes(rest)?;
+                Message::TrackDisplayModes {
+                    track,
+                    current,
+                    own,
+                    sizes,
+                    note,
                 }
             }
             ANNOTATE => Message::Annotate(match rest {
@@ -1756,6 +1831,30 @@ mod tests {
                 screen: 2,
             }),
             Message::Command(Command::StopStream(3)),
+            Message::Command(Command::TrackDisplayMode {
+                track: 2,
+                width: 1920,
+                height: 1080,
+            }),
+            Message::Command(Command::TrackDisplayMode {
+                track: 1,
+                width: 0,
+                height: 0,
+            }),
+            Message::TrackDisplayModes {
+                track: 1,
+                current: (1920, 1080),
+                own: (2560, 1440),
+                sizes: vec![(2560, 1440), (1920, 1080)],
+                note: String::new(),
+            },
+            Message::TrackDisplayModes {
+                track: 3,
+                current: (0, 0),
+                own: (0, 0),
+                sizes: Vec::new(),
+                note: "cannot be changed".into(),
+            },
             Message::ScreenStreams { tracks: 3 },
             Message::TrackInput {
                 track: 2,

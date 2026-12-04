@@ -2,9 +2,10 @@
 # 127.0.0.1, both in the console user's desktop session (one-off scheduled tasks, as run_m2_local.ps1), the agent with
 # administrator rights to add a virtual screen (Queqiao's display driver installed). A virtual screen is added and
 # shown, another screen shown, the added one put in a window of its own as its tab dragged off is (its floating bar
-# tested there: seen on top; its own control center, an opacity of its own, a session setting chosen there; full
-# screen on and off), back, and taken away again. Skipped when the PC was used in the last -MinIdle seconds. Reports,
-# the session window's picture and that window's open control center in -Out.
+# tested there: seen on top; its own control center, an opacity of its own, a session setting chosen there; that
+# screen's resolution there and back; the session's picture size reaching it; full screen on and off), back, and
+# taken away again. Skipped when the PC was used in the last -MinIdle seconds. Reports, the session window's picture
+# and that window's open control center in -Out.
 # Usage: scripts\run_tabs_local.ps1 [-Bin target\release] [-Out <folder>] [-Seconds 70] [-MinIdle 120]
 # Last line: TABS_PASS, TABS_FAIL <why> or TABS_SKIP <why>.
 param(
