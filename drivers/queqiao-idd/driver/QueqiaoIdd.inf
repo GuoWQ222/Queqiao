@@ -13,7 +13,7 @@ ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
 ClassVer    = 2.0
 Provider    = %Provider%
 CatalogFile = QueqiaoIdd.cat
-DriverVer   = 12/01/2026,0.1.3.0
+DriverVer   = 12/04/2026,0.1.4.0
 PnpLockdown = 1
 
 [Manufacturer]
@@ -37,14 +37,10 @@ QueqiaoIdd.dll
 ; ---- UMDF device ----
 
 [QueqiaoIdd_Install.NT]
-Include   = WUDFRD.inf
-Needs     = WUDFRD.NT
 CopyFiles = QueqiaoIdd_CopyFiles
 
 [QueqiaoIdd_Install.NT.hw]
-Include = WUDFRD.inf
-Needs   = WUDFRD.NT.HW
-AddReg  = QueqiaoIdd_HwAddReg
+AddReg = QueqiaoIdd_HwAddReg
 
 [QueqiaoIdd_HwAddReg]
 ; IndirectKmd is Windows' kernel-mode part of every indirect display driver.
@@ -55,8 +51,18 @@ HKR,"WUDF","DeviceGroupId",0x00000000,"QueqiaoIddGroup"
 HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 
 [QueqiaoIdd_Install.NT.Services]
-Include = WUDFRD.inf
-Needs   = WUDFRD.NT.Services
+; WUDFRd, Windows' UMDF reflector, is the device's function driver: declared here, as Windows' own WUDFRD.inf does
+; it ([WUDFRD.NT.Services]; its .NT and .NT.HW sections are empty). Not by Include/Needs of that file: it came with
+; Windows 11, and on Windows 10 the include finds nothing, the device gets no function driver and its install fails
+; (0xE0000219, "a function driver was not specified": a user's Windows 10 22H2, 2026-12-04).
+AddService = WUDFRd, 0x000001fa, WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %12%\WUDFRd.sys
 
 [QueqiaoIdd_Install.NT.Wdf]
 UmdfService      = QueqiaoIdd, QueqiaoIdd_UmdfService
@@ -74,3 +80,4 @@ UmdfExtensions     = IddCx0102
 Provider   = "Queqiao"
 DiskName   = "Queqiao Virtual Display Installation Disk"
 DeviceName = "Queqiao Virtual Display"
+WudfRdDisplayName = "Windows Driver Frameworks - User-mode Driver Framework Reflector"

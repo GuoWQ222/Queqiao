@@ -42,7 +42,10 @@ source; `scripts\check.ps1` finds Visual Studio's CMake by itself), and [NASM](h
 so they need no Visual C++ Redistributable. The virtual display driver (`drivers/queqiao-idd`) also needs the [Windows
 Driver Kit](https://learn.microsoft.com/windows-hardware/drivers/download-the-wdk) of the installed SDK;
 `drivers\queqiao-idd\scripts\build.ps1` builds it with cl and link alone (no WDK Visual Studio integration) into
-`target\queqiao-idd`, signed with the programs' certificate.
+`target\queqiao-idd`, signed with the programs' certificate. Its INF must need nothing that only newer Windows has: it
+names Windows' UMDF reflector (WUDFRd) as the device's service itself, because Windows 10 has no `WUDFRD.inf` to
+include (until 2026-12-04 the driver included it, and every install on Windows 10 failed with 0xE0000219 while every
+test PC ran Windows 11). A test checks this (`cargo test -p queqiao-vdisplay`); try a driver change on Windows 10 too.
 
 **Linux:** Rust, a C toolchain with clang, CMake, NASM and pkg-config, and the X11, Wayland, PipeWire, PulseAudio,
 D-Bus and OpenSSL development packages (on Ubuntu: `tools/linux/cc4_setup.sh` lists them).

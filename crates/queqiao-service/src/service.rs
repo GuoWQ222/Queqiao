@@ -519,7 +519,7 @@ fn repair_driver() -> Result<(), String> {
         Err(error) => {
             log::line(&format!(
                 "Super Screen: setting the display driver up again failed: {}",
-                error.message()
+                queqiao_vdisplay::install::describe(&error)
             ));
             return Err(SUPER_DRIVER_NOT_STARTED.into());
         }

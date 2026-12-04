@@ -825,7 +825,12 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     let started = Instant::now();
     let installed = queqiao_vdisplay::install::ensure_installed(&staging.join(INF));
     let _ = std::fs::remove_dir_all(&staging);
-    let reboot = installed.map_err(|e| format!("installing the driver: {}", e.message()))?;
+    let reboot = installed.map_err(|e| {
+        format!(
+            "installing the driver: {}",
+            queqiao_vdisplay::install::describe(&e)
+        )
+    })?;
     if reboot {
         lines.push("Windows asks for a restart to finish the display driver".into());
     }

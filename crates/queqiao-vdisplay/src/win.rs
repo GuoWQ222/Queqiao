@@ -438,6 +438,64 @@ pub mod install {
         pid: 5,
     };
 
+    /// `error` for a person and the log: Windows' text with the code, or, where Windows has no text, the code and
+    /// its name. SetupAPI's own codes (0xE000xxxx, as UpdateDriverForPlugAndPlayDevicesW returns them) have none: a
+    /// user's install log said only "installing the driver: " for 0xE0000219 (2026-12-04).
+    pub fn describe(error: &Error) -> String {
+        let code = error.code().0 as u32;
+        let message = error.message();
+        let message = message.trim();
+        if !message.is_empty() {
+            return format!("{message} (0x{code:08X})");
+        }
+        match setup_error(code) {
+            Some(name) => format!(
+                "0x{code:08X}, {name} (Windows' log of driver installs: C:\\Windows\\INF\\setupapi.dev.log)"
+            ),
+            None => format!("0x{code:08X}"),
+        }
+    }
+
+    /// The name and meaning of the SetupAPI errors an install of the driver can meet (SetupAPI.h).
+    pub fn setup_error(code: u32) -> Option<&'static str> {
+        Some(match code {
+            0xE000_0101 => "ERROR_SECTION_NOT_FOUND: a section the INF names is not in it",
+            0xE000_0203 => {
+                "ERROR_NO_DRIVER_SELECTED: no driver of the INF fits this device or this Windows"
+            }
+            0xE000_0206 => "ERROR_INVALID_CLASS: the INF's device class is not valid",
+            0xE000_020A => "ERROR_NO_INF: the INF was not found",
+            0xE000_020B => "ERROR_NO_SUCH_DEVINST: the device is not there",
+            0xE000_0219 => {
+                "ERROR_NO_ASSOCIATED_SERVICE: the INF gives the device no function driver"
+            }
+            0xE000_0228 => "ERROR_NO_COMPAT_DRIVERS: no driver of the INF fits this device",
+            0xE000_022D => "ERROR_NON_WINDOWS_NT_DRIVER: the INF is not for this Windows",
+            0xE000_022F => "ERROR_NO_CATALOG_FOR_OEM_INF: the package has no signed catalog",
+            0xE000_0234 => "ERROR_DRIVER_NONNATIVE: the driver is for another processor",
+            0xE000_0235 => "ERROR_IN_WOW64: a 32-bit program cannot install it on 64-bit Windows",
+            0xE000_0242 => {
+                "ERROR_AUTHENTICODE_TRUST_NOT_ESTABLISHED: the package's signer is not trusted on this PC"
+            }
+            0xE000_0243 => {
+                "ERROR_AUTHENTICODE_PUBLISHER_NOT_TRUSTED: the package's signer is distrusted on this PC"
+            }
+            0xE000_0247 => {
+                "ERROR_DRIVER_STORE_ADD_FAILED: Windows could not add the package to its driver store"
+            }
+            0xE000_0248 => {
+                "ERROR_DEVICE_INSTALL_BLOCKED: a policy of this PC blocks installing the device"
+            }
+            0xE000_0249 => {
+                "ERROR_DRIVER_INSTALL_BLOCKED: a policy of this PC blocks installing the driver"
+            }
+            0xE000_024B => {
+                "ERROR_FILE_HASH_NOT_IN_CATALOG: a file of the package does not match its catalog"
+            }
+            _ => return None,
+        })
+    }
+
     struct DevInfoSet(HDEVINFO);
     impl Drop for DevInfoSet {
         fn drop(&mut self) {
@@ -912,5 +970,29 @@ pub mod topology {
         };
         win32(unsafe { DisplayConfigSetDeviceInfo(&set.header) } as u32)?;
         Ok(SCALES[(recommended + rel) as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install::{describe, setup_error};
+    use windows::core::{Error, HRESULT};
+
+    #[test]
+    fn install_errors_keep_their_code() {
+        // Windows has no text for SetupAPI's own codes: the code and its name are the message.
+        let text = describe(&Error::from(HRESULT(0xE000_0219_u32 as i32)));
+        assert!(
+            text.starts_with("0xE0000219, ERROR_NO_ASSOCIATED_SERVICE"),
+            "{text}"
+        );
+        assert!(setup_error(0xE000_0242).is_some_and(|name| name.contains("not trusted")));
+        assert_eq!(setup_error(0x8007_0490), None);
+        // Windows' own text comes with the code.
+        let text = describe(&Error::from(HRESULT(0x8007_0490_u32 as i32)));
+        assert!(
+            text.ends_with(" (0x80070490)") && text.len() > " (0x80070490)".len(),
+            "{text}"
+        );
     }
 }
