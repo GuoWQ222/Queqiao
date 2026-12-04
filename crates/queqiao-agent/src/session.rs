@@ -3009,7 +3009,10 @@ fn session_with(
                         let limit =
                             (short > 0).then(|| (u32::from(short) * 16 / 9, u32::from(short)));
                         resolution_limit = limit;
-                        let notice = match ScreenEncoder::with_codec(
+                        // In the picture's format (4:4:4, 10-bit as the viewer asked), as open_screen keeps it; else
+                        // the codec's plain one (2026-12-04: a picture size chosen brought 4:2:0 back).
+                        let format = encoder.format();
+                        let made = ScreenEncoder::with_format(
                             &device,
                             &context,
                             screen,
@@ -3017,7 +3020,24 @@ fn session_with(
                             options.fps.is_some(),
                             limit,
                             encoder.codec(),
-                        ) {
+                            format,
+                        )
+                        .or_else(|error| {
+                            if format.chroma444 || format.ten_bit {
+                                ScreenEncoder::with_codec(
+                                    &device,
+                                    &context,
+                                    screen,
+                                    fps,
+                                    options.fps.is_some(),
+                                    limit,
+                                    encoder.codec(),
+                                )
+                            } else {
+                                Err(error)
+                            }
+                        });
+                        let notice = match made {
                             Ok(new) => {
                                 encoder = new;
                                 force_keyframe = true;
@@ -3037,7 +3057,10 @@ fn session_with(
                             }
                             Err(error) => format!("the picture size stays: {}", describe(error)),
                         };
-                        lines.push(format!("command from the viewer: {notice}"));
+                        lines.push(format!(
+                            "command from the viewer: {notice} ({})",
+                            encoder.encoder().name()
+                        ));
                         peer.send_data(Message::Notice(notice).encode());
                     }
                     Some(Message::Command(Command::VideoCodec {
