@@ -10,12 +10,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -40,7 +40,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.waterfall
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
@@ -689,9 +689,11 @@ fun ControlCenter(
             .padding(bottom = BAR)
             .heightIn(max = (screenHeight * TOOLS_MAX_SHARE).dp)
     }
-    // Each page opens at its top (the user, 2026-12-02: Image Quality opened at its bottom: one scroll state for all
-    // pages kept the offset of the page before, scrolled down to reach the row that opened it).
-    val scroll = androidx.compose.runtime.key(page) { rememberScrollState() }
+    // A page opens at its top (the user, 2026-12-02: Image Quality opened at its bottom: one scroll state for all
+    // pages kept the offset of the page before, scrolled down to reach the row that opened it), and a page gone back to
+    // is where it was left (a user, 2026-12-05: back from Security, the main page jumped to its top).
+    val scrolls = remember { PageScrolls() }
+    val scroll = scrolls.of(page)
     Column(
         frame
             .testTag("tools")
@@ -759,6 +761,23 @@ private fun PageBar(page: ControlPage, onBack: () -> Unit) {
     }
 }
 
+/**
+ * The control center's scroll offsets, one for each page: a page opened (from the page it opens from, or by anything
+ * else) starts at its top; a page gone back to (the parent of the page shown before) keeps its offset.
+ */
+private class PageScrolls {
+    private val states = mutableMapOf<ControlPage, ScrollState>()
+    private var shown: ControlPage? = null
+
+    fun of(page: ControlPage): ScrollState {
+        if (page != shown) {
+            if (shown?.parent != page) states.remove(page)
+            shown = page
+        }
+        return states.getOrPut(page) { ScrollState(0) }
+    }
+}
+
 private fun delayColor(rttMs: Double?): Color = when {
     rttMs == null -> Q.NightMuted
     rttMs < 120 -> Q.Online
@@ -775,24 +794,37 @@ private fun MainPage(
     onGuide: () -> Unit,
     onFiles: () -> Unit,
 ) {
-    // 1. Quick tiles.
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Tile(QIcons.Power, stringResource(R.string.disconnect), false, "tile_disconnect", tint = Q.Danger) {
-            actions.disconnect()
+    // 1. Quick tiles, two rows of four (the user, 2026-12-05): disconnect, turning, sound, view only; then Super Screen
+    // and the PC's shortcuts (their pages, which were rows below), files, small window.
+    val superScreen by engine.superScreen.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tile(QIcons.Power, stringResource(R.string.disconnect), false, "tile_disconnect", tint = Q.Danger) {
+                actions.disconnect()
+            }
+            Tile(QIcons.Rotate, stringResource(choices.turning.label), choices.turning != Turning.Auto, "tile_rotate") {
+                actions.rotate()
+            }
+            Tile(
+                if (choices.phoneSound) QIcons.Sound else QIcons.SoundOff, stringResource(R.string.tile_sound),
+                choices.phoneSound, "tile_sound",
+            ) { actions.phoneSound() }
+            Tile(QIcons.Eye, stringResource(R.string.tile_view_only), choices.viewOnly, "tile_view_only") {
+                actions.viewOnly()
+            }
         }
-        Tile(QIcons.Rotate, stringResource(choices.turning.label), choices.turning != Turning.Auto, "tile_rotate") {
-            actions.rotate()
-        }
-        Tile(
-            if (choices.phoneSound) QIcons.Sound else QIcons.SoundOff, stringResource(R.string.tile_sound),
-            choices.phoneSound, "tile_sound",
-        ) { actions.phoneSound() }
-        Tile(QIcons.Eye, stringResource(R.string.tile_view_only), choices.viewOnly, "tile_view_only") {
-            actions.viewOnly()
-        }
-        Tile(QIcons.Transfer, stringResource(R.string.tile_files), false, "tile_files") { onFiles() }
-        Tile(QIcons.Picture, stringResource(R.string.small_window), false, "tile_small_window") {
-            actions.smallWindow()
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Its size on the PC said on its page; gold while it is on.
+            Tile(QIcons.Desktop, stringResource(R.string.super_screen), superScreen.on, "tile_super") {
+                onPage(ControlPage.SuperScreen)
+            }
+            Tile(QIcons.Keys, stringResource(R.string.page_shortcuts), false, "tile_shortcuts") {
+                onPage(ControlPage.Shortcuts)
+            }
+            Tile(QIcons.Transfer, stringResource(R.string.tile_files), false, "tile_files") { onFiles() }
+            Tile(QIcons.Picture, stringResource(R.string.small_window), false, "tile_small_window") {
+                actions.smallWindow()
+            }
         }
     }
     // 2. How the picture is worked: the screen touched where the finger is, or a mouse pointer moved as on a
@@ -876,14 +908,6 @@ private fun MainPage(
         },
     )
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-        // Super Screen one tap from here (the user, 2026-11-30: its own page, directly above the display's), its size on
-        // the PC said while it is on.
-        val superScreen by engine.superScreen.collectAsState()
-        PageRow(
-            QIcons.Desktop, stringResource(R.string.super_screen),
-            if (superScreen.on) "${superScreen.width}×${superScreen.height}" else stringResource(R.string.summary_off),
-            "page_super",
-        ) { onPage(ControlPage.SuperScreen) }
         // That PC's screens, the one shown said here (a PC with one screen has no row).
         val screens by engine.screens.collectAsState()
         if (screens.count > 1) {
@@ -908,16 +932,11 @@ private fun MainPage(
             onPage(ControlPage.More)
         }
     }
-    // 4. The PC's shortcuts.
-    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-        PageRow(QIcons.Keys, stringResource(R.string.page_shortcuts), "", "page_shortcuts", last = true) {
-            onPage(ControlPage.Shortcuts)
-        }
-    }
 }
 
+/** A quick tile: a quarter of its row (four to a row). */
 @Composable
-private fun Tile(
+private fun RowScope.Tile(
     icon: ImageVector,
     label: String,
     on: Boolean,
@@ -927,7 +946,8 @@ private fun Tile(
 ) {
     Column(
         Modifier
-            .size(76.dp)
+            .weight(1f)
+            .height(76.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (on) Q.NightSelected else Q.NightChip)
             .border(1.dp, if (on) Q.Gold else Q.NightChip, RoundedCornerShape(14.dp))
@@ -939,8 +959,9 @@ private fun Tile(
     ) {
         Icon(icon, null, tint = tint ?: if (on) Q.Gold else Q.NightText, modifier = Modifier.size(26.dp))
         Spacer(Modifier.height(6.dp))
+        // Two lines where a quarter of a narrow phone is too little for the name ("Super Screen", "Small window").
         Text(
-            label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, maxLines = 1,
+            label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2,
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
         )
     }

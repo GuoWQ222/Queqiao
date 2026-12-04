@@ -279,8 +279,8 @@ class SessionTest {
         // Super Screen, a page of its own on the main page: asked first, then the PC answers. A PC without it (the
         // test's Linux agent on X11) says why in a note; one with it shows the virtual screen's size, and it is turned
         // off again.
-        rule.waitUntil(5_000) { rule.exists("page_super") }
-        press("page_super")
+        rule.waitUntil(5_000) { rule.exists("tile_super") }
+        press("tile_super")
         rule.waitUntil(5_000) { rule.exists("super_switch") }
         press("super_switch")
         rule.waitUntil(5_000) { rule.exists("super_confirm") }
@@ -292,6 +292,19 @@ class SessionTest {
             rule.waitUntil(15_000) { !rule.exists("super_size") }
         }
         press("tools_back")
+        // Back from a page, the main page is where it was left, scrolled down to the row that opened it (a user,
+        // 2026-12-05: it jumped to its top).
+        rule.waitUntil(5_000) { rule.exists("page_security") }
+        rule.onNodeWithTag("page_security").performScrollTo()
+        rule.waitForIdle()
+        val rowAt = rule.onNodeWithTag("page_security").fetchSemanticsNode().boundsInRoot.top
+        press("page_security")
+        rule.waitUntil(5_000) { !rule.exists("page_more") }
+        press("tools_back")
+        rule.waitUntil(5_000) { rule.exists("page_security") }
+        rule.waitForIdle()
+        val rowBack = rule.onNodeWithTag("page_security").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("back from Security the row is at $rowBack px, was at $rowAt", kotlin.math.abs(rowBack - rowAt) < 2f)
         // The network status opens from More, and goes back there.
         press("page_more")
         rule.waitUntil(5_000) { rule.exists("page_network") }
