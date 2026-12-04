@@ -402,7 +402,7 @@ fn log_in(
                         return Ok(Some(account));
                     }
                     Err(error) if options.ui_test.is_some() => return Err(error.0),
-                    Err(error) => form.set_busy(false, &error.0),
+                    Err(error) => form.failed(&queqiao_account::login_refusal_text(&error.0)),
                 }
             }
             None => {}

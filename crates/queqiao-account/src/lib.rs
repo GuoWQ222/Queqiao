@@ -44,6 +44,56 @@ use tungstenite::Message;
 
 pub use config::{DeviceIdentity, SavedLogin, folder as data_folder};
 
+/// A user name as typed, as the server knows it: spaces around it left out, and full-width letters, digits and signs
+/// (what a Chinese input method types in its full-width mode, and the ideographic space) as their ASCII selves. A name
+/// is ASCII letters, digits, dots, dashes and underscores (the server's rule), so nothing else changes; the server
+/// compares names without regard to case. Passwords are sent as typed.
+pub fn typed_user_name(typed: &str) -> String {
+    typed
+        .chars()
+        .map(|c| match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            '\u{3000}' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// A refused login or sign-up as the login forms show it, in the person's language: the server answers in English
+/// words of its own (a person read "wrong user name or password" in small English letters as "nothing happens when I
+/// click Log in", 2026-12-05). Anything else is shown as it came.
+pub fn login_refusal_text(error: &str) -> String {
+    use queqiao_core::text::{tr, trf};
+    let minutes = |prefix: &str| {
+        error
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(" minutes"))
+            .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+    };
+    if error == "wrong user name or password" {
+        tr("Wrong user name or password.").to_string()
+    } else if let Some(n) = minutes("too many failed logins: try again in ") {
+        trf(
+            "Too many failed logins: try again in {minutes} minutes.",
+            &[("minutes", &n)],
+        )
+    } else if let Some(n) = minutes("too many new accounts from this address: try again in ") {
+        trf(
+            "Too many new accounts from this network: try again in {minutes} minutes.",
+            &[("minutes", &n)],
+        )
+    } else if error == "that user name is taken" {
+        tr("That user name is taken.").to_string()
+    } else if error.contains("devices, the most it may have") {
+        tr("This account has as many devices as it may have: remove one of them first.").to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// The server's answer when this PC's device is another account's (it logged out of that one, which keeps it there):
 /// logging in to this account takes a new device ([`DeviceIdentity::renew`]).
 pub fn belongs_elsewhere(error: &str) -> bool {
@@ -381,7 +431,7 @@ impl Account {
 
         let first = match credentials {
             Credentials::Password(user, password, create) => ClientMessage::Login {
-                user: user.to_string(),
+                user: typed_user_name(user),
                 password: password.to_string(),
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -392,7 +442,7 @@ impl Account {
                 platform: platform(),
             },
             Credentials::NewAccount(user, password) => ClientMessage::Register {
-                user: user.to_string(),
+                user: typed_user_name(user),
                 password: password.to_string(),
                 device_id: device.id.clone(),
                 device_name: device.name.clone(),
@@ -1473,6 +1523,57 @@ mod belongs_elsewhere_tests {
             "this device belongs to another account: remove it there first (More... in that account's device list)"
         ));
         assert!(!super::belongs_elsewhere("wrong user name or password"));
+    }
+
+    #[test]
+    fn the_servers_login_refusals_are_told_in_the_persons_words() {
+        use queqiao_core::text::{is_known, tr, trf};
+        assert_eq!(
+            super::login_refusal_text("wrong user name or password"),
+            tr("Wrong user name or password.")
+        );
+        assert_eq!(
+            super::login_refusal_text("too many failed logins: try again in 12 minutes"),
+            trf(
+                "Too many failed logins: try again in {minutes} minutes.",
+                &[("minutes", "12")]
+            )
+        );
+        assert_eq!(
+            super::login_refusal_text(
+                "this account has 64 devices, the most it may have: remove one first"
+            ),
+            tr("This account has as many devices as it may have: remove one of them first.")
+        );
+        // What it does not know is shown as it came.
+        assert_eq!(
+            super::login_refusal_text("something else"),
+            "something else"
+        );
+        // Each in Chinese too.
+        for text in [
+            "Wrong user name or password.",
+            "Too many failed logins: try again in {minutes} minutes.",
+            "Too many new accounts from this network: try again in {minutes} minutes.",
+            "That user name is taken.",
+            "This account has as many devices as it may have: remove one of them first.",
+        ] {
+            assert!(is_known(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn typed_user_names_lose_spaces_and_full_width_forms() {
+        assert_eq!(super::typed_user_name("alice"), "alice");
+        // A phone keyboard's space after a suggested word; a Chinese input method's full-width mode and its space.
+        assert_eq!(super::typed_user_name(" alice "), "alice");
+        assert_eq!(super::typed_user_name("\u{FF21}\u{FF22}\u{FF23}"), "ABC");
+        assert_eq!(
+            super::typed_user_name("\u{3000}user_1\u{FF0E}22\u{3000}"),
+            "user_1.22"
+        );
+        // Inside a name nothing changes (the server refuses what is not a name).
+        assert_eq!(super::typed_user_name("a b"), "a b");
     }
 
     #[test]

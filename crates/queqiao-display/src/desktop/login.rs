@@ -27,11 +27,15 @@ const SKY_HEIGHT: f32 = 118.0;
 const SKY: Color32 = Color32::from_rgb(0xE3, 0xEF, 0xFE);
 const BUTTON_OFF: Color32 = Color32::from_rgb(0xC8, 0xCF, 0xD8);
 const FOOT: Color32 = Color32::from_rgb(0xA4, 0xA9, 0xB4);
+/// The status line when it says why a login failed.
+const FAILED: Color32 = Color32::from_rgb(0xC8, 0x28, 0x28);
 
 #[derive(Default)]
 struct State {
     fields: LoginFields,
     status: String,
+    /// The status says why the login failed: drawn in red.
+    failed: bool,
     busy: bool,
     /// The server's fields shown: none built in or saved (a developer's build). With one, no way to another from here
     /// (the user, 2026-11-27: "Use another server..." was a way for a scammer to talk someone onto theirs).
@@ -152,6 +156,7 @@ impl View for LoginView {
                 let State {
                     fields,
                     status,
+                    failed,
                     busy,
                     show_server,
                     sign_up,
@@ -265,7 +270,7 @@ impl View for LoginView {
                                 egui::Label::new(
                                     egui::RichText::new(status.as_str())
                                         .font(theme::regular(12.0))
-                                        .color(theme::SECONDARY),
+                                        .color(if *failed { FAILED } else { theme::SECONDARY }),
                                 )
                                 .wrap(),
                             );
@@ -284,6 +289,7 @@ impl View for LoginView {
         if switched {
             state.sign_up = !state.sign_up;
             state.repeat.clear();
+            state.failed = false;
             state.status = if state.sign_up {
                 tr("A user name has 3 to 32 letters, digits, dots, dashes or underscores, and starts with a letter or digit.")
                     .to_string()
@@ -297,7 +303,10 @@ impl View for LoginView {
                 state.actions.push(LoginAction::Submit(fields));
             } else {
                 match sign_up_problem(&fields, &state.repeat) {
-                    Some(problem) => state.status = problem.to_string(),
+                    Some(problem) => {
+                        state.status = problem.to_string();
+                        state.failed = true;
+                    }
                     None => state.actions.push(LoginAction::SignUp(fields)),
                 }
             }
@@ -393,6 +402,7 @@ impl LoginForm {
     pub fn set_status(&self, text: &str) {
         if let Ok(mut state) = self.state.lock() {
             state.status = text.to_string();
+            state.failed = false;
         }
         gui::repaint();
     }
@@ -402,6 +412,17 @@ impl LoginForm {
         if let Ok(mut state) = self.state.lock() {
             state.busy = busy;
             state.status = status.to_string();
+            state.failed = false;
+        }
+        gui::repaint();
+    }
+
+    /// Why the login or sign-up failed (`why`: in the person's words already), in red; the form can be sent again.
+    pub fn failed(&self, why: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.busy = false;
+            state.status = why.to_string();
+            state.failed = true;
         }
         gui::repaint();
     }

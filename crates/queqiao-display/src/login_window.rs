@@ -61,6 +61,8 @@ const ID_STATUS: u16 = 15;
 const SKY: u32 = 0x00FE_EFE3;
 const BUTTON_OFF: u32 = 0x00D8_CFC8;
 const FOOT: u32 = 0x00B4_A9A4;
+/// The status line when it says why a login failed (red, 0x00BBGGRR).
+const FAILED: u32 = 0x0028_28C8;
 
 // Control styles and notifications (winuser.h) as plain numbers, as in forms.rs.
 const ES_AUTOHSCROLL: u32 = 0x80;
@@ -90,6 +92,8 @@ struct State {
     height: i32,
     /// The edit with the keyboard (its underline in the accent colour), 0 for none.
     focus: u16,
+    /// The status line says why the login failed: drawn in red.
+    failed: bool,
     fonts: Fonts,
 }
 
@@ -246,6 +250,7 @@ impl LoginForm {
                 sign_up: false,
                 height,
                 focus: 0,
+                failed: false,
                 fonts,
             })
         });
@@ -433,7 +438,25 @@ impl LoginForm {
     }
 
     pub fn set_status(&self, text: &str) {
+        self.status_line(text, false);
+    }
+
+    /// Why the login or sign-up failed (`why`: in the person's words already), in red; the form can be sent again.
+    pub fn failed(&self, why: &str) {
+        let _ = unsafe { EnableWindow(self.button, true) };
+        let _ = unsafe { EnableWindow(self.switch, true) };
+        let _ = unsafe { InvalidateRect(Some(self.button), None, true) };
+        self.status_line(why, true);
+    }
+
+    fn status_line(&self, text: &str, failed: bool) {
+        STATE.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.failed = failed;
+            }
+        });
         set_text(self.status, text);
+        let _ = unsafe { InvalidateRect(Some(self.status), None, true) };
     }
 
     /// While a login is under way: no second press, no going to the other page, a note in the status line.
@@ -557,10 +580,15 @@ extern "system" fn login_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => unsafe {
             let dc = HDC(wparam.0 as *mut c_void);
             SetBkColor(dc, COLORREF(WHITE));
+            let failed = message == WM_CTLCOLORSTATIC
+                && GetDlgCtrlID(HWND(lparam.0 as *mut c_void)) == i32::from(ID_STATUS)
+                && STATE.with_borrow(|state| state.as_ref().is_some_and(|state| state.failed));
             SetTextColor(
                 dc,
                 COLORREF(if message == WM_CTLCOLOREDIT {
                     TEXT_COLOR
+                } else if failed {
+                    FAILED
                 } else {
                     SECONDARY
                 }),

@@ -490,9 +490,27 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Queqiao - log in this PC", "鹊桥 - 登录这台电脑"),
     ("Logging in...", "正在登录……"),
+    ("Wrong user name or password.", "用户名或密码错误。"),
     (
-        "This PC is not online, so nobody can be let in to help. Log in from the tray icon, or check the network.",
-        "这台电脑未联网，暂时无法让别人来协助。请从托盘图标登录，或检查网络。",
+        "Too many failed logins: try again in {minutes} minutes.",
+        "登录失败次数过多：请 {minutes} 分钟后再试。",
+    ),
+    (
+        "Too many new accounts from this network: try again in {minutes} minutes.",
+        "这个网络新建的账号过多：请 {minutes} 分钟后再试。",
+    ),
+    ("That user name is taken.", "这个用户名已被占用。"),
+    (
+        "This account has as many devices as it may have: remove one of them first.",
+        "这个账号的设备数量已达上限：请先移除其中一台。",
+    ),
+    (
+        "This PC is not logged in, so nobody can be let in to help. Log in first: Log in at the bottom left of this window.",
+        "这台电脑还没有登录，暂时无法让别人来协助。请先登录：点击本窗口左下角的“登录”。",
+    ),
+    (
+        "This PC cannot reach the server now, so nobody can be let in to help. Check the network: it keeps trying.",
+        "这台电脑暂时连不上服务器，无法让别人来协助。请检查网络：它会一直重试。",
     ),
     ("End the session", "结束会话"),
     (

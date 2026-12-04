@@ -307,11 +307,18 @@ pub(crate) fn run_account(
                     }
                     None => {
                         lines.push("help: not online".into());
+                        // Logged out: where to log in (the main window's own link since the tray left it, 2026-12-05: a
+                        // person told to log in "from the tray icon" did not find it); else the network.
+                        let text = if state == AccountState::LoggedOut {
+                            "This PC is not logged in, so nobody can be let in to help. Log in first: Log in at the bottom left of this window."
+                        } else {
+                            "This PC cannot reach the server now, so nobody can be let in to help. Check the network: it keeps trying."
+                        };
                         // Not on this thread: it keeps trying to go online meanwhile.
-                        std::thread::spawn(|| {
+                        std::thread::spawn(move || {
                             queqiao_display::show_error(
                                 queqiao_core::text::tr("Queqiao"),
-                                queqiao_core::text::tr("This PC is not online, so nobody can be let in to help. Log in from the tray icon, or check the network."),
+                                queqiao_core::text::tr(text),
                             )
                         });
                     }
@@ -1457,7 +1464,7 @@ fn tray_log_in(
                         if options.test_tray_login {
                             return None;
                         }
-                        form.set_busy(false, &error);
+                        form.failed(&queqiao_account::login_refusal_text(&error));
                     }
                     Err(_) => return None,
                 }
