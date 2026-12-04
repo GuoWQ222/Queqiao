@@ -127,6 +127,10 @@
     <string name="net_connected">已连接</string>
     <string name="net_pc">电脑</string>
     <string name="net_overlay">在画面上显示</string>
+    <string name="net_vpn_note">这台设备开着 VPN 或代理应用，它可能使会话无法直连电脑。要直连，请在该应用的分应用代理设置中让鹊桥不走代理，或将其关闭。</string>
+    <string name="net_on_wifi">Wi-Fi</string>
+    <string name="net_on_ethernet">以太网</string>
+    <string name="net_on_mobile">移动数据</string>
     <string name="relay_title">中转服务器</string>
     <string name="relay_always">始终经中转服务器</string>
     <string name="relay_always_caption">关闭时：能直连就直连，不能时经中转服务器</string>

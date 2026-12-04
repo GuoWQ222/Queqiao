@@ -383,6 +383,10 @@ enum Request {
     },
     /// The phone's system says its network changed (Android's network callback): the transport looks at once.
     NetworkChanged,
+    /// The phone's own networks as its system lists them (Android: Wi-Fi and Ethernet, mobile data when there is
+    /// neither; never a VPN), the preferred first: the transport's uplinks, and its sockets bound to them, past a VPN
+    /// or a proxy app (`queqiao_transport::set_networks`).
+    Networks(Vec<queqiao_transport::GivenNetwork>),
     /// The picture's short side at most this (the app's choice; 0: the PC's own size). The core asks the PC for this
     /// or less: what the phone's decoder takes (`decoder_short_side`).
     Resolution(u16),
@@ -516,7 +520,7 @@ impl Core {
     /// {"decoders": {"hevc": bool, "h264"/"h265": {"max", "at60", "at30": [w, h]}}}, {"connect": {"device": id,
     /// "take_over": bool}}, {"end_control": id}, {"disconnect": {}}, {"move": {"x", "y"}} (0..1 of the picture),
     /// {"delta": {"dx", "dy"}} (relative, mouse counts: the PC's pointer hidden), {"pause": {"paused", "sound"}},
-    /// {"network_changed": {}},
+    /// {"network_changed": {}}, {"networks": [{"handle", "addresses": [text], "kind", "metered"}]},
     /// {"button": {"button": "left"|"right"|"middle"|"x1"|"x2", "down": bool}}, {"wheel": {"delta", "horizontal"}},
     /// {"key": {"scancode", "extended", "down"}}, {"command": "ctrl_alt_del"|"lock"|...}, {"password": text},
     /// {"clipboard": text}, {"text": typed text, as characters on the PC}, {"remove_device": id},
@@ -591,6 +595,33 @@ pub fn codec_number(codec: VideoCodec) -> u32 {
     }
 }
 
+/// The networks of {"networks": [...]}: each with its handle and the addresses that read as addresses.
+fn given_networks(list: &Value) -> Vec<queqiao_transport::GivenNetwork> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|network| queqiao_transport::GivenNetwork {
+            handle: network.get("handle").and_then(Value::as_u64).unwrap_or(0),
+            addresses: network
+                .get("addresses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|address| address.as_str()?.parse().ok())
+                .collect(),
+            kind: network
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            metered: network
+                .get("metered")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+        .collect()
+}
+
 /// A JSON command as a request.
 fn parse(json: &str) -> Option<Request> {
     let value: Value = serde_json::from_str(json).ok()?;
@@ -629,6 +660,7 @@ fn parse(json: &str) -> Option<Request> {
             sound: flag("sound"),
         },
         "network_changed" => Request::NetworkChanged,
+        "networks" => Request::Networks(given_networks(body)),
         "delta" => Request::Input(InputEvent::MouseDelta {
             dx: number("dx").clamp(-32768.0, 32767.0) as i16,
             dy: number("dy").clamp(-32768.0, 32767.0) as i16,
@@ -1098,6 +1130,12 @@ impl Engine {
             }
             Request::Pause { paused, sound } => self.pause(paused, sound),
             Request::NetworkChanged => {
+                if let Some(session) = &self.session {
+                    session.peer.check_network_now();
+                }
+            }
+            Request::Networks(networks) => {
+                queqiao_transport::set_networks(networks);
                 if let Some(session) = &self.session {
                     session.peer.check_network_now();
                 }
@@ -1790,7 +1828,15 @@ impl Engine {
                 );
                 // How the packets travel: "UDP", or "TCP" through a relay reached over TCP.
                 let transport = queqiao_transport::path_transport(&path);
-                self.emit(json!({"session": {"state": "path", "path": path, "relayed": path.starts_with("relayed"), "relay": relay, "relay_zh": relay_zh, "transport": transport}}));
+                // Which of the phone's networks the session is on ("wifi", "ethernet", "mobile"; "" unknown), and
+                // whether it is paid by the byte (null: unknown): the app's mobile-data notice follows it, not only
+                // the phone's default network (with Wi-Fi and mobile data both up, the session may move to the
+                // mobile network while Wi-Fi is still the default).
+                let network =
+                    queqiao_transport::path_source(&path).and_then(queqiao_transport::network_of);
+                let kind = network.as_ref().map_or("", |network| network.kind.as_str());
+                let metered = network.as_ref().map(|network| network.metered);
+                self.emit(json!({"session": {"state": "path", "path": path, "relayed": path.starts_with("relayed"), "relay": relay, "relay_zh": relay_zh, "transport": transport, "network": kind, "metered": metered}}));
             }
             PeerEvent::Data(bytes) => match Message::decode(&bytes) {
                 Some(Message::Pong { id, sent_us }) if id == session.ping_id => {
@@ -2187,6 +2233,29 @@ mod tests {
         assert!(matches!(
             parse(r#"{"network_changed": {}}"#),
             Some(Request::NetworkChanged)
+        ));
+        // A tablet's Wi-Fi as the app names it; what does not read as an address (a link-local one with its
+        // interface) is left out.
+        let Some(Request::Networks(networks)) = parse(
+            r#"{"networks": [{"handle": 432902426637, "addresses": ["fe80::1%wlan0", "2408:8207::5", "192.168.1.7"], "kind": "wifi", "metered": false}]}"#,
+        ) else {
+            panic!("networks");
+        };
+        assert_eq!(
+            networks,
+            [queqiao_transport::GivenNetwork {
+                handle: 432_902_426_637,
+                addresses: vec![
+                    "2408:8207::5".parse().unwrap(),
+                    "192.168.1.7".parse().unwrap()
+                ],
+                kind: "wifi".into(),
+                metered: false,
+            }]
+        );
+        assert!(matches!(
+            parse(r#"{"networks": []}"#),
+            Some(Request::Networks(networks)) if networks.is_empty()
         ));
         assert!(matches!(
             parse(r#"{"delta": {"dx": -12.6, "dy": 99999}}"#),

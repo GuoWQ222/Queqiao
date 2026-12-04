@@ -297,6 +297,10 @@ class SessionTest {
         rule.waitUntil(5_000) { rule.exists("net_path") }
         // How the packets travel, from the session's path: UDP here (no relay over TCP in this test).
         rule.waitUntil(5_000) { Engine.get(rule.activity).session.value.transport == "UDP" }
+        // No VPN in the emulator: the Network page's VPN note stays away.
+        assertTrue("no VPN note without a VPN", !rule.exists("net_vpn_note"))
+        // The phone's networks reached the core (PhoneNetworks): the path names the network the session is on.
+        rule.waitUntil(5_000) { Engine.get(rule.activity).session.value.network.isNotEmpty() }
         picture("controls_network")
         relayChoice()
         press("tools_back")

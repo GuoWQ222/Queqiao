@@ -127,6 +127,10 @@
     <string name="net_connected">Connected for</string>
     <string name="net_pc">PC</string>
     <string name="net_overlay">Show these on the picture</string>
+    <string name="net_vpn_note">A VPN or proxy app is running on this device and may keep the session from reaching the PC directly. To connect directly, leave Queqiao out of it in that app (its per-app proxy settings), or turn it off.</string>
+    <string name="net_on_wifi">Wi-Fi</string>
+    <string name="net_on_ethernet">Ethernet</string>
+    <string name="net_on_mobile">Mobile data</string>
     <string name="relay_title">Relay server</string>
     <string name="relay_always">Always through a relay server</string>
     <string name="relay_always_caption">Off: direct when possible, a relay server when not</string>

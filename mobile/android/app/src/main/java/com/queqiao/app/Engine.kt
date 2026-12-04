@@ -6,8 +6,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaFormat
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
@@ -47,6 +49,10 @@ data class SessionState(
     val relayZh: String = "",
     /** How the packets travel: "UDP", or "TCP" through a relay reached over TCP; empty until a path is known. */
     val transport: String = "",
+    /** The phone's network the session is on: "wifi", "ethernet", "mobile"; empty while unknown. */
+    val network: String = "",
+    /** Whether that network is paid by the byte; null while unknown (the phone's default network says then). */
+    val pathMetered: Boolean? = null,
     val message: String = "",
     val passwordNeeded: Boolean = false,
     /** "busy": another device controls the PC (`controller`; empty: someone of another account helping). */
@@ -146,6 +152,13 @@ class Engine private constructor(context: Context) {
     private val _metered = MutableStateFlow(false)
     /** The phone's network now is metered (mobile data, a phone's hotspot): the app warns about the data. */
     val metered: StateFlow<Boolean> = _metered
+    private val _vpn = MutableStateFlow(false)
+
+    /** A VPN or a proxy app holds the phone's traffic ([PhoneNetworks]): the Network page says what it can do. */
+    val vpn: StateFlow<Boolean> = _vpn
+
+    /** The networks last told to the core ({"networks"}), as sent. */
+    private var networksSent: String? = null
     private val prefs = context.getSharedPreferences("engine", Context.MODE_PRIVATE)
     private val _syncClipboard = MutableStateFlow(prefs.getBoolean(SYNC_CLIPBOARD, true))
     /** The clipboard is shared with the PC both ways (the Security page's switch; on until turned off). */
@@ -424,6 +437,27 @@ class Engine private constructor(context: Context) {
      */
     private fun watchNetwork() {
         val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        // The phone's own networks to the core ([PhoneNetworks]): now, before the saved login connects, and again
+        // whenever one comes, goes or changes (a VPN too: the Network page's note).
+        sendNetworks(manager)
+        try {
+            val all = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            manager.registerNetworkCallback(all, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = sendNetworks(manager)
+
+                override fun onLost(network: Network) = sendNetworks(manager)
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+                    sendNetworks(manager)
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                    sendNetworks(manager)
+            })
+        } catch (_: Exception) {
+        }
         try {
             manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 private var current: Network? = null
@@ -445,6 +479,18 @@ class Engine private constructor(context: Context) {
                 }
             })
         } catch (_: Exception) {
+        }
+    }
+
+    /** The phone's own networks to the core when they differ from what it was told last. */
+    private fun sendNetworks(manager: ConnectivityManager) {
+        synchronized(this) {
+            val seen = PhoneNetworks.seen(manager) ?: return
+            _vpn.value = seen.vpn
+            val text = seen.list.toString()
+            if (text == networksSent) return
+            networksSent = text
+            command(JSONObject().put("networks", seen.list))
         }
     }
 
@@ -612,6 +658,8 @@ class Engine private constructor(context: Context) {
                         relay = s.optString("relay"),
                         relayZh = s.optString("relay_zh"),
                         transport = s.optString("transport"),
+                        network = s.optString("network"),
+                        pathMetered = if (s.has("metered") && !s.isNull("metered")) s.optBoolean("metered") else null,
                     )
                     "failed" -> state.copy(
                         stage = "failed",

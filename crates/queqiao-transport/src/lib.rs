@@ -19,7 +19,10 @@ mod signal;
 mod turn;
 mod turn_tcp;
 
-pub use interfaces::{connect_direct, connect_direct_noted, public_address, uplinks};
+pub use interfaces::{
+    GivenNetwork, connect_direct, connect_direct_noted, network_of, public_address, set_networks,
+    uplinks,
+};
 pub use peer::{
     Addresses, AudioSender, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER,
     STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
@@ -71,6 +74,17 @@ pub fn relay_name(path: &str) -> Option<&str> {
         && !name.is_empty()
         && !name.contains(' '))
     .then_some(name)
+}
+
+/// This side's address on a path (`PeerEvent::Path`): "... (from 192.168.1.7:51000)" -> 192.168.1.7, the socket the
+/// session's packets leave from (`interfaces::network_of` tells its network: Wi-Fi or mobile data on a phone).
+pub fn path_source(path: &str) -> Option<std::net::IpAddr> {
+    let (_, rest) = path.rsplit_once(" (from ")?;
+    let address = rest.strip_suffix(')')?;
+    address
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .map(|address| address.ip())
 }
 
 /// How this side's packets travel on a path (`PeerEvent::Path`), for the session's figures: "TCP" when relayed through
@@ -134,6 +148,33 @@ mod path_tests {
                 "relayed through that PC's relay 198.51.100.1:47203 (shanghai) (from 10.0.0.2:5000)"
             ),
             Some("shanghai")
+        );
+    }
+
+    #[test]
+    fn this_sides_address_is_read_from_the_path() {
+        use super::path_source;
+        let ip = |text: &str| Some(text.parse::<std::net::IpAddr>().unwrap());
+        assert_eq!(
+            path_source("direct to 203.0.113.5:4000 (from 10.0.0.2:5000)"),
+            ip("10.0.0.2")
+        );
+        assert_eq!(
+            path_source(
+                "relayed through 198.51.100.1:3478 over TCP (hong-kong-2) to 198.51.100.1:47203 (from 192.168.1.7:51000)"
+            ),
+            ip("192.168.1.7")
+        );
+        assert_eq!(
+            path_source(
+                "relayed through that PC's relay 198.51.100.1:47203 (shanghai) (from [2408:8207::5]:6000)"
+            ),
+            ip("2408:8207::5")
+        );
+        // Before 2026-12-04 a path through this side's relay did not say.
+        assert_eq!(
+            path_source("relayed through 198.51.100.1:3478 (shanghai) to 198.51.100.1:47203"),
+            None
         );
     }
 

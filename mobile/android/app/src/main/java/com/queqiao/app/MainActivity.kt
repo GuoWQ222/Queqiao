@@ -689,8 +689,11 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             (context as? Activity)?.window?.let { SessionBars.show(it) }
         }
     }
-    // Mobile data: said once when the picture comes, and asked once when the picture uses a lot of it.
-    val metered by engine.metered.collectAsState()
+    // Mobile data: said when the picture comes on it (again after it was on Wi-Fi in between: with Wi-Fi and mobile data
+    // both up the session moves there when Wi-Fi stops), and asked once when the picture uses a lot of it. The network
+    // the session is on, as its path says; the phone's default network until a path is known.
+    val defaultMetered by engine.metered.collectAsState()
+    val metered = state.pathMetered ?: defaultMetered
     val figures by engine.figures.collectAsState()
     var dataTold by remember { mutableStateOf(false) }
     var highSince by remember { mutableStateOf(0L) }
@@ -699,7 +702,9 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     var highNever by remember { mutableStateOf(false) }
     var highDialog by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(metered, state.stage) {
-        if (metered && state.stage == "picture" && !dataTold) {
+        if (!metered) {
+            dataTold = false
+        } else if (state.stage == "picture" && !dataTold) {
             dataTold = true
             android.widget.Toast.makeText(context, R.string.mobile_data_toast, android.widget.Toast.LENGTH_LONG).show()
         }

@@ -1446,6 +1446,12 @@ fn gather_all(
         _ => Ipv4Addr::UNSPECIFIED,
     };
     let socket = bind_socket(bind_ip.into())?;
+    // Android: on the network the app named with that address, as the server connection (the session goes as the
+    // routes say where it cannot be: as before).
+    let mut network_notes = Vec::new();
+    if let Err(error) = crate::interfaces::keep_on_network(&socket, bind_ip.into()) {
+        network_notes.push(format!("{bind_ip}: not bound to its network ({error})"));
+    }
     let port = socket.local_addr()?.port();
     let local = SocketAddr::new(local_ip, port);
     let uplinks = if !relay_only && !bind_ip.is_unspecified() {
@@ -1454,8 +1460,16 @@ fn gather_all(
         Vec::new()
     };
     let offered = crate::interfaces::offered(bind_ip, &uplinks, addresses == Addresses::All);
-    let extra = |ip: IpAddr| {
+    let mut extra = |ip: IpAddr| {
         let socket = bind_socket(ip).ok()?;
+        // Android: an uplink's socket goes out of its own network, past a VPN or a proxy app; one that does not let
+        // apps past it would take the socket's packets in and answer from elsewhere: left out.
+        if let Err(error) = crate::interfaces::keep_on_network(&socket, ip) {
+            network_notes.push(format!(
+                "{ip} left out: a VPN or a proxy app does not let the session past it ({error})"
+            ));
+            return None;
+        }
         let local = socket.local_addr().ok()?;
         Some(Extra {
             socket: Arc::new(socket),
@@ -1505,6 +1519,7 @@ fn gather_all(
     });
     let gathered = gathered?;
     let mut notes = gathered.notes;
+    notes.extend(network_notes);
     // The candidates added first are preferred (str0m's local preference goes down by the order of each kind).
     // The server connection may leave through a VPN or a proxy's tunnel holding the route (Clash Verge's
     // Mihomo on the test laptop, 2026-11-23: the session went through it): then this PC's own uplinks come first
@@ -1929,7 +1944,8 @@ impl Network {
                         let path = match relayed {
                             // With the relay's name when the account server gave one ("relayed through
                             // 198.51.100.1:3478 (shanghai) to ..."; relay_name reads it back), and "over TCP"
-                            // after the address when it goes so.
+                            // after the address when it goes so. "(from ...)": this side's socket on it, the main
+                            // one, as on the other paths (`path_source`: which network the session is on).
                             Some(server) => {
                                 let over = if self.turn.as_ref().is_some_and(TurnClient::over_tcp) {
                                     " over TCP"
@@ -1943,12 +1959,12 @@ impl Network {
                                     .filter(|name| !name.is_empty())
                                 {
                                     Some(name) => format!(
-                                        "relayed through {server}{over} ({name}) to {}",
-                                        packet.destination
+                                        "relayed through {server}{over} ({name}) to {} (from {})",
+                                        packet.destination, self.local
                                     ),
                                     None => format!(
-                                        "relayed through {server}{over} to {}",
-                                        packet.destination
+                                        "relayed through {server}{over} to {} (from {})",
+                                        packet.destination, self.local
                                     ),
                                 }
                             }

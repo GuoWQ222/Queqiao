@@ -6,21 +6,153 @@
 //! the test machines 2026-11-21). Tunnels have no gateway of their own and are left out here; the address the
 //! server connection uses is offered anyway (it may be one). The account's own devices also get this PC's public
 //! IPv6 addresses ([`ipv6_uplinks`]): no NAT there, so two PCs with IPv6 connect directly.
+//!
+//! Android refuses apps `/proc/net` (Android 10 and later), where these lists come from on Linux: the app names the
+//! phone's own networks instead ([`set_networks`]), and a socket on one of their addresses is bound to that network
+//! ([`keep_on_network`]). Android sends a socket out of the network it is bound to, past a VPN or a proxy app holding
+//! the phone's traffic, when that app lets apps past it; a bound address alone does not (its routes go by app). A
+//! tablet on the same Wi-Fi as the PC, its proxy app on, offered only the proxy's tunnel address, and the session
+//! went through a relay (a user, 2026-12-04).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-// Android's kernel is Linux: the same tables (an app may be refused /proc/net there, and then has no uplinks of its own
-// to offer: the session goes as the routes say).
+// Android's kernel is Linux: the same tables, where an app may read them; Android 10 and later refuse it /proc/net, and
+// the app names the phone's networks instead ([`set_networks`]).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(windows)]
 mod win;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub use linux::{ipv6_uplinks, uplinks};
 #[cfg(windows)]
 pub use win::{ipv6_uplinks, uplinks};
+
+/// Android: the networks the app named ([`set_networks`]); the kernel's tables as on Linux before it has (an app that
+/// may read them).
+#[cfg(target_os = "android")]
+pub fn uplinks() -> Vec<Ipv4Addr> {
+    match given() {
+        Some(networks) => given_v4(&networks),
+        None => linux::uplinks(),
+    }
+}
+
+/// As [`uplinks`]: the named networks' public IPv6 addresses.
+#[cfg(target_os = "android")]
+pub fn ipv6_uplinks(any: bool) -> Vec<Ipv6Addr> {
+    match given() {
+        Some(networks) => given_v6(&networks, any),
+        None => linux::ipv6_uplinks(any),
+    }
+}
+
+/// One of this device's own networks as its system lists it (Android: Wi-Fi, Ethernet, mobile data; never a VPN):
+/// `handle` binds a socket to it (`Network.getNetworkHandle`), `addresses` are its own, the preferred first; `kind`
+/// "wifi", "ethernet" or "mobile", and whether it is `metered` (paid by the byte), for the app to say which network a
+/// session is on ([`network_of`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GivenNetwork {
+    pub handle: u64,
+    pub addresses: Vec<IpAddr>,
+    pub kind: String,
+    pub metered: bool,
+}
+
+/// The networks the app named last; None: it named none.
+static GIVEN: std::sync::Mutex<Option<Vec<GivenNetwork>>> = std::sync::Mutex::new(None);
+
+/// The app's list of this device's own networks, in the order sessions prefer them: from now on they are its uplinks
+/// (Android, where an app cannot read the kernel's tables), and a socket on one of their addresses is bound to that
+/// network. Elsewhere the list is kept and not used.
+pub fn set_networks(networks: Vec<GivenNetwork>) {
+    if let Ok(mut given) = GIVEN.lock() {
+        *given = Some(networks);
+    }
+}
+
+fn given() -> Option<Vec<GivenNetwork>> {
+    GIVEN.lock().ok()?.clone()
+}
+
+/// The named network that has `ip` (a session's address: [`crate::path_source`]), if any.
+pub fn network_of(ip: IpAddr) -> Option<GivenNetwork> {
+    given()?
+        .into_iter()
+        .find(|network| network.addresses.contains(&ip))
+}
+
+/// The IPv4 uplinks of `networks`: every usable address once, in their order.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn given_v4(networks: &[GivenNetwork]) -> Vec<Ipv4Addr> {
+    let mut found: Vec<Ipv4Addr> = Vec::new();
+    for ip in networks.iter().flat_map(|network| &network.addresses) {
+        if let IpAddr::V4(ip) = *ip
+            && usable(ip)
+            && !found.contains(&ip)
+        {
+            found.push(ip);
+        }
+    }
+    found
+}
+
+/// The IPv6 uplinks of `networks`: the first public address of each (the app lists a temporary one first, as Linux
+/// picks); `any` (tests): private (fc00::/7) ones too.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn given_v6(networks: &[GivenNetwork], any: bool) -> Vec<Ipv6Addr> {
+    let mut found: Vec<Ipv6Addr> = Vec::new();
+    for network in networks {
+        let first = network.addresses.iter().find_map(|ip| match ip {
+            IpAddr::V6(ip) if public_ipv6(*ip) || (any && private_ipv6(*ip)) => Some(*ip),
+            _ => None,
+        });
+        if let Some(ip) = first
+            && !found.contains(&ip)
+        {
+            found.push(ip);
+        }
+    }
+    found
+}
+
+/// Android: binds `socket` to the named network that has `ip`, so it goes out of that network past a VPN or a proxy
+/// app; an error where the VPN does not let apps past it. Nothing to do (Ok) when no named network has `ip`, and on
+/// other systems (a socket bound to an address leaves through its card there, see the top of this file).
+#[cfg(target_os = "android")]
+pub(crate) fn keep_on_network(
+    socket: &impl std::os::fd::AsRawFd,
+    ip: IpAddr,
+) -> std::io::Result<()> {
+    // Android's NDK (libandroid, API 23): the network as `Network.getNetworkHandle` gives it; 0 is none.
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn android_setsocknetwork(network: u64, fd: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    let handle = given().and_then(|networks| {
+        networks
+            .iter()
+            .find(|network| network.addresses.contains(&ip))
+            .map(|network| network.handle)
+    });
+    match handle {
+        Some(handle) if handle != 0 => {
+            if unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Elsewhere: a socket bound to an address leaves through the card that has it.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn keep_on_network<S>(_socket: &S, _ip: IpAddr) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// Elsewhere (iOS, macOS): no uplinks of this program's own; the session goes as the routes say.
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
@@ -157,6 +289,7 @@ pub(crate) fn connect_from(
         socket2::Type::STREAM,
         Some(socket2::Protocol::TCP),
     )?;
+    keep_on_network(&socket, source)?;
     socket.bind(&SocketAddr::new(source, 0).into())?;
     socket.connect_timeout(&address.into(), timeout)?;
     Ok(socket.into())
@@ -239,6 +372,58 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let stream = super::connect_direct(address, std::time::Duration::from_secs(2)).unwrap();
         assert_eq!(stream.peer_addr().unwrap(), address);
+    }
+
+    #[test]
+    fn named_networks_give_the_uplinks() {
+        use super::GivenNetwork;
+        use std::net::Ipv4Addr;
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
+        // A tablet's Wi-Fi (two IPv6 addresses: the temporary one listed first) and mobile data, as the app names them.
+        let wifi = GivenNetwork {
+            handle: 432_902_426_637,
+            addresses: vec![
+                ip("fe80::a8bb:ccff:fedd:eeff"),
+                ip("2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11"),
+                ip("2408:8207:2430:1a20:a8bb:ccff:fedd:eeff"),
+                ip("192.168.1.7"),
+            ],
+            kind: "wifi".into(),
+            metered: false,
+        };
+        let mobile = GivenNetwork {
+            handle: 437_197_393_933,
+            addresses: vec![ip("10.141.20.9"), ip("2409:8900::17"), ip("192.168.1.7")],
+            kind: "mobile".into(),
+            metered: true,
+        };
+        let networks = [wifi, mobile];
+        assert_eq!(
+            super::given_v4(&networks),
+            [
+                "192.168.1.7".parse::<Ipv4Addr>().unwrap(),
+                "10.141.20.9".parse().unwrap()
+            ]
+        );
+        let v6 = super::given_v6(&networks, false);
+        assert_eq!(
+            v6,
+            [
+                "2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11"
+                    .parse::<std::net::Ipv6Addr>()
+                    .unwrap(),
+                "2409:8900::17".parse().unwrap()
+            ]
+        );
+        assert!(super::given_v4(&[]).is_empty() && super::given_v6(&[], true).is_empty());
+        // The proxy app's tunnel (Clash Meta for Android's 172.19.0.1) holds the server connection: Wi-Fi comes first.
+        let tunnel = Ipv4Addr::new(172, 19, 0, 1);
+        let uplinks = super::given_v4(&networks);
+        assert!(super::is_tunnel(tunnel, &uplinks, uplinks.len()));
+        assert_eq!(
+            super::offered(tunnel, &uplinks, false),
+            [Ipv4Addr::new(192, 168, 1, 7)]
+        );
     }
 
     #[test]

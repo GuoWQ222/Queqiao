@@ -297,6 +297,31 @@ Status (this file records what is done as it lands):
   low-latency lock on Android 10 and later (power save off, and the chip's low-latency mode where it has one, while
   the app is in front with the screen on), the high-performance lock on 8 and 9. It is let go when the app leaves the
   screen and when the session ends; the e2e test checks both (`dumpsys wifi` lists it while held).
+- 2026-12-04: sessions past a VPN or a proxy app on Android. The same user's tablet had a proxy app on (Android runs
+  them as a VPN), and its Network page said "Relayed through Guangzhou" on the same Wi-Fi as the PC. The core binds
+  the session's socket to the address its server connection leaves from, which was the proxy's tunnel address; the
+  PC cannot reach it. On Windows and Linux the core lists the real network cards and offers them first, but it reads
+  them from /proc/net, which Android 10 and later refuse an app. Now the app names the phone's own networks to the
+  core (`PhoneNetworks.kt`, {"networks"}; again whenever one comes, goes or changes): never a VPN, the validated ones
+  when there are any, Ethernet then Wi-Fi, mobile data (one network) only when there is neither. They are the core's
+  uplinks there (`interfaces::set_networks`), and a socket on one of their addresses, the server connection's too, is
+  bound to that network (`android_setsocknetwork`), which takes it past a VPN that lets apps past it (allowBypass). An
+  uplink a VPN does not let past is left out (its answers would come from elsewhere). The order is the usual one
+  for a phone's media: the best validated physical network, Ethernet > Wi-Fi > cellular, never a VPN, one cellular
+  network. When a VPN is on and the session is still relayed, the Network page says so and how to leave Queqiao out
+  of the proxy app.
+- 2026-12-04: Wi-Fi and mobile data both up on Android (the user: "Fold it into this change, including the mobile-data
+  notice"), as on a PC with two networks (DESIGN.md, "Two networks at once"). The networks the app names are, in
+  order: the validated ones first, Ethernet, Wi-Fi, then one mobile network. The session goes on Wi-Fi while it works
+  (the server connection's network goes first); the mobile network's paths are a standby that ICE checks every 3 s
+  (about 1-3 MB an hour counting both sides' checks), so when Wi-Fi stops answering, ICE moves to it without a
+  restart, and back when Wi-Fi answers again. A Wi-Fi that lost Android's internet check comes after mobile data, so
+  the server connection moves off it (3 s up, at most once in 30 s). Every path now names this side's address,
+  through this side's relay too ("... (from 192.168.1.7:51000)", `path_source`); the core tells the app which network
+  that is ("network": wifi/ethernet/mobile, "metered"). The mobile-data notice follows the session's network, not only
+  the phone's default one (that may still be Wi-Fi when the session has moved), and says so again each time the
+  session comes onto mobile data; the Network page's path row names the network ("Direct · UDP · Wi-Fi"). The e2e
+  test checks that the network is known during a session.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

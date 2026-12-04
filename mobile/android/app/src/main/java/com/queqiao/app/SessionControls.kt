@@ -1344,7 +1344,14 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
                 !relayed -> stringResource(R.string.net_direct)
                 place.isNotEmpty() -> stringResource(R.string.net_relayed, place)
                 else -> stringResource(R.string.net_relayed_plain)
-            } + state.transport.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(),
+            } + state.transport.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty() +
+                // The phone's network the session is on (Wi-Fi, or mobile data when it moved there).
+                when (state.network) {
+                    "wifi" -> " · " + stringResource(R.string.net_on_wifi)
+                    "ethernet" -> " · " + stringResource(R.string.net_on_ethernet)
+                    "mobile" -> " · " + stringResource(R.string.net_on_mobile)
+                    else -> ""
+                },
         ),
         Triple(R.string.net_rtt, "net_round_trip", figures.rttMs?.let { "%.0f ms".format(it) } ?: "—"),
         Triple(R.string.net_fps, "net_frame_rate", "%.0f fps".format(figures.fps)),
@@ -1380,6 +1387,16 @@ private fun NetworkPage(engine: Engine, device: Device, connectedAt: Long, choic
                 Text(value, color = Q.NightText, fontSize = 13.sp, modifier = Modifier.weight(1f).testTag(tag))
             }
         }
+    }
+    // Relayed while a VPN or a proxy app is on: it may be why. The app gets past one that lets apps past it; for one
+    // that does not, the person can leave Queqiao out of it.
+    val vpn by engine.vpn.collectAsState()
+    val relayChoice by engine.relayChoice.collectAsState()
+    if (vpn && relayed && !relayChoice.always) {
+        Text(
+            stringResource(R.string.net_vpn_note), color = Q.NightMuted, fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp).testTag("net_vpn_note"),
+        )
     }
     SwitchRow(stringResource(R.string.net_overlay), "", choices.showFigures, "net_overlay") {
         choices.figuresOnPicture(it)
