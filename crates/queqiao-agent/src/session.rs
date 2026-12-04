@@ -937,6 +937,25 @@ static OWN_DRIVER: std::sync::Mutex<Option<queqiao_vdisplay::VirtualDisplay>> =
 static SUPER_MONITOR: std::sync::Mutex<Option<queqiao_vdisplay::MonitorInfo>> =
     std::sync::Mutex::new(None);
 
+/// The refresh rates a Super Screen is made at (the user, 2026-12-04: "implement higher fps for superscreen, up to
+/// 240Hz"; Queqiao's display driver, GNOME's virtual monitors and macOS' all take 24 to 240 Hz).
+const SUPER_REFRESH_LEAST: u32 = 24;
+const SUPER_REFRESH_MOST: u32 = 240;
+
+/// The most frames a second a screen refreshing at `hz` gives (a 143.9 Hz screen: 144).
+fn screen_rate(hz: f64) -> u32 {
+    (hz.round() as u32).clamp(1, 240)
+}
+
+/// The picture's frame rate: what the viewer asked for (0: all the screen shows), at most what the screen gives.
+fn picture_rate(asked: u32, screen: u32) -> u32 {
+    if asked == 0 {
+        screen
+    } else {
+        asked.min(screen)
+    }
+}
+
 /// Super Screen's scale (%) when the viewer leaves it to this side (one before 2026-11-28 sends 0): the lowest of
 /// Windows' steps that leaves at most 1600 points of height, as desktop monitors are set (1920x1080 and 2560x1440:
 /// 100 %, 3840x2160: 150 %, 5120x2880: 200 %, 7680x4320: 300 %).
@@ -1733,7 +1752,11 @@ fn session_with(
     let mut interval = Duration::from_secs_f64(1.0 / f64::from(config.fps));
     // The picture's frame rate as the viewer last chose it (the screens in windows of their own take it too).
     let mut picture_fps = config.fps;
-    let screen_fps = (info.refresh_hz.round() as u32).clamp(1, 240);
+    // What the viewer asked for (Command::Picture; 0: all the screen shows; the encoder's rate until it asks) and
+    // the most the shown screen gives: the picture takes the lower, again whenever another screen is shown (a Super
+    // Screen made at the viewer's rate, up to 240 Hz).
+    let mut asked_fps = config.fps;
+    let mut screen_fps = screen_rate(info.refresh_hz);
     let mut stats = Stats::default();
     let mut connected_after: Option<Duration> = None;
     // The GDI snapshot is the first picture to send; its screen time is unknown (0).
@@ -1793,6 +1816,22 @@ fn session_with(
     let mut ended_here = false;
     let mut last_own_try = Instant::now();
     let mut size_noted = false;
+    // Another screen shown (or the same one opened again at another refresh rate): the picture's frame rate follows
+    // it, up to what the viewer asked for.
+    macro_rules! follow_screen_rate {
+        () => {{
+            let refresh = screen_rate(info.refresh_hz);
+            let frames = picture_rate(asked_fps, refresh);
+            if (refresh, frames) != (screen_fps, picture_fps) {
+                screen_fps = refresh;
+                picture_fps = frames;
+                interval = Duration::from_secs_f64(1.0 / f64::from(frames));
+                lines.push(format!(
+                    "the screen shown refreshes at {refresh} Hz: pictures at up to {frames} fps"
+                ));
+            }
+        }};
+    }
     // A newly opened screen of this PC (after a desktop or display change) replaces the old one.
     macro_rules! adopt {
         ($opened:expr) => {{
@@ -1825,6 +1864,7 @@ fn session_with(
             let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
             force_keyframe = true;
             waiting = Some((0, qpc_now()));
+            follow_screen_rate!();
         }};
     }
     // The capture opened again at screen `index` (Super Screen on or off: the screens change under it), trying while
@@ -1864,8 +1904,9 @@ fn session_with(
             }
         }};
     }
-    // Super Screen: on (the screen shown before it), or off.
+    // Super Screen: on (the screen shown before it), or off; the refresh rate it was made at.
     let mut super_screen: Option<usize> = None;
+    let mut super_refresh = 0u32;
     // Screens added beside this PC's own (Command::AddScreen): the display driver's monitor id and the monitor. They
     // go when the session ends (with Super Screen's, leave_super_screen) or when Super Screen comes on.
     #[cfg(windows)]
@@ -2508,11 +2549,8 @@ fn session_with(
                     }
                     Some(Message::Command(Command::Picture { fps, quality })) => {
                         // At most what the screen shows; 0 asks for exactly that.
-                        let frames = if fps == 0 {
-                            screen_fps
-                        } else {
-                            u32::from(fps).min(screen_fps)
-                        };
+                        asked_fps = u32::from(fps);
+                        let frames = picture_rate(asked_fps, screen_fps);
                         interval = Duration::from_secs_f64(1.0 / f64::from(frames));
                         picture_fps = frames;
                         quality_factor = quality.bitrate_factor();
@@ -2571,10 +2609,14 @@ fn session_with(
                         refresh,
                         scale,
                     })) => {
+                        // 0 Hz: 60 (a viewer before 2026-12-04 always asked 60); the display drivers take 24 to 240.
                         let mode = (
                             u32::from(width),
                             u32::from(height),
-                            u32::from(if refresh == 0 { 60 } else { refresh }),
+                            u32::from(if refresh == 0 { 60 } else { refresh }).clamp(
+                                SUPER_REFRESH_LEAST,
+                                SUPER_REFRESH_MOST,
+                            ),
                         );
                         // A viewer before 2026-11-28 leaves the scale to this side (0).
                         let asked_scale = scale;
@@ -2588,8 +2630,10 @@ fn session_with(
                         } else if super_screen.is_some()
                             && asked_scale > 0
                             && (info.width, info.height) == (mode.0, mode.1)
+                            && super_refresh == mode.2
                         {
-                            // On at this size already: only the scale changes (the virtual screen stays).
+                            // On at this size and refresh rate already: only the scale changes (the virtual screen
+                            // stays). Another refresh rate (the viewer's frame rate changed) makes it again.
                             #[cfg(windows)]
                             let changed = rescale_super_screen(scale);
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2680,6 +2724,7 @@ fn session_with(
                                 let before = super_screen.unwrap_or(screen_index);
                                 enter_super_screen(links, mode, scale, lines).map(|index| {
                                     super_screen = Some(before);
+                                    super_refresh = mode.2;
                                     Some((index, "Super Screen on"))
                                 })
                             }
@@ -2691,6 +2736,7 @@ fn session_with(
                                 })
                                 .map(|index| {
                                     super_screen = Some(before);
+                                    super_refresh = mode.2;
                                     Some((index, "Super Screen on"))
                                 })
                             }
@@ -3405,6 +3451,7 @@ fn session_with(
                         // The screen's first picture goes at once.
                         force_keyframe = true;
                         waiting = Some((0, qpc_now()));
+                        follow_screen_rate!();
                         let notice = if shown {
                             format!(
                                 "screen {} ({}x{}), picture {}x{}",
@@ -4864,6 +4911,18 @@ fn tell_afterwards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_follows_the_screen_shown_up_to_the_rate_asked() {
+        // 144 asked on a 60 Hz screen, then a Super Screen made at 144 Hz.
+        assert_eq!(picture_rate(144, screen_rate(60.0)), 60);
+        assert_eq!(picture_rate(144, screen_rate(143.9)), 144);
+        assert_eq!(picture_rate(60, screen_rate(240.0)), 60);
+        // 0: all the screen shows, at most 240.
+        assert_eq!(picture_rate(0, screen_rate(239.76)), 240);
+        assert_eq!(picture_rate(0, screen_rate(360.0)), 240);
+        assert_eq!(picture_rate(0, screen_rate(0.0)), 1);
+    }
 
     #[test]
     fn the_encoder_target_follows_the_frames_really_made() {

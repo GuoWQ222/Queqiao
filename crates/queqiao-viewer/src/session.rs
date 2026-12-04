@@ -225,6 +225,17 @@ fn fps_to_ask(choice: u8, local_hz: Option<u32>) -> u8 {
     }
 }
 
+/// The refresh rate a Super Screen is asked at for the frame rate chosen (MENU_FPS): that rate (the user, 2026-12-04:
+/// "implement higher fps for superscreen, up to 240Hz"; it was always 60), at least 60 Hz (a lower choice sends
+/// fewer of its frames, as of a PC's own screen) and 60 when "the most both screens show" is chosen and this PC's
+/// monitor's rate is not known.
+fn super_refresh(choice: u8, local_hz: Option<u32>) -> u8 {
+    match fps_to_ask(choice, local_hz) {
+        0 => 60,
+        fps => fps.clamp(60, 240),
+    }
+}
+
 pub(crate) const MENU_QUALITY: [(u16, Quality, &str); 3] = [
     (
         0x1200,
@@ -2048,9 +2059,25 @@ pub(crate) fn run_session(
                     MENU_LOCK => Some(Command::Lock),
                     MENU_RESTART_QUEQIAO => Some(Command::RestartQueqiao),
                     id if MENU_FPS.iter().any(|(item, _, _)| *item == id) => {
+                        let refresh_before = super_refresh(fps_cap, local_hz);
                         fps_cap = MENU_FPS.iter().find(|(item, _, _)| *item == id).map_or(60, |(_, fps, _)| *fps);
                         show_picture_choice(&window, fps_cap, quality);
-                        Some(Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality })
+                        let picture = Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality };
+                        // A Super Screen on refreshes at the frame rate chosen: made again at the new rate, after the
+                        // picture's new rate (which the new screen then gives).
+                        let refresh = super_refresh(fps_cap, local_hz);
+                        if super_state.on && refresh != refresh_before {
+                            peer.send_data(Message::Command(picture).encode());
+                            lines.push(format!("sent command: {picture:?}"));
+                            Some(Command::SuperScreen {
+                                width: super_state.size.0,
+                                height: super_state.size.1,
+                                refresh,
+                                scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
+                            })
+                        } else {
+                            Some(picture)
+                        }
                     }
                     id if MENU_QUALITY.iter().any(|(item, _, _)| *item == id) => {
                         quality = MENU_QUALITY
@@ -2100,14 +2127,14 @@ pub(crate) fn run_session(
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
                         super_kept.set_fit((width, height));
                         keep_super!();
-                        Some(Command::SuperScreen { width, height, refresh: 60, scale })
+                        Some(Command::SuperScreen { width, height, refresh: super_refresh(fps_cap, local_hz), scale })
                     }
                     id if (MENU_SUPER_SIZES..MENU_SUPER_SIZES + 16 * crate::control::SUPER_SIZES.len() as u16).contains(&id) => {
                         let (width, height) = crate::control::SUPER_SIZES[usize::from((id - MENU_SUPER_SIZES) / 16)];
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
                         super_kept.set_size(Some((width, height)));
                         keep_super!();
-                        Some(Command::SuperScreen { width, height, refresh: 60, scale })
+                        Some(Command::SuperScreen { width, height, refresh: super_refresh(fps_cap, local_hz), scale })
                     }
                     // The scale: remembered for the next Super Screen, and changed at once on the one that is on (only
                     // the scale; the virtual screen stays).
@@ -2125,7 +2152,7 @@ pub(crate) fn run_session(
                         super_state.on.then(|| Command::SuperScreen {
                             width: super_state.size.0,
                             height: super_state.size.1,
-                            refresh: 60,
+                            refresh: super_refresh(fps_cap, local_hz),
                             scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
                         })
                     }
@@ -3499,7 +3526,7 @@ pub(crate) fn run_session(
                                             Message::Command(Command::SuperScreen {
                                                 width,
                                                 height,
-                                                refresh: 60,
+                                                refresh: super_refresh(fps_cap, local_hz),
                                                 scale,
                                             })
                                             .encode(),
@@ -3784,7 +3811,7 @@ pub(crate) fn run_session(
                                     Message::Command(Command::SuperScreen {
                                         width: size.0,
                                         height: size.1,
-                                        refresh: 60,
+                                        refresh: super_refresh(fps_cap, local_hz),
                                         scale,
                                     })
                                     .encode(),
@@ -3840,11 +3867,15 @@ pub(crate) fn run_session(
                         if let Some((width, height)) = options.super_screen_test
                             && super_test.0 == 0
                         {
+                            lines.push(format!(
+                                "super screen test: {width}x{height} at {} Hz asked",
+                                super_refresh(fps_cap, local_hz)
+                            ));
                             peer.send_data(
                                 Message::Command(Command::SuperScreen {
                                     width,
                                     height,
-                                    refresh: 60,
+                                    refresh: super_refresh(fps_cap, local_hz),
                                     scale: options.super_screen_scale.unwrap_or_else(|| {
                                         crate::control::automatic_scale(
                                             (width, height),
@@ -5098,6 +5129,18 @@ fn shortcuts_label() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn super_screen_refreshes_at_the_frame_rate_chosen() {
+        assert_eq!(super_refresh(144, Some(144)), 144);
+        assert_eq!(super_refresh(240, None), 240);
+        // The most both screens show: this monitor's rate, 60 when it is not known.
+        assert_eq!(super_refresh(0, Some(165)), 165);
+        assert_eq!(super_refresh(0, Some(360)), 240);
+        assert_eq!(super_refresh(0, None), 60);
+        // Below 60: the screen stays at 60 Hz, only fewer of its frames are sent.
+        assert_eq!(super_refresh(30, Some(60)), 60);
+    }
 
     #[test]
     fn screens_step_round_the_end() {
