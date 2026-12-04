@@ -27,8 +27,8 @@ use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
 use queqiao_core::protocol::{Command, Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
 use queqiao_display::{
-    Figures, PanelItem, Presenter, ScreenAction, ScreenTab, SessionOverlay, TabKind, Window,
-    WindowEvent,
+    Figures, PanelItem, PictureScale, Placement, Presenter, ScreenAction, ScreenTab,
+    SessionOverlay, TabKind, Window, WindowEvent,
 };
 use queqiao_transport::TrackSender;
 
@@ -36,7 +36,7 @@ use crate::control::ThatResolution;
 use crate::platform::describe;
 use crate::session::{
     MAX_DISPLAY_MODES, MENU_ACTUAL_SIZE, MENU_BACK_TO_SESSION, MENU_DISPLAY_MODES,
-    MENU_DISPLAY_OWN, MENU_FIGURES, MENU_FULL_SCREEN, MENU_ON_TOP, MENU_OPACITY,
+    MENU_DISPLAY_OWN, MENU_FIGURES, MENU_FIT_WINDOW, MENU_FULL_SCREEN, MENU_ON_TOP, MENU_OPACITY,
     MENU_REMOVE_SCREEN,
 };
 
@@ -220,6 +220,7 @@ fn own_choice(id: u16) -> bool {
     [
         MENU_FULL_SCREEN,
         MENU_ACTUAL_SIZE,
+        MENU_FIT_WINDOW,
         MENU_ON_TOP,
         MENU_FIGURES,
         MENU_BACK_TO_SESSION,
@@ -259,6 +260,7 @@ fn show_panel(
     }
     window.check_menu_item(MENU_ON_TOP, own.on_top);
     window.check_menu_item(MENU_FIGURES, own.card);
+    crate::session::show_picture_scale(window);
     for (id, percent, _) in MENU_OPACITY {
         window.check_menu_item(id, percent == own.opacity);
     }
@@ -376,7 +378,8 @@ fn show(
     sender.request_keyframe(track);
     let mut decoded: Vec<DecodedFrame> = Vec::new();
     let mut last: Option<DecodedFrame> = None;
-    let mut shown_size = window.client_size();
+    // Where the last picture shown was placed (crate::view).
+    let mut shown_placement: Option<Placement> = None;
     let mut picture_size = (0u32, 0u32);
     let mut held_after_loss = false;
     let mut held_keys = HashSet::new();
@@ -419,11 +422,20 @@ fn show(
                             window.set_full_screen(on);
                             format!("full screen {}", if on { "on" } else { "off" })
                         }
-                        MENU_ACTUAL_SIZE => {
-                            if picture_size.0 > 0 {
-                                window.set_client_size(picture_size.0, picture_size.1);
+                        // At its own size in this window as it is (scroll bars where it is larger), or fitted to it.
+                        MENU_ACTUAL_SIZE | MENU_FIT_WINDOW => {
+                            let actual = id == MENU_ACTUAL_SIZE;
+                            window.set_picture_scale(if actual {
+                                PictureScale::Actual
+                            } else {
+                                PictureScale::Fit
+                            });
+                            crate::session::show_picture_scale(&window);
+                            if actual {
+                                format!("actual size ({}x{})", picture_size.0, picture_size.1)
+                            } else {
+                                "fitted to the window".into()
                             }
-                            format!("actual size ({}x{})", picture_size.0, picture_size.1)
                         }
                         MENU_ON_TOP => {
                             own.on_top = !own.on_top;
@@ -497,7 +509,7 @@ fn show(
             );
             let moving = matches!(event, WindowEvent::MouseMove { .. });
             for message in
-                crate::session::translate(event, picture_size, window.client_size(), &mut held_keys)
+                crate::session::translate(event, &window.placement(picture_size), &mut held_keys)
             {
                 // The pointer on this window's screen; keys go to that PC as the session window's do.
                 let message = match message {
@@ -732,13 +744,16 @@ fn show(
                 sender.send_data(message.encode());
             }
         }
-        // The picture again at the window's new size (that PC's screen may be still and send nothing new).
-        if window.client_size() != shown_size {
-            shown_size = window.client_size();
-            if let Some(picture) = &last {
+        // The picture again where it is placed otherwise now: the window's new size, scrolled, fitted or at its own
+        // size (that PC's screen may be still and send nothing new).
+        if let Some(picture) = &last {
+            let size = (picture.width, picture.height);
+            let placement = window.placement(size);
+            if shown_placement != Some(placement) {
                 presenter
-                    .show(&picture.texture, (picture.width, picture.height), &window)
+                    .show(&picture.texture, size, &window)
                     .map_err(|error| format!("show: {}", describe(error)))?;
+                shown_placement = Some(placement);
             }
         }
         let first = match inbox.recv_timeout(WAIT) {
@@ -831,6 +846,7 @@ fn show(
             presenter
                 .show(&picture.texture, picture_size, &window)
                 .map_err(|error| format!("show: {}", describe(error)))?;
+            shown_placement = Some(window.placement(picture_size));
             shown += 1;
         }
     }

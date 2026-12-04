@@ -51,6 +51,9 @@ mod privacy;
 /// That PC's pointer shape as premultiplied ARGB, for Linux's and macOS's cursors.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod remote_cursor;
+/// The scroll bars of a session window whose picture is at its own size and larger than the window.
+#[cfg(windows)]
+mod scroll_bars;
 /// The session window's bar, card and tip on Linux and macOS: what they show and how they behave.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod session_bar;
@@ -64,6 +67,8 @@ mod title_bar;
 #[cfg(windows)]
 mod toast;
 mod tray;
+/// Where the picture lies in its window: fitted, or at its own size and scrolled (pure: tested on every system).
+mod view;
 #[cfg(windows)]
 mod window;
 mod yuv;
@@ -122,6 +127,10 @@ pub use setup_wizard::{SetupWizard, WizardAction, WizardPage, WizardSetup};
 #[cfg(windows)]
 pub use toast::show_alone as show_notification;
 pub use tray::{MIN_FIXED_CODE, TEST_MENU_LOGIN, TEST_MENU_TERMINAL, TEST_MENU_UPDATE_CHECK};
+pub use view::{
+    Axis, BarPress, PictureScale, Placement, ScrollBar, ScrollBars, Span, fit_span, place,
+    scroll_bars, scroll_range,
+};
 #[cfg(windows)]
 pub use window::Window;
-pub use yuv::{Layout, nv12_to_bgra, picture_to_bgra};
+pub use yuv::{Layout, nv12_to_bgra, picture_to_bgra, picture_to_bgra_placed};

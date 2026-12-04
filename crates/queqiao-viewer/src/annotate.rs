@@ -80,9 +80,9 @@ pub(crate) struct Drawing {
 }
 
 /// A window position as that PC's screen position (0..=65535), as the pointer's moves map it.
-fn position(at: (i32, i32), picture: (u32, u32), window: (u32, u32)) -> Option<(u16, u16)> {
+fn position(at: (i32, i32), placement: &queqiao_display::Placement) -> Option<(u16, u16)> {
     let moved = WindowEvent::MouseMove { x: at.0, y: at.1 };
-    match crate::session::translate(moved, picture, window, &mut HashSet::new()).first() {
+    match crate::session::translate(moved, placement, &mut HashSet::new()).first() {
         Some(Message::Input(InputEvent::MouseMove { x, y })) => Some((*x, *y)),
         _ => None,
     }
@@ -203,13 +203,12 @@ impl Drawing {
         messages
     }
 
-    /// A window event while drawing (and Esc's release after Esc ended it: see [`Drawing::takes_events`]). `picture`:
-    /// the picture's size; `window`: the window's.
+    /// A window event while drawing (and Esc's release after Esc ended it: see [`Drawing::takes_events`]).
+    /// `placement`: where the picture is in the window (fitted, or a part at its own size).
     pub(crate) fn event(
         &mut self,
         event: &WindowEvent,
-        picture: (u32, u32),
-        window: (u32, u32),
+        placement: &queqiao_display::Placement,
         now: Instant,
     ) -> Outcome {
         let taken = |messages: Vec<Message>| Outcome {
@@ -242,7 +241,7 @@ impl Drawing {
                 if !self.stroke {
                     return taken(Vec::new());
                 }
-                let Some(point) = position((x, y), picture, window) else {
+                let Some(point) = position((x, y), placement) else {
                     return taken(Vec::new());
                 };
                 if self.due((x, y), now) {
@@ -258,7 +257,7 @@ impl Drawing {
                 let mut messages = self.finish(now);
                 if down
                     && let Some(at) = self.at
-                    && let Some(point) = position(at, picture, window)
+                    && let Some(point) = position(at, placement)
                 {
                     self.stroke = true;
                     self.strokes += 1;
@@ -701,7 +700,12 @@ mod tests {
 
     #[test]
     fn the_mouse_draws_a_stroke_and_esc_ends_drawing() {
-        let (picture, window) = ((1920, 1080), (1920, 1080));
+        let placed = queqiao_display::place(
+            (1920, 1080),
+            (1920, 1080),
+            queqiao_display::PictureScale::Fit,
+            (0, 0),
+        );
         let mut drawing = Drawing::new();
         let now = Instant::now();
         assert_eq!(
@@ -710,15 +714,14 @@ mod tests {
         );
         assert!(drawing.is_on());
         // Moving without the button down draws nothing (and nothing goes to that PC as input).
-        let moved = drawing.event(&WindowEvent::MouseMove { x: 0, y: 0 }, picture, window, now);
+        let moved = drawing.event(&WindowEvent::MouseMove { x: 0, y: 0 }, &placed, now);
         assert!(moved.taken && moved.messages.is_empty());
         let pressed = drawing.event(
             &WindowEvent::MouseButton {
                 button: 0,
                 down: true,
             },
-            picture,
-            window,
+            &placed,
             now,
         );
         assert_eq!(
@@ -732,15 +735,10 @@ mod tests {
             ]
         );
         // Too soon and too near: held back; far enough and later: sent, as a screen position.
-        let near = drawing.event(&WindowEvent::MouseMove { x: 1, y: 0 }, picture, window, now);
+        let near = drawing.event(&WindowEvent::MouseMove { x: 1, y: 0 }, &placed, now);
         assert!(near.messages.is_empty());
         let later = now + Duration::from_millis(20);
-        let far = drawing.event(
-            &WindowEvent::MouseMove { x: 1919, y: 1079 },
-            picture,
-            window,
-            later,
-        );
+        let far = drawing.event(&WindowEvent::MouseMove { x: 1919, y: 1079 }, &placed, later);
         assert_eq!(
             far.messages.iter().filter_map(point).collect::<Vec<_>>(),
             [(65535, 65535)]
@@ -748,8 +746,7 @@ mod tests {
         // A quick move is held back, then sent once due.
         let quick = drawing.event(
             &WindowEvent::MouseMove { x: 960, y: 540 },
-            picture,
-            window,
+            &placed,
             later + Duration::from_millis(1),
         );
         assert!(quick.messages.is_empty());
@@ -763,8 +760,7 @@ mod tests {
                 button: 1,
                 down: true,
             },
-            picture,
-            window,
+            &placed,
             later,
         );
         assert!(right.taken && right.messages.is_empty());
@@ -773,15 +769,14 @@ mod tests {
             extended: false,
             down: true,
         };
-        assert!(!drawing.event(&key, picture, window, later).taken);
+        assert!(!drawing.event(&key, &placed, later).taken);
         // Released: the stroke ends.
         let released = drawing.event(
             &WindowEvent::MouseButton {
                 button: 0,
                 down: false,
             },
-            picture,
-            window,
+            &placed,
             later,
         );
         assert_eq!(released.messages, [Message::Annotate(Annotation::End)]);
@@ -791,11 +786,11 @@ mod tests {
             extended: false,
             down,
         };
-        let ended = drawing.event(&escape(true), picture, window, later);
+        let ended = drawing.event(&escape(true), &placed, later);
         assert!(ended.taken && ended.ended);
         assert_eq!(ended.messages, [Message::Annotate(Annotation::Off)]);
         assert!(!drawing.is_on());
-        assert!(drawing.event(&escape(false), picture, window, later).taken);
+        assert!(drawing.event(&escape(false), &placed, later).taken);
         // That PC's "not shown" for that Off is no refusal.
         assert!(!drawing.answered(false));
     }

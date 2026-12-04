@@ -6,14 +6,18 @@
 # screen's resolution there and back; the session's picture size reaching it; full screen on and off), back, and
 # taken away again. Skipped when the PC was used in the last -MinIdle seconds. Reports, the session window's picture
 # and that window's open control center in -Out.
-# Usage: scripts\run_tabs_local.ps1 [-Bin target\release] [-Out <folder>] [-Seconds 70] [-MinIdle 120]
+# -ActualSize instead: the session window made smaller than the picture, "Actual size (1:1)" chosen (the picture
+# cropped, scroll bars beside it), the bottom bar's thumb dragged and its track clicked, then "Fit the window"
+# (queqiao-viewer --actual-size-test); pictures of the window in -Out.
+# Usage: scripts\run_tabs_local.ps1 [-Bin target\release] [-Out <folder>] [-Seconds 70] [-MinIdle 120] [-ActualSize]
 # Last line: TABS_PASS, TABS_FAIL <why> or TABS_SKIP <why>.
 param(
     [string]$Bin = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release'),
     [string]$Out = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\probe\tabs_local'),
     [int]$Seconds = 70,
     [int]$MinIdle = 120,
-    [string]$Address = '127.0.0.1:47119'
+    [string]$Address = '127.0.0.1:47119',
+    [switch]$ActualSize
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -62,7 +66,8 @@ if ($idleMs -lt $MinIdle * 1000) { "TABS_SKIP the PC was used $([math]::Round($i
 
 Remove-Item -Path (Join-Path $dir '*.report.txt'), (Join-Path $dir '*.bmp') -ErrorAction SilentlyContinue
 # --mute: both on this PC (the agent's sound would be played and captured again).
-Start-SessionTask 'Queqiao-TabsTest-Viewer' (Join-Path $Bin 'queqiao-viewer.exe') "--listen $Address --seconds $Seconds --report `"$dir\viewer.report.txt`" --screen-tabs-test `"$dir`" --width 1280 --mute"
+$test = if ($ActualSize) { 'actual-size' } else { 'screen-tabs' }
+Start-SessionTask 'Queqiao-TabsTest-Viewer' (Join-Path $Bin 'queqiao-viewer.exe') "--listen $Address --seconds $Seconds --report `"$dir\viewer.report.txt`" --$test-test `"$dir`" --width 1280 --mute"
 Start-Sleep -Milliseconds 800
 Start-SessionTask 'Queqiao-TabsTest-Agent' (Join-Path $Bin 'queqiao-agent.exe') "--connect $Address --seconds $Seconds --report `"$dir\agent.report.txt`"" 'Highest'
 $agentResult = Wait-SessionTask 'Queqiao-TabsTest-Agent' ($Seconds + 90)
@@ -71,8 +76,9 @@ $viewerResult = Wait-SessionTask 'Queqiao-TabsTest-Viewer' 30
 foreach ($program in 'agent', 'viewer') {
     "=== $program"
     $report = Join-Path $dir "$program.report.txt"
-    if (Test-Path $report) { Get-Content $report -Encoding UTF8 | Where-Object { $_ -match 'screen tabs|bar test|window of its own|dragged off|back in the session|window for screen|bar:|overlay|full screen|virtual screen|RESULT|ended:|connected after|StreamScreen|track' } } else { "no report" }
+    if (Test-Path $report) { Get-Content $report -Encoding UTF8 | Where-Object { $_ -match 'screen tabs|actual size test|bar test|window of its own|dragged off|back in the session|window for screen|bar:|overlay|full screen|virtual screen|RESULT|ended:|connected after|StreamScreen|track' } } else { "no report" }
 }
 $viewerReport = Join-Path $dir 'viewer.report.txt'
-$verdict = @(Get-Content $viewerReport -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'screen tabs test: (PASS|FAIL)' })
-if ($verdict.Count -and $verdict[-1] -match 'screen tabs test: PASS') { 'TABS_PASS' } else { "TABS_FAIL $($verdict[-1])" }
+$verdictLine = if ($ActualSize) { 'actual size test: .*: (PASS|FAIL)$' } else { 'screen tabs test: (PASS|FAIL)' }
+$verdict = @(Get-Content $viewerReport -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match $verdictLine })
+if ($verdict.Count -and $verdict[-1] -match 'PASS') { 'TABS_PASS' } else { "TABS_FAIL $($verdict[-1])" }

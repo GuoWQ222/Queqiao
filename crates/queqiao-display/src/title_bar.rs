@@ -344,22 +344,21 @@ fn invalidate(hwnd: HWND) {
     let _ = unsafe { InvalidateRect(Some(hwnd), Some(&area), false) };
 }
 
-/// The picture's child window put below the bar (after a change of size, or of the bar).
+/// The picture's child window put below the bar (after a change of size, or of the bar), beside the scroll bars where
+/// it has them (crate::scroll_bars).
 pub(crate) fn place_picture(hwnd: HWND) {
     let Some(picture) = picture(hwnd) else {
         return;
     };
-    let mut area = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut area) };
-    let top = height(hwnd).min(area.bottom);
+    let area = crate::scroll_bars::picture_rect(hwnd);
     let _ = unsafe {
         SetWindowPos(
             picture,
             None,
-            0,
-            top,
-            area.right.max(1),
-            (area.bottom - top).max(1),
+            area.left,
+            area.top,
+            (area.right - area.left).max(1),
+            (area.bottom - area.top).max(1),
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };

@@ -39,6 +39,11 @@ use super::title_bar::{HEIGHT, Part, Press, TitleBar};
 use super::{Result, x11_error};
 use crate::model::{ScreenAction, ScreenTab, WindowEvent};
 use crate::panel::PanelItem;
+use crate::view::{
+    Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
+    SCROLL_BAR_THUMB, SCROLL_BAR_THUMB_DRAGGED, SCROLL_BAR_THUMB_HOVER, SCROLL_BAR_TRACK,
+    SCROLL_BAR_WHEEL_STEP, ScrollBars, Span, place, scroll_bars,
+};
 
 x11rb::atom_manager! {
     pub(super) Atoms: AtomsCookie {
@@ -210,6 +215,15 @@ pub struct Window {
     /// Told where the pointer is while the window manager moves the window from its bar (the last place told).
     move_watch: RefCell<Option<MoveWatch>>,
     moving: Cell<Option<(i32, i32)>>,
+    /// How the picture fills the window (crate::view), the picture's size as last shown, the part shown's top left
+    /// (at its own size), a scroll bar's thumb being dragged (its bar, how far into the thumb), the bar under the
+    /// pointer; the bars' drawing context (the window's).
+    scale: Cell<PictureScale>,
+    picture: Cell<(u32, u32)>,
+    scroll: Cell<(u32, u32)>,
+    scroll_drag: Cell<Option<(Axis, i32)>>,
+    scroll_hover: Cell<Option<Axis>>,
+    scroll_gc: u32,
 }
 
 impl Window {
@@ -336,6 +350,10 @@ impl Window {
         connection
             .create_gc(bar_gc, bar_window, &CreateGCAux::new())
             .map_err(x11_error)?;
+        let scroll_gc = connection.generate_id().map_err(x11_error)?;
+        connection
+            .create_gc(scroll_gc, window, &CreateGCAux::new())
+            .map_err(x11_error)?;
         // The resize borders: input-only windows along the edges (over the bar's top and the picture's sides), each
         // with its arrow; a press there has the window manager resize the window.
         let mut edges = [0u32; 8];
@@ -406,6 +424,12 @@ impl Window {
             follow: Cell::new(false),
             move_watch: RefCell::new(None),
             moving: Cell::new(None),
+            scale: Cell::new(PictureScale::Fit),
+            picture: Cell::new((0, 0)),
+            scroll: Cell::new((0, 0)),
+            scroll_drag: Cell::new(None),
+            scroll_hover: Cell::new(None),
+            scroll_gc,
         };
         set_bar_height(window.window, Some(HEIGHT));
         window.place_children();
@@ -792,6 +816,8 @@ impl Window {
             };
         }
         let _ = self.connection.flush();
+        // The scroll bars where the new size puts them.
+        self.scrolled();
     }
 
     /// The title bar's picture put on its window (in bands that fit a request).
@@ -1513,6 +1539,18 @@ impl Window {
                     self.move_resize(direction as u32, press.root_x, press.root_y);
                 }
             }
+            // On a scroll bar: its own (a thumb's drag ends with the left button).
+            Event::ButtonPress(button)
+                if self.scroll_press(
+                    button.detail,
+                    i32::from(button.event_x),
+                    i32::from(button.event_y) - self.top(),
+                ) => {}
+            Event::ButtonRelease(button)
+                if button.detail == 1 && self.scroll_drag.take().is_some() =>
+            {
+                self.draw_scroll_bars();
+            }
             Event::ButtonPress(button) => self.button(button.detail, true),
             Event::ButtonRelease(button) => self.button(button.detail, false),
             Event::MotionNotify(motion) => {
@@ -1527,11 +1565,13 @@ impl Window {
                         self.warp_to_middle();
                     }
                 } else {
-                    // Counted from the picture's top.
+                    // Counted from the picture's top; over a scroll bar (or dragging its thumb), the bar's.
                     let y = y - self.top();
-                    self.events
-                        .borrow_mut()
-                        .push(WindowEvent::MouseMove { x, y });
+                    if !self.scroll_motion(x, y) {
+                        self.events
+                            .borrow_mut()
+                            .push(WindowEvent::MouseMove { x, y });
+                    }
                 }
             }
             Event::FocusIn(_) => {
@@ -1576,6 +1616,7 @@ impl Window {
                     && expose.count == 0 =>
             {
                 self.repaint.set(true);
+                self.draw_scroll_bars();
             }
             Event::MapNotify(map) if map.window == self.window => {
                 self.visible.set(true);
@@ -1687,6 +1728,199 @@ impl Window {
         std::mem::take(self.events.get_mut())
     }
 
+    /// How the picture fills the window (crate::view): fitted to it, or at its own size.
+    pub fn picture_scale(&self) -> PictureScale {
+        self.scale.get()
+    }
+
+    /// The picture fitted to the window, or at its own size (one of that PC's pixels to one of this screen's), with
+    /// scroll bars where it is larger than the window. The window keeps its size.
+    pub fn set_picture_scale(&self, scale: PictureScale) {
+        if self.scale.replace(scale) != scale {
+            self.scroll.set((0, 0));
+            self.scroll_drag.set(None);
+            self.scrolled();
+        }
+    }
+
+    /// Where a picture of `picture` pixels is drawn now: the presenter draws it so, and the pointer's moves map back
+    /// through it (its area: the drawing area below the title bar, beside the scroll bars).
+    pub fn placement(&self, picture: (u32, u32)) -> Placement {
+        if self.picture.replace(picture) != picture {
+            self.scrolled();
+        }
+        let bars = self.scroll_bars();
+        place(
+            picture,
+            bars.shown,
+            self.scale.get(),
+            bars.keep(self.scroll.get()),
+        )
+    }
+
+    /// The scroll bars as the window is now (crate::view::scroll_bars), in the drawing area's pixels.
+    fn scroll_bars(&self) -> ScrollBars {
+        scroll_bars(
+            self.client_size(),
+            self.picture.get(),
+            self.scale.get(),
+            self.scroll.get(),
+            SCROLL_BAR_THICKNESS,
+            SCROLL_BAR_INSET,
+        )
+    }
+
+    /// After a change of size, picture or scale: the part shown kept within the picture, the bars drawn again.
+    fn scrolled(&self) {
+        let bars = self.scroll_bars();
+        self.scroll.set(bars.keep(self.scroll.get()));
+        if self
+            .scroll_drag
+            .get()
+            .is_some_and(|(axis, _)| bars.bar(axis).is_none())
+        {
+            self.scroll_drag.set(None);
+        }
+        self.draw_scroll_bars();
+    }
+
+    /// The part shown along `axis` moved to `value` (kept within the picture).
+    fn scroll_to(&self, axis: Axis, value: i64) {
+        let Some(bar) = self.scroll_bars().bar(axis) else {
+            return;
+        };
+        let value = value.clamp(0, i64::from(bar.range)) as u32;
+        let (x, y) = self.scroll.get();
+        let next = match axis {
+            Axis::Across => (value, y),
+            Axis::Down => (x, value),
+        };
+        if self.scroll.replace(next) != next {
+            self.draw_scroll_bars();
+        }
+    }
+
+    fn scroll_of(&self, axis: Axis) -> u32 {
+        match axis {
+            Axis::Across => self.scroll.get().0,
+            Axis::Down => self.scroll.get().1,
+        }
+    }
+
+    /// A button pressed at `x`, `y` (the drawing area's pixels) with none held on the picture: true where it was on a
+    /// scroll bar or their corner (then it is not that PC's): the left button takes the thumb or moves the part shown
+    /// most of a window towards it, the wheel moves it along the bar.
+    fn scroll_press(&self, button: u8, x: i32, y: i32) -> bool {
+        if self.held.get() != 0 || self.game_mouse {
+            return false;
+        }
+        let bars = self.scroll_bars();
+        let Some(under) = bars.under(x, y) else {
+            return false;
+        };
+        match button {
+            1 => {
+                if let Some(bar) = under.and_then(|axis| bars.bar(axis)) {
+                    match bar.press(x, y, self.scroll_of(bar.axis)) {
+                        BarPress::Thumb(grab) => {
+                            self.scroll_drag.set(Some((bar.axis, grab)));
+                            self.draw_scroll_bars();
+                        }
+                        BarPress::Page(to) => self.scroll_to(bar.axis, i64::from(to)),
+                    }
+                }
+            }
+            // The wheel (4 up, 5 down, 6 left, 7 right): over the bottom bar it moves across; tilted, always.
+            4..=7 => {
+                let axis = if button >= 6 {
+                    Axis::Across
+                } else {
+                    under.unwrap_or(Axis::Down)
+                };
+                let step = i64::from(SCROLL_BAR_WHEEL_STEP);
+                let moved = if button == 4 || button == 6 {
+                    -step
+                } else {
+                    step
+                };
+                self.scroll_to(axis, i64::from(self.scroll_of(axis)) + moved);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The pointer at `x`, `y` (the drawing area's pixels): true where the scroll bars take it (a thumb dragged, or
+    /// over a bar with no button held on the picture); the bar under it lit.
+    fn scroll_motion(&self, x: i32, y: i32) -> bool {
+        let bars = self.scroll_bars();
+        if let Some((axis, grab)) = self.scroll_drag.get() {
+            if let Some(bar) = bars.bar(axis) {
+                self.scroll_to(axis, i64::from(bar.drag(x, y, grab)));
+            }
+            return true;
+        }
+        if self.held.get() != 0 || self.game_mouse {
+            return false;
+        }
+        let under = bars.under(x, y);
+        let hover = under.flatten();
+        if self.scroll_hover.replace(hover) != hover {
+            self.draw_scroll_bars();
+        }
+        under.is_some()
+    }
+
+    /// The scroll bars drawn (nothing where there are none), beside the picture in the window itself.
+    fn draw_scroll_bars(&self) {
+        let bars = self.scroll_bars();
+        if bars.across.is_none() && bars.down.is_none() {
+            return;
+        }
+        let top = self.top();
+        let fill = |colour: u32, span: Span| {
+            let _ = self.connection.change_gc(
+                self.scroll_gc,
+                &x11rb::protocol::xproto::ChangeGCAux::new().foreground(colour),
+            );
+            let _ = self.connection.poly_fill_rectangle(
+                self.window,
+                self.scroll_gc,
+                &[x11rb::protocol::xproto::Rectangle {
+                    x: span.left as i16,
+                    y: (top + span.top as i32) as i16,
+                    width: span.width as u16,
+                    height: span.height as u16,
+                }],
+            );
+        };
+        for span in [
+            bars.across.map(|bar| bar.track),
+            bars.down.map(|bar| bar.track),
+            bars.corner,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            fill(SCROLL_BAR_TRACK, span);
+        }
+        let (hover, drag) = (
+            self.scroll_hover.get(),
+            self.scroll_drag.get().map(|(axis, _)| axis),
+        );
+        for bar in [bars.across, bars.down].into_iter().flatten() {
+            let shade = if drag == Some(bar.axis) {
+                SCROLL_BAR_THUMB_DRAGGED
+            } else if hover == Some(bar.axis) {
+                SCROLL_BAR_THUMB_HOVER
+            } else {
+                SCROLL_BAR_THUMB
+            };
+            fill(shade, bar.thumb);
+        }
+        let _ = self.connection.flush();
+    }
+
     /// The drawing area's size (below the title bar).
     pub fn client_size(&self) -> (u32, u32) {
         (
@@ -1714,6 +1948,7 @@ impl Drop for Window {
         }
         set_bar_height(self.window, None);
         let _ = self.connection.free_gc(self.bar_gc);
+        let _ = self.connection.free_gc(self.scroll_gc);
         // Its children (the bar, the borders) go with it.
         let _ = self.connection.destroy_window(self.window);
         for cursor in [

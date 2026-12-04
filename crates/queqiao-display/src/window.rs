@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::model::{BAR_MORE, ScreenAction, ScreenTab, WindowEvent};
 use crate::panel::PanelItem;
 use crate::title_bar::{self, Part, WM_MOUSELEAVE, WM_NCMOUSELEAVE};
+use crate::view::{PictureScale, Placement};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -612,8 +613,24 @@ impl Window {
         }
     }
 
-    /// The picture at its own size: the client area `width` x `height`, at most the monitor's work area (not in full
-    /// screen).
+    /// How the picture fills the window (crate::view): fitted to it, or at its own size.
+    pub fn picture_scale(&self) -> PictureScale {
+        crate::scroll_bars::scale()
+    }
+
+    /// The picture fitted to the window, or at its own size (one of that PC's pixels to one of this screen's), with
+    /// scroll bars where it is larger than the window (crate::scroll_bars). The window keeps its size.
+    pub fn set_picture_scale(&self, scale: PictureScale) {
+        crate::scroll_bars::set_scale(self.hwnd, scale);
+    }
+
+    /// Where a picture of `picture` pixels is drawn now: the presenter draws it so, and the pointer's moves map back
+    /// through it (its area: the picture's own window, beside the scroll bars).
+    pub fn placement(&self, picture: (u32, u32)) -> Placement {
+        crate::scroll_bars::placement(self.hwnd, picture)
+    }
+
+    /// The window's drawing area at `width` x `height`, at most the monitor's work area (not in full screen).
     pub fn set_client_size(&self, width: u32, height: u32) {
         if self.restore.is_some() || width == 0 || height == 0 {
             return;
@@ -693,7 +710,7 @@ impl Window {
                 )
             };
             self.restore = Some((style, placement));
-            title_bar::place_picture(self.hwnd);
+            crate::scroll_bars::relayout(self.hwnd);
         } else if let Some((style, placement)) = self.restore.take() {
             title_bar::set_shown(self.hwnd, true);
             unsafe { SetWindowLongPtrW(self.hwnd, GWL_STYLE, style) };
@@ -709,7 +726,7 @@ impl Window {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 )
             };
-            title_bar::place_picture(self.hwnd);
+            crate::scroll_bars::relayout(self.hwnd);
         }
     }
 
@@ -881,6 +898,33 @@ impl Window {
             };
         }
         held
+    }
+
+    /// Tests: the scroll bar along the bottom used as the mouse does: its thumb taken at its middle and moved
+    /// `moved` pixels to the right, or (None) a click on its track right of the thumb. False without the bar.
+    pub fn scroll_bar_for_test(&self, moved: Option<i32>) -> bool {
+        let Some((thumb, track)) = crate::scroll_bars::across_for_test(self.hwnd) else {
+            return false;
+        };
+        let at =
+            |x: i32, y: i32| LPARAM(((y as u32 & 0xFFFF) << 16 | (x as u32 & 0xFFFF)) as isize);
+        let y = (thumb.top + thumb.bottom) / 2;
+        let x = match moved {
+            Some(_) => (thumb.left + thumb.right) / 2,
+            None => (thumb.right + track.right) / 2,
+        };
+        unsafe {
+            let _ = SendMessageW(self.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at(x, y)));
+            if let Some(moved) = moved {
+                for step in 1..=4 {
+                    let to = at(x + moved * step / 4, y);
+                    let _ = SendMessageW(self.hwnd, WM_MOUSEMOVE, Some(WPARAM(1)), Some(to));
+                }
+            }
+            let end = at(x + moved.unwrap_or(0), y);
+            let _ = SendMessageW(self.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(end));
+        }
+        true
     }
 
     /// Tests: a click on a part of the title bar, as the mouse gives it ("tab N", "close N", "add", "merge").
@@ -1133,8 +1177,11 @@ extern "system" fn window_proc(
     let button = |button: u8, down: bool| {
         let bit = 1u8 << button;
         if down {
-            // Over the title bar (no button held on the picture): the bar's, not that PC's.
-            if HELD.get() == 0 && !GAME_MOUSE.get() && point.y < title_bar::height(hwnd) {
+            // Over the title bar or the scroll bars (no button held on the picture): theirs, not that PC's.
+            if HELD.get() == 0
+                && !GAME_MOUSE.get()
+                && (point.y < title_bar::height(hwnd) || crate::scroll_bars::hover(hwnd, point))
+            {
                 return LRESULT(0);
             }
             HELD.set(HELD.get() | bit);
@@ -1166,9 +1213,17 @@ extern "system" fn window_proc(
             .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }),
         WM_MOUSELEAVE => {
             title_bar::mouse_left(hwnd);
+            crate::scroll_bars::left(hwnd);
             LRESULT(0)
         }
-        WM_PAINT if title_bar::paint(hwnd) => LRESULT(0),
+        WM_PAINT => {
+            crate::scroll_bars::paint(hwnd);
+            if title_bar::paint(hwnd) {
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            }
+        }
         // The title bar and the picture cover the client area.
         WM_ERASEBKGND => LRESULT(1),
         WM_ACTIVATE => {
@@ -1181,7 +1236,13 @@ extern "system" fn window_proc(
         }
         WM_CAPTURECHANGED => {
             title_bar::capture_lost(hwnd);
+            crate::scroll_bars::capture_lost(hwnd);
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        // A scroll bar's thumb dragged: the part of the picture shown follows the pointer.
+        WM_MOUSEMOVE if crate::scroll_bars::dragging() => {
+            crate::scroll_bars::drag_to(hwnd, point);
+            LRESULT(0)
         }
         WM_MOUSEMOVE => {
             // A tab dragged off the bar: that screen in a window of its own (the session makes it; it follows the
@@ -1199,8 +1260,11 @@ extern "system" fn window_proc(
                 }));
                 return LRESULT(0);
             }
-            // The title bar's while no button is held on the picture.
+            // The title bar's while no button is held on the picture; the scroll bars' too.
             if HELD.get() == 0 && !GAME_MOUSE.get() && title_bar::pointer(hwnd, point) {
+                return LRESULT(0);
+            }
+            if HELD.get() == 0 && !GAME_MOUSE.get() && crate::scroll_bars::hover(hwnd, point) {
                 return LRESULT(0);
             }
             // With game mouse on, movement comes from raw input instead. Counted from the picture's top.
@@ -1254,7 +1318,7 @@ extern "system" fn window_proc(
             LRESULT(1)
         }
         WM_SIZE => {
-            title_bar::place_picture(hwnd);
+            crate::scroll_bars::relayout(hwnd);
             if GAME_MOUSE.get() {
                 clip_to_client(hwnd);
             }
@@ -1268,8 +1332,12 @@ extern "system" fn window_proc(
             if HELD.get() == 0 && !GAME_MOUSE.get() && title_bar::press(hwnd, point) {
                 return LRESULT(0);
             }
+            if HELD.get() == 0 && !GAME_MOUSE.get() && crate::scroll_bars::press(hwnd, point) {
+                return LRESULT(0);
+            }
             button(0, true)
         }
+        WM_LBUTTONUP if crate::scroll_bars::release(hwnd) => LRESULT(0),
         WM_LBUTTONUP => match title_bar::release(hwnd, point) {
             Some(Some(part)) => {
                 title_bar_click(hwnd, part);
@@ -1287,8 +1355,18 @@ extern "system" fn window_proc(
             button(which, message == WM_XBUTTONDOWN);
             LRESULT(1)
         }
-        // Over the title bar: nothing to scroll there.
+        // Over the title bar: nothing to scroll there. Over a scroll bar: the part of the picture shown moves.
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL if HELD.get() == 0 && title_bar::pointer_over(hwnd) => {
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL
+            if HELD.get() == 0
+                && crate::scroll_bars::wheel(
+                    hwnd,
+                    ((wparam.0 >> 16) & 0xFFFF) as u16 as i16,
+                    message == WM_MOUSEHWHEEL,
+                ) =>
+        {
             LRESULT(0)
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -1349,7 +1427,8 @@ extern "system" fn window_proc(
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT
                 && !GAME_MOUSE.get()
                 && (POINTER_HIDDEN.get() || REMOTE_CURSOR.get() != 0)
-                && !title_bar::pointer_over(hwnd) =>
+                && !title_bar::pointer_over(hwnd)
+                && !crate::scroll_bars::pointer_over(hwnd) =>
         {
             let cursor = if POINTER_HIDDEN.get() {
                 None

@@ -15,7 +15,7 @@ use x11rb::rust_connection::RustConnection;
 use super::gl::GlPresenter;
 use super::window::Window;
 use super::{Error, Result, x11_error};
-use crate::yuv::{Layout, picture_to_bgra};
+use crate::yuv::{Layout, picture_to_bgra_placed};
 
 /// A System V shared memory segment attached here and to the X server.
 struct Segment {
@@ -161,7 +161,9 @@ impl Presenter {
         scratch: &mut Vec<u8>,
     ) -> Result<()> {
         let data = picture.bytes(scratch)?;
-        let (width, height) = window.client_size();
+        // Where the window places it (fitted, or a part at its own size beside the scroll bars).
+        let placement = window.placement(size);
+        let (width, height) = placement.area;
         let top = window.picture_top();
         let bytes = width as usize * height as usize * 4;
         let layout = match picture.format {
@@ -197,7 +199,7 @@ impl Presenter {
                 }
             }
             if let Some((segment, _)) = self.shared.as_mut() {
-                picture_to_bgra(
+                picture_to_bgra_placed(
                     data,
                     picture.pitch,
                     picture.rows,
@@ -205,6 +207,8 @@ impl Presenter {
                     picture_size,
                     segment.bytes(),
                     window_size,
+                    placement.source,
+                    placement.dest,
                 );
                 self.connection
                     .shm_put_image(
@@ -235,7 +239,7 @@ impl Presenter {
             }
         }
         self.image.resize(bytes, 0);
-        picture_to_bgra(
+        picture_to_bgra_placed(
             data,
             picture.pitch,
             picture.rows,
@@ -243,6 +247,8 @@ impl Presenter {
             picture_size,
             &mut self.image,
             window_size,
+            placement.source,
+            placement.dest,
         );
         // In bands that fit a request.
         let row = width as usize * 4;

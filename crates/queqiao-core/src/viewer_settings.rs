@@ -128,6 +128,9 @@ pub struct SessionChoices {
     pub opacity: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_top: Option<bool>,
+    /// The picture at its own size (scroll bars where it is larger than the window), not fitted to the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_size: Option<bool>,
     /// That PC's pointer shape as this window's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer_shape: Option<bool>,
@@ -226,6 +229,7 @@ impl SessionChoices {
             lock_after: self.lock_after.or(under.lock_after),
             opacity: self.opacity.or(under.opacity),
             on_top: self.on_top.or(under.on_top),
+            actual_size: self.actual_size.or(under.actual_size),
             pointer_shape: self.pointer_shape.or(under.pointer_shape),
             mouse_speed: self.mouse_speed.or(under.mouse_speed),
             shortcuts: self.shortcuts.or(under.shortcuts),
@@ -276,6 +280,7 @@ impl SessionChoices {
             lock_after: pick(&kept.lock_after, &start.lock_after, &now.lock_after),
             opacity: pick(&kept.opacity, &start.opacity, &now.opacity),
             on_top: pick(&kept.on_top, &start.on_top, &now.on_top),
+            actual_size: pick(&kept.actual_size, &start.actual_size, &now.actual_size),
             pointer_shape: pick(
                 &kept.pointer_shape,
                 &start.pointer_shape,

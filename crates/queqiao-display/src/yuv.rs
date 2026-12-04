@@ -44,11 +44,13 @@ struct Tap {
     weight: i32,
 }
 
-fn taps(source: usize, target: usize) -> Vec<Tap> {
-    let last = source.max(1) - 1;
+/// The taps of `target` output columns (or rows) over the part of `whole` input ones that starts at `start` and spans
+/// `length` of them.
+fn taps_of(start: f64, length: f64, whole: usize, target: usize) -> Vec<Tap> {
+    let last = whole.max(1) - 1;
     (0..target)
         .map(|i| {
-            let position = ((i as f64 + 0.5) * source as f64 / target as f64 - 0.5).max(0.0);
+            let position = (start + (i as f64 + 0.5) * length / target as f64 - 0.5).max(0.0);
             let first = (position.floor() as usize).min(last);
             Tap {
                 first,
@@ -84,15 +86,60 @@ pub fn picture_to_bgra(
     out: &mut [u8],
     (out_width, out_height): (usize, usize),
 ) {
-    let scale = (out_width as f64 / width as f64).min(out_height as f64 / height as f64);
-    let fit_w = ((width as f64 * scale).round() as usize).clamp(1, out_width);
-    let fit_h = ((height as f64 * scale).round() as usize).clamp(1, out_height);
-    let (left, top) = ((out_width - fit_w) / 2, (out_height - fit_h) / 2);
+    let whole = crate::view::Span {
+        left: 0,
+        top: 0,
+        width: width as u32,
+        height: height as u32,
+    };
+    let fitted = crate::view::fit_span(
+        (width as u32, height as u32),
+        (out_width as u32, out_height as u32),
+    );
+    picture_to_bgra_placed(
+        picture,
+        pitch,
+        rows,
+        layout,
+        (width, height),
+        out,
+        (out_width, out_height),
+        whole,
+        fitted,
+    );
+}
+
+/// [`picture_to_bgra`] for a part of the picture: its pixels `source` scaled into `dest` of `out` (see
+/// crate::view::Placement), black around it.
+#[allow(clippy::too_many_arguments)]
+pub fn picture_to_bgra_placed(
+    picture: &[u8],
+    pitch: usize,
+    rows: usize,
+    layout: Layout,
+    (width, height): (usize, usize),
+    out: &mut [u8],
+    (out_width, out_height): (usize, usize),
+    source: crate::view::Span,
+    dest: crate::view::Span,
+) {
+    let fit_w = (dest.width as usize).clamp(1, out_width);
+    let fit_h = (dest.height as usize).clamp(1, out_height);
+    let left = (dest.left as usize).min(out_width - fit_w);
+    let top = (dest.top as usize).min(out_height - fit_h);
+    let (source_left, source_top) = (f64::from(source.left), f64::from(source.top));
+    let (source_w, source_h) = (source.width as usize, source.height as usize);
     let (first_plane, chroma) = picture.split_at((pitch * rows).min(picture.len()));
-    let (columns, row_taps) = (taps(width, fit_w), taps(height, fit_h));
+    let (columns, row_taps) = (
+        taps_of(source_left, source_w as f64, width, fit_w),
+        taps_of(source_top, source_h as f64, height, fit_h),
+    );
     let half = matches!(layout, Layout::Nv12 | Layout::P010);
     let (chroma_columns, chroma_rows) = if half {
-        (taps(width / 2, fit_w), taps(height / 2, fit_h))
+        (
+            taps_of(source_left / 2.0, (source_w / 2) as f64, width / 2, fit_w),
+            taps_of(source_top / 2.0, (source_h / 2) as f64, height / 2, fit_h),
+        )
     } else {
         (columns.clone(), row_taps.clone())
     };
@@ -321,6 +368,40 @@ mod tests {
         picture_to_bgra(&nv12, 4, 4, Layout::Nv12, (4, 2), &mut out, (4, 2));
         assert_eq!(&out[..4], &[0, 1, 255, 255]);
         assert_eq!(Layout::Nv12.bytes(4, 4), nv12.len());
+    }
+
+    #[test]
+    fn a_part_at_its_own_size() {
+        // A 4x2 BGRA picture whose pixels are numbered; its columns 1 and 2 drawn at their own size at the left of a
+        // 3x2 output: copied exactly, the third column black.
+        let picture: Vec<u8> = (0..8u8)
+            .flat_map(|i| [i * 10, i * 10 + 1, i * 10 + 2, 255])
+            .collect();
+        let mut out = vec![7u8; 3 * 2 * 4];
+        let span = |left, width, height| crate::view::Span {
+            left,
+            top: 0,
+            width,
+            height,
+        };
+        picture_to_bgra_placed(
+            &picture,
+            16,
+            2,
+            Layout::Bgra,
+            (4, 2),
+            &mut out,
+            (3, 2),
+            span(1, 2, 2),
+            span(0, 2, 2),
+        );
+        let pixel = |x: usize, y: usize| &out[(y * 3 + x) * 4..(y * 3 + x) * 4 + 4];
+        assert_eq!(pixel(0, 0), &[10, 11, 12, 255]);
+        assert_eq!(pixel(1, 0), &[20, 21, 22, 255]);
+        assert_eq!(pixel(0, 1), &[50, 51, 52, 255]);
+        assert_eq!(pixel(1, 1), &[60, 61, 62, 255]);
+        assert_eq!(pixel(2, 0), &[0, 0, 0, 255]);
+        assert_eq!(pixel(2, 1), &[0, 0, 0, 255]);
     }
 
     #[test]

@@ -22,8 +22,8 @@ use queqiao_core::viewer_settings::{
     DisplayChoice, RelayChoice, SessionChoices, SuperScreenChoice,
 };
 use queqiao_display::{
-    Presenter, ScreenAction, ScreenTab, TabKind, Window, WindowEvent, ask_text, fit, popup_menu,
-    show_error,
+    PictureScale, Placement, Presenter, ScreenAction, ScreenTab, TabKind, Window, WindowEvent,
+    ask_text, popup_menu, show_error,
 };
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
@@ -68,7 +68,13 @@ pub(crate) const MENU_COMMAND_LINES: u16 = 0x10E0;
 pub(crate) const MENU_SEND_FILES: u16 = 0x10F0;
 
 // System-menu command ids are multiples of 16: Windows reports them masked with 0xFFF0.
+/// The picture at its own size, one of that PC's pixels to one of this screen's, with scroll bars where it is larger
+/// than the window (the user, 2026-12-04); [`MENU_FIT_WINDOW`] the other way. Before, a one-off: the window made the
+/// picture's size, the picture still fitted to it.
 pub(crate) const MENU_ACTUAL_SIZE: u16 = 0x1640;
+
+/// The picture scaled to the window (the default).
+pub(crate) const MENU_FIT_WINDOW: u16 = 0x17D0;
 
 pub(crate) const MENU_HOTKEYS: u16 = 0x1650;
 
@@ -761,10 +767,13 @@ pub(crate) fn run_session(
     });
     let mut presenter = Presenter::new(device, context, &window)
         .map_err(|e| format!("presenter: {}", describe(e)))?;
-    // Linux and macOS: the picture last shown, kept (moved, not copied) to show again where the window lost it (X11
-    // keeps no picture of it; a Mac's window shows it again at its new size).
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    // The picture last shown, kept (moved, not copied) to show again where the window lost it (Linux: X11 keeps no
+    // picture of it; a Mac's window shows it again at its new size), and where the part of it shown moved (its own
+    // size, scrolled: that PC's screen may be still and send nothing new). Windows: the decoder's texture, written again
+    // only after crate::decoder's RING newer pictures (shown in its place then).
     let mut last_shown: Option<DecodedFrame> = None;
+    // Where the last picture shown was placed in the window (crate::view).
+    let mut shown_placement: Option<Placement> = None;
     let mut decoder = H264Decoder::new(device, context, DecoderChoice::from_env())
         .map_err(|e| format!("decoder: {}", describe(e)))?;
     lines.push(format!("decoder: {}", decoder.name()));
@@ -901,6 +910,11 @@ pub(crate) fn run_session(
         window.set_always_on_top(true);
     }
     window.check_menu_item(MENU_ON_TOP, on_top);
+    // The picture fitted to the window, or at its own size, as it was left with this PC.
+    if saved.actual_size == Some(true) && !cfg!(target_os = "macos") {
+        window.set_picture_scale(PictureScale::Actual);
+    }
+    show_picture_scale(&window);
     // The boss key: registered with Windows (it works with the window hidden); hidden: the window and its sound.
     let register_boss = |window: &Window, keys: &hotkeys::Keys, lines: &mut Vec<String>| -> bool {
         window.unregister_hotkey(BOSS_HOTKEY);
@@ -978,6 +992,7 @@ pub(crate) fn run_session(
         .collect();
     window.add_submenu(tr("Opacity"), &opacity_items);
     window.add_menu_items(&[
+        (MENU_FIT_WINDOW, tr("Fit the window")),
         (MENU_ACTUAL_SIZE, tr("Actual size (1:1)")),
         (MENU_HOTKEYS, tr("Hotkeys...")),
         (MENU_POINTER_SHAPE, tr("That PC's pointer shape")),
@@ -1137,6 +1152,10 @@ pub(crate) fn run_session(
     // Tests (--screen-tabs-test): 0 waiting, 1 "+" clicked, 2 the added screen shown, 3 the first tab clicked, 4 the
     // added tab closed, 9 done; since when; that PC's screens before.
     let mut tabs_test: (u8, Instant, u8) = (0, Instant::now(), 0);
+    // Tests (--actual-size-test): the step, since when, all well so far, the input sent before the bar was used, the
+    // part shown's left before the track was clicked.
+    #[cfg(windows)]
+    let mut actual_test: (u8, Instant, bool, u32, u32) = (0, Instant::now(), true, 0, 0);
     // Events for the session window's next turn, as if they were its own: the session's choices in the screens' own
     // windows' control centers (detached.rs), and the tabs test's.
     let mut later_events: Vec<WindowEvent> = Vec::new();
@@ -1573,6 +1592,7 @@ pub(crate) fn run_session(
                 lock_after: Some(lock_after),
                 opacity: Some(window.opacity()),
                 on_top: Some(on_top),
+                actual_size: Some(window.picture_scale() == PictureScale::Actual),
                 pointer_shape: Some(pointer_shape_on),
                 mouse_speed: Some(mouse_speed),
                 shortcuts: Some(window.is_sending_shortcuts()),
@@ -1915,12 +1935,19 @@ pub(crate) fn run_session(
         let pump_start = Instant::now();
         let open = window.pump();
         stats.pump_ms.push(pump_start.elapsed().as_secs_f64() * 1e3);
-        // Linux and macOS: the last picture again where the window lost it (the remote screen may send no new one).
+        // The last picture again where the window lost it (Linux and macOS), or where it is to be placed otherwise now
+        // (scrolled, resized, fitted or at its own size): the remote screen may send no new one.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if window.needs_repaint()
-            && let Some(picture) = &last_shown
-        {
-            let _ = presenter.show(&picture.texture, (picture.width, picture.height), &window);
+        let lost = window.needs_repaint();
+        #[cfg(windows)]
+        let lost = false;
+        if let Some(picture) = &last_shown {
+            let size = (picture.width, picture.height);
+            let placement = window.placement(size);
+            if lost || shown_placement != Some(placement) {
+                let _ = presenter.show(&picture.texture, size, &window);
+                shown_placement = Some(placement);
+            }
         }
         for slow in window.take_slow_messages() {
             lines.push(format!(
@@ -2242,8 +2269,21 @@ pub(crate) fn run_session(
                         show_opacity(&window, percent);
                         None
                     }
-                    MENU_ACTUAL_SIZE => {
-                        window.set_client_size(picture_size.0, picture_size.1);
+                    // The picture at its own size in the window as it is (scroll bars where it is larger), or fitted to it.
+                    // A Mac's window: the window at the picture's size, as before.
+                    MENU_ACTUAL_SIZE | MENU_FIT_WINDOW => {
+                        if cfg!(target_os = "macos") {
+                            if id == MENU_ACTUAL_SIZE {
+                                window.set_client_size(picture_size.0, picture_size.1);
+                            }
+                        } else {
+                            window.set_picture_scale(if id == MENU_ACTUAL_SIZE {
+                                PictureScale::Actual
+                            } else {
+                                PictureScale::Fit
+                            });
+                            show_picture_scale(&window);
+                        }
                         None
                     }
                     MENU_MICROPHONE => {
@@ -2512,7 +2552,7 @@ pub(crate) fn run_session(
             // Drawing mode (annotate.rs): the mouse draws on that PC's screen instead of controlling it; Esc ends it.
             if drawing.takes_events() {
                 let outcome =
-                    drawing.event(&event, picture_size, window.client_size(), Instant::now());
+                    drawing.event(&event, &window.placement(picture_size), Instant::now());
                 for message in &outcome.messages {
                     peer.send_data(message.encode());
                 }
@@ -2536,7 +2576,7 @@ pub(crate) fn run_session(
                 }
                 other => other,
             };
-            for message in translate(event, picture_size, window.client_size(), &mut held_keys) {
+            for message in translate(event, &window.placement(picture_size), &mut held_keys) {
                 for message in move_gate.send(message, Instant::now()) {
                     peer.send_data(message.encode());
                     stats.inputs_sent += 1;
@@ -2549,8 +2589,9 @@ pub(crate) fn run_session(
         {
             let since_first = first_picture_after.map(|at| started.elapsed().saturating_sub(at));
             let window_size = window.client_size();
+            let placement = window.placement(picture_size);
             for event in test.events(since_first, picture_size, window_size, Instant::now()) {
-                for message in translate(event, picture_size, window_size, &mut held_keys) {
+                for message in translate(event, &placement, &mut held_keys) {
                     for message in move_gate.send(message, Instant::now()) {
                         peer.send_data(message.encode());
                         stats.inputs_sent += 1;
@@ -2646,6 +2687,107 @@ pub(crate) fn run_session(
                     None
                 }
             };
+        }
+        // Tests: the picture at its own size in a window smaller than it, its scroll bar used, then fitted again; a step
+        // every 1.5 s once a picture shows.
+        #[cfg(windows)]
+        if let Some(folder) = options.actual_size_test.as_ref()
+            && first_picture_after.is_some()
+            && picture_size.0 > 0
+            && actual_test.0 < 6
+            && actual_test.1.elapsed() >= Duration::from_millis(1500)
+        {
+            actual_test.1 = Instant::now();
+            let placed = window.placement(picture_size);
+            let client = window.client_size();
+            let picture = |name: &str, lines: &mut Vec<String>| {
+                let path = folder.join(name);
+                if let Err(error) = queqiao_display::save_screen_picture(window.hwnd(), &path) {
+                    lines.push(format!("actual size test: no picture {name}: {error}"));
+                }
+            };
+            match actual_test.0 {
+                0 => {
+                    let size = (picture_size.0 * 3 / 5, picture_size.1 * 3 / 5);
+                    window.set_client_size(size.0, size.1);
+                    lines.push(format!(
+                        "actual size test: the window at {}x{} for pictures of {}x{}",
+                        size.0, size.1, picture_size.0, picture_size.1
+                    ));
+                }
+                1 => window.choose_for_test(MENU_ACTUAL_SIZE),
+                2 => {
+                    let actual = window.picture_scale() == PictureScale::Actual;
+                    let cropped = placed.source.width == placed.dest.width
+                        && placed.source.width < picture_size.0
+                        && placed.source.height < picture_size.1;
+                    let bars = placed.area.0 < client.0 && placed.area.1 < client.1;
+                    let shown = shown_placement == Some(placed);
+                    let corner = placed.to_screen(0, 0) == (0, 0);
+                    actual_test.2 &= actual && cropped && bars && shown && corner;
+                    lines.push(format!(
+                        "actual size test: 1:1 {actual}, cropped {cropped} ({:?} of {}x{} in {:?}), scroll bars {bars} \
+                        (window {client:?}), shown so {shown}, top left is that screen's {corner}",
+                        placed.source, picture_size.0, picture_size.1, placed.area
+                    ));
+                    picture("viewer_actual_size.bmp", lines);
+                    actual_test.3 = stats.inputs_sent;
+                    let dragged = window.scroll_bar_for_test(Some(200));
+                    actual_test.2 &= dragged;
+                    lines.push(format!(
+                        "actual size test: the bottom bar's thumb dragged 200 px {dragged}"
+                    ));
+                }
+                3 => {
+                    let moved = placed.source.left > 0;
+                    let shown = shown_placement == Some(placed);
+                    let expected = (u64::from(placed.source.left) * 65535
+                        / u64::from(picture_size.0 - 1)) as u16;
+                    let maps = placed.to_screen(0, 0).0 == expected;
+                    actual_test.2 &= moved && shown && maps;
+                    lines.push(format!(
+                        "actual size test: scrolled to {:?} {moved}, shown so {shown}, the window's left edge is that \
+                        screen's column {} {maps}",
+                        (placed.source.left, placed.source.top),
+                        placed.source.left
+                    ));
+                    picture("viewer_actual_size_scrolled.bmp", lines);
+                    actual_test.4 = placed.source.left;
+                    let clicked = window.scroll_bar_for_test(None);
+                    actual_test.2 &= clicked;
+                    lines.push(format!(
+                        "actual size test: the bottom bar's track clicked {clicked}"
+                    ));
+                }
+                4 => {
+                    // Further right: most of a window, or to the picture's right edge.
+                    let paged = placed.source.left > actual_test.4;
+                    let untouched = stats.inputs_sent == actual_test.3;
+                    actual_test.2 &= paged && untouched;
+                    lines.push(format!(
+                        "actual size test: after the track's click at {:?} {paged}; nothing sent to that PC by the bar \
+                        {untouched} ({} inputs before, {} now)",
+                        (placed.source.left, placed.source.top),
+                        actual_test.3,
+                        stats.inputs_sent
+                    ));
+                    window.choose_for_test(MENU_FIT_WINDOW);
+                }
+                _ => {
+                    let fitted = window.picture_scale() == PictureScale::Fit;
+                    let whole = placed.area == client
+                        && placed.dest == queqiao_display::fit_span(picture_size, client)
+                        && placed.source.width == picture_size.0;
+                    actual_test.2 &= fitted && whole;
+                    lines.push(format!(
+                        "actual size test: fitted again {fitted}, the whole picture in the whole window {whole} \
+                        ({:?} in {client:?}): {}",
+                        placed.dest,
+                        if actual_test.2 { "PASS" } else { "FAIL" }
+                    ));
+                }
+            }
+            actual_test.0 += 1;
         }
         // Tests: the title bar's tabs used as the mouse does (Windows): a virtual screen added, another screen shown,
         // the added one closed.
@@ -3403,6 +3545,7 @@ pub(crate) fn run_session(
                             presenter
                                 .show(&picture.texture, picture_size, &window)
                                 .map_err(|e| format!("show: {}", describe(e)))?;
+                            shown_placement = Some(window.placement(picture_size));
                             stats.show_ms.push(show_start.elapsed().as_secs_f64() * 1e3);
                             stats.shown += 1;
                             first_picture_after.get_or_insert(started.elapsed());
@@ -3419,10 +3562,7 @@ pub(crate) fn run_session(
                             if stats.viewer_ms.len() < MAX_SAMPLES {
                                 stats.viewer_ms.insert(picture.time as u64, viewer_ms);
                             }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            {
-                                last_shown = Some(picture);
-                            }
+                            last_shown = Some(picture);
                         }
                     }
                 }
@@ -4246,28 +4386,28 @@ pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
     ]
 }
 
+/// The control center's and the window menu's check mark on the way the picture fills the window.
+pub(crate) fn show_picture_scale(window: &Window) {
+    let actual = window.picture_scale() == PictureScale::Actual;
+    window.check_menu_item(MENU_FIT_WINDOW, !actual);
+    window.check_menu_item(MENU_ACTUAL_SIZE, actual);
+}
+
 /// Window input -> protocol messages. Pointer positions are mapped from the picture's place in the window
 /// to the remote screen (0..=65535); keys are tracked so they can be released when focus is lost.
 pub(crate) fn translate(
     event: WindowEvent,
-    picture: (u32, u32),
-    window: (u32, u32),
+    placement: &queqiao_display::Placement,
     held: &mut HashSet<(u16, bool)>,
 ) -> Vec<Message> {
     let input = match event {
         WindowEvent::MouseMove { x, y } => {
-            if picture.0 == 0 || picture.1 == 0 {
+            if placement.picture.0 == 0 || placement.picture.1 == 0 {
                 return Vec::new();
             }
-            let area = fit(picture, window);
-            let scale = |value: i32, start: i32, end: i32| {
-                let span = i64::from((end - start - 1).max(1));
-                (i64::from(value - start) * 65535 / span).clamp(0, 65535) as u16
-            };
-            InputEvent::MouseMove {
-                x: scale(x, area.left, area.right),
-                y: scale(y, area.top, area.bottom),
-            }
+            // Through the picture's place in the window (fitted, or a part at its own size: crate::view).
+            let (x, y) = placement.to_screen(x, y);
+            InputEvent::MouseMove { x, y }
         }
         WindowEvent::MouseButton { button, down } => {
             let button = match button {
@@ -4991,6 +5131,7 @@ mod tests {
             MENU_COMMAND_LINES,
             MENU_PORT_MAPPING,
             MENU_ACTUAL_SIZE,
+            MENU_FIT_WINDOW,
             MENU_HOTKEYS,
             MENU_POINTER_SHAPE,
             MENU_MICROPHONE,

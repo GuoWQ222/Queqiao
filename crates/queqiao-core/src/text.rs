@@ -982,6 +982,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Fast (x2)", "快（×2）"),
     ("Opaque", "不透明"),
     ("Actual size (1:1)", "原始大小（1:1）"),
+    ("Fit the window", "适应窗口"),
     (
         "{name}: detach (it keeps running)",
         "{name}：分离（继续运行）",

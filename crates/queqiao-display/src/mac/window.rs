@@ -1164,6 +1164,25 @@ impl Window {
         std::mem::take(&mut self.shared.lock().events)
     }
 
+    /// A Mac's window always fits the picture to it (crate::view): its "Actual size" makes the window the picture's
+    /// size instead (the session window's menu).
+    pub fn picture_scale(&self) -> crate::view::PictureScale {
+        crate::view::PictureScale::Fit
+    }
+
+    /// Kept fitted (see [`Window::picture_scale`]).
+    pub fn set_picture_scale(&self, _scale: crate::view::PictureScale) {}
+
+    /// Where a picture of `picture` pixels is drawn: fitted to the window's drawing area.
+    pub fn placement(&self, picture: (u32, u32)) -> crate::view::Placement {
+        crate::view::place(
+            picture,
+            self.client_size(),
+            crate::view::PictureScale::Fit,
+            (0, 0),
+        )
+    }
+
     /// The drawing area's size in pixels.
     pub fn client_size(&self) -> (u32, u32) {
         self.shared.lock().size

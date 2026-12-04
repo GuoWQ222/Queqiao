@@ -1,8 +1,9 @@
 //! Shows decoded pictures (NV12, P010, AYUV, Y410, BGRA) in a window through a D3D11 swap chain. The flip model (lowest latency,
 //! Windows 10) is used when available, the older blit model otherwise. Pictures are converted to BGRA
-//! and scaled to the window (aspect kept, black bars) by the GPU video processor, or by the CPU on
-//! devices without one (WARP, basic display drivers) or whose video processor refuses the pictures
-//! (QUEQIAO_FORCE=present:cpu for tests). Presenting never waits for the display refresh.
+//! and placed as the window says (crate::view: scaled to it, aspect kept, black bars; or a part at its own size) by
+//! the GPU video processor, or by the CPU on devices without one (WARP, basic display drivers) or whose video
+//! processor refuses the pictures (QUEQIAO_FORCE=present:cpu for tests). Presenting never waits for the display
+//! refresh.
 
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
@@ -13,8 +14,9 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{Error, Interface, Result};
 
+use crate::view::{Placement, Span};
 use crate::window::Window;
-use crate::yuv::{Layout, picture_to_bgra};
+use crate::yuv::{Layout, picture_to_bgra_placed};
 
 pub struct Presenter {
     device: ID3D11Device,
@@ -97,14 +99,17 @@ impl Presenter {
         format!("{model}, {method}")
     }
 
-    /// Shows a decoded picture of `size` (width, height) in the window and presents it.
+    /// Shows a decoded picture of `size` (width, height) in the window, where the window places it
+    /// ([`Window::placement`]), and presents it.
     pub fn show(
         &mut self,
         nv12: &ID3D11Texture2D,
         size: (u32, u32),
         window: &Window,
     ) -> Result<()> {
-        let window_size = window.client_size();
+        let placement = window.placement(size);
+        // The picture's own window (below the title bar, beside the scroll bars when there are any).
+        let window_size = placement.area;
         if window_size != self.window_size {
             self.method = None;
             let format = DXGI_FORMAT_UNKNOWN;
@@ -125,8 +130,8 @@ impl Presenter {
             self.method = Some(self.choose(size)?);
         }
         let drawn = match self.method.as_mut() {
-            Some(Method::Gpu(blit)) => blit.draw(nv12, &back),
-            Some(Method::Cpu(blit)) => blit.draw(nv12, &back),
+            Some(Method::Gpu(blit)) => blit.draw(nv12, &back, &placement),
+            Some(Method::Cpu(blit)) => blit.draw(nv12, &back, &placement),
             None => Err(Error::from(E_UNEXPECTED)),
         };
         let gpu_failed = drawn.is_err() && matches!(self.method, Some(Method::Gpu(_)));
@@ -134,7 +139,7 @@ impl Presenter {
             // A driver may refuse the decoder's textures as video processor input: use the CPU from now on.
             self.gpu_refused = drawn.err().map(|error| error.message());
             let mut cpu = CpuBlit::new(&self.device, &self.context, size, self.window_size);
-            cpu.draw(nv12, &back)?;
+            cpu.draw(nv12, &back, &placement)?;
             self.method = Some(Method::Cpu(Box::new(cpu)));
         } else {
             drawn?;
@@ -160,17 +165,15 @@ impl Presenter {
 
 /// The aspect-preserving area of `output` that an `input`-sized picture fills, centred.
 pub fn fit(input: (u32, u32), output: (u32, u32)) -> RECT {
-    let scale =
-        (f64::from(output.0) / f64::from(input.0)).min(f64::from(output.1) / f64::from(input.1));
-    let width = ((f64::from(input.0) * scale).round() as i32).clamp(1, output.0 as i32);
-    let height = ((f64::from(input.1) * scale).round() as i32).clamp(1, output.1 as i32);
-    let left = (output.0 as i32 - width) / 2;
-    let top = (output.1 as i32 - height) / 2;
+    rect(crate::view::fit_span(input, output))
+}
+
+fn rect(span: Span) -> RECT {
     RECT {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
+        left: span.left as i32,
+        top: span.top as i32,
+        right: span.right() as i32,
+        bottom: span.bottom() as i32,
     }
 }
 
@@ -184,6 +187,8 @@ struct GpuBlit {
     video_context: ID3D11VideoContext,
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
+    /// The picture's part and its place in the window as last set on the processor.
+    placed: Option<Placement>,
 }
 
 impl GpuBlit {
@@ -217,7 +222,6 @@ impl GpuBlit {
             right: output.0 as i32,
             bottom: output.1 as i32,
         };
-        let picture = fit(input, output);
         let black = D3D11_VIDEO_COLOR {
             Anonymous: D3D11_VIDEO_COLOR_0 {
                 RGBA: D3D11_VIDEO_COLOR_RGBA {
@@ -237,7 +241,6 @@ impl GpuBlit {
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
             vc.VideoProcessorSetOutputTargetRect(&processor, true, Some(&whole));
-            vc.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&picture));
             vc.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
             if let Ok(vc1) = video_context.cast::<ID3D11VideoContext1>() {
                 let yuv = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709;
@@ -263,10 +266,26 @@ impl GpuBlit {
             video_context,
             enumerator,
             processor,
+            placed: None,
         })
     }
 
-    fn draw(&mut self, nv12: &ID3D11Texture2D, back: &ID3D11Texture2D) -> Result<()> {
+    fn draw(
+        &mut self,
+        nv12: &ID3D11Texture2D,
+        back: &ID3D11Texture2D,
+        placement: &Placement,
+    ) -> Result<()> {
+        // The part of the picture shown and where (the black around it: the output's background).
+        if self.placed != Some(*placement) {
+            self.placed = Some(*placement);
+            let (source, dest) = (rect(placement.source), rect(placement.dest));
+            let vc = &self.video_context;
+            unsafe {
+                vc.VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&source));
+                vc.VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&dest));
+            }
+        }
         // YUV pictures (NV12, P010, AYUV, Y410) are BT.709 limited range; BGRA ones (NVDEC's, converted on the GPU)
         // full-range RGB already.
         let mut picture_desc = D3D11_TEXTURE2D_DESC::default();
@@ -374,7 +393,12 @@ impl CpuBlit {
 
     /// Draws `picture` (any format the decoders give: NV12, P010, AYUV, Y410, BGRA) into `back`. The staging copy
     /// follows the picture: a decoder switched in a session (another codec, 4:4:4 to 4:2:0) gives another format.
-    fn draw(&mut self, picture: &ID3D11Texture2D, back: &ID3D11Texture2D) -> Result<()> {
+    fn draw(
+        &mut self,
+        picture: &ID3D11Texture2D,
+        back: &ID3D11Texture2D,
+        placement: &Placement,
+    ) -> Result<()> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { picture.GetDesc(&mut desc) };
         let layout = match desc.Format {
@@ -434,7 +458,7 @@ impl CpuBlit {
         let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), length) };
         let out_size = (self.output.0 as usize, self.output.1 as usize);
         self.bgra.resize(out_size.0 * out_size.1 * 4, 0);
-        picture_to_bgra(
+        picture_to_bgra_placed(
             data,
             pitch,
             rows,
@@ -442,6 +466,8 @@ impl CpuBlit {
             (width, height),
             &mut self.bgra,
             out_size,
+            placement.source,
+            placement.dest,
         );
         unsafe {
             self.context.Unmap(staging, 0);

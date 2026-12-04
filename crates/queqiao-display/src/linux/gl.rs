@@ -236,6 +236,7 @@ struct Gl {
     get_uniform_location: unsafe extern "C" fn(GlUint, *const c_char) -> GlInt,
     uniform_1i: unsafe extern "C" fn(GlInt, GlInt),
     uniform_1f: unsafe extern "C" fn(GlInt, f32),
+    uniform_4f: unsafe extern "C" fn(GlInt, f32, f32, f32, f32),
     gen_vertex_arrays: unsafe extern "C" fn(GlSizei, *mut GlUint),
     delete_vertex_arrays: unsafe extern "C" fn(GlSizei, *const GlUint),
     bind_vertex_array: unsafe extern "C" fn(GlUint),
@@ -294,6 +295,7 @@ impl Gl {
             get_uniform_location = c"glGetUniformLocation",
             uniform_1i = c"glUniform1i",
             uniform_1f = c"glUniform1f",
+            uniform_4f = c"glUniform4f",
             gen_vertex_arrays = c"glGenVertexArrays",
             delete_vertex_arrays = c"glDeleteVertexArrays",
             bind_vertex_array = c"glBindVertexArray",
@@ -314,12 +316,14 @@ impl Gl {
 }
 
 /// A triangle over the whole viewport (the picture's place in the drawing area); `uv` (0, 0) is the picture's top
-/// left, as its first row is the textures' first.
+/// left, as its first row is the textures' first. `crop`: the part of the picture shown (left, top, width, height as
+/// fractions of it; the whole of it but at its own size: crate::view).
 const VERTEX: &str = r#"#version 330 core
 out vec2 uv;
+uniform vec4 crop;
 void main() {
     vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    uv = p;
+    uv = crop.xy + p * crop.zw;
     gl_Position = vec4(p * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
 }
 "#;
@@ -433,18 +437,6 @@ fn planes(
     }
 }
 
-/// Where a picture of `picture` size goes in a drawing area of `area` size: (left, top, width, height), the aspect
-/// ratio kept and centred (as yuv.rs' picture_to_bgra).
-fn fit(
-    (width, height): (usize, usize),
-    (area_w, area_h): (usize, usize),
-) -> (usize, usize, usize, usize) {
-    let scale = (area_w as f64 / width as f64).min(area_h as f64 / height as f64);
-    let fit_w = ((width as f64 * scale).round() as usize).clamp(1, area_w);
-    let fit_h = ((height as f64 * scale).round() as usize).clamp(1, area_h);
-    ((area_w - fit_w) / 2, (area_h - fit_h) / 2, fit_w, fit_h)
-}
-
 /// Xlib, only to give EGL the display it draws on (the windows themselves are x11rb's).
 struct Xlib {
     close_display: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -468,7 +460,8 @@ pub(super) struct GlPresenter {
     textures: [GlUint; 3],
     /// The planes the textures were made for.
     made_for: Vec<Plane>,
-    uniforms: (GlInt, GlInt),
+    /// The uniforms "scale", "planes" and "crop".
+    uniforms: (GlInt, GlInt, GlInt),
     connection: RustConnection,
     child: u32,
     /// The child window's colour map where EGL's visual is not the screen's; 0 without one.
@@ -677,7 +670,7 @@ impl GlPresenter {
             vertex_array: 0,
             textures: [0; 3],
             made_for: Vec::new(),
-            uniforms: (-1, -1),
+            uniforms: (-1, -1, -1),
             connection,
             child,
             colormap,
@@ -788,6 +781,7 @@ impl GlPresenter {
             self.uniforms = (
                 (gl.get_uniform_location)(program, c"scale".as_ptr()),
                 (gl.get_uniform_location)(program, c"planes".as_ptr()),
+                (gl.get_uniform_location)(program, c"crop".as_ptr()),
             );
             (gl.gen_vertex_arrays)(1, &mut self.vertex_array);
             (gl.gen_textures)(3, self.textures.as_mut_ptr());
@@ -818,14 +812,16 @@ impl GlPresenter {
         )
     }
 
-    /// Shows a decoded picture of `size` in the window's picture area.
+    /// Shows a decoded picture of `size` in the window's picture area, where the window places it
+    /// (`Window::placement`: fitted, or a part at its own size beside the scroll bars).
     pub(super) fn show(
         &mut self,
         picture: &Picture,
         size: (u32, u32),
         window: &Window,
     ) -> Result<()> {
-        let (width, height) = window.client_size();
+        let placement = window.placement(size);
+        let (width, height) = placement.area;
         let top = window.picture_top();
         // The child window follows the picture area (a change of size, of full screen, of the bar).
         if self.placed != (top, width, height) {
@@ -911,17 +907,28 @@ impl GlPresenter {
                 if sixteen { 65535.0 / 256.0 } else { 255.0 },
             );
             (gl.uniform_1i)(self.uniforms.1, planes.len() as GlInt);
+            // The part of the picture shown, as fractions of it.
+            let (source, whole) = (
+                placement.source,
+                (size.0.max(1) as f32, size.1.max(1) as f32),
+            );
+            (gl.uniform_4f)(
+                self.uniforms.2,
+                source.left as f32 / whole.0,
+                source.top as f32 / whole.1,
+                source.width as f32 / whole.0,
+                source.height as f32 / whole.1,
+            );
             // Black around the picture, then the picture in its place (OpenGL counts rows from the bottom).
-            let area = (width as usize, height as usize);
-            (gl.viewport)(0, 0, area.0 as GlSizei, area.1 as GlSizei);
+            (gl.viewport)(0, 0, width as GlSizei, height as GlSizei);
             (gl.clear_color)(0.0, 0.0, 0.0, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT);
-            let (left, above, fit_w, fit_h) = fit(shown, area);
+            let dest = placement.dest;
             (gl.viewport)(
-                left as GlInt,
-                (area.1 - above - fit_h) as GlInt,
-                fit_w as GlSizei,
-                fit_h as GlSizei,
+                dest.left as GlInt,
+                height.saturating_sub(dest.bottom()) as GlInt,
+                dest.width as GlSizei,
+                dest.height as GlSizei,
             );
             (gl.bind_vertex_array)(self.vertex_array);
             (gl.draw_arrays)(GL_TRIANGLES, 0, 3);
@@ -1053,6 +1060,10 @@ mod tests {
 
     #[test]
     fn fits_as_the_cpu_path() {
+        let fit = |picture, area| {
+            let span = crate::view::fit_span(picture, area);
+            (span.left, span.top, span.width, span.height)
+        };
         // 2560x1440 in 1280x1000: 1280x720, 140 rows above and below.
         assert_eq!(fit((2560, 1440), (1280, 1000)), (0, 140, 1280, 720));
         // 1920x1080 in 1000x1000: 1000x563 (562.5 rounded), centred.
