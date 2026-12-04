@@ -248,4 +248,21 @@ impl NvencCore {
             Self::V12(session) => session.set_bitrate(bitrate),
         }
     }
+
+    /// Whether the session keeps long-term references for `recover`.
+    pub(crate) fn recovers(&self) -> bool {
+        match self {
+            Self::V11(session) => session.recovers(),
+            Self::V12(session) => session.recovers(),
+        }
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good`: true when the next frame is made from
+    /// what the viewer has, false when a keyframe is needed (the session's `recover`).
+    pub(crate) fn recover(&mut self, good: i64) -> Result<bool, String> {
+        match self {
+            Self::V11(session) => session.recover(good),
+            Self::V12(session) => session.recover(good),
+        }
+    }
 }

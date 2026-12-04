@@ -128,6 +128,14 @@ impl NvencEncoder {
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<()> {
         self.core.set_bitrate(bitrate).map_err(failed)
     }
+
+    pub(crate) fn recovers(&self) -> bool {
+        self.core.recovers()
+    }
+
+    pub(crate) fn recover(&mut self, good: i64) -> Result<bool> {
+        self.core.recover(good).map_err(failed)
+    }
 }
 
 fn failed(message: String) -> Error {

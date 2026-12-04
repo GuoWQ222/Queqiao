@@ -487,6 +487,16 @@ impl ScreenEncoder {
         Ok(())
     }
 
+    /// Whether the encoder can make a frame from an older one the viewer has, after a loss: not here (VideoToolbox).
+    pub fn recovers(&self) -> bool {
+        false
+    }
+
+    /// After a loss: a keyframe is needed here (false).
+    pub fn recover(&mut self, _good: i64) -> bool {
+        false
+    }
+
     /// Changes the frame rate the encoder plans for (and the frames' times) on the running encoder.
     pub fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
         let fps = fps.max(1);

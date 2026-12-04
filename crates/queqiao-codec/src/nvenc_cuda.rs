@@ -306,6 +306,14 @@ impl NvencCuda {
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), String> {
         self.core.set_bitrate(bitrate)
     }
+
+    pub(crate) fn recovers(&self) -> bool {
+        self.core.recovers()
+    }
+
+    pub(crate) fn recover(&mut self, good: i64) -> Result<bool, String> {
+        self.core.recover(good)
+    }
 }
 
 impl Drop for NvencCuda {

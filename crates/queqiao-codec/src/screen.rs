@@ -179,6 +179,19 @@ impl ScreenEncoder {
         Ok(())
     }
 
+    /// Whether the encoder can make a frame from an older one the viewer has, after a loss (`recover`), rather than a
+    /// keyframe: NVIDIA's encoder asked for it (`want_recovery`).
+    pub fn recovers(&self) -> bool {
+        self.encoder.recovers()
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good` (its time): true when the next frame is
+    /// made from what the viewer has; false when a keyframe is needed (no recovery here, that frame too old, or the
+    /// encoder refused).
+    pub fn recover(&mut self, good: i64) -> bool {
+        self.encoder.recover(good)
+    }
+
     pub fn converter_description(&self) -> String {
         self.converter.description()
     }

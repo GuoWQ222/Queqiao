@@ -694,10 +694,17 @@ pub(crate) fn run_session(
         _ => can_decode_av1,
     };
     // H.265: what this PC decodes (Intel's decoder: 4:4:4 and 10-bit too), and whether 4:4:4 and 10 bits are wanted.
-    let hevc_caps = queqiao_codec::hevc_decode_caps(device, context);
+    // And the codecs in which the decoders made below take recovery frames (recover.rs).
+    let (hevc_caps, recovery_caps) = queqiao_codec::decode_caps(device, context);
     lines.push(format!(
-        "H.265 this PC decodes: {}",
-        queqiao_core::protocol::hevc::describe(hevc_caps)
+        "H.265 this PC decodes: {}; recovery frames its decoders take: {}",
+        queqiao_core::protocol::hevc::describe(hevc_caps),
+        match recovery_caps {
+            0 => "none",
+            queqiao_core::protocol::recovery::H264 => "H.264",
+            queqiao_core::protocol::recovery::H265 => "H.265",
+            _ => "H.264, H.265",
+        }
     ));
     // 4:4:4 colour by default where this PC decodes it: the agent sends H.265 4:4:4 when its encoder makes it too, else
     // 4:2:0 as before. In 4:2:0 (one colour for each 2x2 pixels) text drawn with ClearType, whose edge pixels are
@@ -719,6 +726,7 @@ pub(crate) fn run_session(
             can_decode_hevc: hevc_caps,
             chroma444,
             ten_bit,
+            recovery: recovery_caps,
         })
         .encode(),
     );
@@ -790,6 +798,27 @@ pub(crate) fn run_session(
     lines.push(format!("decoder: {}", decoder.name()));
     // The codec the frames come in (the decoder is made anew when it changes), and the frames of each.
     let mut decoder_codec = queqiao_core::protocol::VideoCodec::H264;
+    // Recovery from a loss without a keyframe (recover.rs), when the agent's encoder makes recovery frames and the
+    // decoder takes them; frames kept while waiting for the agent's answer go through again from the recovery frame on.
+    let mut recovery = crate::recover::Recovery::telling(recovery_caps);
+    if let Some(tell) = recovery.decoder_takes(
+        decoder_codec,
+        queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
+    ) {
+        lines.push(format!(
+            "recovery frames: {} {} them, unlike what the agent was told",
+            decoder.name(),
+            if tell == Message::Recovery(true) {
+                "takes"
+            } else {
+                "does not take"
+            }
+        ));
+        peer.send_data(tell.encode());
+    }
+    let mut replay: std::collections::VecDeque<PeerEvent> = std::collections::VecDeque::new();
+    // Of the events next: frames going through again (the next ones taken are replay's).
+    let mut replaying = 0usize;
     // That PC's encoder as it said (Message::Encoder): the session card's encoding line.
     let mut remote_encoder: Option<(String, bool)> = None;
     // Decoders for the other codecs the picture may come in, made before they are needed: making Windows' AV1 decoder
@@ -2361,6 +2390,7 @@ pub(crate) fn run_session(
                             can_decode_hevc: hevc_caps,
                             chroma444,
                             ten_bit,
+                            recovery: recovery.told(),
                         })
                     }
                     MENU_CHROMA444 | MENU_TEN_BIT => {
@@ -2377,6 +2407,7 @@ pub(crate) fn run_session(
                             can_decode_hevc: hevc_caps,
                             chroma444,
                             ten_bit,
+                            recovery: recovery.told(),
                         })
                     }
                     id if MENU_MOUSE_SPEED.iter().any(|(item, _, _)| *item == id) => {
@@ -3441,16 +3472,37 @@ pub(crate) fn run_session(
                             decoder.name(),
                             codec.name()
                         ));
+                        if let Some(tell) = recovery.decoder_takes(
+                            codec,
+                            queqiao_codec::takes_recovery_frames(decoder.name(), codec),
+                        ) {
+                            lines.push(format!(
+                                "recovery frames: {} {} them, unlike what the agent was told",
+                                decoder.name(),
+                                if tell == Message::Recovery(true) {
+                                    "takes"
+                                } else {
+                                    "does not take"
+                                }
+                            ));
+                            peer.send_data(tell.encode());
+                        }
+                        peer.picture_recovers(recovery.on());
                     }
-                    frames_by_codec[match codec {
-                        queqiao_core::protocol::VideoCodec::H264 => 0,
-                        queqiao_core::protocol::VideoCodec::Av1 => 1,
-                        queqiao_core::protocol::VideoCodec::H265 => 2,
-                    }] += 1;
-                    stats.pickup_ms.push(received.elapsed().as_secs_f64() * 1e3);
-                    stats.received += 1;
-                    stats.lost += u32::from(!contiguous);
-                    stats.bytes += data.len();
+                    // A frame kept for a recovery and going through again was counted when it came.
+                    let replayed = replaying > 0;
+                    replaying = replaying.saturating_sub(1);
+                    if !replayed {
+                        frames_by_codec[match codec {
+                            queqiao_core::protocol::VideoCodec::H264 => 0,
+                            queqiao_core::protocol::VideoCodec::Av1 => 1,
+                            queqiao_core::protocol::VideoCodec::H265 => 2,
+                        }] += 1;
+                        stats.pickup_ms.push(received.elapsed().as_secs_f64() * 1e3);
+                        stats.received += 1;
+                        stats.lost += u32::from(!contiguous);
+                        stats.bytes += data.len();
+                    }
                     // Until the first picture a frame that is not a keyframe shows nothing, and no loss tells the agent:
                     // over the internet it finished connecting seconds before this side, and its first keyframe was
                     // dropped here (2026-11-21: the first picture after 19 s). Ask for one (the transport spaces the
@@ -3479,24 +3531,64 @@ pub(crate) fn run_session(
                     // laptop path, 2026-11-23: str0m gives up on missing packets after about three round trips, and
                     // that path stalls for up to a second). The last good picture stays until a keyframe comes, asked
                     // for again while waiting (the transport spaces the requests 600 ms apart).
+                    // With recovery frames (recover.rs) the agent is told the last frame decoded intact instead,
+                    // and the picture goes on from the frame it makes from that one.
                     if !contiguous && stats.shown > 0 && !held_after_loss {
                         held_after_loss = true;
                         stats.holds += 1;
+                        if let Some(ask) = recovery.lost(Instant::now()) {
+                            peer.send_data(ask.encode());
+                        }
                     }
-                    if held_after_loss && queqiao_codec::is_keyframe(codec, &data) {
+                    let keyframe = queqiao_codec::is_keyframe(codec, &data);
+                    if keyframe {
+                        recovery.keyframe();
+                    }
+                    if held_after_loss
+                        && (keyframe || recovery.releases(Instant::now(), time_90khz))
+                    {
                         held_after_loss = false;
                     }
                     'frame: {
                         if held_after_loss {
                             stats.held_back += 1;
-                            peer.request_keyframe();
+                            let frame = crate::recover::Frame {
+                                data: data.clone(),
+                                time_90khz,
+                                received,
+                                codec,
+                            };
+                            match recovery.hold(Instant::now(), frame) {
+                                crate::recover::Held::Kept | crate::recover::Held::Dropped => {}
+                                crate::recover::Held::AskAgain(ask) => peer.send_data(ask.encode()),
+                                crate::recover::Held::Keyframe => peer.request_keyframe(),
+                            }
                             break 'frame;
                         }
                         let decode_start = Instant::now();
                         watchdog.step("decode", data.len() as u32);
-                        decoder
-                            .decode(&data, time_90khz as i64, &mut decoded)
-                            .map_err(|e| format!("decode: {}", describe(e)))?;
+                        if let Err(error) = decoder.decode(&data, time_90khz as i64, &mut decoded) {
+                            // Soon after a recovery frame (a decoder that took it badly), or in a stream with
+                            // long-term references this decoder does not take: a keyframe, and keyframes only
+                            // from then on.
+                            let Some(tell) = recovery.forgives(Instant::now()) else {
+                                return Err(format!("decode: {}", describe(error)));
+                            };
+                            if let Some(tell) = tell {
+                                peer.send_data(tell.encode());
+                                lines.push(format!(
+                                    "{} ms: decoding failed with recovery frames ({}): keyframes from now on",
+                                    started.elapsed().as_millis(),
+                                    describe(error)
+                                ));
+                            }
+                            peer.picture_recovers(false);
+                            held_after_loss = true;
+                            peer.request_keyframe();
+                            decoded.clear();
+                            break 'frame;
+                        }
+                        recovery.decoded(time_90khz);
                         stats
                             .decode_ms
                             .push(decode_start.elapsed().as_secs_f64() * 1e3);
@@ -3943,6 +4035,35 @@ pub(crate) fn run_session(
                             &relay_panel,
                         );
                     }
+                    // Whether that PC's encoder makes recovery frames (recover.rs).
+                    Some(Message::Recovery(on)) => {
+                        recovery.agent_makes(on);
+                        peer.picture_recovers(recovery.on());
+                        lines.push(format!(
+                            "{} ms: that PC {} frames made from an older one after a loss",
+                            started.elapsed().as_millis(),
+                            if on { "makes" } else { "does not make" }
+                        ));
+                    }
+                    // Its answer to a loss: decoding goes on from that frame, if it came already.
+                    Some(Message::Recovered {
+                        good_90khz,
+                        at_90khz,
+                    }) => {
+                        let (frames, again) =
+                            recovery.answered(Instant::now(), good_90khz, at_90khz);
+                        if let Some(ask) = again {
+                            peer.send_data(ask.encode());
+                        }
+                        replaying += frames.len();
+                        replay.extend(frames.into_iter().map(|frame| PeerEvent::Video {
+                            data: frame.data,
+                            time_90khz: frame.time_90khz,
+                            contiguous: true,
+                            received: frame.received,
+                            codec: frame.codec,
+                        }));
+                    }
                     Some(Message::Encoder { picture, gpu }) => {
                         lines.push(format!(
                             "encoder of that PC: {picture} on its {}",
@@ -4153,7 +4274,7 @@ pub(crate) fn run_session(
                 }
                 PeerEvent::PathReport(report) => signal.report_path(&report),
             }
-            event = peer.try_event();
+            event = replay.pop_front().or_else(|| peer.try_event());
         }
     }
     if remember {
@@ -4203,8 +4324,12 @@ pub(crate) fn run_session(
         course.join(" ")
     ));
     lines.push(format!(
-        "after a loss: the last good picture kept {} times, {} frames held back until a keyframe",
-        stats.holds, stats.held_back
+        "after a loss: the last good picture kept {} times, {} frames held back until a keyframe or a recovery frame; {} recovered from without a keyframe ({} asked for again, the recovery frame lost; {} given up for a keyframe)",
+        stats.holds,
+        stats.held_back,
+        recovery.recovered,
+        recovery.asked_again,
+        recovery.gave_up
     ));
     lines.push(format!(
         "pictures decoded but not shown, newer frames waiting already: {}",

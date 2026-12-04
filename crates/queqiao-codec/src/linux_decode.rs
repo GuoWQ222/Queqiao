@@ -250,6 +250,12 @@ pub fn av1_decodes_on_gpu(_device: &Device) -> bool {
 
 /// What H.265 this PC decodes (`protocol::hevc` bits): what NVDEC decodes (Main, Main 10, 4:4:4, 4:4:4 10-bit), else
 /// what VA-API does (Main, Main 10).
+/// What H.265 this PC decodes (`hevc_decode_caps`), and in which codecs its decoders take recovery frames: none here
+/// (untested: recovery.rs).
+pub fn decode_caps(device: &Device, context: &Context) -> (u8, u8) {
+    (hevc_decode_caps(device, context), 0)
+}
+
 pub fn hevc_decode_caps(_device: &Device, _context: &Context) -> u8 {
     match crate::nvdec_linux::caps() {
         Some(caps) if caps.hevc != 0 => caps.hevc,

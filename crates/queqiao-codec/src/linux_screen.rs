@@ -189,6 +189,20 @@ impl H264Encoder {
         .map_err(Error::new)
     }
 
+    /// Whether the encoder keeps long-term references for `recover` (NVENC, when asked).
+    pub fn recovers(&self) -> bool {
+        matches!(&self.backend, Backend::Nvenc(encoder) if encoder.recovers())
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good`: true when the next frame is made from
+    /// what the viewer has, false when a keyframe is needed.
+    pub fn recover(&mut self, good: i64) -> bool {
+        match &mut self.backend {
+            Backend::Nvenc(encoder) => encoder.recover(good).unwrap_or(false),
+            _ => false,
+        }
+    }
+
     /// Encodes one picture now (every encoder here is synchronous) and collects it into `out`. `planes` as `input`
     /// says, rows `pitch` bytes apart; `convert_ms` (how long making them took) goes into the software timing.
     fn encode(
@@ -458,6 +472,19 @@ impl ScreenEncoder {
         self.encoder.set_bitrate(bitrate)?;
         self.bitrate = bitrate;
         Ok(())
+    }
+
+    /// Whether the encoder can make a frame from an older one the viewer has, after a loss (`recover`), rather than a
+    /// keyframe: NVIDIA's encoder asked for it (`want_recovery`).
+    pub fn recovers(&self) -> bool {
+        self.encoder.recovers()
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good` (its time): true when the next frame is
+    /// made from what the viewer has; false when a keyframe is needed (no recovery here, that frame too old, or the
+    /// encoder refused).
+    pub fn recover(&mut self, good: i64) -> bool {
+        self.encoder.recover(good)
     }
 
     pub fn converter_description(&self) -> String {

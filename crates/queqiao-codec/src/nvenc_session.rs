@@ -19,6 +19,15 @@ const fn struct_version(version: u32, extended: bool) -> u32 {
 }
 
 const INFINITE_GOP: u32 = 0xFFFF_FFFF;
+/// Recovery (`Recovery`): long-term references kept, one frame of LTR_EVERY marked as one, in turn...
+const LTR_SLOTS: usize = 2;
+const LTR_EVERY: u32 = 30;
+/// ...beside this many short-term ones (the one each frame is made from, and one more).
+const SHORT_TERM: u32 = 2;
+/// Frames remembered for invalidation.
+const HISTORY: usize = 128;
+/// NV_ENC_CAPS_PARAM's version.
+const CAPS_PARAM_VER: u32 = struct_version(1, false);
 /// A keyframe may use this many times a normal frame's bits (see `start`).
 const KEYFRAME_SCALE: u8 = 8;
 
@@ -164,6 +173,92 @@ pub(crate) struct Session {
     pub(crate) format: EncodeFormat,
     /// AV1 (the config's codec) rather than `format`'s H.264 or H.265.
     av1: bool,
+    /// Long-term references kept for recovery from loss (H.264 and H.265, when asked and the GPU can).
+    recovery: Option<Recovery>,
+}
+
+/// Recovery from a loss without a keyframe. Every LTR_EVERY frames one is kept as a long-term reference (LTR_SLOTS of
+/// them, the oldest replaced). After a loss the viewer says the last frame it decoded intact: every frame after it is
+/// invalidated (NVENC makes no frame from them again), and the next frame is made from what is left that the viewer has:
+/// a long-term reference made before it, or the frame itself while it is still a short-term reference. A decoder that
+/// skipped the frames after it fills their place in its short-term references (the frame numbers' gap) and keeps the
+/// long-term ones, so the next frame decodes as the encoder made it, however many frames were lost.
+struct Recovery {
+    /// The times of the frames made since the last keyframe (it included), the latest last.
+    made: std::collections::VecDeque<i64>,
+    /// The time of the frame in each long-term slot.
+    long_term: [Option<i64>; LTR_SLOTS],
+    since_marked: u32,
+    /// The long-term slots the next frame may be made from (after `recover`).
+    use_slots: u32,
+}
+
+impl Recovery {
+    fn new() -> Self {
+        Self {
+            made: std::collections::VecDeque::new(),
+            long_term: [None; LTR_SLOTS],
+            since_marked: LTR_EVERY,
+            use_slots: 0,
+        }
+    }
+
+    /// The frame about to be made at `time`: the long-term slot to mark it into, if one is due, and the slots it may be
+    /// made from.
+    fn picture(&mut self, time: i64, keyframe: bool) -> (Option<u32>, u32) {
+        if keyframe {
+            // A keyframe starts the references afresh, on both sides.
+            self.made.clear();
+            self.long_term = [None; LTR_SLOTS];
+            self.since_marked = LTR_EVERY;
+            self.use_slots = 0;
+        }
+        let mark = (!keyframe && self.since_marked >= LTR_EVERY).then(|| {
+            // An empty slot, else the oldest.
+            let slot = (0..LTR_SLOTS)
+                .min_by_key(|slot| self.long_term[*slot].unwrap_or(i64::MIN))
+                .unwrap_or(0);
+            self.long_term[slot] = Some(time);
+            self.since_marked = 0;
+            slot as u32
+        });
+        self.since_marked += 1;
+        self.made.push_back(time);
+        while self.made.len() > HISTORY {
+            self.made.pop_front();
+        }
+        (mark, std::mem::take(&mut self.use_slots))
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good`: the times to invalidate, and whether the
+    /// next frame can be made from what the viewer has (else a keyframe is needed).
+    fn recover(&mut self, good: i64) -> (Vec<i64>, bool) {
+        if !self.made.contains(&good) {
+            return (Vec::new(), false);
+        }
+        let after: Vec<i64> = self.made.iter().copied().filter(|time| *time > good).collect();
+        // The short-term references still held (the latest frames), and the long-term ones made after it.
+        let held = LTR_SLOTS + SHORT_TERM as usize;
+        let mut invalid: Vec<i64> = after.iter().rev().take(held).copied().collect();
+        for slot in &mut self.long_term {
+            if let Some(time) = *slot
+                && time > good
+            {
+                if !invalid.contains(&time) {
+                    invalid.push(time);
+                }
+                *slot = None;
+            }
+        }
+        let short_term = after.len() < SHORT_TERM as usize;
+        self.use_slots = self
+            .long_term
+            .iter()
+            .enumerate()
+            .filter(|(_, time)| time.is_some())
+            .fold(0, |slots, (slot, _)| slots | 1 << slot);
+        (invalid, short_term || self.use_slots != 0)
+    }
 }
 
 impl Session {
@@ -196,6 +291,7 @@ impl Session {
             ),
             format,
             av1,
+            recovery: None,
         };
         // From here on, Drop cleans up whatever was created.
         encoder.start(create, device_type, device, config)?;
@@ -304,6 +400,35 @@ impl Session {
             vui.colourMatrix = 1;
         }
 
+        // Recovery: long-term references, each frame made from the one before it alone.
+        let recover = config.recover
+            && !self.av1
+            && self.caps(codec, sys::NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0
+            && self.caps(codec, sys::NV_ENC_CAPS_NUM_MAX_LTR_FRAMES) >= LTR_SLOTS as i32;
+        if recover {
+            let references = LTR_SLOTS as u32 + SHORT_TERM;
+            match self.format.codec {
+                Codec::H264 => {
+                    let h264 = unsafe { &mut encode_config.encodeCodecConfig.h264Config };
+                    h264.set_enableLTR(1);
+                    h264.ltrTrustMode = 0;
+                    h264.ltrNumFrames = LTR_SLOTS as u32;
+                    h264.maxNumRefFrames = references;
+                    h264.numRefL0 = sys::NV_ENC_NUM_REF_FRAMES_1;
+                }
+                Codec::H265 => {
+                    let hevc = unsafe { &mut encode_config.encodeCodecConfig.hevcConfig };
+                    hevc.set_enableLTR(1);
+                    hevc.ltrTrustMode = 0;
+                    hevc.ltrNumFrames = LTR_SLOTS as u32;
+                    hevc.maxNumRefFramesInDPB = references;
+                    hevc.numRefL0 = sys::NV_ENC_NUM_REF_FRAMES_1;
+                }
+            }
+            self.recovery = Some(Recovery::new());
+            self.name = format!("{}, recovery frames", self.name);
+        }
+
         *self.encode_config = encode_config;
         let mut init: sys::NV_ENC_INITIALIZE_PARAMS = unsafe { zeroed() };
         init.version = INITIALIZE_VER;
@@ -403,6 +528,43 @@ impl Session {
         result
     }
 
+    /// One of the encoder's capabilities for `codec` (0 when it cannot be asked).
+    fn caps(&self, codec: sys::GUID, what: sys::NV_ENC_CAPS) -> i32 {
+        let Ok(get_caps) = function(self.api.nvEncGetEncodeCaps) else {
+            return 0;
+        };
+        let mut param: sys::NV_ENC_CAPS_PARAM = unsafe { zeroed() };
+        param.version = CAPS_PARAM_VER;
+        param.capsToQuery = what;
+        let mut value = 0;
+        let code = unsafe { get_caps(self.session, codec, &mut param, &mut value) };
+        if code == sys::NV_ENC_SUCCESS { value } else { 0 }
+    }
+
+    /// Whether the session keeps long-term references for `recover`.
+    pub(crate) fn recovers(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good` (its time): the frames after it are
+    /// invalidated. True when the next frame is made from what the viewer has; false when a keyframe is needed (no
+    /// recovery here, the frame too old, or NVENC refused).
+    pub(crate) fn recover(&mut self, good: i64) -> Result<bool, String> {
+        let Some(recovery) = self.recovery.as_mut() else {
+            return Ok(false);
+        };
+        let (invalid, possible) = recovery.recover(good);
+        if !possible {
+            return Ok(false);
+        }
+        let invalidate = function(self.api.nvEncInvalidateRefFrames)?;
+        for time in invalid {
+            let code = unsafe { invalidate(self.session, time.max(0) as u64) };
+            self.check(code, "invalidate a reference")?;
+        }
+        Ok(true)
+    }
+
     fn encode_picture(&mut self, input: Registered, time: i64, keyframe: bool) -> Result<(), String> {
         let mut map: sys::NV_ENC_MAP_INPUT_RESOURCE = unsafe { zeroed() };
         map.version = MAP_INPUT_VER;
@@ -432,6 +594,33 @@ impl Session {
             #[allow(clippy::unnecessary_cast)]
             let flags = (sys::NV_ENC_PIC_FLAG_FORCEIDR | sys::NV_ENC_PIC_FLAG_OUTPUT_SPSPPS) as u32;
             picture.encodePicFlags = flags;
+        }
+        if let Some(recovery) = self.recovery.as_mut() {
+            let (mark, use_slots) = recovery.picture(time, keyframe || self.frame_index == 0);
+            match self.format.codec {
+                Codec::H264 => {
+                    let h264 = unsafe { &mut picture.codecPicParams.h264PicParams };
+                    if let Some(slot) = mark {
+                        h264.set_ltrMarkFrame(1);
+                        h264.ltrMarkFrameIdx = slot;
+                    }
+                    if use_slots != 0 {
+                        h264.set_ltrUseFrames(1);
+                        h264.ltrUseFrameBitmap = use_slots;
+                    }
+                }
+                Codec::H265 => {
+                    let hevc = unsafe { &mut picture.codecPicParams.hevcPicParams };
+                    if let Some(slot) = mark {
+                        hevc.set_ltrMarkFrame(1);
+                        hevc.ltrMarkFrameIdx = slot;
+                    }
+                    if use_slots != 0 {
+                        hevc.set_ltrUseFrames(1);
+                        hevc.ltrUseFrameBitmap = use_slots;
+                    }
+                }
+            }
         }
         self.frame_index += 1;
         let encode_picture = function(self.api.nvEncEncodePicture)?;
@@ -553,4 +742,69 @@ fn status(code: sys::NVENCSTATUS, step: &str) -> Result<(), String> {
 /// A function from NVENC's table (missing ones mean a driver older than the API we were built for).
 fn function<T>(entry: Option<T>) -> Result<T, String> {
     entry.ok_or_else(|| "NVENC function missing (driver too old?)".to_string())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    /// Frames at times 0..100, a keyframe at 0; the long-term references marked (time, slot).
+    fn made() -> (Recovery, Vec<(i64, u32)>) {
+        let mut recovery = Recovery::new();
+        let mut marked = Vec::new();
+        for time in 0..100 {
+            let (mark, _) = recovery.picture(time, time == 0);
+            if let Some(slot) = mark {
+                marked.push((time, slot));
+            }
+        }
+        (recovery, marked)
+    }
+
+    #[test]
+    fn long_term_references_are_marked_in_turn_after_each_keyframe() {
+        let (mut recovery, marked) = made();
+        assert_eq!(marked, vec![(1, 0), (31, 1), (61, 0), (91, 1)]);
+        // A keyframe forgets them; the frame after it is marked.
+        assert_eq!(recovery.picture(100, true), (None, 0));
+        assert_eq!(recovery.picture(101, false), (Some(0), 0));
+    }
+
+    #[test]
+    fn a_loss_is_recovered_from_a_reference_the_viewer_has() {
+        // Lost after 95: the latest frames invalidated, both long-term references (61, 91) usable.
+        let (mut recovery, _) = made();
+        assert_eq!(recovery.recover(95), (vec![99, 98, 97, 96], true));
+        assert_eq!(recovery.picture(100, false), (None, 0b11));
+        // The next frame takes them alone.
+        assert_eq!(recovery.picture(101, false), (None, 0));
+        // Lost after 90: the reference made at 91 invalid too, the one at 61 left.
+        let (mut recovery, _) = made();
+        assert_eq!(recovery.recover(90), (vec![99, 98, 97, 96, 91], true));
+        assert_eq!(recovery.picture(100, false), (None, 0b01));
+        // A new reference goes into the emptied slot.
+        let (mut recovery, _) = made();
+        recovery.recover(90);
+        for time in 100..121 {
+            assert_eq!(recovery.picture(time, false).0, None);
+        }
+        assert_eq!(recovery.picture(121, false).0, Some(1));
+    }
+
+    #[test]
+    fn a_loss_with_no_reference_left_or_unknown_needs_a_keyframe() {
+        // Lost right after the keyframe: every long-term reference came after it.
+        let (mut recovery, _) = made();
+        assert!(!recovery.recover(0).1);
+        // A frame not made since the keyframe.
+        let (mut recovery, _) = made();
+        assert_eq!(recovery.recover(500), (Vec::new(), false));
+        // Lost after the latest frame but one: it is still a short-term reference.
+        let mut recovery = Recovery::new();
+        recovery.picture(0, true);
+        recovery.picture(1, false);
+        recovery.picture(2, false);
+        let (invalid, possible) = recovery.recover(1);
+        assert_eq!((invalid, possible), (vec![2], true));
+    }
 }

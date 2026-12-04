@@ -29,6 +29,17 @@ fn intel_gpu(device: &ID3D11Device) -> bool {
         .is_ok_and(|desc| desc.VendorId == 0x8086)
 }
 
+/// Whether `device` is on an NVIDIA GPU (PCI vendor 0x10DE).
+fn nvidia_gpu(device: &ID3D11Device) -> bool {
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+    use windows::core::Interface;
+    device
+        .cast::<IDXGIDevice>()
+        .and_then(|dxgi| unsafe { dxgi.GetAdapter() })
+        .and_then(|adapter| unsafe { adapter.GetDesc() })
+        .is_ok_and(|desc| desc.VendorId == 0x10DE)
+}
+
 fn open_vendor(
     kind: EncoderChoice,
     device: &ID3D11Device,
@@ -127,6 +138,18 @@ impl H264Encoder {
                 });
             }
             return Err(Error::new(E_FAIL, skipped.join("; ")));
+        }
+        // H.264 for a viewer that takes recovery frames (`EncoderConfig::recover`) on an NVIDIA GPU: NVIDIA's encoder
+        // directly, which keeps long-term references; Windows' encoder for it has no way to make a frame from an older
+        // one, and after a loss sent a keyframe each time.
+        if config.recover
+            && matches!(choice, EncoderChoice::Auto | EncoderChoice::Hardware)
+            && nvidia_gpu(device)
+        {
+            match open_vendor(EncoderChoice::Nvenc, device, config, config.format) {
+                Ok(backend) => return Ok(Self { backend, skipped }),
+                Err(error) => skipped.push(format!("Nvenc: {}", error.message())),
+            }
         }
         // H.264 on an Intel GPU: its encoder through oneVPL first. Windows' own (the Quick Sync MFT) starts a new
         // sequence with a keyframe at every bitrate change, however it is told (measured on the test laptop's Iris Xe
@@ -276,6 +299,23 @@ impl H264Encoder {
         match &mut self.backend {
             Backend::Hardware(encoder) => encoder.drain(),
             _ => Ok(()),
+        }
+    }
+
+    /// Whether the encoder keeps long-term references for `recover` (NVIDIA's, directly, when asked).
+    pub fn recovers(&self) -> bool {
+        match &self.backend {
+            Backend::Nvenc(encoder) => encoder.recovers(),
+            _ => false,
+        }
+    }
+
+    /// After a loss, the viewer's last good frame being the one made at `good`: true when the next frame is made from
+    /// what the viewer has, false when a keyframe is needed.
+    pub fn recover(&mut self, good: i64) -> bool {
+        match &mut self.backend {
+            Backend::Nvenc(encoder) => encoder.recover(good).unwrap_or(false),
+            _ => false,
         }
     }
 

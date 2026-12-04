@@ -31,6 +31,8 @@ mod link;
 use queqiao_core::hotkeys;
 mod options;
 mod pointer;
+/// Recovery from a lost frame without a keyframe (the agent's recovery frames).
+mod recover;
 mod session;
 mod system_keys;
 mod watchdog;

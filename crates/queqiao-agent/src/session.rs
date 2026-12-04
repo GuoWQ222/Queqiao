@@ -1544,6 +1544,8 @@ fn session_with(
         .fps
         .unwrap_or((info.refresh_hz.round() as u32).clamp(1, 60));
     let mut screen = (snapshot.width, snapshot.height);
+    // Encoders keep long-term references only for a viewer whose decoder takes recovery frames (it says so: recover.rs).
+    queqiao_codec::want_recovery(false);
     let mut encoder = ScreenEncoder::new(&device, &context, screen, fps, options.fps.is_some())
         .map_err(|e| format!("encoder: {}", describe(e)))?;
     let config = encoder.config().clone();
@@ -1743,10 +1745,12 @@ fn session_with(
     // The viewer's messages taken in and not handled yet (MESSAGES_A_PASS).
     let mut inbox: VecDeque<PeerEvent> = VecDeque::new();
     let mut keyframe_way = crate::narrow::KeyframeWay::default();
+    // Also where the viewer may want recovery frames, which NVIDIA's encoder is made again for (recover.rs).
     let codec_wait = codec_first
-        && GPU_ENCODERS
+        && (GPU_ENCODERS
             .get()
-            .is_none_or(|encoders| encoders.av1 || encoders.hevc || encoders.av1_software);
+            .is_none_or(|encoders| encoders.av1 || encoders.hevc || encoders.av1_software)
+            || crate::recover::remake(true, false, encoder.codec(), encoder.encoder().name()));
     let mut codec_awaited = codec_wait;
     let mut estimates = 0u32;
     let mut start_estimates: Vec<String> = Vec::new();
@@ -1788,6 +1792,13 @@ fn session_with(
     let mut channel_open_at: Option<Instant> = None;
     // What the viewer's session card was told of the encoder (Message::Encoder).
     let mut announced_encoder: Option<(String, bool)> = None;
+    // Recovery from a loss without a keyframe (recover.rs): the codecs in which the viewer's decoders take recovery
+    // frames (`protocol::recovery` bits, with its codec choice; 0 from viewers before them), whether the encoder is to
+    // be made again to match (at the next keyframe), and what the viewer was last told the encoder does.
+    let mut recovery = crate::recover::Recovery::default();
+    let mut viewer_recovery = 0u8;
+    let mut remake_for_recovery = false;
+    let mut announced_recovery = false;
     // Files both ways while the person at this PC allows them; then also the viewer's file transfer window: it may
     // list this PC's folders, fetch from them and send into them (never at the sign-in screen, nor for someone of
     // another account unless files are allowed for helpers too).
@@ -2420,6 +2431,67 @@ fn session_with(
                         }
                     }
                     Some(Message::GamepadGone(index)) => gamepads.gone(index),
+                    // The viewer's decoder takes recovery frames in this codec after all, or not (it was made, or took
+                    // one badly): the encoder made again with long-term references or without them, where that changes
+                    // anything (NVIDIA's encoders keep them; recover.rs): at once when the stream has references the
+                    // decoder does not take (the viewer asks for a keyframe), else at the next keyframe.
+                    Some(Message::Recovery(takes)) => {
+                        let bit = queqiao_core::protocol::recovery::bit(encoder.codec());
+                        if takes {
+                            viewer_recovery |= bit;
+                        } else {
+                            viewer_recovery &= !bit;
+                        }
+                        queqiao_codec::want_recovery(takes);
+                        remake_for_recovery = crate::recover::remake(
+                            takes,
+                            encoder.recovers(),
+                            encoder.codec(),
+                            encoder.encoder().name(),
+                        );
+                        if remake_for_recovery && !takes {
+                            force_keyframe = true;
+                            waiting.get_or_insert((0, qpc_now()));
+                        }
+                        lines.push(format!(
+                            "{} ms: the viewer's decoder {} recovery frames{}",
+                            started.elapsed().as_millis(),
+                            if takes { "takes" } else { "does not take" },
+                            match (remake_for_recovery, takes) {
+                                (true, true) => "; the encoder is made again at the next keyframe",
+                                (true, false) => "; the encoder is made again now",
+                                _ => "",
+                            }
+                        ));
+                    }
+                    // A frame lost after the viewer's last good one: the next frame made from what it has, if the
+                    // encoder can (recover.rs); else a keyframe, as for a keyframe request (an encoder made again
+                    // without long-term references meanwhile refuses).
+                    Some(Message::Recover { good_90khz }) => {
+                        let round_trip = peer
+                            .round_trip()
+                            .unwrap_or(crate::narrow::ASSUMED_ROUND_TRIP);
+                        match recovery.request(good_90khz) {
+                            crate::recover::Ask::Answered => {}
+                            crate::recover::Ask::Recover(time)
+                                if !force_keyframe && encoder.recover(time) =>
+                            {
+                                recovery.recovering(good_90khz);
+                                waiting.get_or_insert((0, qpc_now()));
+                            }
+                            ask => {
+                                if matches!(ask, crate::recover::Ask::Recover(_)) {
+                                    recovery.refused();
+                                }
+                                if !keyframe_way.answers(Instant::now(), round_trip)
+                                    && keyframe_way.request(Instant::now())
+                                {
+                                    force_keyframe = true;
+                                    waiting.get_or_insert((0, qpc_now()));
+                                }
+                            }
+                        }
+                    }
                     Some(Message::Ping { id, sent_us }) => {
                         peer.send_data(Message::Pong { id, sent_us }.encode());
                     }
@@ -3226,6 +3298,7 @@ fn session_with(
                         can_decode_hevc,
                         chroma444,
                         ten_bit,
+                        recovery: takes_recovery,
                     })) => {
                         use queqiao_core::protocol::{CodecPreference, VideoCodec, hevc};
                         // Waits for the background probe if it is still at it.
@@ -3255,9 +3328,20 @@ fn session_with(
                         } else {
                             EncodeFormat::H264
                         };
+                        // Long-term references for recovery frames where the viewer's decoder for this codec takes
+                        // them (recover.rs): NVIDIA's encoder is made again for them.
+                        viewer_recovery = takes_recovery;
+                        let recover = takes_recovery & queqiao_core::protocol::recovery::bit(wanted) != 0;
+                        queqiao_codec::want_recovery(recover);
                         let making = Instant::now();
                         let same = wanted == encoder.codec()
-                            && (wanted != VideoCodec::H265 || format == encoder.format());
+                            && (wanted != VideoCodec::H265 || format == encoder.format())
+                            && !crate::recover::remake(
+                                recover,
+                                encoder.recovers(),
+                                wanted,
+                                encoder.encoder().name(),
+                            );
                         let mut notice = if same {
                             format!(
                                 "picture: {} ({})",
@@ -4393,6 +4477,45 @@ fn session_with(
             && !paused
             && let Some((screen_time, captured_time)) = waiting.take()
         {
+            // Made again for the viewer's recovery frames (or without them) now that a keyframe goes anyway
+            // (recover.rs).
+            if remake_for_recovery && force_keyframe {
+                remake_for_recovery = false;
+                let making = Instant::now();
+                match ScreenEncoder::with_format(
+                    &device,
+                    &context,
+                    screen,
+                    fps,
+                    options.fps.is_some(),
+                    resolution_limit,
+                    encoder.codec(),
+                    encoder.format(),
+                ) {
+                    Ok(new) => {
+                        let bitrate = encoder.bitrate();
+                        encoder = new;
+                        let _ = encoder.set_bitrate(bitrate);
+                        set_range!();
+                        lines.push(format!(
+                            "{} ms: the encoder made again in {} ms for the viewer's recovery frames: {} ({})",
+                            started.elapsed().as_millis(),
+                            making.elapsed().as_millis(),
+                            encoder.encoder().name(),
+                            if encoder.recovers() {
+                                "makes them"
+                            } else {
+                                "does not make them"
+                            }
+                        ));
+                    }
+                    Err(error) => lines.push(format!(
+                        "{} ms: the encoder could not be made again for recovery frames: {}",
+                        started.elapsed().as_millis(),
+                        describe(error)
+                    )),
+                }
+            }
             let budget_bitrate = rate_fit.effective(encoder.bitrate());
             let encode_started = Instant::now();
             // A keyframe that would take longer than KEYFRAME_TIME to go is made at a lower bitrate, that frame alone
@@ -4491,6 +4614,17 @@ fn session_with(
                     keyframe_sizes.push(format!("{:.0}", frame.data.len() as f64 / 1e3));
                 }
                 let (frame_bytes, frame_keyframe) = (frame.data.len(), frame.keyframe);
+                // Whether a loss is answered with a frame made from an older one, said before the first frame of an
+                // encoder that changes it (a viewer whose decoder takes no long-term references then knows its
+                // decoding errors for what they are); and the recovery frame, told before it goes (recover.rs).
+                if announced_recovery != encoder.recovers() {
+                    announced_recovery = encoder.recovers();
+                    peer.send_data(Message::Recovery(announced_recovery).encode());
+                }
+                if let Some(told) = recovery.made(time_90khz, frame_keyframe) {
+                    peer.send_data(told.encode());
+                }
+                recovery.sent(time_90khz, frame.time, frame_keyframe);
                 peer.send_video(frame.data, time_90khz, encoder.codec(), frame_keyframe);
                 let origin = if screen_time != 0 {
                     screen_time
@@ -4735,6 +4869,25 @@ fn session_with(
         keyframes_lighter,
         crate::narrow::KEYFRAME_TIME.as_millis()
     ));
+    if viewer_recovery != 0 || announced_recovery {
+        lines.push(format!(
+            "recovery: the viewer takes frames made from an older one after a loss ({}), this PC's encoder {}; {} made, {} requests answered by one about to be made, {} answered with a keyframe",
+            match viewer_recovery {
+                queqiao_core::protocol::recovery::H264 => "H.264",
+                queqiao_core::protocol::recovery::H265 => "H.265",
+                0 => "no longer",
+                _ => "H.264, H.265",
+            },
+            if announced_recovery {
+                "makes them"
+            } else {
+                "does not (keyframes)"
+            },
+            recovery.made,
+            recovery.repeated,
+            recovery.keyframes
+        ));
+    }
     lines.push(format!(
         "first picture: sent {} after connecting ({}); bandwidth estimates in the first 5 s (ms: Mbit/s): {}",
         match (first_frame_after, connected_after) {

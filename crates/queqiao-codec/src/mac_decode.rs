@@ -280,6 +280,12 @@ pub fn av1_decodes_on_gpu(_device: &Device) -> bool {
 /// What H.265 this Mac decodes (`protocol::hevc` bits): Main and Main 10 where VideoToolbox decodes H.265 on the
 /// hardware. 4:4:4 is not claimed: Apple documents no H.265 4:4:4 decoding for its media engines (4:2:2 10-bit on
 /// Apple silicon at most), so an agent sends a Mac viewer 4:2:0.
+/// What H.265 this PC decodes (`hevc_decode_caps`), and in which codecs its decoders take recovery frames: none here
+/// (untested: recovery.rs).
+pub fn decode_caps(device: &Device, context: &Context) -> (u8, u8) {
+    (hevc_decode_caps(device, context), 0)
+}
+
 pub fn hevc_decode_caps(_device: &Device, _context: &Context) -> u8 {
     use queqiao_core::protocol::hevc;
     if can_decode(VideoCodec::H265) {

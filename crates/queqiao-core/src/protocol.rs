@@ -212,6 +212,24 @@ pub enum Message {
     },
     /// Viewer -> agent: the viewer's game controller `index` went (unplugged, switched off): its virtual one goes too.
     GamepadGone(u8),
+    /// Viewer -> agent (after the agent's `Recovery(true)`): a frame of the picture after the one at `good_90khz` was
+    /// lost, that one the last decoded intact. The viewer holds its picture until a frame made from what it has comes
+    /// (`Recovered`) or a keyframe.
+    Recover {
+        good_90khz: u64,
+    },
+    /// Both ways, about recovery from a loss without a keyframe (2026-12-04). Viewer -> agent: whether its decoder takes
+    /// frames made from a long-term reference after frames it never got (said once the decoder is made, and when that
+    /// changes); the agent's encoder keeps such references only then. Agent -> viewer: whether its encoder makes them
+    /// now, after a viewer said its decoder takes them (said whenever that changes); the viewer asks for keyframes
+    /// otherwise. Programs before them ignore it.
+    Recovery(bool),
+    /// Agent -> viewer, before the frame itself: the frame at `at_90khz` is made from frames up to the one at
+    /// `good_90khz` alone (the answer to `Recover`); the frames between them are not to be decoded.
+    Recovered {
+        good_90khz: u64,
+        at_90khz: u64,
+    },
 }
 
 /// One finger of `Message::Touch`: its number (the same while it stays down) and where it is on the shown screen
@@ -455,6 +473,22 @@ pub enum CodecPreference {
 }
 
 /// What H.265 a viewer decodes: the bits of `Command::VideoCodec`'s `can_decode_hevc`.
+/// The codecs in which a viewer's decoder takes recovery frames (`Command::VideoCodec`): frames made from a long-term
+/// reference after frames it never got (`Message::Recover`).
+pub mod recovery {
+    pub const H264: u8 = 1;
+    pub const H265: u8 = 2;
+
+    /// The bit for a codec (none for AV1).
+    pub fn bit(codec: super::VideoCodec) -> u8 {
+        match codec {
+            super::VideoCodec::H264 => H264,
+            super::VideoCodec::H265 => H265,
+            super::VideoCodec::Av1 => 0,
+        }
+    }
+}
+
 pub mod hevc {
     /// Main (4:2:0, 8 bits).
     pub const MAIN: u8 = 1;
@@ -550,13 +584,15 @@ pub enum Command {
     /// (the picture goes on).
     Pause(bool),
     /// The picture's codec as the viewer wants it, and whether it can decode AV1 (H.264 it always can), what H.265 it
-    /// decodes (`hevc` bits; 0 from viewers before H.265), and whether it wants 4:4:4 colour and 10 bits (H.265).
+    /// decodes (`hevc` bits; 0 from viewers before H.265), whether it wants 4:4:4 colour and 10 bits (H.265), and in
+    /// which codecs its decoder takes recovery frames (`recovery` bits; 0 from viewers before them).
     VideoCodec {
         prefer: CodecPreference,
         can_decode_av1: bool,
         can_decode_hevc: u8,
         chroma444: bool,
         ten_bit: bool,
+        recovery: u8,
     },
     /// A virtual screen on that PC beside its own (they stay on, the desktop extends to the right onto it), of this
     /// size (0 x 0: 1920 x 1080) and Windows' scale in percent (0: as Windows recommends); it is shown at once. Taken
@@ -660,6 +696,9 @@ const INPUT_KINDS: u8 = 80;
 const GAMEPAD: u8 = 81;
 const GAMEPAD_GONE: u8 = 82;
 const TRACK_DISPLAY_MODES: u8 = 83;
+const RECOVER: u8 = 84;
+const RECOVERY: u8 = 85;
+const RECOVERED: u8 = 86;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -795,6 +834,7 @@ impl Message {
                         can_decode_hevc,
                         chroma444,
                         ten_bit,
+                        recovery,
                     } => out.extend([
                         14,
                         match prefer {
@@ -806,7 +846,8 @@ impl Message {
                         u8::from(can_decode_av1),
                         // Earlier programs read the first three bytes only.
                         can_decode_hevc & 0x0F,
-                        u8::from(chroma444) | (u8::from(ten_bit) << 1),
+                        // Earlier programs read the first two bits only.
+                        u8::from(chroma444) | (u8::from(ten_bit) << 1) | ((recovery & 3) << 2),
                     ]),
                     Command::Restart => out.push(3),
                     Command::SoundOn => out.push(4),
@@ -929,6 +970,19 @@ impl Message {
                 }
             }
             Message::GamepadGone(index) => out.extend([GAMEPAD_GONE, index]),
+            Message::Recover { good_90khz } => {
+                out.push(RECOVER);
+                out.extend_from_slice(&good_90khz.to_le_bytes());
+            }
+            Message::Recovery(on) => out.extend([RECOVERY, u8::from(on)]),
+            Message::Recovered {
+                good_90khz,
+                at_90khz,
+            } => {
+                out.push(RECOVERED);
+                out.extend_from_slice(&good_90khz.to_le_bytes());
+                out.extend_from_slice(&at_90khz.to_le_bytes());
+            }
             Message::PointerShape(ref shape) => {
                 out.push(POINTER_SHAPE);
                 out.push(match shape.kind {
@@ -1126,6 +1180,7 @@ impl Message {
                     can_decode_hevc: rest.get(3).copied().unwrap_or(0) & 0x0F,
                     chroma444: rest.get(4).is_some_and(|flags| flags & 1 != 0),
                     ten_bit: rest.get(4).is_some_and(|flags| flags & 2 != 0),
+                    recovery: rest.get(4).map_or(0, |flags| (flags >> 2) & 3),
                 },
                 3 => Command::Restart,
                 4 => Command::SoundOn,
@@ -1298,6 +1353,23 @@ impl Message {
                 [index] if *index < MAX_GAMEPADS => Message::GamepadGone(*index),
                 _ => return None,
             },
+            RECOVER if rest.len() == 8 => Message::Recover {
+                good_90khz: u64_at(0)?,
+            },
+            RECOVERY => match rest {
+                [on @ (0 | 1)] => Message::Recovery(*on == 1),
+                _ => return None,
+            },
+            RECOVERED if rest.len() == 16 => {
+                let (good_90khz, at_90khz) = (u64_at(0)?, u64_at(8)?);
+                if at_90khz <= good_90khz {
+                    return None;
+                }
+                Message::Recovered {
+                    good_90khz,
+                    at_90khz,
+                }
+            }
             STREAM_ENDED => {
                 let (&track, reason) = rest.split_first()?;
                 Message::StreamEnded {
@@ -1471,9 +1543,31 @@ mod tests {
                 },
             },
             Message::GamepadGone(0),
+            Message::Recover {
+                good_90khz: 1 << 33,
+            },
+            Message::Recovery(true),
+            Message::Recovery(false),
+            Message::Recovered {
+                good_90khz: 3_000,
+                at_90khz: 4_500,
+            },
         ] {
             assert_eq!(Message::decode(&message.encode()), Some(message));
         }
+        // A recovery frame before the frame it is made from, a cut message, a flag that is not one.
+        assert_eq!(
+            Message::decode(
+                &Message::Recovered {
+                    good_90khz: 4_500,
+                    at_90khz: 4_500
+                }
+                .encode()
+            ),
+            None
+        );
+        assert_eq!(Message::decode(&[RECOVER, 1, 2, 3]), None);
+        assert_eq!(Message::decode(&[RECOVERY, 2]), None);
         // More fingers than that are not sent.
         let many = Message::Touch {
             points: fingers(12),
@@ -1789,6 +1883,7 @@ mod tests {
                 can_decode_hevc: 0,
                 chroma444: false,
                 ten_bit: false,
+                recovery: 0,
             }),
             Message::Command(Command::VideoCodec {
                 prefer: CodecPreference::Automatic,
@@ -1796,6 +1891,7 @@ mod tests {
                 can_decode_hevc: hevc::MAIN | hevc::MAIN10,
                 chroma444: false,
                 ten_bit: true,
+                recovery: recovery::H264,
             }),
             Message::Command(Command::VideoCodec {
                 prefer: CodecPreference::H265,
@@ -1803,6 +1899,7 @@ mod tests {
                 can_decode_hevc: hevc::MAIN | hevc::CHROMA444 | hevc::CHROMA444_10,
                 chroma444: true,
                 ten_bit: true,
+                recovery: recovery::H264 | recovery::H265,
             }),
             Message::Command(Command::Restart),
             Message::Command(Command::CtrlAltDel),

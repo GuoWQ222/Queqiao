@@ -83,6 +83,8 @@ mod mac_cf;
 mod mac_decode;
 #[cfg(target_os = "macos")]
 mod mac_screen;
+/// Which decoders take recovery frames (tested 2026-12-04).
+mod recovery;
 #[cfg(windows)]
 mod screen;
 #[cfg(windows)]
@@ -136,7 +138,9 @@ mod vt_encode;
 #[cfg(windows)]
 mod vpl_sys;
 
-pub use config::{DecoderChoice, EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming};
+pub use config::{
+    DecoderChoice, EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming, want_recovery,
+};
 #[cfg(windows)]
 pub use convert::Nv12Converter;
 #[cfg(windows)]
@@ -151,14 +155,14 @@ pub use gpu_picture::{GlTargets, GpuPicture, copy_to_gpu};
 #[cfg(target_os = "linux")]
 pub use linux_decode::{
     DecodedFrame, H264Decoder, Picture, PictureFormat, RING, av1_decodes_on_gpu, can_decode,
-    hevc_decode_caps,
+    decode_caps, hevc_decode_caps,
 };
 #[cfg(target_os = "linux")]
 pub use linux_screen::{Error, H264Encoder, Result, ScreenEncoder, can_encode, can_encode_hevc444};
 #[cfg(target_os = "macos")]
 pub use mac_decode::{
     DecodedFrame, H264Decoder, Picture, PictureFormat, RING, av1_decodes_on_gpu, can_decode,
-    hevc_decode_caps,
+    decode_caps, hevc_decode_caps,
 };
 #[cfg(target_os = "macos")]
 pub use mac_screen::{H264Encoder, ScreenEncoder, can_encode, can_encode_hevc444};
@@ -185,6 +189,7 @@ pub const SOFTWARE_START: (u32, u32, u32) = (1920, 1080, 30);
 /// The video codec of a stream. H.264 everywhere (hardware of any vendor, OpenH264 on the CPU); AV1 where the GPU
 /// has an AV1 encoder (sending) and Windows has an AV1 decoder (receiving: the AV1 Video Extension).
 pub use queqiao_core::protocol::VideoCodec;
+pub use recovery::takes_recovery_frames;
 
 /// Whether `data` (one frame as the encoder made it) starts a decodable stream: an H.264 IDR picture, or an AV1
 /// temporal unit with a sequence header (encoders send one with every keyframe).
@@ -279,21 +284,29 @@ pub fn can_decode(codec: VideoCodec) -> bool {
 }
 
 #[cfg(windows)]
-/// Whether `device`'s GPU decodes AV1 itself (Direct3D's AV1 decoder profile): without it Windows' AV1 decoder
-/// works on the CPU, too slow for a large screen at 60 frames per second.
-pub fn av1_decodes_on_gpu(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> bool {
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0, ID3D11VideoDevice,
-    };
+/// Whether `device`'s GPU decodes in Direct3D's decoder `profile`.
+fn decodes_profile(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    profile: windows::core::GUID,
+) -> bool {
+    use windows::Win32::Graphics::Direct3D11::ID3D11VideoDevice;
     use windows::core::Interface;
     let Ok(video) = device.cast::<ID3D11VideoDevice>() else {
         return false;
     };
     let count = unsafe { video.GetVideoDecoderProfileCount() };
-    (0..count).any(|index| {
-        unsafe { video.GetVideoDecoderProfile(index) }
-            .is_ok_and(|profile| profile == D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0)
-    })
+    (0..count)
+        .any(|index| unsafe { video.GetVideoDecoderProfile(index) }.is_ok_and(|p| p == profile))
+}
+
+#[cfg(windows)]
+/// Whether `device`'s GPU decodes AV1 itself (Direct3D's AV1 decoder profile): without it Windows' AV1 decoder
+/// works on the CPU, too slow for a large screen at 60 frames per second.
+pub fn av1_decodes_on_gpu(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> bool {
+    decodes_profile(
+        device,
+        windows::Win32::Graphics::Direct3D11::D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
+    )
 }
 
 #[cfg(windows)]
@@ -303,30 +316,36 @@ pub fn hevc_decode_caps(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
 ) -> u8 {
+    decode_caps(device, context).0
+}
+
+#[cfg(windows)]
+/// What H.265 this PC decodes (`hevc_decode_caps`), and in which codecs the decoders a session makes take recovery
+/// frames (`protocol::recovery` bits; `takes_recovery_frames`): H.264 through Windows' decoder on the GPU (unless a test
+/// forces another decoder), H.265 through Intel's, NVIDIA's or AMD's own (a session's first choices, in that order).
+pub fn decode_caps(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+) -> (u8, u8) {
+    use queqiao_core::protocol::{hevc, recovery};
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, ID3D11VideoDevice,
+        D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
     };
-    use windows::core::Interface;
-    // Intel's or NVIDIA's decoder, whichever this GPU has.
+    let h264 = matches!(
+        DecoderChoice::from_env(),
+        DecoderChoice::Auto | DecoderChoice::Hardware
+    ) && decodes_profile(device, D3D11_DECODER_PROFILE_H264_VLD_NOFGT);
+    let h264 = if h264 { recovery::H264 } else { 0 };
+    // Intel's, NVIDIA's or AMD's decoder, whichever this GPU has.
     let caps = vpl_decode::hevc_caps(device, context)
         | nvdec::hevc_caps(device)
         | amf_decode::hevc_caps(device, context);
     if caps != 0 {
-        return caps;
+        return (caps, h264 | recovery::H265);
     }
-    let Ok(video) = device.cast::<ID3D11VideoDevice>() else {
-        return 0;
-    };
-    let count = unsafe { video.GetVideoDecoderProfileCount() };
-    let profile = (0..count).any(|index| {
-        unsafe { video.GetVideoDecoderProfile(index) }
-            .is_ok_and(|profile| profile == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN)
-    });
-    if profile && mf_decode::has_decoder(VideoCodec::H265) {
-        queqiao_core::protocol::hevc::MAIN
-    } else {
-        0
-    }
+    let windows = decodes_profile(device, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN)
+        && mf_decode::has_decoder(VideoCodec::H265);
+    (if windows { hevc::MAIN } else { 0 }, h264)
 }
 
 /// Whether this PC's hardware encodes H.265 4:4:4 at 8 bits (1280x720 opened and closed again, and the encoder made

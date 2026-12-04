@@ -16,6 +16,19 @@ pub struct EncoderConfig {
     pub codec: crate::VideoCodec,
     /// What the GPU makers' encoders make: H.264 4:2:0 unless asked otherwise (its codec agrees with `codec`).
     pub format: EncodeFormat,
+    /// Keep long-term references, so that a loss is recovered from with a frame made from one the viewer has rather
+    /// than a keyframe (NVIDIA's encoder; `ScreenEncoder::recover`). From `want_recovery` on this thread.
+    pub recover: bool,
+}
+
+thread_local! {
+    static RECOVERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the encoders opened on this thread from now on keep long-term references for recovery (a session whose
+/// viewer takes recovery frames says so before it opens any): read by [`EncoderConfig::for_screen`].
+pub fn want_recovery(on: bool) {
+    RECOVERY.with(|recovery| recovery.set(on));
 }
 
 impl EncoderConfig {
@@ -31,6 +44,7 @@ impl EncoderConfig {
             bitrate: bits.clamp(2e6, 50e6) as u32,
             codec: crate::VideoCodec::H264,
             format: EncodeFormat::H264,
+            recover: RECOVERY.with(std::cell::Cell::get),
         }
     }
 

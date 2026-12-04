@@ -233,6 +233,9 @@ struct Sending {
     loss_in: AtomicU64,
     /// The loss of the video going out, as the other side last reported it (RTCP, once a second), the same way.
     loss_out: AtomicU64,
+    /// The viewer's session asks for a recovery frame itself after a loss on the picture's track
+    /// ([`Peer::picture_recovers`]): no keyframe request from here then.
+    picture_recovers: AtomicBool,
 }
 
 pub struct Peer {
@@ -805,6 +808,12 @@ impl Peer {
     /// Asks the sender for a keyframe (the viewer does this by itself after a loss).
     pub fn request_keyframe(&self) {
         self.command(Command::RequestKeyframe);
+    }
+
+    /// Whether this side asks for a recovery frame itself after a loss on the picture's track (`Message::Recover`, the
+    /// agent's picture making them): the transport then asks for no keyframe at a gap there.
+    pub fn picture_recovers(&self, on: bool) {
+        self.sending.picture_recovers.store(on, Ordering::Relaxed);
     }
 
     /// The same for video track `track` (`PeerEvent::TrackVideo`).
@@ -2198,7 +2207,9 @@ impl Network {
                 time_48khz: data.time.numer(),
             }),
             Event::MediaData(data) => {
-                if !data.contiguous {
+                let recovers = Some(data.mid) == self.mid
+                    && self.sending.picture_recovers.load(Ordering::Relaxed);
+                if !data.contiguous && !recovers {
                     self.ask_keyframe(data.mid);
                 }
                 let codec = match data.params.spec().codec {

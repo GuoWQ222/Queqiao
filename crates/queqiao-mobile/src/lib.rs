@@ -1751,6 +1751,8 @@ impl Engine {
                         can_decode_hevc: if session.hevc { hevc::MAIN } else { 0 },
                         chroma444: false,
                         ten_bit: false,
+                        // The phone's decoders are not tested with recovery frames.
+                        recovery: 0,
                     })
                     .encode(),
                 );
