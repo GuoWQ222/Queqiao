@@ -173,6 +173,10 @@ pub(crate) struct Stats {
 /// The most samples of each of the timings above that a session keeps (about 14 minutes at 240 frames a second).
 const TIMING_SAMPLES: usize = 200_000;
 
+/// The most game controller errors a session writes in its lines: a bus gone during the session refuses every state
+/// after, and the summary counts them all with the other input failures.
+const GAMEPAD_ERROR_LINES: u32 = 8;
+
 /// What this PC's GPU (its primary screen's) encodes besides H.264, as "Automatic" needs to know it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GpuEncoders {
@@ -1540,6 +1544,7 @@ fn session_with(
     // learns which once the channel is open (Message::InputKinds).
     let mut touch = queqiao_input::Touch::new();
     let mut gamepads = queqiao_input::Gamepads::new();
+    let mut gamepad_errors: u32 = 0;
     let gamepads_here = queqiao_input::Gamepads::available();
     // The screen shown (counted as queqiao_capture::screens does) and the picture size the viewer chose.
     // A resolution this session changes: put back when it ends (see ChangedMode).
@@ -2325,7 +2330,10 @@ fn session_with(
                     Some(Message::Gamepad { index, state }) => {
                         if let Err(error) = gamepads.state(index, &state) {
                             stats.inject_failures += 1;
-                            lines.push(format!("game controller {}: {error}", index + 1));
+                            gamepad_errors = gamepad_errors.saturating_add(1);
+                            if gamepad_errors <= GAMEPAD_ERROR_LINES {
+                                lines.push(format!("game controller {}: {error}", index + 1));
+                            }
                             stats.last_inject_error = error;
                         }
                     }
