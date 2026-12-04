@@ -5,6 +5,10 @@
 //! reach XInput. Read with XInputGetStateEx, which shows the Guide button too. Controllers this PC has already are
 //! left alone (their slots are skipped). Needs ViGEmBus; works over SSH too.
 //! Usage: gamepad_probe. Last line: GAMEPAD_PASS, GAMEPAD_FAIL <why> or GAMEPAD_SKIP <why>.
+//! `gamepad_probe --watch <seconds>`: plays nothing, only watches XInput meanwhile (the agent's side of a session whose
+//! viewer runs `--gamepad-test`): every change of a slot printed, then whether queqiao_input::GAMEPAD_TEST's states
+//! each showed in order (controller 1's in one slot, controller 2's in another) and both slots were free again at the
+//! end. Last line: GAMEPAD_WATCH_PASS or GAMEPAD_WATCH_FAIL <why>.
 
 #[cfg(not(windows))]
 fn main() {
@@ -13,6 +17,15 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--watch") {
+        let seconds = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(30);
+        match probe::watch(seconds) {
+            Ok(()) => println!("GAMEPAD_WATCH_PASS"),
+            Err(why) => println!("GAMEPAD_WATCH_FAIL {why}"),
+        }
+        return;
+    }
     match probe::run() {
         Ok(()) => println!("GAMEPAD_PASS"),
         Err(why) => println!("{why}"),
@@ -141,6 +154,68 @@ mod probe {
             index + 1,
             (0..4).map(|slot| xinput.state(slot)).collect::<Vec<_>>()
         ))
+    }
+
+    /// `--watch`: see the file's comment.
+    pub fn watch(seconds: u64) -> Result<(), String> {
+        let xinput = XInput::load().map_err(|e| e.replace("GAMEPAD_SKIP ", ""))?;
+        let already = xinput.connected();
+        println!("watching XInput for {seconds} s; slots in use before: {already:?}");
+        let started = Instant::now();
+        let mut last: [Option<GamepadState>; 4] = [None; 4];
+        let mut seen: [Vec<GamepadState>; 4] = Default::default();
+        while started.elapsed() < Duration::from_secs(seconds) {
+            for slot in (0..4u32).filter(|slot| !already.contains(slot)) {
+                let now = xinput.state(slot);
+                let i = slot as usize;
+                if now != last[i] {
+                    println!(
+                        "{:8.3} s slot {slot}: {}",
+                        started.elapsed().as_secs_f64(),
+                        now.map_or("free".to_string(), |state| format!("{state:?}"))
+                    );
+                    seen[i].extend(now);
+                    last[i] = now;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Each controller's test states in order, in a slot of its own.
+        let mut slots = Vec::new();
+        for controller in 0..2u8 {
+            let wanted: Vec<GamepadState> = queqiao_input::GAMEPAD_TEST
+                .iter()
+                .filter(|(index, _)| *index == controller)
+                .map(|(_, state)| *state)
+                .collect();
+            let in_order = |states: &Vec<GamepadState>| {
+                let mut rest = states.iter();
+                wanted.iter().all(|state| rest.any(|seen| seen == state))
+            };
+            let slot = (0..4)
+                .filter(|slot| !slots.contains(slot))
+                .find(|&slot| in_order(&seen[slot]))
+                .ok_or_else(|| {
+                    format!(
+                        "controller {}'s {} states did not all show in one slot, in order",
+                        controller + 1,
+                        wanted.len()
+                    )
+                })?;
+            println!(
+                "controller {}: its {} states showed in order in slot {slot}",
+                controller + 1,
+                wanted.len()
+            );
+            slots.push(slot);
+        }
+        if let Some(slot) = slots.iter().find(|&&slot| last[slot].is_some()) {
+            return Err(format!(
+                "slot {slot} still taken at the end (its controller went)"
+            ));
+        }
+        println!("both slots free at the end");
+        Ok(())
     }
 
     pub fn run() -> Result<(), String> {

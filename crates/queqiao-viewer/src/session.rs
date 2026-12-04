@@ -244,6 +244,9 @@ pub(crate) const TEST_POINTS: [(f64, f64); 5] = [
 
 pub(crate) const TEST_SCANCODE: u16 = 0x76;
 
+/// --gamepad-test's steps: queqiao_input::GAMEPAD_TEST's states, then controllers 1 and 2 gone.
+const GAMEPAD_TEST_STEPS: usize = queqiao_input::GAMEPAD_TEST.len() + 2;
+
 /// The input test's events in order: the pointer to each test point, a left click there with --input-test-click
 /// (where the desktop gives the keyboard to the window clicked), the test key down and up, the game mouse's moves.
 pub(crate) fn input_test_steps(options: &Options) -> Vec<InputEvent> {
@@ -827,6 +830,9 @@ pub(crate) fn run_session(
     let mut ping_id = 0u32;
     let mut test_step = 0usize;
     let mut next_test_step: Option<Instant> = None;
+    // --gamepad-test: the states sent, then each controller gone.
+    let mut pad_step = 0usize;
+    let mut next_pad_step: Option<Instant> = None;
     let mut decoded: Vec<DecodedFrame> = Vec::new();
     // Files both ways: dropped on the window, or from the agent into Downloads\Queqiao.
     let mut transfers = Transfers::new(downloads_folder(), true);
@@ -2753,6 +2759,35 @@ pub(crate) fn run_session(
                 next_test_step = Some(due + Duration::from_millis(300));
             }
         }
+        // Game controllers: queqiao_input::GAMEPAD_TEST half a second apart, then controller 1 gone, then 2; after the
+        // input test's steps (300 ms each) if both.
+        if options.gamepad_test
+            && channel_open
+            && first_picture_after.is_some()
+            && pad_step < GAMEPAD_TEST_STEPS
+        {
+            let due = *next_pad_step.get_or_insert_with(|| {
+                let input_test = if options.input_test {
+                    Duration::from_millis(300) * input_test_steps(options).len() as u32
+                } else {
+                    Duration::ZERO
+                };
+                Instant::now()
+                    + Duration::from_secs(options.input_test_at.unwrap_or(1))
+                    + input_test
+            });
+            if Instant::now() >= due {
+                let message = match queqiao_input::GAMEPAD_TEST.get(pad_step) {
+                    Some(&(index, state)) => Message::Gamepad { index, state },
+                    None => {
+                        Message::GamepadGone((pad_step - queqiao_input::GAMEPAD_TEST.len()) as u8)
+                    }
+                };
+                peer.send_data(message.encode());
+                pad_step += 1;
+                next_pad_step = Some(due + Duration::from_millis(500));
+            }
+        }
         if channel_open {
             match clipboard.as_ref().and_then(Clipboard::changed) {
                 Some(ClipContent::Text(text))
@@ -4095,6 +4130,12 @@ pub(crate) fn run_session(
     watchdog.finish(lines);
     let test_steps = input_test_steps(options).len();
     let test_done = !options.input_test || test_step == test_steps;
+    if options.gamepad_test {
+        lines.push(format!(
+            "game controller test: {pad_step} of {GAMEPAD_TEST_STEPS} steps sent (the far side checks them)"
+        ));
+    }
+    let pads_done = !options.gamepad_test || pad_step == GAMEPAD_TEST_STEPS;
     if relay_test.as_ref().is_some_and(|test| test.step < 4) {
         lines.push("relay test: FAIL (not finished)".into());
     }
@@ -4104,6 +4145,7 @@ pub(crate) fn run_session(
         && first_picture_after.is_some()
         && stats.shown + stats.passed_over == stats.decoded
         && test_done
+        && pads_done
         && relay_test.is_none_or(|test| test.passed))
 }
 

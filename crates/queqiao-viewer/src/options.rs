@@ -42,6 +42,8 @@ pub(crate) struct Options {
     /// Tests: each picture shown, a line in this file (frame_times.py joins it with the agent's, see there).
     pub(crate) frame_times: Option<PathBuf>,
     pub(crate) input_test: bool,
+    /// Tests: game controllers played on the far side (queqiao_input::GAMEPAD_TEST), after the input test if both.
+    pub(crate) gamepad_test: bool,
     /// Tests: a left click at the last test point before the test key (a desktop that focuses on click: Wayland).
     pub(crate) input_test_click: bool,
     /// Tests: the card of figures on and the bar kept out from the start.
@@ -259,6 +261,7 @@ pub(crate) fn test_switch(
         "--report" => options.report = args.next().map(PathBuf::from),
         "--frame-times" => options.frame_times = args.next().map(PathBuf::from),
         "--input-test" => options.input_test = true,
+        "--gamepad-test" => options.gamepad_test = true,
         "--input-test-click" => options.input_test_click = true,
         "--figures" => options.figures = true,
         "--browse-test" => options.browse_test = Some(args.next()?),

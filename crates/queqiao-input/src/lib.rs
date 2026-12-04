@@ -128,6 +128,82 @@ impl Gamepads {
     pub fn gone(&mut self, _index: u8) {}
 }
 
+/// The game controller test (the viewer's `--gamepad-test`; on the far side `gamepad_probe --watch` reads XInput): the
+/// states a viewer plays, each with its controller, half a second apart; then controller 1 goes, then controller 2.
+/// Each state must show in XInput as it was sent (sticks at their ends, every button the bus has, Guide too).
+pub const GAMEPAD_TEST: [(u8, queqiao_core::protocol::GamepadState); 5] = {
+    use queqiao_core::protocol::{GamepadState, gamepad};
+    [
+        (
+            0,
+            GamepadState {
+                buttons: gamepad::A | gamepad::LEFT_SHOULDER,
+                left_trigger: 0,
+                right_trigger: 200,
+                left_x: 12000,
+                left_y: -8000,
+                right_x: 0,
+                right_y: 32767,
+            },
+        ),
+        (
+            0,
+            GamepadState {
+                buttons: gamepad::B | gamepad::DPAD_UP | gamepad::START,
+                left_trigger: 255,
+                right_trigger: 0,
+                left_x: -32768,
+                left_y: 32767,
+                right_x: -32768,
+                right_y: -32768,
+            },
+        ),
+        (
+            0,
+            GamepadState {
+                buttons: gamepad::X
+                    | gamepad::Y
+                    | gamepad::DPAD_LEFT
+                    | gamepad::DPAD_RIGHT
+                    | gamepad::DPAD_DOWN
+                    | gamepad::LEFT_THUMB
+                    | gamepad::RIGHT_THUMB
+                    | gamepad::BACK,
+                left_trigger: 1,
+                right_trigger: 128,
+                left_x: 1,
+                left_y: -1,
+                right_x: 32767,
+                right_y: 0,
+            },
+        ),
+        (
+            0,
+            GamepadState {
+                buttons: 0,
+                left_trigger: 0,
+                right_trigger: 0,
+                left_x: 0,
+                left_y: 0,
+                right_x: 0,
+                right_y: 0,
+            },
+        ),
+        (
+            1,
+            GamepadState {
+                buttons: gamepad::GUIDE | gamepad::RIGHT_SHOULDER,
+                left_trigger: 77,
+                right_trigger: 33,
+                left_x: -5,
+                left_y: 5,
+                right_x: 100,
+                right_y: -100,
+            },
+        ),
+    ]
+};
+
 /// The captured screen's place on the desktop: physical pixels on Windows and Linux, points on macOS (its global
 /// display coordinates; mac.rs also takes a screen's rect in pixels and turns it into points).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
