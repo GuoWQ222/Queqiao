@@ -177,6 +177,9 @@ pub(crate) fn run_account(
         && (update::installed_here() || links.service.is_some()))
         || options.update_test)
         .then(|| update::Updater::start(lines, links.service.is_some() || options.update_test));
+    // The update window is open (the person asked for a look), and what it was last told, when.
+    let mut update_window = false;
+    let mut update_told: Option<(queqiao_display::UpdateView, Instant)> = None;
     loop {
         if end.is_some_and(|end| Instant::now() > end)
             || options.sessions.is_some_and(|n| sessions >= n)
@@ -381,10 +384,19 @@ pub(crate) fn run_account(
                         queqiao_display::show_info(queqiao_core::text::tr("Queqiao"), &advice);
                     });
                 }
-                PresenceEvent::CheckUpdates => match &updater {
+                PresenceEvent::CheckUpdates | PresenceEvent::UpdateRetry => match &updater {
                     Some(updater) => {
-                        lines.push("updates: the person asked for a look".into());
-                        updater.request();
+                        // The update window shows the look from its start (the user, 2026-12-05: the progress
+                        // shown); asked again during a look, the window comes forward and the look goes on.
+                        if updater.progress().stage == crate::update_progress::Stage::Idle {
+                            lines.push("updates: the person asked for a look".into());
+                            let view = queqiao_display::UpdateView::checking(queqiao_core::VERSION);
+                            ui.show_update(view.clone());
+                            update_told = Some((view, Instant::now()));
+                            updater.request();
+                        }
+                        update_window = true;
+                        ui.raise_update();
                     }
                     None => notify(
                         false,
@@ -394,6 +406,11 @@ pub(crate) fn run_account(
                         .to_string(),
                     ),
                 },
+                PresenceEvent::UpdateClosed => {
+                    // An update under way goes on; how it ends is told in a message.
+                    update_window = false;
+                    update_told = None;
+                }
                 PresenceEvent::SetAutoUpdate(on) => {
                     settings.auto_update = on;
                     let _ = settings.save();
@@ -601,12 +618,40 @@ pub(crate) fn run_account(
             lines.push(format!("{sessions} sessions"));
             return Ok(true);
         }
-        // An update found: installed between sessions, by itself if the person lets it, or when they asked and agree.
+        // The update window follows the look under way: a new stage at once, its figures ten times a second at most.
+        if update_window && let Some(updater) = updater.as_ref() {
+            let progress = updater.progress();
+            if progress.stage != crate::update_progress::Stage::Idle {
+                let view = update_view(&progress);
+                let due = update_told.as_ref().is_none_or(|(told, at)| {
+                    told.stage != view.stage
+                        || (*told != view && at.elapsed() >= Duration::from_millis(100))
+                });
+                if due {
+                    ui.show_update(view.clone());
+                    update_told = Some((view, Instant::now()));
+                }
+            }
+        }
+        // How a look ended, in the update window while it is open (else in a message when the person asked).
+        let ended =
+            |stage: queqiao_display::UpdateStage, version: &str, notes: &str, error: &str| {
+                queqiao_display::UpdateView {
+                    stage,
+                    version: version.to_string(),
+                    notes: notes.to_string(),
+                    error: error.to_string(),
+                    ..queqiao_display::UpdateView::checking(queqiao_core::VERSION)
+                }
+            };
+        // An update found: installed between sessions, by itself if the person lets it, or at once when they asked.
         if let Some(found) = updater.as_ref().and_then(update::Updater::try_result) {
             match found {
                 update::Found::UpToDate { by_hand } => {
                     lines.push(format!("updates: {} is the latest", queqiao_core::VERSION));
-                    if by_hand {
+                    if update_window {
+                        ui.show_update(ended(queqiao_display::UpdateStage::UpToDate, "", "", ""));
+                    } else if by_hand {
                         notify(
                             false,
                             trf(
@@ -620,7 +665,14 @@ pub(crate) fn run_account(
                     lines.push(format!(
                         "updates: {version} did not keep running here before: skipped"
                     ));
-                    if by_hand {
+                    if update_window {
+                        ui.show_update(ended(
+                            queqiao_display::UpdateStage::Skipped,
+                            &version,
+                            "",
+                            "",
+                        ));
+                    } else if by_hand {
                         notify(
                             false,
                             trf(
@@ -632,7 +684,9 @@ pub(crate) fn run_account(
                 }
                 update::Found::Failed { error, by_hand } => {
                     lines.push(format!("updates: {error}"));
-                    if by_hand {
+                    if update_window {
+                        ui.show_update(ended(queqiao_display::UpdateStage::Failed, "", "", &error));
+                    } else if by_hand {
                         notify(
                             true,
                             trf("The update check failed: {error}", &[("error", &error)]),
@@ -648,18 +702,27 @@ pub(crate) fn run_account(
                     by_hand,
                 } => {
                     lines.push(format!("updates: {version} downloaded and checked"));
-                    let install = if by_hand {
-                        queqiao_display::confirm(
-                            platform::no_owner(),
-                            queqiao_core::text::tr("Queqiao"),
-                            &trf(
-                                "Queqiao {version} is ready to install. Queqiao closes for a moment and starts again.\n\n{notes}\n\nInstall it now?",
+                    // Asked for by hand: installed at once, over this version (the user, 2026-12-05: "Check for
+                    // updates" checks, downloads and installs a later version by itself); found by the daily look:
+                    // only if the person lets updates install by themselves.
+                    // The update window open: the person asked, also when it was the daily look that found it.
+                    let install = by_hand || update_window || settings.auto_update;
+                    if update_window {
+                        ui.show_update(ended(
+                            queqiao_display::UpdateStage::Installing,
+                            &version,
+                            &notes,
+                            "",
+                        ));
+                    } else if by_hand {
+                        notify(
+                            false,
+                            trf(
+                                "Installing Queqiao {version}. Queqiao closes for a moment and starts again.\n\n{notes}",
                                 &[("version", &version), ("notes", &notes)],
                             ),
-                        )
-                    } else {
-                        settings.auto_update
-                    };
+                        );
+                    }
                     if install {
                         match links.service.as_mut() {
                             // The service replaces its programs and starts this agent again.
@@ -668,6 +731,14 @@ pub(crate) fn run_account(
                                     service, &installer, &version, &manifest, &signature, lines,
                                 ) {
                                     lines.push(format!("updates: {error}"));
+                                    if update_window {
+                                        ui.show_update(ended(
+                                            queqiao_display::UpdateStage::Failed,
+                                            &version,
+                                            "",
+                                            &error,
+                                        ));
+                                    }
                                 }
                             }
                             None => match update::apply(&installer, &version) {
@@ -677,8 +748,19 @@ pub(crate) fn run_account(
                                     ));
                                     break;
                                 }
-                                Err(error) => lines
-                                    .push(format!("updates: the installer did not start: {error}")),
+                                Err(error) => {
+                                    lines.push(format!(
+                                        "updates: the installer did not start: {error}"
+                                    ));
+                                    if update_window {
+                                        ui.show_update(ended(
+                                            queqiao_display::UpdateStage::Failed,
+                                            &version,
+                                            "",
+                                            &error,
+                                        ));
+                                    }
+                                }
                             },
                         }
                     }
@@ -1150,6 +1232,25 @@ fn password_problem(error: &str) -> String {
 }
 
 /// A message for the person at this PC, on a thread of its own (the agent goes on meanwhile).
+/// The update window's view of the look under way.
+fn update_view(progress: &crate::update_progress::Progress) -> queqiao_display::UpdateView {
+    use crate::update_progress::Stage;
+    queqiao_display::UpdateView {
+        stage: match progress.stage {
+            Stage::Idle | Stage::Checking => queqiao_display::UpdateStage::Checking,
+            Stage::Downloading => queqiao_display::UpdateStage::Downloading,
+            Stage::Verifying => queqiao_display::UpdateStage::Verifying,
+        },
+        current: queqiao_core::VERSION.to_string(),
+        version: progress.version.clone(),
+        notes: progress.notes.clone(),
+        done: progress.done,
+        total: progress.total,
+        speed: progress.speed(),
+        error: String::new(),
+    }
+}
+
 fn notify(error: bool, text: String) {
     std::thread::spawn(move || {
         let title = queqiao_core::text::tr("Queqiao");

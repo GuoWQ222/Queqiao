@@ -92,6 +92,8 @@ pub struct Presence {
     version: String,
     /// Queqiao's own icon, for the tray.
     icon: HICON,
+    /// The update window, while an update the person asked for is shown.
+    update: Option<crate::update_window::UpdateWindow>,
 }
 
 impl Presence {
@@ -157,6 +159,7 @@ impl Presence {
             banner_may_hide: false,
             prompt: None,
             help: None,
+            update: None,
             help_invitation: String::new(),
             help_status: None,
             menu: Tray::new(
@@ -506,6 +509,47 @@ impl Presence {
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
+    /// The update window showing `view` (made, or brought up to date); false when it could not be made (the agent
+    /// then says how the update went in a message instead).
+    pub fn show_update(&mut self, view: &crate::UpdateView) -> bool {
+        match &self.update {
+            Some(window) => {
+                window.set_view(view);
+                true
+            }
+            None => match crate::update_window::UpdateWindow::new(view) {
+                Ok(window) => {
+                    self.update = Some(window);
+                    true
+                }
+                Err(error) => {
+                    eprintln!("Queqiao: the update window: {error}");
+                    false
+                }
+            },
+        }
+    }
+
+    /// The update window in front (asked for again while it is open).
+    pub fn raise_update(&self) {
+        if let Some(window) = &self.update {
+            window.raise();
+        }
+    }
+
+    /// Whether the update window is open.
+    pub fn update_shown(&self) -> bool {
+        self.update.is_some()
+    }
+
+    /// A picture of the update window (tests).
+    pub fn save_update_picture(&self, path: &std::path::Path) -> std::io::Result<()> {
+        match &self.update {
+            Some(window) => window.save_picture(path),
+            None => Err(std::io::Error::other("no update window")),
+        }
+    }
+
     /// The account's name, as the main window shows it.
     pub fn set_user(&mut self, user: &str) {
         self.user = user.to_string();
@@ -709,6 +753,16 @@ impl Presence {
                     _ => {}
                 }
             }
+        }
+        // The update window's buttons, and its closing.
+        if let Some(action) = self.update.as_ref().and_then(|window| window.take()) {
+            return Some(match action {
+                crate::UpdateAction::Retry => PresenceEvent::UpdateRetry,
+                crate::UpdateAction::Hide | crate::UpdateAction::Close => {
+                    self.update = None;
+                    PresenceEvent::UpdateClosed
+                }
+            });
         }
         let mut commands: Vec<u16> = pumped.into_iter().collect();
         for hwnd in [

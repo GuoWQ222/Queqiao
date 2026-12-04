@@ -60,6 +60,8 @@ pub struct Updater {
     results: Receiver<Found>,
     /// The account loop's side of the account server's copy of the feed (crate::update_copy).
     link: crate::update_copy::Link,
+    /// How far a look has come (the update window).
+    progress: crate::update_progress::Shared,
 }
 
 impl Updater {
@@ -68,6 +70,8 @@ impl Updater {
         let (requests, wanted) = mpsc::channel::<()>();
         let (found, results) = mpsc::channel();
         let (asker, link) = crate::update_copy::pair();
+        let progress = crate::update_progress::Shared::default();
+        let shown = progress.clone();
         let feed = feed();
         // Tests look sooner (builds with the `test-switches` feature only).
         let first_check = if cfg!(feature = "test-switches") {
@@ -90,7 +94,8 @@ impl Updater {
                         Err(RecvTimeoutError::Timeout) => false,
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
-                    let result = look(&feed, &asker, by_hand, through_service);
+                    let result = look(&feed, &asker, by_hand, through_service, &shown);
+                    shown.idle();
                     wait = if matches!(result, Found::Failed { .. }) {
                         AFTER_FAILURE
                     } else {
@@ -105,6 +110,7 @@ impl Updater {
             requests,
             results,
             link,
+            progress,
         }
     }
 
@@ -131,6 +137,11 @@ impl Updater {
     pub fn try_result(&self) -> Option<Found> {
         self.results.try_recv().ok()
     }
+
+    /// How far the look under way has come (Idle between looks).
+    pub fn progress(&self) -> crate::update_progress::Progress {
+        self.progress.get()
+    }
 }
 
 fn look(
@@ -138,7 +149,9 @@ fn look(
     asker: &crate::update_copy::Asker,
     by_hand: bool,
     through_service: bool,
+    progress: &crate::update_progress::Shared,
 ) -> Found {
+    progress.checking();
     let newest_seen = read_text("UpdateNewestPublished")
         .and_then(|text| text.parse::<u64>().ok())
         .unwrap_or(0);
@@ -157,7 +170,18 @@ fn look(
             }
         }
         Ok((Some(offer), from)) => {
-            match queqiao_update::download(from.as_deref(), &offer.manifest, &folder()) {
+            progress.downloading(
+                &offer.manifest.version,
+                &offer.manifest.notes,
+                offer.manifest.size,
+            );
+            let downloaded = queqiao_update::download_with(
+                from.as_deref(),
+                &offer.manifest,
+                &folder(),
+                &mut |done| progress.downloaded(done),
+            );
+            match downloaded {
                 Ok(installer) => Found::Ready {
                     version: offer.manifest.version,
                     notes: offer.manifest.notes,

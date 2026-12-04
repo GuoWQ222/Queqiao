@@ -63,6 +63,16 @@ fn parse(url: &str) -> Result<Address, String> {
 
 /// The body of `url` (status 200 only, at most `limit` bytes, all of it within `within`).
 pub fn fetch(url: &str, limit: u64, within: std::time::Duration) -> Result<Vec<u8>, String> {
+    fetch_with(url, limit, within, &mut |_| {})
+}
+
+/// [`fetch`], telling `progress` the bytes received so far after each read.
+pub fn fetch_with(
+    url: &str,
+    limit: u64,
+    within: std::time::Duration,
+    progress: &mut dyn FnMut(u64),
+) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
     let address = parse(url)?;
     let failed = |what: &str| {
@@ -150,6 +160,7 @@ pub fn fetch(url: &str, limit: u64, within: std::time::Duration) -> Result<Vec<u
             if started.elapsed() > within {
                 return Err(format!("{url}: not done within {} s", within.as_secs()));
             }
+            progress(body.len() as u64);
         }
         Ok(body)
     }

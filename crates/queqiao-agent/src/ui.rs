@@ -62,6 +62,11 @@ enum Command {
     TestSettings(Sender<Vec<String>>),
     /// A notification (Windows: a toast of Queqiao's own).
     Notify(Notice),
+    /// The update window showing this (opened if it is not); when it cannot be opened, the presence's UpdateClosed
+    /// comes back as if it was closed (the agent then tells how the update went in messages).
+    ShowUpdate(queqiao_display::UpdateView),
+    /// The update window in front.
+    RaiseUpdate,
 }
 
 /// The privacy screen over all monitors (`area` None), or for tests a square of `color` (0x00BBGGRR).
@@ -264,6 +269,15 @@ impl Ui {
     }
 
     /// A notification with a heading (a security notice: `Notice::security`, `Notice::account`).
+    /// The update window showing `view`.
+    pub fn show_update(&self, view: queqiao_display::UpdateView) {
+        self.send(Command::ShowUpdate(view));
+    }
+
+    pub fn raise_update(&self) {
+        self.send(Command::RaiseUpdate);
+    }
+
     pub fn notice(&self, notice: Notice) {
         self.send(Command::Notify(notice));
     }
@@ -432,6 +446,12 @@ fn run(
                 Ok(Command::Transfers(rows)) => presence.set_transfers(rows),
                 Ok(Command::Connections(rows)) => presence.set_connections(rows),
                 Ok(Command::Notify(notice)) => presence.notify(&notice),
+                Ok(Command::ShowUpdate(view)) => {
+                    if !presence.show_update(&view) {
+                        let _ = events.send(PresenceEvent::UpdateClosed);
+                    }
+                }
+                Ok(Command::RaiseUpdate) => presence.raise_update(),
                 Ok(Command::MainPictures(folder, reply)) => {
                     let _ = reply.send(
                         presence

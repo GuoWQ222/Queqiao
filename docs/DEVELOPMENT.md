@@ -95,16 +95,34 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   PC, never in this repository); its public half, printed and saved as `<file>.pub`, goes into
   `queqiao_update::RELEASE_KEY`, the only key shipping builds trust. `queqiao-setup release --key <file> --installer
   <file> --version <x.y.z> --output <folder>` asks for the passphrase and writes the signed manifest
-  (`release-package` the same for a .deb or an .rpm). Signed with the release key, a manifest names its installer's
-  download address on the release, `releases/download/v<x.y.z>/<file>` (`--url` sets another, `--url ""` beside the
-  manifest). Test builds trust `TEST_KEY` instead (`release-key --dpapi`, kept on the build PC for the update tests);
+  (`release-package` the same for a .deb, an .rpm or an .apk). Signed with the release key, a manifest names its
+  installer's download address on the release, `releases/download/v<x.y.z>/<file>` (`--url` sets another, `--url ""`
+  beside the manifest). `queqiao-setup release-all --key <file> --version <x.y.z> --installers <folder> --url
+  <address> --output <folder> [--notes-file <file>]` signs every installer of the version found in the folder
+  (`queqiao-setup-<x.y.z>.exe`, the .deb, the .rpm, `queqiao-<x.y.z>.apk`) after one passphrase, each manifest naming
+  `<address><file>`. Test builds trust `TEST_KEY` instead (`release-key --dpapi`, kept on the build PC for the update tests);
   `scripts\package.ps1` and `package_linux.sh` fail if a shipping program holds it.
-- **The update feed** is the repository's `update/` folder (2026-11-29; the release holds only the installers): to
-  publish a version, upload its installers to its release, then commit its three manifests and their `.sig` files to
-  `update/` on main. The programs read them at `raw.githubusercontent.com/GuoWQ222/Queqiao/main/update/`. When that
-  cannot be reached they ask the account server, which keeps the same files in `<data>/update/` (copy them there too;
-  the programs check the signature themselves). Builds before 2026-11-29 read the latest release's files instead: the
-  first release after them carries the manifests and signatures there as well.
+- **The update feed** (2026-12-05) is the shared `update` folder of the Queqiao library on the cloud drive releases are
+  published to (Seafile; `queqiao_update::FEED`). Each version's installers go in a folder of their own named after it
+  (`/<x.y.z>`), shared; a shared folder's file downloads at `<share>/files/?dl=1&p=/<file>`. To publish a version:
+  upload its installers to `/<x.y.z>` and share that folder; `release-all` with `--url <share>/files/?dl=1&p=/`; put
+  the manifests and their `.sig` files in `/update` (replacing the last version's) and in `/<x.y.z>`; then download
+  each manifest and installer from the feed without logging in and compare their SHA-256. The drive answers a file it
+  does not have with a web page (HTTP 200): the programs say so ("a web page came instead") rather than call it a bad
+  signature. "Check for updates" opens the update window (the magpies' bridge fills as the installer comes down) and
+  installs a later version by itself; the daily look installs only when updates may install by themselves. When the
+  feed cannot be reached the programs ask the account server, which keeps the same files in `<data>/update/` (copy
+  them there too; the programs check the signature themselves). Builds from 2026-11-29 to 2026-12-05 read the
+  repository's `update/` folder (`GITHUB_FEED`) and builds before them the latest release's files: the first release
+  on the cloud drive also puts its manifests there, naming the cloud drive's downloads, so they move over.
+- **Android** (not the Google Play build, which Google Play updates): "Check for updates" in the device list's menu
+  reads `queqiao-update-apk.json` from the same feed (`Updates.kt`), has the core check it (`queqiao-mobile`
+  `update.rs`: the release key, not older than the newest seen, a later version, an .apk over HTTPS), downloads the APK,
+  checks its size and SHA-256 and hands it to Android's installer, which asks the person to confirm. Its version is
+  the workspace's (`versionCode` major * 10000 + minor * 100 + patch). Android installs an APK over the app only when
+  both are signed with the same key. Release APKs are signed with the debug key of the PC that builds them for now
+  (`build.gradle.kts`), so only APKs from that PC update each other; a release keystore, kept out of this repository,
+  is to replace it, and an app signed with a debug key must then be uninstalled once.
 
 ## The server
 

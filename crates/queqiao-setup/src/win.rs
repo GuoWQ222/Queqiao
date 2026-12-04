@@ -37,6 +37,9 @@
 //!   for that installer: the installer as queqiao-setup-<x.y.z>.exe, queqiao-update.json and its signature.
 //! - `release-package --key <file> --package <name> --size <bytes> --sha256 <hex> --version <x.y.z> --output <folder>`:
 //!   the manifest and signature for a Linux package (queqiao-update-deb.json or -rpm.json); the package goes beside.
+//! - `release-all --key <file> --version <x.y.z> --installers <folder> --url <address> --output <folder>
+//!   [--notes-file <file>]`: a whole release after one passphrase: the manifest and signature of each installer of
+//!   <x.y.z> in <folder>, each downloaded from <address><its name>.
 
 use crate::{display_driver, gamepad_driver, install, payload, service_update};
 
@@ -78,6 +81,7 @@ pub(crate) fn main() {
         Some("release-key") => Some(release_key as fn(&[String]) -> Result<String, String>),
         Some("release") => Some(release as fn(&[String]) -> Result<String, String>),
         Some("release-package") => Some(release_package as fn(&[String]) -> Result<String, String>),
+        Some("release-all") => Some(release_all as fn(&[String]) -> Result<String, String>),
         _ => None,
     };
     if let Some(tool) = tool {
@@ -873,6 +877,100 @@ fn release_package(args: &[String]) -> Result<String, String> {
         } else {
             &address
         }
+    ))
+}
+
+/// `release-all --key <file> --version <x.y.z> --installers <folder> --url <address> --output <folder>
+/// [--notes-file <file>]`: a whole release signed after one passphrase (the user, 2026-12-05: releases go up to the cloud
+/// drive as soon as they are ready, the passphrase typed once each time): the manifest and signature of each installer
+/// of <x.y.z> in <folder> (Windows' setup, the .deb, the .rpm, the .pkg, the .apk, by their release names; those there),
+/// each downloaded from `<address><its name>` (the version's shared folder, `...files/?dl=1&p=/`).
+fn release_all(args: &[String]) -> Result<String, String> {
+    let usage = "usage: queqiao-setup release-all --key <file> --version <x.y.z> --installers <folder> --url <address> --output <folder> [--notes-file <file>]";
+    let values = named(
+        args,
+        &[
+            "--key",
+            "--version",
+            "--installers",
+            "--url",
+            "--output",
+            "--notes-file",
+        ],
+    )?;
+    let [
+        Some(key),
+        Some(version),
+        Some(installers),
+        Some(url),
+        Some(output),
+        notes_file,
+    ] = &values[..]
+    else {
+        return Err(usage.into());
+    };
+    if queqiao_update::parse_version(version).is_none() {
+        return Err(format!("not major.minor.patch: {version}"));
+    }
+    let notes = match notes_file {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("{path}: {e}"))?
+            .trim()
+            .to_string(),
+        None => String::new(),
+    };
+    let folder = PathBuf::from(installers);
+    let names = queqiao_update::installer_names(version);
+    let present: Vec<&String> = names
+        .iter()
+        .filter(|name| folder.join(name).is_file())
+        .collect();
+    if present.is_empty() {
+        return Err(format!(
+            "no installer of {version} in {installers} ({})",
+            names.join(", ")
+        ));
+    }
+    // Read them all before the passphrase is asked: a missing file fails before anyone types it.
+    let files = present
+        .iter()
+        .map(|name| {
+            std::fs::read(folder.join(name))
+                .map(|bytes| (name.as_str(), bytes))
+                .map_err(|e| format!("{name}: {e}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let key = read_release_key(key)?;
+    let public = queqiao_update::release::public_key(&key)?;
+    let out = PathBuf::from(output);
+    std::fs::create_dir_all(&out).map_err(|e| format!("{output}: {e}"))?;
+    let mut signed = Vec::new();
+    for (name, bytes) in &files {
+        let (manifest_name, manifest, signature) = queqiao_update::release::sign_file(
+            &key,
+            version,
+            name,
+            bytes,
+            &notes,
+            &format!("{url}{name}"),
+        )?;
+        std::fs::write(out.join(manifest_name), &manifest)
+            .map_err(|e| format!("{manifest_name}: {e}"))?;
+        std::fs::write(
+            out.join(format!("{manifest_name}.sig")),
+            signature.as_bytes(),
+        )
+        .map_err(|e| format!("{manifest_name}.sig: {e}"))?;
+        signed.push(format!("{manifest_name} ({name})"));
+    }
+    let matches = if public == queqiao_update::TRUSTED_KEY {
+        "the key this build trusts"
+    } else {
+        "NOT the key this build trusts"
+    };
+    Ok(format!(
+        "{version}: {} in {output} (signed by {public}: {matches}); the installers from {url}",
+        signed.join(", ")
     ))
 }
 

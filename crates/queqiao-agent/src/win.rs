@@ -520,11 +520,6 @@ pub(crate) fn open_folder(folder: &std::path::Path) {
     );
 }
 
-/// The owner of a message box shown without a window of its own.
-pub(crate) fn no_owner() -> windows::Win32::Foundation::HWND {
-    windows::Win32::Foundation::HWND::default()
-}
-
 /// The picture to encode next (docs/LINUX.md): a texture on the screen's GPU here, an image in memory on Linux.
 pub(crate) type Latest = ID3D11Texture2D;
 

@@ -689,7 +689,7 @@ extern "system" fn wizard_proc(
 }
 
 /// A vertical gradient from `top` to `bottom` over `area`.
-fn gradient(dc: HDC, area: &RECT, top: u32, bottom: u32) {
+pub(crate) fn gradient(dc: HDC, area: &RECT, top: u32, bottom: u32) {
     let channel = |color: u32, shift: u32| (((color >> shift) & 0xFF) as u16) << 8;
     let vertex = |x: i32, y: i32, color: u32| TRIVERTEX {
         x,

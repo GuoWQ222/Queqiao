@@ -5,17 +5,21 @@
 //! not the manifest's. Only a later version than this build's is taken, and only from a manifest published no earlier
 //! than the newest one this PC has seen (an old feed served again cannot hold back a later release once seen).
 //!
-//! The feed is the repository's `update/` folder ([`FEED`]; the user, 2026-11-29: the release holds only the
-//! installers). The account server keeps a copy for when that cannot be reached (`ServerMessage::Update`, checked here
-//! with [`check_raw`]). The installer comes from the address the manifest names ([`Manifest::url`], the release's
-//! download), or from beside the manifest for a manifest without one (before 2026-11-29; tests). Builds before then
-//! read `releases/latest/download/` ([`RELEASE_FEED`]): a release that is to reach them carries the feed there too.
-//! Tests point the agent at their own (HTTPS, or HTTP on this PC only). Downloads use WinHTTP on Windows and curl on Linux: the system's proxy settings and certificates,
-//! redirects followed but never from HTTPS to HTTP, limited in size and time (each step, and the whole download).
+//! The feed is a shared folder on the cloud drive releases are published to ([`FEED`]; the user, 2026-12-05: each
+//! version's installers in a folder of its own there, shared, and the programs find the latest by themselves). The
+//! account server keeps a copy for when that cannot be reached (`ServerMessage::Update`, checked here with
+//! [`check_raw`]). The installer comes from the address the manifest names ([`Manifest::url`]: the file in its
+//! version's shared folder), or from beside the manifest for a manifest without one (before 2026-11-29; tests). Builds
+//! from 2026-11-29 to 2026-12-05 read the repository's `update/` folder ([`GITHUB_FEED`]), and builds before then
+//! `releases/latest/download/` ([`RELEASE_FEED`]): a release that is to reach them carries the feed there too.
+//! Tests point the agent at their own (HTTPS, or HTTP on this PC only). Downloads use WinHTTP on Windows and curl on
+//! Linux: the system's proxy settings and certificates, redirects followed but never from HTTPS to HTTP, limited in
+//! size and time (each step, and the whole download), the bytes so far told as they come (the update window).
 //!
 //! Linux packages have manifests of their own beside Windows' ([`MANIFEST_DEB`], [`MANIFEST_RPM`]), the same form and
 //! the same key, naming a .deb or an .rpm; so has the macOS installer package ([`MANIFEST_PKG`], a .pkg; downloads with
-//! curl as on Linux).
+//! curl as on Linux) and the Android app ([`MANIFEST_APK`], an .apk: the app fetches it itself and checks it through
+//! queqiao-mobile).
 
 #[cfg(windows)]
 mod fetch;
@@ -25,7 +29,7 @@ mod fetch;
 pub mod release;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use fetch::fetch;
+pub use fetch::{fetch, fetch_with};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -49,8 +53,12 @@ pub const TRUSTED_KEY: &str = if cfg!(feature = "test-key") {
     RELEASE_KEY
 };
 
-/// The update feed: the manifests and signatures in the repository's `update/` folder (main).
-pub const FEED: &str = "https://raw.githubusercontent.com/GuoWQ222/Queqiao/main/update/";
+/// The update feed: the manifests and signatures in the cloud drive's shared `update` folder, which each release
+/// replaces. A file of it is `<this><name>` (Seafile: the shared folder's `files/?p=/<name>`, `dl=1` for the file
+/// itself, `p` last so the address ends in the name).
+pub const FEED: &str = "https://cloud.tsinghua.edu.cn/d/33f0b8fe32f747f8893a/files/?dl=1&p=/";
+/// The feed of builds from 2026-11-29 to 2026-12-05: the repository's `update/` folder (main).
+pub const GITHUB_FEED: &str = "https://raw.githubusercontent.com/GuoWQ222/Queqiao/main/update/";
 /// The feed of builds before 2026-11-29: the latest release's files.
 pub const RELEASE_FEED: &str = "https://github.com/GuoWQ222/Queqiao/releases/latest/download/";
 /// Where a release's installers are downloaded: `<this>v<version>/<file>` ([`release_url`]).
@@ -62,6 +70,8 @@ pub const MANIFEST_DEB: &str = "queqiao-update-deb.json";
 pub const MANIFEST_RPM: &str = "queqiao-update-rpm.json";
 /// macOS: the manifest for the installer package (.pkg).
 pub const MANIFEST_PKG: &str = "queqiao-update-pkg.json";
+/// Android: the manifest for the app (.apk), read by the app itself (mobile/android Updates.kt).
+pub const MANIFEST_APK: &str = "queqiao-update-apk.json";
 /// The most an installer may be.
 pub const MAX_INSTALLER: u64 = 256 << 20;
 /// The most a manifest or signature may be.
@@ -110,13 +120,15 @@ pub fn release_url(version: &str, file: &str) -> String {
 }
 
 /// The file names a release's installers have: Windows' setup, the .deb and the .rpm (as scripts/package_linux.sh
-/// names them) and the macOS package (scripts/package_macos.sh). A manifest names one of them, nothing else.
-pub fn installer_names(version: &str) -> [String; 4] {
+/// names them), the macOS package (scripts/package_macos.sh) and the Android app. A manifest names one of them, nothing
+/// else.
+pub fn installer_names(version: &str) -> [String; 5] {
     [
         format!("queqiao-setup-{version}.exe"),
         format!("queqiao_{version}_amd64.deb"),
         format!("queqiao-{version}-1.x86_64.rpm"),
         format!("Queqiao-{version}.pkg"),
+        format!("queqiao-{version}.apk"),
     ]
 }
 
@@ -344,6 +356,12 @@ pub fn check_manifest(
 ) -> Result<Checked, String> {
     check_feed(feed)?;
     let raw = fetch(&format!("{feed}{manifest}"), MAX_SMALL, SMALL_TIME)?;
+    // The cloud drive answers a file it does not have with a web page (HTTP 200).
+    if raw.trim_ascii_start().starts_with(b"<") {
+        return Err(format!(
+            "the update feed has no {manifest} (a web page came instead)"
+        ));
+    }
     let signature = fetch(&format!("{feed}{manifest}.sig"), MAX_SMALL, SMALL_TIME)?;
     let signature = String::from_utf8(signature).map_err(|_| "the update signature is not text")?;
     check_raw(raw, &signature, current, newest_seen)
@@ -388,8 +406,19 @@ pub fn download(
     manifest: &Manifest,
     folder: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
+    download_with(feed, manifest, folder, &mut |_| {})
+}
+
+/// [`download`], telling `progress` the bytes downloaded so far as they come (the update window's progress).
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub fn download_with(
+    feed: Option<&str>,
+    manifest: &Manifest,
+    folder: &std::path::Path,
+    progress: &mut dyn FnMut(u64),
+) -> Result<std::path::PathBuf, String> {
     let address = installer_address(feed, manifest)?;
-    let bytes = fetch(&address, manifest.size, INSTALLER_TIME)?;
+    let bytes = fetch_with(&address, manifest.size, INSTALLER_TIME, progress)?;
     check_installer(manifest, &bytes)?;
     std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let path = folder.join(&manifest.installer);
@@ -630,6 +659,32 @@ mod tests {
                 "{case:?}"
             );
         }
+    }
+
+    /// The cloud drive's addresses (a shared folder's file, `p` last) are a feed and an installer's download as any.
+    #[test]
+    fn the_cloud_drives_addresses_are_taken() {
+        assert!(check_feed(FEED).is_ok() && check_feed(GITHUB_FEED).is_ok());
+        let folder = "https://cloud.tsinghua.edu.cn/d/0123456789abcdef0123/files/?dl=1&p=/";
+        assert!(
+            check_download(
+                &format!("{folder}queqiao-setup-0.2.0.exe"),
+                "queqiao-setup-0.2.0.exe"
+            )
+            .is_ok()
+        );
+        assert!(check_download(&format!("{folder}queqiao-0.2.0.apk"), "queqiao-0.2.0.apk").is_ok());
+        assert!(
+            check_download(&format!("{folder}x/queqiao-0.2.0.apk"), "queqiao-0.2.0.apk").is_ok()
+        );
+        assert!(
+            check_download(
+                &format!("{folder}queqiao-0.2.0.apk&p=/y"),
+                "queqiao-0.2.0.apk"
+            )
+            .is_err()
+        );
+        assert!(installer_names("0.2.0").contains(&"queqiao-0.2.0.apk".to_string()));
     }
 
     #[test]

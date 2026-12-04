@@ -15,6 +15,7 @@ pub(crate) mod login;
 pub(crate) mod main_view;
 pub(crate) mod presence;
 pub(crate) mod theme;
+pub(crate) mod update;
 
 /// A display error (Windows: `windows::core::Error`): its text, as `message()` gives Windows'.
 #[derive(Clone, Debug)]

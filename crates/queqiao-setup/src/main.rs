@@ -29,6 +29,8 @@
 //!   for that installer: the installer as queqiao-setup-<x.y.z>.exe, queqiao-update.json and its signature.
 //! - `release-package --key <file> --package <name> --size <bytes> --sha256 <hex> --version <x.y.z> --output <folder>`:
 //!   the manifest and signature for a Linux package (queqiao-update-deb.json or -rpm.json); the package goes beside.
+//! - `release-all --key <file> --version <x.y.z> --installers <folder> --url <address> --output <folder>
+//!   [--notes-file <file>]`: every installer of a release signed after one passphrase (see win.rs).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]

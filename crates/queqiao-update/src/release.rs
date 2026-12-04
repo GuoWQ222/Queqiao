@@ -146,9 +146,10 @@ pub fn sign(
     sign_manifest(pkcs8, &manifest)
 }
 
-/// The manifest for a Linux or macOS package built elsewhere (a .deb, an .rpm or a .pkg: its file name in the feed, its
-/// size and SHA-256), so that only those reach the machine with the release key; its file name in the feed
-/// ([`crate::MANIFEST_DEB`], [`crate::MANIFEST_RPM`] or [`crate::MANIFEST_PKG`]), the manifest and its signature.
+/// The manifest for a Linux, macOS or Android package built elsewhere (a .deb, an .rpm, a .pkg or an .apk: its file name
+/// in the feed, its size and SHA-256), so that only those reach the machine with the release key; its file name in the
+/// feed ([`crate::MANIFEST_DEB`], [`crate::MANIFEST_RPM`], [`crate::MANIFEST_PKG`] or [`crate::MANIFEST_APK`]), the
+/// manifest and its signature.
 pub fn sign_package(
     pkcs8: &[u8],
     version: &str,
@@ -167,15 +168,17 @@ pub fn sign_package(
         crate::MANIFEST_RPM
     } else if package.ends_with(".pkg") {
         crate::MANIFEST_PKG
+    } else if package.ends_with(".apk") {
+        crate::MANIFEST_APK
     } else {
-        return Err(format!("{package}: not a .deb, an .rpm or a .pkg"));
+        return Err(format!("{package}: not a .deb, an .rpm, a .pkg or an .apk"));
     };
     if !crate::installer_names(version)[1..]
         .iter()
         .any(|name| name == package)
     {
         return Err(format!(
-            "{package}: not a name a Linux or macOS package of {version} has ({})",
+            "{package}: not a name a Linux, macOS or Android package of {version} has ({})",
             crate::installer_names(version)[1..].join(", ")
         ));
     }
@@ -203,6 +206,33 @@ pub fn sign_package(
     }
     let (bytes, signature) = sign_manifest(pkcs8, &manifest)?;
     Ok((name, bytes, signature))
+}
+
+/// The manifest of any of a release's installers from its bytes (`name`: its release name, one of
+/// [`crate::installer_names`]): [`sign`] for Windows' setup, [`sign_package`] for the others; its file name in the feed,
+/// the manifest and its signature.
+pub fn sign_file(
+    pkcs8: &[u8],
+    version: &str,
+    name: &str,
+    bytes: &[u8],
+    notes: &str,
+    url: &str,
+) -> Result<(&'static str, Vec<u8>, String), String> {
+    if name == format!("queqiao-setup-{version}.exe") {
+        let (manifest, signature) = sign(pkcs8, version, bytes, notes, url)?;
+        return Ok((crate::MANIFEST, manifest, signature));
+    }
+    let sha256 = hex(&Sha256::digest(bytes));
+    sign_package(
+        pkcs8,
+        version,
+        name,
+        bytes.len() as u64,
+        &sha256,
+        notes,
+        url,
+    )
 }
 
 fn sign_manifest(pkcs8: &[u8], manifest: &Manifest) -> Result<(Vec<u8>, String), String> {
@@ -351,6 +381,28 @@ mod tests {
         assert!(sign_package(&key, "0.2.0", "../x.deb", 10, &sha, "", "").is_err());
         assert!(sign_package(&key, "0.2.0", "x.exe", 10, &sha, "", "").is_err());
         assert!(sign_package(&key, "0.2.0", "x.rpm", 10, "ABC", "", "").is_err());
+        // Any installer from its bytes, each with its own manifest; an address in the cloud drive's form.
+        let folder = "https://cloud.tsinghua.edu.cn/d/0123456789abcdef0123/files/?dl=1&p=/";
+        for (file, manifest_name) in [
+            ("queqiao-setup-0.2.0.exe", crate::MANIFEST),
+            ("queqiao-0.2.0.apk", crate::MANIFEST_APK),
+            ("queqiao-0.2.0-1.x86_64.rpm", crate::MANIFEST_RPM),
+        ] {
+            let address = format!("{folder}{file}");
+            let (name, manifest, signature) =
+                sign_file(&key, "0.2.0", file, &package, "notes", &address).unwrap();
+            assert_eq!(name, manifest_name);
+            let verified =
+                crate::verify_manifest_with(&public_key(&key).unwrap(), &manifest, &signature)
+                    .unwrap();
+            assert_eq!(
+                (verified.installer.as_str(), verified.url.as_str()),
+                (file, address.as_str())
+            );
+            assert!(crate::check_installer(&verified, &package).is_ok());
+        }
+        assert!(sign_file(&key, "0.2.0", "queqiao-0.3.0.apk", &package, "", "").is_err());
+        assert!(sign_file(&key, "0.2.0", "queqiao-setup-0.3.0.exe", &package, "", "").is_err());
         // The macOS package: its own manifest, its own name.
         let (name, _, _) =
             sign_package(&key, "0.2.0", "Queqiao-0.2.0.pkg", 10, &sha, "", "").unwrap();

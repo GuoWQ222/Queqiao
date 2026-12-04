@@ -98,6 +98,10 @@ pub(super) enum Action {
     OpenReceived,
     ClearTransfers,
     Account,
+    /// A button of the update window.
+    Update(crate::UpdateAction),
+    /// The update window was closed (its frame's button, Esc).
+    UpdateClosed,
 }
 
 /// What the main window shows (kept also while it is closed).
@@ -156,6 +160,9 @@ pub struct Presence {
     prompt: Option<ConsentPrompt>,
     help: Option<Opened>,
     main: Option<Opened>,
+    /// The update window and what it shows, while an update the person asked for is shown.
+    update: Option<Opened>,
+    update_view: Arc<Mutex<crate::UpdateView>>,
     /// The main window is on screen (false once the person closed it).
     main_open: Arc<AtomicBool>,
     shown: Arc<Mutex<Shown>>,
@@ -205,6 +212,8 @@ impl Presence {
             prompt: None,
             help: None,
             main: None,
+            update: None,
+            update_view: Arc::new(Mutex::new(crate::UpdateView::checking(""))),
             main_open: Arc::new(AtomicBool::new(false)),
             shown: Arc::new(Mutex::new(Shown {
                 page: Page::Devices,
@@ -496,6 +505,45 @@ impl Presence {
         }
     }
 
+    /// The update window showing `view` (opened, or brought up to date); false when it could not be opened (the agent
+    /// then says how the update went in a message instead).
+    pub fn show_update(&mut self, view: &crate::UpdateView) -> bool {
+        if let Ok(mut shown) = self.update_view.lock() {
+            *shown = view.clone();
+        }
+        if self.update.is_none() {
+            let window =
+                super::update::UpdateWindowView::new(self.update_view.clone(), self.sender.clone());
+            match gui::open(Box::new(window)) {
+                Ok(opened) => self.update = Some(opened),
+                Err(error) => {
+                    eprintln!("Queqiao: the update window: {error}");
+                    return false;
+                }
+            }
+        }
+        gui::repaint();
+        true
+    }
+
+    /// The update window in front (asked for again while it is open): egui raises a window as it opens it only.
+    pub fn raise_update(&self) {
+        gui::repaint();
+    }
+
+    /// Whether the update window is open.
+    pub fn update_shown(&self) -> bool {
+        self.update.is_some()
+    }
+
+    /// A picture of the update window (tests).
+    pub fn save_update_picture(&self, path: &std::path::Path) -> std::io::Result<()> {
+        match &self.update {
+            Some(window) => window.save_picture(path),
+            None => Err(std::io::Error::other("no update window")),
+        }
+    }
+
     pub fn set_user(&mut self, user: &str) {
         if let Ok(mut shown) = self.shown.lock() {
             shown.user = user.to_string();
@@ -715,6 +763,11 @@ impl Presence {
             }
             Action::OpenReceived => Some(PresenceEvent::OpenReceivedFiles),
             Action::ClearTransfers => Some(PresenceEvent::ClearTransfers),
+            Action::Update(crate::UpdateAction::Retry) => Some(PresenceEvent::UpdateRetry),
+            Action::Update(_) | Action::UpdateClosed => {
+                self.update = None;
+                Some(PresenceEvent::UpdateClosed)
+            }
             Action::Account => match self.menu.account {
                 AccountState::LoggedOut => self.choose(MENU_LOGIN),
                 _ => dialogs::confirm(

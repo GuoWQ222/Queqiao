@@ -67,6 +67,10 @@ mod title_bar;
 #[cfg(windows)]
 mod toast;
 mod tray;
+/// The update window's picture and words, on every platform.
+mod update_art;
+#[cfg(windows)]
+mod update_window;
 /// Where the picture lies in its window: fitted, or at its own size and scrolled (pure: tested on every system).
 mod view;
 #[cfg(windows)]
@@ -127,6 +131,19 @@ pub use setup_wizard::{SetupWizard, WizardAction, WizardPage, WizardSetup};
 #[cfg(windows)]
 pub use toast::show_alone as show_notification;
 pub use tray::{MIN_FIXED_CODE, TEST_MENU_LOGIN, TEST_MENU_TERMINAL, TEST_MENU_UPDATE_CHECK};
+pub use update_art::{UpdateAction, UpdateStage, UpdateView};
+
+/// Tests: pictures of the update window in each of its stages (made-up figures), saved in `folder` as <name>.bmp; the
+/// names.
+#[doc(hidden)]
+pub fn save_update_pictures(folder: &std::path::Path) -> std::io::Result<Vec<&'static str>> {
+    let samples = update_art::samples();
+    #[cfg(windows)]
+    update_window::save_pictures(&samples, folder)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    desktop::update::save_pictures(&samples, folder)?;
+    Ok(samples.iter().map(|(name, _)| *name).collect())
+}
 pub use view::{
     Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
     SCROLL_BAR_THUMB, SCROLL_BAR_THUMB_DRAGGED, SCROLL_BAR_THUMB_HOVER, SCROLL_BAR_TRACK,

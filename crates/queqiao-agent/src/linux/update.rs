@@ -50,6 +50,8 @@ pub struct Updater {
     results: Receiver<Found>,
     /// The account loop's side of the account server's copy of the feed (crate::update_copy).
     link: crate::update_copy::Link,
+    /// How far a look has come (the update window).
+    progress: crate::update_progress::Shared,
 }
 
 impl Updater {
@@ -58,6 +60,8 @@ impl Updater {
         let (requests, wanted) = mpsc::channel::<()>();
         let (found, results) = mpsc::channel();
         let (asker, link) = crate::update_copy::pair();
+        let progress = crate::update_progress::Shared::default();
+        let shown = progress.clone();
         let feed = feed();
         let first_check = if cfg!(feature = "test-switches") {
             setting("first_check_seconds").and_then(|value| value.parse::<u64>().ok())
@@ -85,7 +89,7 @@ impl Updater {
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
                     let result = match (manifest, through_service) {
-                        (Some(manifest), true) => look(&feed, manifest, &asker, by_hand),
+                        (Some(manifest), true) => look(&feed, manifest, &asker, by_hand, &shown),
                         (None, _) => Found::Failed {
                             error: "Queqiao was not installed from a package on this PC".into(),
                             by_hand,
@@ -96,6 +100,7 @@ impl Updater {
                             by_hand,
                         },
                     };
+                    shown.idle();
                     wait = if matches!(result, Found::Failed { .. }) {
                         AFTER_FAILURE
                     } else {
@@ -110,6 +115,7 @@ impl Updater {
             requests,
             results,
             link,
+            progress,
         }
     }
 
@@ -136,6 +142,11 @@ impl Updater {
     pub fn try_result(&self) -> Option<Found> {
         self.results.try_recv().ok()
     }
+
+    /// How far the look under way has come (Idle between looks).
+    pub fn progress(&self) -> crate::update_progress::Progress {
+        self.progress.get()
+    }
 }
 
 /// The manifest for how Queqiao is installed here (dpkg or rpm); None when not from a package.
@@ -160,7 +171,14 @@ fn config_folder() -> Option<PathBuf> {
     Some(base.join("queqiao"))
 }
 
-fn look(feed: &str, manifest: &str, asker: &crate::update_copy::Asker, by_hand: bool) -> Found {
+fn look(
+    feed: &str,
+    manifest: &str,
+    asker: &crate::update_copy::Asker,
+    by_hand: bool,
+    progress: &crate::update_progress::Shared,
+) -> Found {
+    progress.checking();
     let seen_file = config_folder().map(|folder| folder.join("update_seen.txt"));
     let newest_seen = seen_file
         .as_ref()
@@ -184,7 +202,18 @@ fn look(feed: &str, manifest: &str, asker: &crate::update_copy::Asker, by_hand: 
             by_hand,
         },
         Ok((Some(offer), from)) => {
-            match queqiao_update::download(from.as_deref(), &offer.manifest, &folder()) {
+            progress.downloading(
+                &offer.manifest.version,
+                &offer.manifest.notes,
+                offer.manifest.size,
+            );
+            let downloaded = queqiao_update::download_with(
+                from.as_deref(),
+                &offer.manifest,
+                &folder(),
+                &mut |done| progress.downloaded(done),
+            );
+            match downloaded {
                 Ok(installer) => Found::Ready {
                     version: offer.manifest.version,
                     notes: offer.manifest.notes,

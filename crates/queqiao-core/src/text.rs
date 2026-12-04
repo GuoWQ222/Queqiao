@@ -406,10 +406,44 @@ const CHINESE: &[(&str, &str)] = &[
         "鹊桥已是最新版本（{version}）。",
     ),
     (
-        "Queqiao {version} is ready to install. Queqiao closes for a moment and starts again.\n\n{notes}\n\nInstall it now?",
-        "鹊桥 {version} 已下载，可以安装。安装时鹊桥会关闭片刻，然后重新启动。\n\n{notes}\n\n现在安装吗？",
+        "Installing Queqiao {version}. Queqiao closes for a moment and starts again.\n\n{notes}",
+        "正在安装鹊桥 {version}。鹊桥会关闭片刻，然后重新启动。\n\n{notes}",
     ),
     ("The update check failed: {error}", "检查更新失败：{error}"),
+    // The update window (update_art.rs).
+    ("Queqiao update", "鹊桥更新"),
+    ("Try again", "重试"),
+    ("Looking for a newer Queqiao", "正在寻找新版鹊桥"),
+    ("Downloading Queqiao {version}", "正在下载鹊桥 {version}"),
+    ("Checking Queqiao {version}", "正在校验鹊桥 {version}"),
+    ("Installing Queqiao {version}", "正在安装鹊桥 {version}"),
+    ("Queqiao is up to date", "鹊桥已是最新版本"),
+    ("Queqiao {version} is held back", "鹊桥 {version} 暂不安装"),
+    ("The update did not come through", "更新未能完成"),
+    (
+        "Version {version} on this PC; asking where updates are published.",
+        "本机版本 {version}，正在向更新发布处查询。",
+    ),
+    ("{done} of {total}", "{done} / {total}"),
+    (
+        "Its signature and checksum are checked before it is installed.",
+        "安装前会核对它的签名和校验值。",
+    ),
+    (
+        "Queqiao closes for a moment and starts again by itself.",
+        "鹊桥会关闭片刻，然后自动重新启动。",
+    ),
+    (
+        "Version {version} is the latest.",
+        "版本 {version} 已是最新。",
+    ),
+    (
+        "It did not start on this PC and was put back. Queqiao waits for a later version.",
+        "它在本机未能正常启动，已退回原版本。鹊桥会等待更新的版本。",
+    ),
+    ("about {seconds} s left", "约剩 {seconds} 秒"),
+    ("about {minutes} min left", "约剩 {minutes} 分钟"),
+    ("What's new", "更新内容"),
     (
         "Queqiao {version} did not start on this PC and was put back. Queqiao waits for a later version.",
         "鹊桥 {version} 在这台电脑上没能启动，已恢复为原来的版本。鹊桥会等待更新的版本。",

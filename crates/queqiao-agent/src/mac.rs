@@ -439,11 +439,6 @@ pub(crate) fn open_folder(folder: &std::path::Path) {
     }
 }
 
-/// The owner of a message box shown without a window of its own.
-pub(crate) fn no_owner() -> queqiao_display::Hwnd {
-    queqiao_display::Hwnd(0)
-}
-
 /// The viewer beside this program (Queqiao.app/Contents/MacOS holds both).
 fn viewer_program() -> Option<PathBuf> {
     let here = std::env::current_exe()
