@@ -42,7 +42,12 @@ if ($Ship) {
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
     $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { "$env:USERPROFILE\.rustup" }
     $remap = @("--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$rustupHome=rustup", "--remap-path-prefix=$root=queqiao")
-    $env:CARGO_ENCODED_RUSTFLAGS = $remap -join [char]0x1F
+    # CARGO_ENCODED_RUSTFLAGS replaces the rustflags of .cargo\config.toml (Cargo takes the first source of flags it
+    # finds and merges none), so they are given again here. Without them (2026-11-28 to 12-04) the shipped programs
+    # needed the Visual C++ runtime (a new Windows 10 has none: the installer did not start, "DLL not found"
+    # 0xC0000135) and took DLLs from their own folder again. Checked in the programs below.
+    $config = @('-Ctarget-feature=+crt-static', '-Clink-arg=/DEPENDENTLOADFLAG:0x800')
+    $env:CARGO_ENCODED_RUSTFLAGS = ($config + $remap) -join [char]0x1F
     # The C libraries keep their files' paths too (libopus' checks: 260 of them in the agent): MSVC trims the start
     # of those with /d1trimfile. The flags are split at spaces, so a Cargo folder with a space in it cannot be given
     # (the check below then says so).
@@ -85,6 +90,49 @@ if ($Ship) {
         }
     }
     'no build machine folders in the programs'
+    # The DLLs a program imports (import and delay-import tables) and its DependentLoadFlags, from its PE headers.
+    function Get-PeLoad([string]$Path) {
+        $d = [IO.File]::ReadAllBytes($Path)
+        $pe = [BitConverter]::ToInt32($d, 0x3C)
+        if ([BitConverter]::ToUInt16($d, $pe + 24) -ne 0x20B) { throw "${Path}: not a 64-bit program" }
+        $count = [BitConverter]::ToUInt16($d, $pe + 6)
+        $dirs = $pe + 24 + 112
+        $sections = $pe + 24 + [BitConverter]::ToUInt16($d, $pe + 20)
+        $at = {
+            param([long]$Rva)
+            for ($i = 0; $i -lt $count; $i++) {
+                $s = $sections + 40 * $i
+                $va = [long][BitConverter]::ToUInt32($d, $s + 12)
+                $size = [Math]::Max([long][BitConverter]::ToUInt32($d, $s + 8), [long][BitConverter]::ToUInt32($d, $s + 16))
+                if ($Rva -ge $va -and $Rva -lt $va + $size) { return [int]($Rva - $va + [BitConverter]::ToUInt32($d, $s + 20)) }
+            }
+            throw ("${Path}: address 0x{0:X} in no section" -f $Rva)
+        }
+        $dlls = foreach ($table in @(@{ Index = 1; Entry = 20; Name = 12 }, @{ Index = 13; Entry = 32; Name = 4 })) {
+            $rva = [BitConverter]::ToUInt32($d, $dirs + 8 * $table.Index)
+            if (-not $rva) { continue }
+            for ($o = & $at $rva; ($name = [BitConverter]::ToUInt32($d, $o + $table.Name)) -ne 0; $o += $table.Entry) {
+                $n = & $at $name
+                [Text.Encoding]::ASCII.GetString($d, $n, [Array]::IndexOf($d, [byte]0, $n) - $n)
+            }
+        }
+        $flags = 0
+        $loadConfig = [BitConverter]::ToUInt32($d, $dirs + 8 * 10)
+        if ($loadConfig) {
+            $c = & $at $loadConfig
+            if ([BitConverter]::ToUInt32($d, $c) -ge 0x50) { $flags = [BitConverter]::ToUInt16($d, $c + 0x4E) }
+        }
+        [pscustomobject]@{ Dlls = @($dlls); DependentLoadFlags = $flags }
+    }
+    # The flags given to the build above, seen in the programs: the C runtime built in (no VCRUNTIME140.dll, nor the
+    # Universal CRT's api-ms-win-crt-* DLLs) and imports from System32 only.
+    foreach ($exe in 'queqiao-agent.exe', 'queqiao-viewer.exe', 'queqiao-service.exe', 'queqiao-setup.exe') {
+        $load = Get-PeLoad (Join-Path $Bin $exe)
+        $runtime = @($load.Dlls | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' })
+        if ($runtime.Count) { "PACKAGE_FAIL $exe needs the C runtime: $($runtime -join ', ')"; return }
+        if ($load.DependentLoadFlags -ne 0x800) { "PACKAGE_FAIL $exe takes DLLs from its own folder: DependentLoadFlags 0x{0:X}, not 0x800" -f $load.DependentLoadFlags; return }
+    }
+    'C runtime built in, DLLs from System32 only'
     # The test key is never trusted by what ships (security review 2026-11-27): its private half lies on the build PC.
     $libText = Get-Content -Raw -LiteralPath (Join-Path $root 'crates\queqiao-update\src\lib.rs')
     $testKey = [regex]::Match($libText, 'pub const TEST_KEY: &str = "([0-9a-f]{64})"').Groups[1].Value

@@ -4,6 +4,8 @@
 # /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): the programs' own imports come from System32 only, never
 # from the folder a program lies in, where someone could put a DLL of the same name next to an installer run as an
 # administrator (shown to work on the PC on 2026-11-22: a planted WTSAPI32.dll was loaded by queqiao-setup.exe).
+# scripts\package.ps1 gives both again to the shipping build (its CARGO_ENCODED_RUSTFLAGS replaces these) and checks
+# them in the programs: change both places.
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
 
 # Test builds: the programs with their options for the tests (the `test-switches` features). scripts\check.ps1 and
