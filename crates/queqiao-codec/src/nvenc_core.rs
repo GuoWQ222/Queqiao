@@ -9,8 +9,8 @@
 //! path).
 //!
 //! Used synchronously: each input is registered once, then per frame mapped, encoded, and its bitstream locked
-//! (which waits for the GPU). Settings follow NVIDIA's advice for game streaming: preset P1 with the
-//! ultra-low-latency tuning, constant bitrate with a one-frame buffer, no B-frames, an endless GOP with keyframes on
+//! (which waits for the GPU). Settings follow NVIDIA's advice for game streaming: the ultra-low-latency tuning with
+//! the sharpest of presets P4, P3 and P2 whose encode time fits the frame rate (nvenc_preset.rs), constant bitrate with a one-frame buffer, no B-frames, an endless GOP with keyframes on
 //! request, the sequence header (SPS/PPS) repeated with every keyframe, BT.709 limited range.
 
 use std::ffi::c_void;

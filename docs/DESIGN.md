@@ -86,6 +86,15 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    55.2 / 61.7, P5 37.4 / 47.1 / 57.2 / -; slow scrolling P4 within 0.1 to 2.6 dB of Media Foundation. Encode time
    for a 1080p frame (encode_probe, median / p95): Media Foundation 2.26 / 3.26 ms, P1 1.85 / 2.57, P3 2.34 / 3.47,
    P4 2.69 / 3.69, P5 3.22 / 4.13; above 60 frames a second (a 240 Hz screen leaves 4.2 ms a frame) P1 stays.
+   Replaced the same day (the user's choice, after a sweep of 1080p, 1440p and 4K at 30 to 240 fps, P1 to P4 and Media
+   Foundation, at the same actual data rate): the sharpest of P4, P3 and P2 whose encode time (95th percentile) fits in
+   75 % of a frame's time, judged from the encode times the agent measures (nvenc_preset.rs, the agent's preset.rs);
+   never P1, as fast as P2 there and about 10 % more data than P2 for the same picture (P2 21 %, P3 4 % more than P4).
+   The RTX 5080's p95 times (1080p / 1440p / 4K): P2 1.6 / 3.5 / 6.6 ms, P3 2.4 / 4.0 / 9.4, P4 3.1 / 5.1 / 10.8, so
+   1080p takes P4 up to 240 fps, 1440p P4 up to 144, P3 at 165, P2 at 240, 4K P4 at 60 and P2 from 90. A session
+   starts from those times scaled by how slow this PC's GPU measured before (kept in nvenc_speed.txt), steps to a
+   faster preset after two 2 s spans over the budget and to a sharper one after 10 s with room (at most once a minute),
+   each step a new encoder and a keyframe.
    **AV1 is the default where both ends can (user decision 2026-11-25: "AV1 encoding as the default, the existing
    encoding as fallback"):** with the viewer's codec on Automatic (its default) the agent makes AV1 when the viewer's
    GPU decodes it and the agent has an AV1 encoder: NVENC directly (API 12; Windows and Linux), else on Windows the

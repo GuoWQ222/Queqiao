@@ -1559,6 +1559,12 @@ fn session_with(
     let mut screen = (snapshot.width, snapshot.height);
     // Encoders keep long-term references only for a viewer whose decoder takes recovery frames (it says so: recover.rs).
     queqiao_codec::want_recovery(false);
+    // NVIDIA's encoder: its preset from this PC's measured encode times (preset.rs), said before any encoder opens. A
+    // step waits in `preset_step` for the next frame, made with a new encoder as a keyframe.
+    let mut preset_watch = crate::preset::PresetWatch::start(Instant::now());
+    let mut preset_step: Option<crate::preset::Step> = None;
+    let mut preset_encoder = String::new();
+    let mut preset_steps: Vec<String> = Vec::new();
     let mut encoder = ScreenEncoder::new(&device, &context, screen, fps, options.fps.is_some())
         .map_err(|e| format!("encoder: {}", describe(e)))?;
     let config = encoder.config().clone();
@@ -4518,6 +4524,48 @@ fn session_with(
             && !paused
             && let Some((screen_time, captured_time)) = waiting.take()
         {
+            // Another NVENC preset (preset.rs): the encoder made again; this thread's new slowness picks the preset.
+            if force_keyframe && let Some(step) = preset_step.take() {
+                let making = Instant::now();
+                match ScreenEncoder::with_format(
+                    &device,
+                    &context,
+                    screen,
+                    fps,
+                    options.fps.is_some(),
+                    resolution_limit,
+                    encoder.codec(),
+                    encoder.format(),
+                ) {
+                    Ok(new) => {
+                        let bitrate = encoder.bitrate();
+                        encoder = new;
+                        let _ = encoder.set_bitrate(bitrate);
+                        set_range!();
+                        preset_steps.push(format!(
+                            "P{} to P{} at {} s",
+                            step.from,
+                            step.to,
+                            started.elapsed().as_secs()
+                        ));
+                        lines.push(format!(
+                            "{} ms: NVENC preset P{} to P{} ({}): the encoder made again in {} ms: {}",
+                            started.elapsed().as_millis(),
+                            step.from,
+                            step.to,
+                            step.why,
+                            making.elapsed().as_millis(),
+                            encoder.encoder().name()
+                        ));
+                    }
+                    Err(error) => lines.push(format!(
+                        "{} ms: the encoder could not be made again for preset P{}: {}",
+                        started.elapsed().as_millis(),
+                        step.to,
+                        describe(error)
+                    )),
+                }
+            }
             // Made again for the viewer's recovery frames (or without them) now that a keyframe goes anyway
             // (recover.rs).
             if remake_for_recovery && force_keyframe {
@@ -4574,6 +4622,7 @@ fn session_with(
             let frames = encoder
                 .encode(&latest, force_keyframe)
                 .map_err(|e| format!("encode: {}", describe(e)))?;
+            let encode_ms = encode_started.elapsed().as_secs_f64() * 1e3;
             force_keyframe = false;
             if lighter.is_some() {
                 keyframes_lighter += 1;
@@ -4608,6 +4657,30 @@ fn session_with(
             let changed = screen_time != 0 && !keyframe_sent;
             if changed {
                 motion.record(Instant::now(), bytes);
+            }
+            // NVIDIA's preset (preset.rs): a changed frame's encode time counts (not a keyframe's, nor the still
+            // picture's sharpening), judged against the rate pictures go at; a new encoder starts a new span.
+            if preset_encoder != encoder.encoder().name() {
+                preset_encoder = encoder.encoder().name().to_string();
+                preset_watch.restart(Instant::now());
+            } else if changed {
+                preset_watch.sample(encode_ms);
+            }
+            queqiao_codec::want_nvenc_frame_rate(picture_fps);
+            if preset_step.is_none() {
+                let made = encoder.config();
+                if let Some(step) = preset_watch.check(
+                    Instant::now(),
+                    encoder.encoder().name(),
+                    made.width,
+                    made.height,
+                    picture_fps,
+                ) {
+                    queqiao_codec::want_nvenc_slowness(step.slowness);
+                    preset_step = Some(step);
+                    force_keyframe = true;
+                    waiting.get_or_insert((0, qpc_now()));
+                }
             }
             // A change or a keyframe is refined once the screen is still (hold.rs); a frame of the still picture says
             // whether there is more to sharpen.
@@ -4847,6 +4920,17 @@ fn session_with(
     lines.extend(sound_report);
     if transfers.busy() {
         lines.push("files: a transfer was cut off when the session ended".into());
+    }
+    if let Some(slowness) = preset_watch.measured() {
+        crate::preset::keep_slowness(slowness);
+        lines.push(format!(
+            "NVENC preset: this GPU took {slowness:.2} times the encode time expected (kept for the next session){}",
+            if preset_steps.is_empty() {
+                String::new()
+            } else {
+                format!("; steps: {}", preset_steps.join(", "))
+            }
+        ));
     }
     lines.push(format!(
         "pointer: {pointer_shapes} shapes sent{}{}",

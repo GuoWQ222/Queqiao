@@ -84,6 +84,8 @@ mod mac_decode;
 #[cfg(target_os = "macos")]
 mod mac_screen;
 /// Which decoders take recovery frames (tested 2026-12-04).
+// The NVENC preset from the picture and the measured encode times (plain Rust: the agent uses it on every system).
+mod nvenc_preset;
 mod recovery;
 #[cfg(windows)]
 mod screen;
@@ -186,6 +188,10 @@ pub fn can_encode_av1_software() -> bool {
 /// Software encoders (on the CPU) start at no more than this size (long side, short side) and rate.
 pub const SOFTWARE_START: (u32, u32, u32) = (1920, 1080, 30);
 
+pub use nvenc_preset::{
+    BUDGET_SHARE, NVENC_PRESETS, encode_budget_ms, expected_encode_ms, fitting_preset,
+    nvenc_preset_of, nvenc_slowness, want_nvenc_frame_rate, want_nvenc_slowness,
+};
 /// The video codec of a stream. H.264 everywhere (hardware of any vendor, OpenH264 on the CPU); AV1 where the GPU
 /// has an AV1 encoder (sending) and Windows has an AV1 decoder (receiving: the AV1 Video Extension).
 pub use queqiao_core::protocol::VideoCodec;

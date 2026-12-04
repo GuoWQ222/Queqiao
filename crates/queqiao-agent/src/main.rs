@@ -27,6 +27,7 @@ mod lock_gate;
 mod narrow;
 mod options;
 mod pointer;
+mod preset;
 mod recover;
 /// Security software running here, named to the viewer when it does not let Queqiao record this PC's sound.
 mod security_software;
