@@ -10,6 +10,8 @@ queqiao-core.workspace = true
 # The update window's picture (update_art.rs): smooth paths, gradients and glows, drawn the same on every system
 # (Windows shows it with GDI, Linux and macOS with egui, each writing the words on it).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# The main window's painting (main_art.rs, assets/main_painting.jpg).
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 queqiao-capture.workspace = true

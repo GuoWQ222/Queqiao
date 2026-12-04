@@ -16,14 +16,14 @@ use queqiao_core::text::tr;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-    CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FF_DONTCARE,
-    FillRect, GRADIENT_FILL_RECT_V, GRADIENT_RECT, GetDC, GetStockObject, GradientFill, HBRUSH,
-    HDC, HFONT, IntersectClipRect, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, Polygon, ReleaseDC, RoundRect, SRCCOPY, SelectClipRgn, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT, TRIVERTEX, UpdateWindow,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
+    DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FillRect, GetDC, GetStockObject, HBRUSH, HDC, HFONT,
+    IntersectClipRect, InvalidateRect, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
+    ReleaseDC, RoundRect, SRCCOPY, SelectClipRgn, SelectObject, SetBkMode, SetDIBitsToDevice,
+    SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
@@ -83,19 +83,24 @@ const TRANSFER_ROW: i32 = 52;
 fn account_area() -> [i32; 4] {
     [12, height() - 70, SIDEBAR - 24, 58]
 }
-// The device page.
-fn hero_base() -> [i32; 4] {
-    [LEFT, 92, content(), 180]
-}
-
+// The Devices page (the user's design, 2026-12-05): the painting at its top (main_art.rs) with the chosen device's
+// state, name and line and its gold button on it; the tools under it as cards; the latest connections.
+const PAINTING: i32 = 262;
+const PILL_Y: i32 = 52;
+const NAME_Y: i32 = 82;
+const LINE_Y: i32 = 132;
+const GO_BUTTON: [i32; 4] = [LEFT, 174, 150, 40];
+/// How wide the name and the line on the painting may go: the upper magpie's streamer comes in at 340 in the name's
+/// band, the lower magpie at 480 in the line's (measured in the painting at the first window size).
+const NAME_WIDTH: i32 = 340;
+const LINE_WIDTH: i32 = 430;
 fn actions_base() -> [i32; 4] {
-    [LEFT, 288, content(), 52]
+    [LEFT, PAINTING + 18, content(), 56]
 }
-const RECENT_Y: i32 = 360;
-const RECENT_ROW: i32 = 38;
+const TOOL_GAP: i32 = 12;
+const RECENT_Y: i32 = PAINTING + 96;
+const RECENT_ROW: i32 = 40;
 const RECENT_ROWS: usize = 3;
-/// The size of a magpie on the card's bridge.
-const BIRD: i32 = 36;
 
 // Colours (COLORREF: 0x00BBGGRR). Night blue and star gold around a white page.
 const BADGE: u32 = 0x00F8_F1EE;
@@ -120,10 +125,13 @@ const OFFLINE: u32 = 0x00B8_A19A;
 const PILL_ON: (u32, u32) = (0x00EC_F6E3, 0x004A_7817);
 const PILL_OFF: (u32, u32) = (0x00F5_F0EE, 0x0080_645D);
 const PILL_SELF: (u32, u32) = (0x00FB_EDE8, 0x00AE_5F3D);
-const HERO_TOP: (u16, u16, u16) = (0x25, 0x30, 0x70);
-const HERO_BOTTOM: (u16, u16, u16) = (0x0E, 0x13, 0x30);
-const HERO_MUTED: u32 = 0x00D6_B1A9;
-const HERO_FAINT: u32 = 0x008A_6A5A;
+/// The Devices page under its painting: a warm paper white; the cards on it (white), their edge and shadow; the tools'
+/// icons. The device's line on the painting.
+const PAPER: u32 = 0x00F1_F6FA;
+const CARD_EDGE: u32 = 0x00E4_E9EE;
+const CARD_SHADOW: u32 = 0x00DB_E2E8;
+const ICON_INK: u32 = 0x0050_342E;
+const ON_PAINTING_MUTED: u32 = 0x00EE_D8CF;
 
 // Glyphs of Segoe MDL2 Assets (Windows 10 and later).
 const GLYPH_DEVICES: &str = "\u{E7F4}";
@@ -235,8 +243,6 @@ struct State {
     help: Option<(String, String)>,
     fonts: Fonts,
     icon: HICON,
-    /// The magpie with its wings spread, for the card's bridge (None in a program without it).
-    bird: Option<HICON>,
     /// The Settings page: what it shows, its tab, how far its cards are scrolled (96-DPI units).
     settings: Shown,
     tab: Tab,
@@ -263,7 +269,9 @@ struct Fonts {
     small: HFONT,
     big: HFONT,
     glyph: HFONT,
-    glyph_hero: HFONT,
+    /// The chosen device's name on the painting and its line.
+    name: HFONT,
+    route: HFONT,
     small_glyph: HFONT,
 }
 
@@ -375,7 +383,7 @@ impl MainWindow {
             )
         }?;
         let fonts = Fonts {
-            app: font(19, 600, w!("Segoe UI"), scale),
+            app: font(22, 700, crate::update_window::face(), scale),
             title: font(26, 600, w!("Segoe UI"), scale),
             section: font(16, 600, w!("Segoe UI"), scale),
             body: font(14, 400, w!("Segoe UI"), scale),
@@ -383,7 +391,8 @@ impl MainWindow {
             small: font(12, 400, w!("Segoe UI"), scale),
             big: font(30, 600, w!("Segoe UI"), scale),
             glyph: font(16, 400, w!("Segoe MDL2 Assets"), scale),
-            glyph_hero: font(30, 400, w!("Segoe MDL2 Assets"), scale),
+            name: font(38, 700, crate::update_window::face(), scale),
+            route: font(15, 400, crate::update_window::face(), scale),
             small_glyph: font(11, 400, w!("Segoe MDL2 Assets"), scale),
         };
         let body = fonts.body;
@@ -399,8 +408,7 @@ impl MainWindow {
                 connections: Vec::new(),
                 help: None,
                 fonts,
-                icon: crate::icon::app_icon(px(28, scale)),
-                bird: crate::icon::spread_magpie(px(BIRD, scale)),
+                icon: crate::icon::app_icon(px(30, scale)),
                 settings: Shown::default(),
                 tab: Tab::default(),
                 scroll: 0,
@@ -946,6 +954,103 @@ impl MainWindow {
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
     }
 
+    /// A picture of the window's inside (tests), painted as the window paints itself with its controls drawn on it
+    /// (WM_PRINT): no screen is needed (a picture taken of the window comes out black without one, as over SSH), and
+    /// the window need not show.
+    fn save_painted(&self, path: &Path) -> std::io::Result<()> {
+        // WM_PRINT's parts: the control's frame and inside, background, its own controls.
+        const PRINT: u32 = 0x0317;
+        const PRF_NONCLIENT: isize = 0x2;
+        const PRF_CLIENT: isize = 0x4;
+        const PRF_ERASEBKGND: isize = 0x8;
+        const PRF_CHILDREN: isize = 0x10;
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut client) }.map_err(std::io::Error::other)?;
+        let (width, height) = (client.right, client.bottom);
+        if width <= 0 || height <= 0 {
+            return Err(std::io::Error::other("the window has no size"));
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let length = (width * height * 4) as usize;
+        let mut pixels = Vec::with_capacity(length);
+        unsafe {
+            let memory = CreateCompatibleDC(None);
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            if let Ok(bitmap) = windows::Win32::Graphics::Gdi::CreateDIBSection(
+                Some(memory),
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                None,
+                0,
+            ) {
+                if !bits.is_null() {
+                    let old = SelectObject(memory, bitmap.into());
+                    STATE.with_borrow(|state| {
+                        if let Some(state) = state {
+                            paint(self.hwnd, memory, state);
+                        }
+                    });
+                    // The controls that show (by their own style: the window itself may be hidden), each at its place.
+                    let mut child = GetWindow(self.hwnd, GW_CHILD).ok();
+                    while let Some(control) = child {
+                        if GetWindowLongW(control, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 {
+                            let mut place = RECT::default();
+                            let _ = GetWindowRect(control, &mut place);
+                            let mut corner = POINT {
+                                x: place.left,
+                                y: place.top,
+                            };
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                self.hwnd,
+                                &mut corner,
+                            );
+                            let mut before = POINT::default();
+                            let _ = windows::Win32::Graphics::Gdi::SetViewportOrgEx(
+                                memory,
+                                corner.x,
+                                corner.y,
+                                Some(&mut before),
+                            );
+                            SendMessageW(
+                                control,
+                                PRINT,
+                                Some(WPARAM(memory.0 as usize)),
+                                Some(LPARAM(
+                                    PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN,
+                                )),
+                            );
+                            let _ = windows::Win32::Graphics::Gdi::SetViewportOrgEx(
+                                memory, before.x, before.y, None,
+                            );
+                        }
+                        child = GetWindow(control, GW_HWNDNEXT).ok();
+                    }
+                    let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+                    pixels.extend_from_slice(std::slice::from_raw_parts(bits.cast::<u8>(), length));
+                    SelectObject(memory, old);
+                }
+                let _ = DeleteObject(bitmap.into());
+            }
+            let _ = DeleteDC(memory);
+        }
+        if pixels.len() != length {
+            return Err(std::io::Error::other("no picture for the window"));
+        }
+        crate::forms::write_bmp(path, width, height, &pixels)
+    }
+
     /// A picture of each page (tests): main_devices.bmp, main_help.bmp ... in `folder`.
     pub(crate) fn save_pages(&mut self, folder: &Path) -> std::io::Result<()> {
         let back =
@@ -971,7 +1076,7 @@ impl MainWindow {
             crate::forms::save_window_picture(self.hwnd, &folder.join(name))?;
         }
         self.set_tab(Tab::General);
-        // The Devices page once more as it looks for a device that is online (its card with the magpies), when the
+        // The Devices page once more as it looks for a device that is online (its Connect button), when the
         // chosen one is offline: main_devices_online.bmp.
         let offline = STATE.with_borrow_mut(|state| {
             let state = state.as_mut()?;
@@ -1005,6 +1110,25 @@ impl MainWindow {
     }
 }
 
+/// Tests: the Devices page for each of main_art.rs's made-up accounts, painted off-screen (the window stays hidden;
+/// nothing shows on the screen of a PC in use), as <name>.bmp in `folder`; the names.
+pub(crate) fn save_samples(folder: &Path) -> std::io::Result<Vec<&'static str>> {
+    let mut window = MainWindow::new().map_err(std::io::Error::other)?;
+    let mut names = Vec::new();
+    for sample in crate::main_art::samples() {
+        window.set_account(sample.user, sample.account);
+        // The page shows the sample's first device that is not this PC (not the one chosen before).
+        window.set_devices(Vec::new());
+        window.set_devices(sample.devices);
+        window.set_connections(sample.connections);
+        window.set_page(Page::Devices);
+        crate::forms::pump(30);
+        window.save_painted(&folder.join(format!("{}.bmp", sample.name)))?;
+        names.push(sample.name);
+    }
+    Ok(names)
+}
+
 impl Drop for MainWindow {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.hwnd) };
@@ -1020,15 +1144,13 @@ impl Drop for MainWindow {
                     f.small,
                     f.big,
                     f.glyph,
-                    f.glyph_hero,
+                    f.name,
+                    f.route,
                     f.small_glyph,
                 ] {
                     let _ = unsafe { DeleteObject(font.into()) };
                 }
                 let _ = unsafe { DestroyIcon(state.icon) };
-                if let Some(bird) = state.bird {
-                    let _ = unsafe { DestroyIcon(bird) };
-                }
             }
         });
     }
@@ -1225,11 +1347,11 @@ fn chosen(state: &State) -> Option<&MainDevice> {
 /// Under the heading while a device of the account controls the chosen one (the user, 2026-11-26): the banner, its
 /// Disconnect, and how far it moves the page's parts below it down.
 fn banner() -> [i32; 4] {
-    [LEFT, 90, content(), 46]
+    [LEFT, PAINTING + 14, content(), 46]
 }
 
 fn banner_end() -> [i32; 4] {
-    [LEFT + content() - 114, 99, 102, 28]
+    [LEFT + content() - 114, PAINTING + 23, 102, 28]
 }
 const BANNER_SPACE: i32 = 58;
 /// A pale blue band, its words in the accent blue (0x00BBGGRR).
@@ -1254,14 +1376,7 @@ fn below_banner(state: &State) -> i32 {
     }
 }
 
-/// The card, the tools under it and the recent connections: lower while the banner shows.
-fn hero(state: &State) -> [i32; 4] {
-    {
-        let hero = hero_base();
-        [hero[0], hero[1] + below_banner(state), hero[2], hero[3]]
-    }
-}
-
+/// The tools and the recent connections: lower while the banner shows.
 fn actions(state: &State) -> [i32; 4] {
     [
         actions_base()[0],
@@ -1339,36 +1454,29 @@ fn paint_banner(dc: HDC, state: &State) {
     text(dc, tr("Disconnect"), end, f.small, TEXT_COLOR, CENTRED);
 }
 
-/// The card's button on the Devices page: where it is and what it does (None: no button).
+/// The gold button on the painting: where it is and what it does (None: no button).
 fn go_button(state: &State) -> Option<([i32; 4], u16, &'static str)> {
     if state.account == AccountState::LoggedOut {
-        return Some(([LEFT, 182, 140, 38], ID_ACCOUNT, tr("Log in")));
+        return Some((GO_BUTTON, ID_ACCOUNT, tr("Log in")));
     }
     let device = chosen(state)?;
     if device.this_pc {
         return None;
     }
-    let hero_at = hero(state);
-    let place = [
-        hero_at[0] + hero_at[2] / 2 - 70,
-        hero_at[1] + hero_at[3] - 54,
-        140,
-        38,
-    ];
     Some(if device.online {
-        (place, ID_CONNECT, tr("Connect"))
+        (GO_BUTTON, ID_CONNECT, tr("Connect"))
     } else {
-        (place, ID_WAKE, tr("Wake up"))
+        (GO_BUTTON, ID_WAKE, tr("Wake up"))
     })
 }
 
-/// The tools under the card: where, what, glyph, label, and whether they can be used now.
+/// The tools under the painting, a card each: where, what, glyph, label, and whether they can be used now.
 fn action_cells(state: &State) -> [([i32; 4], u16, &'static str, &'static str, bool); 4] {
     let (online, other) =
         chosen(state).map_or((false, false), |device| (device.online, !device.this_pc));
     let row = actions(state);
-    let width = row[2] / 4;
-    let cell = |index: i32| [row[0] + index * width, row[1], width, row[3]];
+    let width = (row[2] - TOOL_GAP * 3) / 4;
+    let cell = |index: i32| [row[0] + index * (width + TOOL_GAP), row[1], width, row[3]];
     [
         (
             cell(0),
@@ -1403,7 +1511,7 @@ fn paint(hwnd: HWND, dc: HDC, state: &State) {
     fill(dc, &rect(0, 0, SIDEBAR, height(), s), SIDE_BG);
     paint_sidebar(dc, state);
     match state.page {
-        Page::Devices => paint_device_page(dc, state),
+        Page::Devices => paint_device_page(dc, state, &area),
         Page::Settings => {
             text(
                 dc,
@@ -1441,15 +1549,15 @@ fn paint(hwnd: HWND, dc: HDC, state: &State) {
 fn paint_sidebar(dc: HDC, state: &State) {
     let s = state.scale;
     let f = &state.fonts;
-    rounded(dc, &rect(16, 10, 36, 36, s), px(12, s), BADGE);
+    rounded(dc, &rect(16, 8, 40, 40, s), px(12, s), BADGE);
     unsafe {
         let _ = DrawIconEx(
             dc,
-            px(20, s),
-            px(14, s),
+            px(21, s),
+            px(13, s),
             state.icon,
-            px(28, s),
-            px(28, s),
+            px(30, s),
+            px(30, s),
             0,
             None,
             DI_NORMAL,
@@ -1458,7 +1566,7 @@ fn paint_sidebar(dc: HDC, state: &State) {
     text(
         dc,
         tr("Queqiao"),
-        rect(56, 12, SIDEBAR - 70, 32, s),
+        rect(66, 10, SIDEBAR - 76, 36, s),
         f.app,
         WHITE,
         LINE,
@@ -1608,163 +1716,167 @@ fn paint_sidebar(dc: HDC, state: &State) {
     );
 }
 
-/// The Devices page: the chosen device, the card that joins this PC to it, its tools, the latest connections.
-fn paint_device_page(dc: HDC, state: &State) {
+/// The Devices page: the painting with the chosen device on it (its state, name, line and gold button), the tools as
+/// cards under it, the latest connections to it from this PC.
+fn paint_device_page(dc: HDC, state: &State, client: &RECT) {
     let s = state.scale;
     let f = &state.fonts;
-    if state.account == AccountState::LoggedOut {
+    let painting = RECT {
+        left: px(SIDEBAR, s),
+        top: 0,
+        right: client.right,
+        bottom: px(PAINTING, s),
+    };
+    fill(
+        dc,
+        &RECT {
+            top: painting.bottom,
+            bottom: client.bottom,
+            ..painting
+        },
+        PAPER,
+    );
+    paint_painting(dc, &painting);
+    // On the painting: a status pill, the name, a line (where a connection goes, or what can be done), the button.
+    // Logged out, and with no devices, the page's name instead of a device's.
+    let device = chosen(state);
+    let logged_out = state.account == AccountState::LoggedOut;
+    let (pill, name, line) = match device {
+        _ if logged_out => (
+            Some((tr("Not logged in"), PILL_OFF)),
+            tr("Devices").to_string(),
+            tr("Log in to see your devices.").to_string(),
+        ),
+        None => (
+            None,
+            tr("Devices").to_string(),
+            tr("No devices yet: log in to this account on another PC, and it appears here.")
+                .to_string(),
+        ),
+        Some(device) => {
+            let here = state
+                .devices
+                .iter()
+                .find(|other| other.this_pc)
+                .map(|this| this.name.as_str());
+            let line = match here {
+                _ if device.this_pc => {
+                    tr("This PC: your other devices can control it.").to_string()
+                }
+                Some(here) if device.online => format!("{here}  →  {}", device.name),
+                _ if device.online => tr("Online: you can connect now.").to_string(),
+                _ => tr("Offline: a device of yours on its network can wake it.").to_string(),
+            };
+            let pill = if device.this_pc {
+                (tr("This PC"), PILL_SELF)
+            } else if device.online {
+                (tr("Online"), PILL_ON)
+            } else {
+                (tr("Offline"), PILL_OFF)
+            };
+            (Some(pill), device.name.clone(), line)
+        }
+    };
+    if let Some((label, (back, front))) = pill {
+        let pill_width = text_width(dc, label, f.small) + px(32, s);
+        let pill = RECT {
+            left: px(LEFT, s),
+            top: px(PILL_Y, s),
+            right: px(LEFT, s) + pill_width,
+            bottom: px(PILL_Y + 24, s),
+        };
+        rounded(dc, &pill, pill.bottom - pill.top, back);
+        let marker = RECT {
+            left: pill.left + px(11, s),
+            top: pill.top + px(8, s),
+            right: pill.left + px(19, s),
+            bottom: pill.top + px(16, s),
+        };
+        rounded(dc, &marker, px(8, s), front);
         text(
             dc,
-            tr("Log in to see your devices."),
-            rect(LEFT, 92, content(), 40, s),
-            f.title,
-            TEXT_COLOR,
+            label,
+            RECT {
+                left: pill.left + px(23, s),
+                ..pill
+            },
+            f.small,
+            front,
             LINE,
         );
-        text(
-            dc,
-            tr(
-                "Your devices appear here once this PC is logged in to your account, and you can control them from here.",
-            ),
-            rect(LEFT, 136, content(), 40, s),
-            f.body,
-            SECONDARY,
-            DT_LEFT.0 | DT_WORDBREAK.0,
-        );
-        paint_go_button(dc, state);
-        return;
     }
-    let Some(device) = chosen(state) else {
-        text(
-            dc,
-            tr("Devices"),
-            rect(LEFT, 24, content(), 40, s),
-            f.title,
-            TEXT_COLOR,
-            LINE,
-        );
-        text(
-            dc,
-            tr("No devices yet: log in to this account on another PC, and it appears here."),
-            rect(LEFT, 70, content(), 40, s),
-            f.body,
-            SECONDARY,
-            DT_LEFT.0 | DT_WORDBREAK.0,
-        );
+    text(
+        dc,
+        &name,
+        rect(LEFT, NAME_Y, NAME_WIDTH.min(content()), 50, s),
+        f.name,
+        WHITE,
+        LINE,
+    );
+    // Two lines at most (a longer sentence is cut).
+    text(
+        dc,
+        &line,
+        rect(LEFT, LINE_Y + 2, LINE_WIDTH.min(content()), 40, s),
+        f.route,
+        ON_PAINTING_MUTED,
+        DT_LEFT.0 | DT_WORDBREAK.0 | DT_END_ELLIPSIS.0,
+    );
+    paint_go_button(dc, state);
+    let Some(device) = device.filter(|_| !logged_out) else {
         return;
     };
-    // The heading: a status pill and the name, a line about what can be done.
-    let (label, (back, front)) = if device.this_pc {
-        (tr("This PC"), PILL_SELF)
-    } else if device.online {
-        (tr("Online"), PILL_ON)
-    } else {
-        (tr("Offline"), PILL_OFF)
-    };
-    let pill_width = text_width(dc, label, f.small) + px(30, s);
-    let pill = RECT {
-        left: px(LEFT, s),
-        top: px(30, s),
-        right: px(LEFT, s) + pill_width,
-        bottom: px(54, s),
-    };
-    rounded(dc, &pill, px(24, s), back);
-    let marker = RECT {
-        left: pill.left + px(10, s),
-        top: pill.top + px(8, s),
-        right: pill.left + px(18, s),
-        bottom: pill.top + px(16, s),
-    };
-    rounded(dc, &marker, px(8, s), front);
-    text(
-        dc,
-        label,
-        RECT {
-            left: pill.left + px(22, s),
-            ..pill
-        },
-        f.small,
-        front,
-        LINE,
-    );
-    text(
-        dc,
-        &device.name,
-        RECT {
-            left: pill.right + px(12, s),
-            top: px(22, s),
-            right: px(LEFT + content(), s),
-            bottom: px(62, s),
-        },
-        f.title,
-        TEXT_COLOR,
-        LINE,
-    );
-    let line = if device.this_pc {
-        tr("This PC: your other devices can control it.")
-    } else if device.online {
-        tr("Online: you can connect now.")
-    } else {
-        tr("Offline: a device of yours on its network can wake it.")
-    };
-    text(
-        dc,
-        line,
-        rect(LEFT, 62, content(), 22, s),
-        f.small,
-        SECONDARY,
-        LINE,
-    );
 
     paint_banner(dc, state);
-    paint_hero(dc, state, device);
 
-    // The tools.
-    outlined(dc, &rect_of(actions(state), s), px(12, s), WHITE, DIVIDER);
-    for (index, (place, _, glyph, label, enabled)) in action_cells(state).into_iter().enumerate() {
-        if index > 0 {
-            fill(
-                dc,
-                &rect(place[0], place[1] + 12, 1, place[3] - 24, s),
-                DIVIDER,
-            );
-        }
-        let color = if enabled { TEXT_COLOR } else { DISABLED };
-        let label_width = text_width(dc, label, f.body) + px(26, s);
-        let cell = rect_of(place, s);
-        let start = cell.left + ((cell.right - cell.left) - label_width) / 2;
+    // The tools: a card each.
+    for (place, _, glyph, label, enabled) in action_cells(state) {
+        let card = rect_of(place, s);
+        rounded(
+            dc,
+            &RECT {
+                top: card.top + px(2, s),
+                bottom: card.bottom + px(2, s),
+                ..card
+            },
+            px(12, s),
+            CARD_SHADOW,
+        );
+        outlined(dc, &card, px(12, s), WHITE, CARD_EDGE);
+        let label_width = text_width(dc, label, f.body) + px(30, s);
+        let start = card.left + ((card.right - card.left) - label_width).max(0) / 2;
         text(
             dc,
             glyph,
             RECT {
                 left: start,
-                right: start + px(20, s),
-                ..cell
+                right: start + px(22, s),
+                ..card
             },
             f.glyph,
-            if enabled { ACCENT } else { DISABLED },
+            if enabled { ICON_INK } else { DISABLED },
             LINE,
         );
         text(
             dc,
             label,
             RECT {
-                left: start + px(26, s),
-                right: cell.right,
-                ..cell
+                left: start + px(30, s),
+                right: card.right - px(6, s),
+                ..card
             },
             f.body,
-            color,
+            if enabled { TEXT_COLOR } else { DISABLED },
             LINE,
         );
     }
 
-    // The latest connections to it from this PC.
+    // The latest connections to it from this PC: a card each.
     let recent_top = recent_y(state);
     text(
         dc,
         tr("Recent connections"),
-        rect(LEFT, recent_top, content(), 22, s),
+        rect(LEFT, recent_top, content(), 24, s),
         f.section,
         TEXT_COLOR,
         LINE,
@@ -1785,28 +1897,34 @@ fn paint_device_page(dc: HDC, state: &State) {
         text(
             dc,
             none,
-            rect(LEFT, recent_top + 28, content(), 22, s),
+            rect(LEFT, recent_top + 30, content(), 22, s),
             f.small,
             SECONDARY,
             LINE,
         );
     }
     for (index, row) in recent.into_iter().enumerate() {
-        let y = recent_top + 30 + index as i32 * RECENT_ROW;
-        let place = rect(LEFT, y, content(), RECENT_ROW - 6, s);
-        rounded(dc, &place, px(8, s), CARD);
+        let y = recent_top + 32 + index as i32 * RECENT_ROW;
+        let height = RECENT_ROW - 6;
+        outlined(
+            dc,
+            &rect(LEFT, y, content(), height, s),
+            px(10, s),
+            WHITE,
+            CARD_EDGE,
+        );
         text(
             dc,
             GLYPH_RECENT,
-            rect(LEFT + 12, y, 20, RECENT_ROW - 6, s),
+            rect(LEFT + 14, y, 20, height, s),
             f.glyph,
-            SECONDARY,
+            ICON_INK,
             LINE,
         );
         text(
             dc,
             &device.name,
-            rect(LEFT + 40, y, 220, RECENT_ROW - 6, s),
+            rect(LEFT + 44, y, content() / 2 - 140, height, s),
             f.body,
             TEXT_COLOR,
             LINE,
@@ -1814,260 +1932,89 @@ fn paint_device_page(dc: HDC, state: &State) {
         text(
             dc,
             &row.when,
-            rect(LEFT + 270, y, 180, RECENT_ROW - 6, s),
-            f.small,
+            rect(LEFT + content() / 2 - 90, y, 180, height, s),
+            f.body,
             SECONDARY,
-            LINE,
+            CENTRED,
         );
         text(
             dc,
             &row.length,
-            rect(LEFT + content() - 132, y, 120, RECENT_ROW - 6, s),
-            f.small,
+            rect(LEFT + content() - 156, y, 140, height, s),
+            f.body,
             SECONDARY,
-            DT_RIGHT.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
+            DT_RIGHT.0 | DT_SINGLELINE.0 | DT_VCENTER.0 | DT_END_ELLIPSIS.0,
         );
     }
 }
 
-/// The card: night sky, this PC on the left, the device on the right, joined by a dotted gold arch with three
-/// magpies on it; the button below (Connect, or Wake up). For this PC itself, the PC alone.
-fn paint_hero(dc: HDC, state: &State, device: &MainDevice) {
-    let s = state.scale;
-    let f = &state.fonts;
-    // Under the banner while another device controls it.
-    let hero_at = hero(state);
-    let card = rect_of(hero_at, s);
-    unsafe {
-        let region = CreateRoundRectRgn(
-            card.left,
-            card.top,
-            card.right + 1,
-            card.bottom + 1,
-            px(16, s),
-            px(16, s),
-        );
-        SelectClipRgn(dc, Some(region));
-        let vertices = [
-            TRIVERTEX {
-                x: card.left,
-                y: card.top,
-                Red: HERO_TOP.0 << 8,
-                Green: HERO_TOP.1 << 8,
-                Blue: HERO_TOP.2 << 8,
-                Alpha: 0,
-            },
-            TRIVERTEX {
-                x: card.right,
-                y: card.bottom,
-                Red: HERO_BOTTOM.0 << 8,
-                Green: HERO_BOTTOM.1 << 8,
-                Blue: HERO_BOTTOM.2 << 8,
-                Alpha: 0,
-            },
-        ];
-        let mesh = GRADIENT_RECT {
-            UpperLeft: 0,
-            LowerRight: 1,
-        };
-        let _ = GradientFill(
-            dc,
-            &vertices,
-            std::ptr::from_ref(&mesh).cast(),
-            1,
-            GRADIENT_FILL_RECT_V,
-        );
-        // Stars: the same scatter every time.
-        let mut seed: u32 = 2_166_136_261;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed
-        };
-        for _ in 0..46 {
-            let x = card.left + (next() % (card.right - card.left).max(1) as u32) as i32;
-            let y = card.top + (next() % (card.bottom - card.top).max(1) as u32) as i32;
-            let size = 1 + (next() % 3 == 0) as i32;
-            let color = [0x00F5_EEEA, 0x00D6_C6C0, 0x0095_7F74][(next() % 3) as usize];
-            fill(
-                dc,
-                &RECT {
-                    left: x,
-                    top: y,
-                    right: x + size,
-                    bottom: y + size,
-                },
-                color,
-            );
-        }
-        SelectClipRgn(dc, None);
-        let _ = DeleteObject(region.into());
-    }
-    let this_name = state
-        .devices
-        .iter()
-        .find(|device| device.this_pc)
-        .map_or(tr("This PC"), |device| device.name.as_str());
-    let end = |x: i32, glyph_color: u32, name: &str, under: &str, name_color: u32| {
-        text(
-            dc,
-            GLYPH_DEVICES,
-            rect(x - 40, hero_at[1] + 34, 80, 40, s),
-            f.glyph_hero,
-            glyph_color,
-            CENTRED,
-        );
-        text(
-            dc,
-            name,
-            rect(x - 80, hero_at[1] + 76, 160, 20, s),
-            f.body_bold,
-            name_color,
-            CENTRED,
-        );
-        text(
-            dc,
-            under,
-            rect(x - 80, hero_at[1] + 96, 160, 18, s),
-            f.small,
-            HERO_MUTED,
-            CENTRED,
-        );
-    };
-    if device.this_pc {
-        end(
-            hero_at[0] + hero_at[2] / 2,
-            WHITE,
-            this_name,
-            tr("This PC"),
-            WHITE,
-        );
-        text(
-            dc,
-            tr("Your other devices connect to it from their own Queqiao."),
-            rect(
-                hero_at[0] + 20,
-                hero_at[1] + hero_at[3] - 44,
-                hero_at[2] - 40,
-                22,
-                s,
-            ),
-            f.small,
-            HERO_MUTED,
-            CENTRED,
-        );
+thread_local! {
+    /// The painting as last made (its size in pixels, BGRA rows): made again only when the window's size changes.
+    static PAINTED: RefCell<Option<(i32, i32, Vec<u8>)>> = const { RefCell::new(None) };
+}
+
+/// The painting (main_art.rs) filling `area`; night blue if it cannot be made.
+fn paint_painting(dc: HDC, area: &RECT) {
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    if width <= 0 || height <= 0 {
         return;
     }
-    let (left_x, right_x) = (hero_at[0] + 92, hero_at[0] + hero_at[2] - 92);
-    end(left_x, WHITE, this_name, tr("This PC"), WHITE);
-    let (device_color, status) = if device.online {
-        (WHITE, tr("Online"))
-    } else {
-        (HERO_FAINT, tr("Offline"))
-    };
-    end(right_x, device_color, &device.name, status, device_color);
-    // The arch: dotted, from beside one PC to beside the other, its top near the card's top.
-    let (x0, y0) = (f64::from(left_x + 52), f64::from(hero_at[1] + 60));
-    let (x2, y2) = (f64::from(right_x - 52), y0);
-    let (x1, y1) = ((x0 + x2) / 2.0, f64::from(hero_at[1]) + 6.0);
-    let at = |t: f64| {
-        let u = 1.0 - t;
-        (
-            u * u * x0 + 2.0 * u * t * x1 + t * t * x2,
-            u * u * y0 + 2.0 * u * t * y1 + t * t * y2,
-        )
-    };
-    let arch = if device.online { GOLD } else { HERO_FAINT };
-    let dots = 34;
-    for k in 0..=dots {
-        let (x, y) = at(f64::from(k) / f64::from(dots));
-        let (x, y) = ((x * s).round() as i32, (y * s).round() as i32);
-        let r = px(2, s).max(2);
-        rounded(
-            dc,
-            &RECT {
-                left: x - r / 2,
-                top: y - r / 2,
-                right: x + r / 2 + 1,
-                bottom: y + r / 2 + 1,
-            },
-            r,
-            arch,
-        );
-    }
-    // Three magpies on the arch, wings spread along it, while the device is online (the bridge forms).
-    for t in [0.3, 0.5, 0.7] {
-        if !device.online {
-            break;
-        }
-        let (x, y) = at(t);
-        if let Some(bird) = state.bird {
-            let size = px(BIRD, s);
-            unsafe {
-                let _ = DrawIconEx(
-                    dc,
-                    (x * s).round() as i32 - size / 2,
-                    (y * s).round() as i32 - size / 2 - px(4, s),
-                    bird,
-                    size,
-                    size,
-                    0,
-                    None,
-                    DI_NORMAL,
-                );
-            }
-            continue;
-        }
-        let (xa, ya) = at(t - 0.01);
-        let (xb, yb) = at(t + 0.01);
-        let angle = (yb - ya).atan2(xb - xa);
-        // A bird as seen from below: wings out, a short tail; drawn in units of 1, scaled.
-        let shape: [(f64, f64); 9] = [
-            (-9.0, -1.5),
-            (-3.5, -2.5),
-            (-1.2, -5.0),
-            (1.2, -5.0),
-            (3.5, -2.5),
-            (9.0, -1.5),
-            (2.0, 1.0),
-            (0.0, 6.5),
-            (-2.0, 1.0),
-        ];
-        let size = 1.6;
-        let points: Vec<POINT> = shape
-            .iter()
-            .map(|&(dx, dy)| {
-                let (rx, ry) = (
-                    dx * angle.cos() - dy * angle.sin(),
-                    dx * angle.sin() + dy * angle.cos(),
-                );
-                POINT {
-                    x: ((x + rx * size) * s).round() as i32,
-                    y: ((y - 2.0 + ry * size) * s).round() as i32,
+    PAINTED.with_borrow_mut(|painted| {
+        if painted
+            .as_ref()
+            .is_none_or(|(w, h, _)| (*w, *h) != (width, height))
+        {
+            *painted = crate::main_art::painting(width as u32, height as u32).map(|picture| {
+                // tiny-skia's RGBA (opaque) as the BGRA GDI takes.
+                let mut pixels = picture.take();
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
                 }
-            })
-            .collect();
-        unsafe {
-            let brush = CreateSolidBrush(COLORREF(arch));
-            let old_brush = SelectObject(dc, brush.into());
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            let _ = Polygon(dc, &points);
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-            let _ = DeleteObject(brush.into());
+                (width, height, pixels)
+            });
         }
-    }
-    paint_go_button(dc, state);
+        let Some((width, height, pixels)) = painted.as_ref() else {
+            fill(dc, area, SIDE_BG);
+            return;
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: *width,
+                biHeight: -*height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            SetDIBitsToDevice(
+                dc,
+                area.left,
+                area.top,
+                *width as u32,
+                *height as u32,
+                0,
+                0,
+                0,
+                *height as u32,
+                pixels.as_ptr().cast(),
+                &info,
+                DIB_RGB_COLORS,
+            )
+        };
+    });
 }
 
-/// The gold button of the Devices page (Connect, Wake up, or Log in).
+/// The gold button of the Devices page (Connect, Wake up, or Log in): a pill on the painting.
 fn paint_go_button(dc: HDC, state: &State) {
     let s = state.scale;
     if let Some((place, _, label)) = go_button(state) {
         let area = rect_of(place, s);
-        rounded(dc, &area, px(38, s), GOLD);
-        text(dc, label, area, state.fonts.body_bold, ON_GOLD, CENTRED);
+        rounded(dc, &area, area.bottom - area.top, GOLD);
+        text(dc, label, area, state.fonts.section, ON_GOLD, CENTRED);
     }
 }
 

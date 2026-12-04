@@ -36,6 +36,8 @@ mod login_window;
 /// A Mac's keyboard options on the keys a session sends (pure: tested on every system).
 #[cfg(any(target_os = "macos", test))]
 mod mac_keys;
+/// The main window's painting, on every platform.
+mod main_art;
 #[cfg(windows)]
 mod main_window;
 mod model;
@@ -143,6 +145,20 @@ pub fn save_update_pictures(folder: &std::path::Path) -> std::io::Result<Vec<&'s
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop::update::save_pictures(&samples, folder)?;
     Ok(samples.iter().map(|(name, _)| *name).collect())
+}
+/// Tests: pictures of the main window's Devices page for made-up accounts (main_art.rs) saved in `folder` as
+/// <name>.bmp; their names.
+#[doc(hidden)]
+pub fn save_main_samples(folder: &std::path::Path) -> std::io::Result<Vec<&'static str>> {
+    #[cfg(windows)]
+    return main_window::save_samples(folder);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    return desktop::main_view::save_samples(folder);
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = folder;
+        Err(std::io::Error::other("no main window on this system"))
+    }
 }
 pub use view::{
     Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,

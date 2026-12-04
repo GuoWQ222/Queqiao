@@ -4,17 +4,9 @@
 /// assets/queqiao.ico, compiled in.
 const ICO: &[u8] = include_bytes!("../../../../assets/queqiao.ico");
 
-/// assets/magpie_spread.ico: the magpie with its wings spread, for the bridge on the main window's card.
-const SPREAD: &[u8] = include_bytes!("../../../../assets/magpie_spread.ico");
-
 /// The icon as `(width, height, RGBA)`, the image nearest to `size` (larger preferred).
 pub(crate) fn icon(size: u32) -> Option<(u32, u32, Vec<u8>)> {
     image(ICO, size)
-}
-
-/// The magpie with its wings spread, as `icon` gives the icon.
-pub(crate) fn spread_magpie(size: u32) -> Option<(u32, u32, Vec<u8>)> {
-    image(SPREAD, size)
 }
 
 fn image(ico: &[u8], size: u32) -> Option<(u32, u32, Vec<u8>)> {

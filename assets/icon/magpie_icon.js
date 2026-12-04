@@ -2,7 +2,8 @@
 // Qixi legend), drawn as SVG by this script (our own drawing; no outside images). assetsiconmake_icon.ps1 runs it and
 // turns the SVGs into assetsqueqiao.ico.
 // node magpie_icon.js <output folder>  ->  queqiao.svg (32 px and up), queqiao-small.svg (24 px and down: a stronger
-// rim) and magpie-spread.svg (the magpie with its wings spread, for the main window's card)
+// rim) and magpie-spread.svg (the magpie with its wings spread; the main window's old card drew it, and no icon is
+// made of it now)
 const fs = require('fs');
 const path = require('path');
 const folder = process.argv[2] || __dirname;

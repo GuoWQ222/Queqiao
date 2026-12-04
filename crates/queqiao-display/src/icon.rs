@@ -20,12 +20,6 @@ pub fn app_icon(size: i32) -> HICON {
     resource_icon(1, size).unwrap_or_else(|| drawn_icon(size))
 }
 
-/// The magpie with its wings spread (icon group 2: assets\magpie_spread.ico), at `size` pixels: the main window's
-/// card puts three of them on its bridge. None in a program without it.
-pub(crate) fn spread_magpie(size: i32) -> Option<HICON> {
-    resource_icon(2, size.clamp(8, 256))
-}
-
 /// Icon group `id` of this program at `size` pixels: Windows picks the image made for that size.
 fn resource_icon(id: usize, size: i32) -> Option<HICON> {
     let module = unsafe { GetModuleHandleW(None) }.ok()?;

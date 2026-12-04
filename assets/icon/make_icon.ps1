@@ -1,7 +1,6 @@
-# Makes the icons from the magpies drawn by magpie_icon.js: assets\queqiao.ico (the program's icon, every size Windows
-# asks for) and assets\magpie_spread.ico (the magpie with its wings spread, for the main window's card). Renders each
-# SVG at each size with Microsoft Edge (headless, in a profile of its own in %TEMP%), cuts each size out with its
-# transparency and packs them as PNG images into the .ico. Needs Node.js and Microsoft Edge. Run it after changing
+# Makes the icon from the magpie drawn by magpie_icon.js: assets\queqiao.ico (the program's icon, every size Windows
+# asks for). Renders the SVG at each size with Microsoft Edge (headless, in a profile of its own in %TEMP%), cuts each
+# size out with its transparency and packs them as PNG images into the .ico. Needs Node.js and Microsoft Edge. Run it after changing
 # the drawing:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File assets\icon\make_icon.ps1
 # Prints ICON_DONE <file> per icon, or ICON_FAIL <reason>. ASCII only.
@@ -80,7 +79,4 @@ $app = foreach ($size in 256, 128, 96, 64, 48, 40, 32, 24, 20, 16) {
     , @($size, $(if ($size -le 24) { 'queqiao-small.svg' } else { 'queqiao.svg' }))
 }
 New-Icon $app (Join-Path $assets 'queqiao.ico') 'app'
-# The card's magpie.
-$spread = foreach ($size in 64, 48, 40, 32, 24) { , @($size, 'magpie-spread.svg') }
-New-Icon $spread (Join-Path $assets 'magpie_spread.ico') 'spread'
 Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

@@ -37,11 +37,14 @@ pub(crate) const PILL_OFF: (Color32, Color32) = (
     Color32::from_rgb(0x5D, 0x64, 0x80),
 );
 pub(crate) const PILL_SELF: (Color32, Color32) = (Color32::from_rgb(0xE8, 0xED, 0xFB), ACCENT);
-// The card of the Devices page: a night sky.
-pub(crate) const HERO_TOP: Color32 = Color32::from_rgb(0x25, 0x30, 0x70);
-pub(crate) const HERO_BOTTOM: Color32 = Color32::from_rgb(0x0E, 0x13, 0x30);
-pub(crate) const HERO_MUTED: Color32 = Color32::from_rgb(0xA9, 0xB1, 0xD6);
-pub(crate) const HERO_FAINT: Color32 = Color32::from_rgb(0x5A, 0x6A, 0x8A);
+/// The Devices page under its painting (as Windows'): a warm paper white; the cards on it (white), their edge and
+/// shadow; the tools' icons. The device's line on the painting.
+pub(crate) const PAPER: Color32 = Color32::from_rgb(0xFA, 0xF6, 0xF1);
+pub(crate) const CARD_EDGE: Color32 = Color32::from_rgb(0xEE, 0xE9, 0xE4);
+pub(crate) const CARD_SHADOW: Color32 = Color32::from_rgb(0xE8, 0xE2, 0xDB);
+pub(crate) const CARD_HOVER: Color32 = Color32::from_rgb(0xF7, 0xF8, 0xFB);
+pub(crate) const ICON_INK: Color32 = Color32::from_rgb(0x2E, 0x34, 0x50);
+pub(crate) const ON_PAINTING_MUTED: Color32 = Color32::from_rgb(0xCF, 0xD8, 0xEE);
 
 /// The bold face (gui.rs loads the system's bold sans, Chinese too), or the regular one where there is none.
 pub(crate) const BOLD: &str = "bold";
@@ -67,6 +70,8 @@ pub(crate) enum Icon {
     More,
     Received,
     Sent,
+    /// A recent connection.
+    Clock,
 }
 
 /// `icon` drawn in `rect` (square-ish), lines `color`.
@@ -163,6 +168,13 @@ pub(crate) fn icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color
                 painter.circle_filled(p(x, 0.0), 1.2 * u, color);
             }
         }
+        Icon::Clock => {
+            painter.circle_stroke(c, 7.0 * u, line);
+            painter.add(egui::Shape::line(
+                vec![p(0.0, -4.0), p(0.0, 0.0), p(3.0, 2.0)],
+                line,
+            ));
+        }
     }
 }
 
@@ -247,7 +259,7 @@ pub(crate) fn button(ui: &mut egui::Ui, rect: Rect, label: &str, enabled: bool) 
     enabled && response.clicked()
 }
 
-/// The gold button (Connect, Wake up, Log in).
+/// The gold button (Connect, Wake up, Log in): a pill, its words larger on a larger one (the Devices page's, 40 high).
 pub(crate) fn gold_button(ui: &mut egui::Ui, rect: Rect, label: &str) -> bool {
     let response = hit(ui, rect, ("gold", label));
     let fill = if response.hovered() {
@@ -262,7 +274,7 @@ pub(crate) fn gold_button(ui: &mut egui::Ui, rect: Rect, label: &str) -> bool {
         rect,
         Align2::CENTER_CENTER,
         label,
-        bold(14.0),
+        bold(if rect.height() >= 40.0 { 16.0 } else { 14.0 }),
         ON_GOLD,
     );
     response.clicked()

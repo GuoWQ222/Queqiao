@@ -1,7 +1,7 @@
 // Shared by the programs' build scripts (`include!`): makes a Windows resource file of Queqiao's icons in OUT_DIR and
 // hands it to the linker. Icon group 1 is assets\queqiao.ico, the program's icon (Explorer, the taskbar, the Start
-// menu, Settings > Apps show it; its windows and tray icon load it, queqiao_display::app_icon). Icon group 2 is
-// assets\magpie_spread.ico, the magpie with its wings spread that the main window's card draws. The .res file is
+// menu, Settings > Apps show it; its windows and tray icon load it, queqiao_display::app_icon). (Icon group 2, the
+// magpie with its wings spread for the main window's old card, went with that card on 2026-12-05.) The .res file is
 // written here byte by byte, so no resource compiler is needed. The icons come from assets\icon\make_icon.ps1.
 //
 // Also the version resource (2026-11-27, the user: "add version information first"): product, publisher, the
@@ -44,7 +44,7 @@ fn embed_icon(description: &str) {
     resource(&mut res, 0, 0, 0, &[]);
     // The images of all groups are numbered one after another.
     let mut next_image: u16 = 1;
-    for (file, group_id) in [("queqiao.ico", 1u16), ("magpie_spread.ico", 2u16)] {
+    for (file, group_id) in [("queqiao.ico", 1u16)] {
         let path = assets.join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         let ico = std::fs::read(&path).unwrap_or_else(|e| panic!("assets\\{file}: {e}"));

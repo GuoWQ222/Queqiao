@@ -1,9 +1,9 @@
 //! Queqiao's main window on Linux and macOS, drawn as Windows draws it (main_window.rs), measure for measure: the
 //! night-blue sidebar (the magpie and the name, the account's devices, Help, Transfers and Settings, the account at the
-//! bottom) and a white page beside it. A device's page has its state, a card of a night sky joining this PC to it by a
-//! bridge of magpies (Connect, or Wake up when it is offline), its tools and the latest connections to it; Help,
-//! Transfers and Settings (tabs of cards, settings.rs) as on Windows. Before 2026-11-26 egui's own dark widgets drew
-//! it.
+//! bottom) and a page beside it. A device's page has the painting (main_art.rs) across its top, the device's state,
+//! name and line and its gold button (Connect, or Wake up when it is offline) on it, and under it, on a warm paper
+//! white, its tools as cards and the latest connections to it; Help, Transfers and Settings (tabs of cards,
+//! settings.rs) on white, as on Windows. Before 2026-11-26 egui's own dark widgets drew it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -53,27 +53,35 @@ fn nav_top() -> f32 {
 }
 const NAV_STEP: f32 = 40.0;
 const DEVICE_ROW: f32 = 36.0;
-fn hero() -> [f32; 4] {
-    [LEFT, 92.0, content(), 180.0]
-}
-
+// The Devices page (the user's design, 2026-12-05; as Windows'): the painting at its top with the chosen device's
+// state, name and line and its gold button on it; the tools under it as cards; the latest connections.
+const PAINTING: f32 = 262.0;
+const PILL_Y: f32 = 52.0;
+const NAME_Y: f32 = 82.0;
+const LINE_Y: f32 = 132.0;
+const GO_BUTTON: [f32; 4] = [LEFT, 174.0, 150.0, 40.0];
+/// How wide the name and the line on the painting may go (as Windows': the magpies come in after them).
+const NAME_WIDTH: f32 = 340.0;
+const LINE_WIDTH: f32 = 430.0;
 fn actions() -> [f32; 4] {
-    [LEFT, 288.0, content(), 52.0]
+    [LEFT, PAINTING + 18.0, content(), 56.0]
 }
-const RECENT_Y: f32 = 360.0;
-/// The "being controlled" banner under the heading, and how far it moves the rest of the page down (as Windows').
+const TOOL_GAP: f32 = 12.0;
+const RECENT_Y: f32 = PAINTING + 96.0;
+const RECENT_ROW: f32 = 40.0;
+/// The "being controlled" banner under the painting, and how far it moves the rest of the page down (as Windows').
 fn banner() -> [f32; 4] {
-    [LEFT, 90.0, content(), 46.0]
+    [LEFT, PAINTING + 14.0, content(), 46.0]
 }
 const BANNER_SPACE: f32 = 58.0;
 const BANNER_BACK: Color32 = Color32::from_rgb(0xEA, 0xF2, 0xFE);
 const BANNER_EDGE: Color32 = Color32::from_rgb(0xC6, 0xDC, 0xF6);
-const BIRD: f32 = 36.0;
+/// The tile under the magpie at the sidebar's top (as Windows').
+const SIDE_BADGE: Color32 = Color32::from_rgb(0xEE, 0xF1, 0xF8);
 
-/// The magpie pictures, made once the window is drawn first.
+/// The magpie, made once the window is drawn first.
 struct Pictures {
     logo: Option<egui::TextureHandle>,
-    bird: Option<egui::TextureHandle>,
 }
 
 pub(super) struct MainView {
@@ -87,6 +95,8 @@ pub(super) struct MainView {
     /// More...'s menu is open (for the chosen device).
     more_open: bool,
     pictures: Option<Pictures>,
+    /// The Devices page's painting and its size in pixels.
+    painting: Option<(egui::TextureHandle, [usize; 2])>,
     /// Shared with Presence: false once closed.
     open: Arc<AtomicBool>,
     /// macOS: when the system permissions' states were last read (they change in System Settings, not here).
@@ -109,6 +119,7 @@ impl MainView {
             selected: None,
             more_open: false,
             pictures: None,
+            painting: None,
             open,
             #[cfg(target_os = "macos")]
             permissions_read: None,
@@ -161,22 +172,22 @@ impl MainView {
         let painter = ui.painter().clone();
         painter.rect_filled(side, CornerRadius::ZERO, theme::SIDE_BG);
         // The magpie and the name.
-        let logo = at(22.0, 12.0, 36.0, 36.0);
-        painter.rect_filled(logo, CornerRadius::same(8), theme::WHITE);
+        let logo = at(16.0, 8.0, 40.0, 40.0);
+        painter.rect_filled(logo, CornerRadius::same(12), SIDE_BADGE);
         if let Some(texture) = self.pictures.as_ref().and_then(|p| p.logo.as_ref()) {
             painter.image(
                 texture.id(),
-                logo.shrink(3.0),
+                logo.shrink(5.0),
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
         }
         theme::text_in(
             &painter,
-            at(66.0, 12.0, 140.0, 36.0),
+            at(66.0, 10.0, SIDEBAR - 76.0, 36.0),
             Align2::LEFT_CENTER,
             tr("Queqiao"),
-            theme::bold(19.0),
+            theme::bold(22.0),
             theme::WHITE,
         );
         // My devices, and their count.
@@ -504,81 +515,160 @@ impl MainView {
         );
     }
 
+    /// The painting (main_art.rs) filling `rect`, the top of the Devices page: its texture made again only when its
+    /// size in pixels changes (the window resized, or moved to a screen of another scale). Night blue without it.
+    fn painting(&mut self, ui: &egui::Ui, rect: Rect) {
+        let scale = ui.ctx().pixels_per_point();
+        let size = [
+            (rect.width() * scale).round().max(1.0) as usize,
+            (rect.height() * scale).round().max(1.0) as usize,
+        ];
+        if self.painting.as_ref().is_none_or(|(_, made)| *made != size) {
+            self.painting =
+                crate::main_art::painting(size[0] as u32, size[1] as u32).map(|picture| {
+                    let image = egui::ColorImage::from_rgba_premultiplied(size, picture.data());
+                    let texture = ui.ctx().load_texture(
+                        "queqiao-painting",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    (texture, size)
+                });
+        }
+        match &self.painting {
+            Some((texture, _)) => ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            ),
+            None => ui
+                .painter()
+                .rect_filled(rect, CornerRadius::ZERO, theme::SIDE_BG),
+        };
+    }
+
+    /// The Devices page (as Windows'): the painting with the chosen device on it (its state, name, line and gold
+    /// button), the tools as cards under it, the latest connections to it from this PC.
     fn devices(&mut self, ui: &mut egui::Ui, page: Rect, shown: &Shown) {
         let at = |x: f32, y: f32, w: f32, h: f32| {
             Rect::from_min_size(page.min + Vec2::new(x, y), Vec2::new(w, h))
         };
         let painter = ui.painter().clone();
-        if shown.account == AccountState::LoggedOut && shown.devices.is_empty() {
-            self.heading(
-                &painter,
-                page,
-                Page::Devices.title(),
-                tr("Log in to see your devices."),
-            );
-            if theme::gold_button(ui, at(LEFT, 182.0, 140.0, 38.0), tr("Log in")) {
-                self.send(Action::Account);
-            }
-            return;
-        }
-        let Some(device) = self.chosen(shown).cloned() else {
-            self.heading(
-                &painter,
-                page,
-                Page::Devices.title(),
-                tr("No devices yet: log in to this account on another PC, and it appears here."),
-            );
-            return;
-        };
-        // The pill (this PC, online, offline) and the name.
-        let (pill, colors) = if device.this_pc {
-            (tr("This PC"), theme::PILL_SELF)
-        } else if device.online {
-            (tr("Online"), theme::PILL_ON)
-        } else {
-            (tr("Offline"), theme::PILL_OFF)
-        };
-        let galley = theme::fitted(&painter, pill, theme::regular(12.0), colors.1, 120.0);
-        let pill_rect = at(LEFT, 32.0, galley.size().x + 26.0, 24.0);
-        painter.rect_filled(pill_rect, CornerRadius::same(12), colors.0);
-        painter.circle_filled(
-            Pos2::new(pill_rect.left() + 10.0, pill_rect.center().y),
-            3.0,
-            colors.1,
+        painter.rect_filled(page, CornerRadius::ZERO, theme::PAPER);
+        self.painting(
+            ui,
+            Rect::from_min_size(page.min, Vec2::new(page.width(), PAINTING)),
         );
-        painter.galley(
-            Pos2::new(
-                pill_rect.left() + 17.0,
-                pill_rect.center().y - galley.size().y / 2.0,
+        // On the painting: a status pill, the name, a line (where a connection goes, or what can be done), the
+        // button. Logged out, and with no devices, the page's name instead of a device's.
+        let device = self.chosen(shown).cloned();
+        let logged_out = shown.account == AccountState::LoggedOut && shown.devices.is_empty();
+        let (pill, name, line) = match &device {
+            _ if logged_out => (
+                Some((tr("Not logged in"), theme::PILL_OFF)),
+                Page::Devices.title().to_string(),
+                tr("Log in to see your devices.").to_string(),
             ),
-            galley,
-            colors.1,
-        );
-        let name_x = pill_rect.right() - page.left() + 12.0;
-        theme::text_in(
-            &painter,
-            at(name_x, 24.0, LEFT + content() - name_x, 40.0),
-            Align2::LEFT_CENTER,
-            &device.name,
-            theme::bold(26.0),
-            theme::TEXT,
-        );
-        let line = if device.this_pc {
-            tr("This PC: your other devices can control it.")
-        } else if device.online {
-            tr("Online: you can connect now.")
-        } else {
-            tr("Offline: a device of yours on its network can wake it.")
+            None => (
+                None,
+                Page::Devices.title().to_string(),
+                tr("No devices yet: log in to this account on another PC, and it appears here.")
+                    .to_string(),
+            ),
+            Some(device) => {
+                let here = shown
+                    .devices
+                    .iter()
+                    .find(|other| other.this_pc)
+                    .map(|this| this.name.as_str());
+                let line = match here {
+                    _ if device.this_pc => {
+                        tr("This PC: your other devices can control it.").to_string()
+                    }
+                    Some(here) if device.online => format!("{here}  →  {}", device.name),
+                    _ if device.online => tr("Online: you can connect now.").to_string(),
+                    _ => tr("Offline: a device of yours on its network can wake it.").to_string(),
+                };
+                let pill = if device.this_pc {
+                    (tr("This PC"), theme::PILL_SELF)
+                } else if device.online {
+                    (tr("Online"), theme::PILL_ON)
+                } else {
+                    (tr("Offline"), theme::PILL_OFF)
+                };
+                (Some(pill), device.name.clone(), line)
+            }
         };
+        if let Some((label, colors)) = pill {
+            let galley = theme::fitted(&painter, label, theme::regular(12.0), colors.1, 120.0);
+            let pill_rect = at(LEFT, PILL_Y, galley.size().x + 32.0, 24.0);
+            painter.rect_filled(pill_rect, CornerRadius::same(12), colors.0);
+            painter.circle_filled(
+                Pos2::new(pill_rect.left() + 15.0, pill_rect.center().y),
+                4.0,
+                colors.1,
+            );
+            painter.galley(
+                Pos2::new(
+                    pill_rect.left() + 23.0,
+                    pill_rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                colors.1,
+            );
+        }
         theme::text_in(
             &painter,
-            at(LEFT, 62.0, content(), 20.0),
+            at(LEFT, NAME_Y, NAME_WIDTH.min(content()), 50.0),
             Align2::LEFT_CENTER,
-            line,
-            theme::regular(12.0),
-            theme::SECONDARY,
+            &name,
+            theme::bold(38.0),
+            theme::WHITE,
         );
-        // Another device of the account controls it (the user, 2026-11-26): the banner, with
+        // Two lines at most (a longer sentence is cut).
+        let mut job = egui::text::LayoutJob::single_section(
+            line,
+            egui::TextFormat::simple(theme::regular(15.0), theme::ON_PAINTING_MUTED),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: LINE_WIDTH.min(content()),
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        painter.galley(
+            at(LEFT, LINE_Y + 2.0, 0.0, 0.0).min,
+            painter.layout_job(job),
+            theme::ON_PAINTING_MUTED,
+        );
+        let [gx, gy, gw, gh] = GO_BUTTON;
+        let go = at(gx, gy, gw, gh);
+        let device = match device {
+            _ if logged_out => {
+                if theme::gold_button(ui, go, tr("Log in")) {
+                    self.send(Action::Account);
+                }
+                return;
+            }
+            None => return,
+            Some(device) => device,
+        };
+        if !device.this_pc {
+            let label = if device.online {
+                tr("Connect")
+            } else {
+                tr("Wake up")
+            };
+            if theme::gold_button(ui, go, label) {
+                self.send(if device.online {
+                    Action::Connect(device.id.clone())
+                } else {
+                    Action::Wake(device.id.clone())
+                });
+            }
+        }
+        // Another device of the account controls it (the user, 2026-11-26): the banner under the painting, with
         // Disconnect; the rest of the page below it.
         let below = if device.controlled_by.is_empty() {
             0.0
@@ -586,9 +676,8 @@ impl MainView {
             self.banner(ui, page, &device);
             BANNER_SPACE
         };
-        self.hero(ui, page, shown, &device, below);
         self.actions(ui, page, &device, below);
-        // Recent connections.
+        // The latest connections to it from this PC: a card each.
         let recent_y = RECENT_Y + below;
         theme::text_in(
             &painter,
@@ -603,7 +692,7 @@ impl MainView {
             .iter()
             .filter(|row| row.device_id == device.id)
             // Three at the first size; more as the window grows taller.
-            .take(3 + (taller() / 38.0).max(0.0) as usize)
+            .take(3 + (taller() / RECENT_ROW).max(0.0) as usize)
             .collect();
         if rows.is_empty() {
             let empty = if device.this_pc {
@@ -613,48 +702,58 @@ impl MainView {
             };
             theme::text_in(
                 &painter,
-                at(LEFT, recent_y + 32.0, content(), 20.0),
+                at(LEFT, recent_y + 30.0, content(), 22.0),
                 Align2::LEFT_CENTER,
                 empty,
                 theme::regular(12.0),
                 theme::SECONDARY,
             );
         }
+        let height = RECENT_ROW - 6.0;
         for (index, row) in rows.into_iter().enumerate() {
-            let y = recent_y + 32.0 + index as f32 * 38.0;
+            let y = recent_y + 32.0 + index as f32 * RECENT_ROW;
+            let card = at(LEFT, y, content(), height);
+            painter.rect_filled(card, CornerRadius::same(10), theme::WHITE);
+            painter.rect_stroke(
+                card,
+                CornerRadius::same(10),
+                Stroke::new(1.0_f32, theme::CARD_EDGE),
+                StrokeKind::Inside,
+            );
             theme::icon(
                 &painter,
-                Icon::Devices,
-                at(LEFT, y + 9.0, 20.0, 20.0),
-                theme::SECONDARY,
+                Icon::Clock,
+                at(LEFT + 14.0, y + (height - 18.0) / 2.0, 18.0, 18.0),
+                theme::ICON_INK,
             );
             theme::text_in(
                 &painter,
-                at(LEFT + 32.0, y, 300.0, 38.0),
+                at(LEFT + 44.0, y, content() / 2.0 - 140.0, height),
                 Align2::LEFT_CENTER,
-                &row.when,
+                &device.name,
                 theme::regular(14.0),
                 theme::TEXT,
             );
             theme::text_in(
                 &painter,
-                at(LEFT + 300.0, y, content() - 300.0, 38.0),
-                Align2::RIGHT_CENTER,
-                &row.length,
-                theme::regular(12.0),
+                at(LEFT + content() / 2.0 - 90.0, y, 180.0, height),
+                Align2::CENTER_CENTER,
+                &row.when,
+                theme::regular(14.0),
                 theme::SECONDARY,
             );
-            painter.line_segment(
-                [
-                    page.min + Vec2::new(LEFT + 32.0, y + 38.0),
-                    page.min + Vec2::new(LEFT + content(), y + 38.0),
-                ],
-                Stroke::new(1.0_f32, theme::DIVIDER),
+            theme::text_in(
+                &painter,
+                at(LEFT + content() - 156.0, y, 140.0, height),
+                Align2::RIGHT_CENTER,
+                &row.length,
+                theme::regular(14.0),
+                theme::SECONDARY,
             );
         }
     }
 
-    /// The "being controlled" banner under the heading (as the Windows main window's): a pale blue band, a screen, the
+    /// The "being controlled" banner under the painting (as the Windows main window's): a pale blue band, a screen, the
     /// label, a divider, the sentence, Disconnect on the right.
     fn banner(&mut self, ui: &mut egui::Ui, page: Rect, device: &MainDevice) {
         let painter = ui.painter().clone();
@@ -719,176 +818,14 @@ impl MainView {
         }
     }
 
-    /// The card: a night sky, this PC and the device joined by a dotted arch, three magpies on it while the device is
-    /// online (the bridge forms), the gold button under it. `below`: lower by this (the banner above it).
-    fn hero(
-        &mut self,
-        ui: &mut egui::Ui,
-        page: Rect,
-        shown: &Shown,
-        device: &MainDevice,
-        below: f32,
-    ) {
-        let painter = ui.painter().clone();
-        let card = Rect::from_min_size(
-            page.min + Vec2::new(hero()[0], hero()[1] + below),
-            Vec2::new(hero()[2], hero()[3]),
-        );
-        // The gradient: a mesh from the top colour to the bottom one, then the corners rounded off with the page's white.
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(card.left_top(), theme::HERO_TOP);
-        mesh.colored_vertex(card.right_top(), theme::HERO_TOP);
-        mesh.colored_vertex(card.right_bottom(), theme::HERO_BOTTOM);
-        mesh.colored_vertex(card.left_bottom(), theme::HERO_BOTTOM);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        painter.add(egui::Shape::mesh(mesh));
-        round_corners(&painter, card, 12.0, theme::WHITE);
-        // Stars: the same scatter every time.
-        let mut seed: u32 = 2_166_136_261;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed
-        };
-        let stars = [
-            Color32::from_rgb(0xEA, 0xEE, 0xF5),
-            Color32::from_rgb(0xC0, 0xC6, 0xD6),
-            Color32::from_rgb(0x74, 0x7F, 0x95),
-        ];
-        for _ in 0..46 {
-            let x = card.left() + 12.0 + (next() % (card.width() - 24.0) as u32) as f32;
-            let y = card.top() + 12.0 + (next() % (card.height() - 24.0) as u32) as f32;
-            let size = if next() % 3 == 0 { 2.0 } else { 1.0 };
-            let color = stars[(next() % 3) as usize];
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size)),
-                CornerRadius::ZERO,
-                color,
-            );
-        }
-        let this_name = shown
-            .devices
-            .iter()
-            .find(|device| device.this_pc)
-            .map_or(tr("This PC").to_string(), |device| device.name.clone());
-        let end = |x: f32, color: Color32, name: &str, under: &str| {
-            theme::icon(
-                &painter,
-                Icon::Devices,
-                Rect::from_center_size(Pos2::new(x, card.top() + 54.0), Vec2::splat(30.0)),
-                color,
-            );
-            theme::text_in(
-                &painter,
-                Rect::from_center_size(Pos2::new(x, card.top() + 86.0), Vec2::new(160.0, 20.0)),
-                Align2::CENTER_CENTER,
-                name,
-                theme::bold(14.0),
-                color,
-            );
-            theme::text_in(
-                &painter,
-                Rect::from_center_size(Pos2::new(x, card.top() + 105.0), Vec2::new(160.0, 18.0)),
-                Align2::CENTER_CENTER,
-                under,
-                theme::regular(12.0),
-                theme::HERO_MUTED,
-            );
-        };
-        if device.this_pc {
-            end(card.center().x, theme::WHITE, &this_name, tr("This PC"));
-            theme::text_in(
-                &painter,
-                Rect::from_min_size(
-                    Pos2::new(card.left() + 20.0, card.bottom() - 44.0),
-                    Vec2::new(card.width() - 40.0, 22.0),
-                ),
-                Align2::CENTER_CENTER,
-                tr("Your other devices connect to it from their own Queqiao."),
-                theme::regular(12.0),
-                theme::HERO_MUTED,
-            );
-            return;
-        }
-        let (left_x, right_x) = (card.left() + 92.0, card.right() - 92.0);
-        end(left_x, theme::WHITE, &this_name, tr("This PC"));
-        let (color, status) = if device.online {
-            (theme::WHITE, tr("Online"))
-        } else {
-            (theme::HERO_FAINT, tr("Offline"))
-        };
-        end(right_x, color, &device.name, status);
-        // The arch: dotted, from beside one PC to beside the other, its top near the card's top.
-        let (x0, y0) = (left_x + 52.0, card.top() + 60.0);
-        let (x2, y2) = (right_x - 52.0, y0);
-        let (x1, y1) = ((x0 + x2) / 2.0, card.top() + 6.0);
-        let along = |t: f32| {
-            let u = 1.0 - t;
-            Pos2::new(
-                u * u * x0 + 2.0 * u * t * x1 + t * t * x2,
-                u * u * y0 + 2.0 * u * t * y1 + t * t * y2,
-            )
-        };
-        let arch = if device.online {
-            theme::GOLD
-        } else {
-            theme::HERO_FAINT
-        };
-        for k in 0..=34 {
-            painter.circle_filled(along(k as f32 / 34.0), 1.1, arch);
-        }
-        if device.online {
-            for t in [0.3, 0.5, 0.7] {
-                let at = along(t);
-                match self.pictures.as_ref().and_then(|p| p.bird.as_ref()) {
-                    Some(bird) => {
-                        painter.image(
-                            bird.id(),
-                            Rect::from_center_size(at - Vec2::new(0.0, 4.0), Vec2::splat(BIRD)),
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    None => {
-                        painter.circle_filled(at, 4.0, theme::GOLD);
-                    }
-                }
-            }
-        }
-        let button = Rect::from_min_size(
-            Pos2::new(card.center().x - 70.0, card.bottom() - 54.0),
-            Vec2::new(140.0, 38.0),
-        );
-        let label = if device.online {
-            tr("Connect")
-        } else {
-            tr("Wake up")
-        };
-        if theme::gold_button(ui, button, label) {
-            self.send(if device.online {
-                Action::Connect(device.id.clone())
-            } else {
-                Action::Wake(device.id.clone())
-            });
-        }
-    }
-
-    /// The tools under the card: Send files, Command line, Wake up, More (each where it can be used now).
+    /// The tools under the painting, a card each: Send files, Command line, Wake up, More (each where it can be used
+    /// now).
     fn actions(&mut self, ui: &mut egui::Ui, page: Rect, device: &MainDevice, below: f32) {
         let row = Rect::from_min_size(
             page.min + Vec2::new(actions()[0], actions()[1] + below),
             Vec2::new(actions()[2], actions()[3]),
         );
         let painter = ui.painter().clone();
-        painter.rect_filled(row, CornerRadius::same(10), theme::WHITE);
-        painter.rect_stroke(
-            row,
-            CornerRadius::same(10),
-            Stroke::new(1.0_f32, theme::DIVIDER),
-            StrokeKind::Inside,
-        );
         let other = !device.this_pc;
         let cells = [
             (Icon::Files, tr("Send files"), other && device.online),
@@ -896,29 +833,36 @@ impl MainView {
             (Icon::Wake, tr("Wake up"), other && !device.online),
             (Icon::More, tr("More"), other),
         ];
-        let width = row.width() / cells.len() as f32;
+        let gaps = TOOL_GAP * (cells.len() - 1) as f32;
+        let width = (row.width() - gaps) / cells.len() as f32;
         for (index, (glyph, label, enabled)) in cells.into_iter().enumerate() {
             let cell = Rect::from_min_size(
-                row.min + Vec2::new(index as f32 * width, 0.0),
+                row.min + Vec2::new(index as f32 * (width + TOOL_GAP), 0.0),
                 Vec2::new(width, row.height()),
             );
-            if index > 0 {
-                painter.line_segment(
-                    [
-                        cell.left_top() + Vec2::new(0.0, 14.0),
-                        cell.left_bottom() - Vec2::new(0.0, 14.0),
-                    ],
-                    Stroke::new(1.0_f32, theme::DIVIDER),
-                );
-            }
             let response = if enabled {
                 theme::hit(ui, cell, ("action", index))
             } else {
                 ui.interact(cell, ui.id().with(("action", index)), egui::Sense::hover())
             };
-            if enabled && response.hovered() {
-                painter.rect_filled(cell.shrink(4.0), CornerRadius::same(8), theme::CARD);
-            }
+            // The card: a soft shadow under it, white (lighter blue under the pointer), a faint edge.
+            painter.rect_filled(
+                cell.translate(Vec2::new(0.0, 2.0)),
+                CornerRadius::same(12),
+                theme::CARD_SHADOW,
+            );
+            let fill = if enabled && response.hovered() {
+                theme::CARD_HOVER
+            } else {
+                theme::WHITE
+            };
+            painter.rect_filled(cell, CornerRadius::same(12), fill);
+            painter.rect_stroke(
+                cell,
+                CornerRadius::same(12),
+                Stroke::new(1.0_f32, theme::CARD_EDGE),
+                StrokeKind::Inside,
+            );
             let color = if enabled {
                 theme::TEXT
             } else {
@@ -932,7 +876,7 @@ impl MainView {
                 glyph,
                 Rect::from_center_size(Pos2::new(x + 9.0, cell.center().y), Vec2::splat(18.0)),
                 if enabled {
-                    theme::ACCENT
+                    theme::ICON_INK
                 } else {
                     theme::DISABLED
                 },
@@ -1559,44 +1503,39 @@ fn draw_pencil(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([a, a + Vec2::new(3.0, 0.0)], stroke);
 }
 
-/// The corners of `rect` rounded off to `radius` by covering what lies outside them with `color` (the page's).
-fn round_corners(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
-    let steps = 8;
-    for (corner, center, from) in [
-        (
-            rect.left_top(),
-            rect.left_top() + Vec2::splat(radius),
-            180.0_f32,
-        ),
-        (
-            rect.right_top(),
-            rect.right_top() + Vec2::new(-radius, radius),
-            270.0,
-        ),
-        (
-            rect.right_bottom(),
-            rect.right_bottom() - Vec2::splat(radius),
-            0.0,
-        ),
-        (
-            rect.left_bottom(),
-            rect.left_bottom() + Vec2::new(radius, -radius),
-            90.0,
-        ),
-    ] {
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(corner, color);
-        for k in 0..=steps {
-            let (sin, cos) = (from + 90.0 * k as f32 / steps as f32)
-                .to_radians()
-                .sin_cos();
-            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius, color);
+/// Tests: the Devices page for each of main_art.rs's made-up accounts, pictured as <name>.bmp in `folder` (on the
+/// display in DISPLAY: a test X server); their names.
+pub(crate) fn save_samples(folder: &std::path::Path) -> std::io::Result<Vec<&'static str>> {
+    let shown = Arc::new(Mutex::new(Shown {
+        page: Page::Devices,
+        user: String::new(),
+        account: AccountState::Online,
+        devices: Vec::new(),
+        transfers: Vec::new(),
+        connections: Vec::new(),
+        help: None,
+        settings: crate::settings::Shown::default(),
+        tab: crate::settings::Tab::default(),
+        locked: false,
+        fill_help: None,
+    }));
+    let (sender, _actions) = std::sync::mpsc::channel();
+    let view = MainView::new(shown.clone(), sender, Arc::new(AtomicBool::new(true)));
+    let window = super::gui::open(Box::new(view)).map_err(std::io::Error::other)?;
+    let mut names = Vec::new();
+    for sample in crate::main_art::samples() {
+        if let Ok(mut now) = shown.lock() {
+            now.user = sample.user.to_string();
+            now.account = sample.account;
+            now.devices = sample.devices;
+            now.connections = sample.connections;
         }
-        for k in 0..steps as u32 {
-            mesh.add_triangle(0, k + 1, k + 2);
-        }
-        painter.add(egui::Shape::mesh(mesh));
+        super::gui::repaint();
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        window.save_picture(&folder.join(format!("{}.bmp", sample.name)))?;
+        names.push(sample.name);
     }
+    Ok(names)
 }
 
 impl View for MainView {
@@ -1646,7 +1585,6 @@ impl View for MainView {
             };
             self.pictures = Some(Pictures {
                 logo: load("queqiao-logo", super::icon::icon(64)),
-                bird: load("queqiao-bird", super::icon::spread_magpie(72)),
             });
         }
         egui::SidePanel::left("sidebar")

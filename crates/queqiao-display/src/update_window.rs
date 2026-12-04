@@ -113,7 +113,7 @@ fn with_state<R>(default: R, f: impl FnOnce(&mut State) -> R) -> R {
 
 /// The words' face: Microsoft YaHei UI where Queqiao speaks Chinese (a bold of its own, where Segoe UI's stand-in for
 /// Chinese is made bold by smearing it: blurred at 12 px), Segoe UI otherwise.
-fn face() -> PCWSTR {
+pub(crate) fn face() -> PCWSTR {
     if matches!(
         queqiao_core::text::language(),
         queqiao_core::text::Language::Chinese

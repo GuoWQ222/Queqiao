@@ -1299,14 +1299,6 @@ const CHINESE: &[(&str, &str)] = &[
         "This PC: your other devices can control it.",
         "本机：你的其他设备可以控制它。",
     ),
-    (
-        "Your devices appear here once this PC is logged in to your account, and you can control them from here.",
-        "这台电脑登录你的账号后，你的设备会显示在这里，并可以从这里控制它们。",
-    ),
-    (
-        "Your other devices connect to it from their own Queqiao.",
-        "你的其他设备在它们自己的鹊桥里连接这台电脑。",
-    ),
     ("Today {time}", "今天 {time}"),
     ("under a minute", "不到一分钟"),
     ("{minutes} min", "{minutes} 分钟"),
