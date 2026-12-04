@@ -480,18 +480,28 @@ impl Window {
 
     /// Above all other windows (true) or not.
     pub fn set_always_on_top(&self, on: bool) {
+        let was = is_topmost(self.hwnd);
         let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        let _ = unsafe {
-            SetWindowPos(
-                self.hwnd,
-                Some(after),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = unsafe { SetWindowPos(self.hwnd, Some(after), 0, 0, 0, 0, flags) };
+        if was == on {
+            return;
+        }
+        // Its own windows (the floating bar, the card of figures) back just above it: Windows takes them along into
+        // the topmost windows or out of them, but leaves the window above them, which hid its floating bar
+        // (2026-12-04, a screen's own window kept on top). The window is at the top of the topmost windows now, or
+        // just out of them at the top of the others: they go to that same top (out of the topmost windows first,
+        // where Windows left one there).
+        for owned in owned_windows(self.hwnd) {
+            let _ = unsafe {
+                if on {
+                    SetWindowPos(owned, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)
+                } else {
+                    let _ = SetWindowPos(owned, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                    SetWindowPos(owned, Some(HWND_TOP), 0, 0, 0, 0, flags)
+                }
+            };
+        }
     }
 
     /// Whether this PC's input method has an input context in the session window (it must not: that PC's composes).
@@ -958,6 +968,27 @@ fn clip_to_client(hwnd: HWND) {
         bottom: corner.y + area.bottom,
     };
     let _ = unsafe { ClipCursor(Some(&screen)) };
+}
+
+/// The windows `owner` owns (the floating bar, the card of figures, the tip), shown or not.
+fn owned_windows(owner: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn add(window: HWND, found: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `found` is the pair `owned_windows` lends EnumWindows, which calls back before it returns.
+        let found = unsafe { &mut *(found.0 as *mut (HWND, Vec<HWND>)) };
+        if unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|owner| owner == found.0) {
+            found.1.push(window);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut found: (HWND, Vec<HWND>) = (owner, Vec::new());
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&raw mut found as isize)) };
+    found.1
+}
+
+/// Whether `window` is one of the topmost windows (always on top).
+pub(crate) fn is_topmost(window: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    style & WS_EX_TOPMOST.0 as isize != 0
 }
 
 /// Where a session window's picture is: its top left on the screen, and its size (as a client rectangle from 0, 0).
