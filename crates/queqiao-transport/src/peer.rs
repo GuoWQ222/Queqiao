@@ -384,6 +384,7 @@ impl Peer {
             turn,
             nats: local_nats,
             notes: gathering_notes,
+            mapping: port_mapping,
         } = gather_all(local_ip, &servers, addresses, relay_only)?;
         let port = local.port();
         let mut notes = relay_notes;
@@ -663,6 +664,7 @@ impl Peer {
             video_noted: (0, 0, 0, None),
             fec_tx: None,
             parity_left_out: 0,
+            port_mapping,
             stale_sends: (0, false),
             video_pts: Vec::new(),
             losses: VecDeque::new(),
@@ -1432,6 +1434,8 @@ struct Gathering {
     turn: Option<TurnClient>,
     nats: Vec<NatInfo>,
     notes: Vec<String>,
+    /// The port on the router that leads to `socket` (`portmap`), removed when dropped.
+    mapping: Option<crate::portmap::Mapping>,
 }
 
 /// Gathers on the networks this PC has now: the main socket on `local_ip` (the address the server connection leaves
@@ -1516,7 +1520,14 @@ fn gather_all(
                 scope.spawn(move || gather_extra(&extra.socket, extra.local, stun, deadline))
             })
             .collect();
-        let gathered = gather(&socket, local, servers, relay_only);
+        // A port on the router for the main socket; not through a VPN's or a proxy's tunnel.
+        let gathered = gather(
+            &socket,
+            local,
+            servers,
+            relay_only,
+            !main_is_tunnel && !ipv6_only,
+        );
         deadline.main_done();
         let found: Vec<_> = jobs.into_iter().filter_map(|job| job.join().ok()).collect();
         (gathered, found)
@@ -1564,6 +1575,7 @@ fn gather_all(
         turn: gathered.turn,
         nats,
         notes,
+        mapping: gathered.mapping,
     })
 }
 
@@ -1672,6 +1684,9 @@ struct Network {
     fec_tx: Option<fec::Sender>,
     /// Parity datagrams made but not sent while the link was full (the report).
     parity_left_out: u64,
+    /// The port on the router that leads to `socket` (`portmap`): renewed while kept, removed when dropped (the session
+    /// ends or gathers again).
+    port_mapping: Option<crate::portmap::Mapping>,
     /// Datagrams ICE wanted sent from an address that is no longer one of this side's sockets (`send_now`), and
     /// whether that was said since this side last gathered.
     stale_sends: (u64, bool),
@@ -2777,6 +2792,7 @@ impl Network {
         self.socket = gathering.socket;
         self.local = gathering.local;
         self.turn = gathering.turn;
+        self.port_mapping = gathering.mapping;
         if let Ok(mut relay) = self.relay_now.lock() {
             *relay = relay_of(self.turn.as_ref());
         }

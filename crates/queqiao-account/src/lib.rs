@@ -479,6 +479,9 @@ impl Account {
                 let reason = tls::run(socket, command_receiver, &event_sender, remeasure);
                 let _ = event_sender.send(AccountEvent::Closed(reason));
             })?;
+        // How this network's router opens ports (UPnP, NAT-PMP, PCP), found in the background: a session then waits only
+        // for its own port.
+        queqiao_transport::prepare_port_mapping(local_ip);
         // How far each relay is, for the server to choose the nearest for each session (in the background; the first
         // session waits for it, `ice_servers`). Those the server wants reached over TCP are measured so.
         let first_rtts = (features

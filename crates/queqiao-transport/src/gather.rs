@@ -13,6 +13,9 @@
 //! What the socket's NAT does (`punch::classify`) comes from the public addresses that up to three servers at different
 //! addresses see: the relay asked for an allocation, and a STUN Binding to each of the next relays (`nat_servers`), all
 //! sent at once in that order. They wait for each other at most `NAT_GRACE` once the candidates are gathered.
+//!
+//! Meanwhile the router is asked for a port to the socket (`portmap`: UPnP, NAT-PMP or PCP); one that came in time,
+//! at a public address, is offered as a server-reflexive candidate too, and kept as long as the socket is used.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -23,6 +26,7 @@ use std::time::{Duration, Instant};
 use queqiao_core::stun::{self, Class, Message, attr, method};
 use str0m::Candidate;
 
+use crate::portmap::{self, Mapping};
 use crate::punch::{self, NatInfo};
 use crate::turn::{IceServers, TurnClient, transaction};
 use crate::{Error, err};
@@ -65,6 +69,8 @@ pub(crate) struct Gathered {
     pub notes: Vec<String>,
     /// What the socket's NAT does (none without an answer, or when only the relay is offered).
     pub nat: Option<NatInfo>,
+    /// The port on the router that leads to the socket (removed when this is dropped).
+    pub mapping: Option<Mapping>,
 }
 
 pub(crate) fn gather(
@@ -72,10 +78,15 @@ pub(crate) fn gather(
     host: SocketAddr,
     servers: &IceServers,
     relay_only: bool,
+    map_port: bool,
 ) -> Result<Gathered, Error> {
     let started = Instant::now();
     let deadline = started + GATHER_LIMIT;
     let mut notes = Vec::new();
+    let asking = match host {
+        SocketAddr::V4(host) if map_port && !relay_only => portmap::ask(host),
+        _ => None,
+    };
     // The TCP shims (`turn_tcp`) answer this socket at its own address, or the loopback when it is on "any".
     let owner = socket.local_addr()?;
     // The relays in the server's order; each asked when the one before refused or was slow (RELAY_FALLBACK).
@@ -281,6 +292,31 @@ pub(crate) fn gather(
             notes.push("no answer from the STUN server".into());
         }
     }
+    let mapping = match &asking {
+        Some(asking) => {
+            // A router found before answers within one exchange; one being found now takes a search.
+            let until = if asking.known {
+                Instant::now() + portmap::KNOWN_WAIT
+            } else {
+                (started + portmap::FIND_WAIT).max(Instant::now())
+            };
+            match asking.take(until) {
+                Some(Ok(mapping)) => offer_mapping(mapping, host, &mut candidates, &mut notes)?,
+                Some(Err(why)) => {
+                    notes.push(format!("no port mapping: {why}"));
+                    None
+                }
+                None => {
+                    notes.push(format!(
+                        "no port mapping: the router had not answered after {} ms",
+                        started.elapsed().as_millis()
+                    ));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     let turn = match turn {
         Some(client) => match client.relayed {
             Some(relayed) => {
@@ -323,7 +359,35 @@ pub(crate) fn gather(
         turn,
         notes,
         nat,
+        mapping,
     })
+}
+
+/// A port mapping on the router (at a public address, `portmap`), offered there unless another candidate is there
+/// already, and kept.
+fn offer_mapping(
+    mapping: Mapping,
+    host: SocketAddr,
+    candidates: &mut Vec<Candidate>,
+    notes: &mut Vec<String>,
+) -> Result<Option<Mapping>, Error> {
+    let external = SocketAddr::V4(mapping.external);
+    if candidates
+        .iter()
+        .any(|candidate| candidate.addr() == external)
+    {
+        notes.push(format!(
+            "port mapping {external} ({}): the server-reflexive candidate already",
+            mapping.how
+        ));
+    } else {
+        candidates.push(Candidate::server_reflexive(external, host, "udp").map_err(err)?);
+        notes.push(format!(
+            "candidate port mapping {external} ({})",
+            mapping.how
+        ));
+    }
+    Ok(Some(mapping))
 }
 
 /// When the extra sockets stop waiting: the gathering limit, brought forward to shortly after the main socket is

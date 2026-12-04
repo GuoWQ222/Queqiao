@@ -10,6 +10,7 @@ mod flow;
 mod gather;
 mod interfaces;
 mod peer;
+mod portmap;
 mod punch;
 mod quic;
 mod resolve;
@@ -27,6 +28,7 @@ pub use peer::{
     Addresses, AudioSender, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER,
     STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
 };
+pub use portmap::prepare as prepare_port_mapping;
 pub use resolve::resolve_server;
 pub use restart::Restarter;
 pub use signal::{
