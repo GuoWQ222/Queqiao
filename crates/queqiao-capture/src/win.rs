@@ -44,6 +44,8 @@ pub struct Duplicator {
     /// The pointer's visibility as last seen, and whether it changed since it was last taken.
     pointer_visible: Option<bool>,
     pointer_visible_changed: bool,
+    /// The screen's place on the desktop (left, top, right, bottom; physical pixels).
+    desktop: (i32, i32, i32, i32),
 }
 
 impl Duplicator {
@@ -105,6 +107,12 @@ impl Duplicator {
             pointer_shape: None,
             pointer_visible: None,
             pointer_visible_changed: false,
+            desktop: (
+                output_desc.DesktopCoordinates.left,
+                output_desc.DesktopCoordinates.top,
+                output_desc.DesktopCoordinates.right,
+                output_desc.DesktopCoordinates.bottom,
+            ),
         })
     }
 
@@ -192,7 +200,11 @@ impl Duplicator {
         self.holding_frame = true;
         // The pointer: its visibility when it changed, its shape when there is a new one.
         if info.LastMouseUpdateTime != 0 {
-            let visible = info.PointerPosition.Visible.as_bool();
+            // Hidden, the duplication says: Windows asked as well. A pointer it shows on this screen is shown (a tablet's
+            // picture lost its pointer while a window was dragged, and had it back only from a new session, 2026-12-05).
+            // A program that hides it (a game: ShowCursor, no cursor) and touch or pen input still hide it.
+            let visible =
+                info.PointerPosition.Visible.as_bool() || cursor_shown_within(self.desktop);
             if self.pointer_visible != Some(visible) {
                 self.pointer_visible = Some(visible);
                 self.pointer_visible_changed = true;
@@ -239,6 +251,40 @@ impl Duplicator {
     }
 
     /// The pointer's visibility when it changed since the last call.
+    /// What Windows says of its pointer now, for the session's report when the capture says it hid or showed: shown,
+    /// hidden or suppressed (the last input was touch or pen), its cursor, and the class of the window under it (a
+    /// report of 2026-12-05: the pointer went from a tablet's picture while a window was dragged).
+    pub fn cursor_note() -> String {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CURSORINFO, GetClassNameW, GetCursorInfo, WindowFromPoint,
+        };
+        let mut info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetCursorInfo(&mut info) }.is_err() {
+            return format!("GetCursorInfo: {}", Error::from_thread().message());
+        }
+        let state = match info.flags.0 {
+            0 => "hidden".to_string(),
+            1 => "showing".to_string(),
+            2 => "suppressed (touch or pen)".to_string(),
+            other => format!("flags {other:#x}"),
+        };
+        let window = unsafe { WindowFromPoint(info.ptScreenPos) };
+        let mut class = [0u16; 64];
+        let length = if window.is_invalid() {
+            0
+        } else {
+            unsafe { GetClassNameW(window, &mut class) }
+        };
+        format!(
+            "cursor {state}, handle {:#x}, over a window of class \"{}\"",
+            info.hCursor.0 as usize,
+            String::from_utf16_lossy(&class[..length.max(0) as usize])
+        )
+    }
+
     pub fn take_pointer_visible(&mut self) -> Option<bool> {
         if self.pointer_visible_changed {
             self.pointer_visible_changed = false;
@@ -603,6 +649,25 @@ fn rotation_degrees(rotation: Common::DXGI_MODE_ROTATION) -> u32 {
 fn wide_to_string(text: &[u16]) -> String {
     let len = text.iter().position(|&c| c == 0).unwrap_or(text.len());
     String::from_utf16_lossy(&text[..len])
+}
+
+/// Whether Windows shows its pointer (showing, not suppressed by touch or pen, with a cursor) inside `desktop` (left,
+/// top, right, bottom).
+fn cursor_shown_within(desktop: (i32, i32, i32, i32)) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo};
+    let mut info = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetCursorInfo(&mut info) }.is_err() {
+        return false;
+    }
+    let (left, top, right, bottom) = desktop;
+    let at = info.ptScreenPos;
+    info.flags == CURSOR_SHOWING
+        && !info.hCursor.is_invalid()
+        && (left..right).contains(&at.x)
+        && (top..bottom).contains(&at.y)
 }
 
 #[cfg(test)]

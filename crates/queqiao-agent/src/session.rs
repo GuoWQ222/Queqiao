@@ -430,6 +430,21 @@ pub(crate) fn picture_name(
 /// The largest pointer shape sent each way (a 128 x 128 colour shape is 64 KB: one data channel message).
 pub(crate) const POINTER_LIMIT: u32 = 128;
 
+/// How many times the pointer hiding or showing, or a shape with nothing to see, go into a session's report.
+const POINTER_EVENTS_REPORTED: u32 = 12;
+
+/// What the system says of its pointer now, after "; " (Windows; nothing elsewhere), for those report lines.
+fn cursor_note() -> String {
+    #[cfg(windows)]
+    {
+        format!("; {}", queqiao_capture::Duplicator::cursor_note())
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
 /// Windows' pointer shape in the protocol's form (rows tightly packed); None if too large or of an unknown kind.
 pub(crate) fn pointer_shape(
     raw: &queqiao_capture::PointerShapeRaw,
@@ -1657,6 +1672,9 @@ fn session_with(
     // counts them), and how many went as a fingerprint only.
     let mut shapes_kept: Vec<u64> = Vec::new();
     let mut pointer_again = 0u32;
+    // The pointer hidden or shown, and shapes with nothing to see: the first few go into the report, with what Windows
+    // says of its pointer then (a viewer's pointer went while a window was dragged, 2026-12-05).
+    let mut pointer_events = 0u32;
     // The local keyboard and mouse off while the privacy screen is up.
     let mut local_block: Option<queqiao_input::LocalInputBlock> = None;
     // Muted speakers: whether they were muted before, to put back when the session ends.
@@ -4159,6 +4177,22 @@ fn session_with(
             for raw in changed {
                 match pointer_shape(&raw) {
                     Some(shape) if last_pointer.as_ref() != Some(&shape) => {
+                        if shape
+                            .argb()
+                            .is_some_and(|pixels| pixels.iter().all(|pixel| pixel >> 24 == 0))
+                        {
+                            pointer_events += 1;
+                            if pointer_events <= POINTER_EVENTS_REPORTED {
+                                lines.push(format!(
+                                    "pointer: a shape with nothing to see ({:?}, {}x{}) at {:.1} s{}",
+                                    shape.kind,
+                                    shape.width,
+                                    shape.height,
+                                    started.elapsed().as_secs_f32(),
+                                    cursor_note()
+                                ));
+                            }
+                        }
                         let fingerprint = shape.fingerprint();
                         if shapes_again && shapes_kept.contains(&fingerprint) {
                             peer.send_data(Message::PointerShapeAgain(fingerprint).encode());
@@ -4180,6 +4214,15 @@ fn session_with(
             }
             if let Some(visible) = own.take_pointer_visible() {
                 peer.send_data(Message::PointerVisible(visible).encode());
+                pointer_events += 1;
+                if pointer_events <= POINTER_EVENTS_REPORTED {
+                    lines.push(format!(
+                        "pointer: {} at {:.1} s{}",
+                        if visible { "shown" } else { "hidden" },
+                        started.elapsed().as_secs_f32(),
+                        cursor_note()
+                    ));
+                }
             }
         }
         let acquire_started = Instant::now();
