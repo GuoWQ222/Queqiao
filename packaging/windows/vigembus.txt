@@ -1,0 +1,11 @@
+# The virtual game controller bus the installer adds where none runs (docs/DEVELOPMENT.md, Packages): ViGEmBus by
+# Nefarius Software Solutions e.U. (BSD-3-Clause, THIRD_PARTY_NOTICES.md), its official setup as published, unchanged:
+# signed by its publisher, its driver signed by Microsoft. The project was retired in November 2023 and this is its
+# last release (the driver itself unchanged since 1.21.442). scripts\package.ps1 takes the file from
+# target\third-party (downloading it from the address below when missing) and packs it only with this SHA-256;
+# queqiao-setup's gamepad_driver.rs reads this file when it is built and runs the setup only with it.
+file ViGEmBus_1.22.0_x64_x86_arm64.exe
+sha256 89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a
+url https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe
+# Its own switches for a setup without windows that never restarts the PC (as winget's manifest records them).
+switches /exenoui /qn /norestart

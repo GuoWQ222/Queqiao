@@ -89,7 +89,7 @@ const DISPLAY_DATABASE: [&str; 3] = [
 /// install to report.
 const LOG: &str = "display-driver.log";
 /// DEVPKEY_Device_DriverVersion.
-const DRIVER_VERSION: DEVPROPKEY = DEVPROPKEY {
+pub(crate) const DRIVER_VERSION: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0xa8b865dd_2e3d_4094_ad97_e593a70c75d6),
     pid: 3,
 };
@@ -743,17 +743,7 @@ pub fn present(entries: &[Entry]) -> bool {
 fn stage(entries: &[Entry]) -> Result<PathBuf, String> {
     use std::io::Write;
     let staging = program_files().with_file_name("Queqiao.driver");
-    if let Ok(meta) = std::fs::symlink_metadata(&staging) {
-        let removed = if meta.is_dir() && !meta.file_type().is_symlink() {
-            std::fs::remove_dir_all(&staging)
-        } else if meta.is_dir() {
-            std::fs::remove_dir(&staging)
-        } else {
-            std::fs::remove_file(&staging)
-        };
-        removed.map_err(|e| format!("{}: {e}", staging.display()))?;
-    }
-    std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    crate::install::fresh_folder(&staging)?;
     for name in &FILES[..3] {
         let bytes = file(entries, name).ok_or_else(|| format!("{name} is missing"))?;
         std::fs::OpenOptions::new()

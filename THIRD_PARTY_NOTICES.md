@@ -44,6 +44,14 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER I
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### The game controller bus' interface (crates/queqiao-input/src/vigem.rs)
+
+Queqiao's own code speaks to ViGEmBus (below) with the numbers its published interface gives: the bus's device
+interface GUID, its request codes and the layouts of its requests, as ViGEmClient's headers publish them
+(github.com/nefarius/ViGEmClient, include/ViGEm/km/BusShared.h and include/ViGEm/Common.h: Copyright (c) 2016-2023
+Nefarius Software Solutions e.U. and Contributors; its LICENSE: Copyright (c) 2018 Benjamin Höglinger-Stelzer). MIT
+licence, as above. No part of ViGEmClient is compiled in.
+
 ## Compiled into the programs
 
 The crates the Windows build uses (cargo metadata, 162 crates), each under the licence it states; none is
@@ -487,4 +495,42 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Carried in the Windows installer: ViGEmBus
+
+The Windows installer carries the official setup of ViGEmBus 1.22.0 (github.com/nefarius/ViGEmBus), the virtual game
+controller bus driver by Nefarius Software Solutions e.U., unchanged (packaging/windows/vigembus.txt pins it), and runs
+it where no such bus runs. ViGEmBus is under the BSD 3-Clause licence:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2016-2020, Nefarius Software Solutions e.U.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

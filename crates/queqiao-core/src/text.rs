@@ -578,6 +578,10 @@ const CHINESE: &[(&str, &str)] = &[
     ("Copying {file}...", "正在复制 {file}……"),
     ("Installing the Queqiao service...", "正在安装鹊桥服务……"),
     ("Installing the display driver...", "正在安装显示驱动……"),
+    (
+        "Installing the game controller driver...",
+        "正在安装游戏手柄驱动……",
+    ),
     ("Starting Queqiao...", "正在启动鹊桥……"),
     ("Adding Queqiao to Windows...", "正在将鹊桥添加到 Windows……"),
     ("Making shortcuts...", "正在创建快捷方式……"),

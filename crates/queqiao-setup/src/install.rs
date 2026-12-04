@@ -32,8 +32,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 
-use crate::display_driver;
 use crate::payload::Entry;
+use crate::{display_driver, gamepad_driver};
 
 /// What an installation holds: the device list (viewer), the agent, the service, and this installer.
 pub const PROGRAMS: [&str; 3] = [
@@ -438,6 +438,22 @@ pub(crate) fn program_files() -> PathBuf {
     queqiao_core::platform::program_files().join("Queqiao")
 }
 
+/// `folder` made new and empty, whatever was there (a link is taken away, never followed): for files an administrator's
+/// step runs or installs from, in a folder beside [`program_files`] that only administrators may change.
+pub(crate) fn fresh_folder(folder: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(folder) {
+        let removed = if meta.is_dir() && !meta.file_type().is_symlink() {
+            std::fs::remove_dir_all(folder)
+        } else if meta.is_dir() {
+            std::fs::remove_dir(folder)
+        } else {
+            std::fs::remove_file(folder)
+        };
+        removed.map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    std::fs::create_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))
+}
+
 pub fn install(
     entries: &[Entry],
     choices: &Choices,
@@ -510,6 +526,17 @@ pub fn install(
                 )),
             }
         }
+        // The same for the game controllers' bus, where none runs.
+        if gamepad_driver::carried(entries) && !gamepad_driver::running() {
+            progress(68, tr("Installing the game controller driver...").into());
+            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            match run_elevated(&me, "--install-gamepad-driver") {
+                Ok(_) => lines.extend(gamepad_driver::report_lines()),
+                Err(error) => lines.push(format!(
+                    "game controllers: ViGEmBus not installed ({error}): game controllers are unavailable"
+                )),
+            }
+        }
     } else if choices.service {
         progress(64, tr("Installing the Queqiao service...").into());
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -519,6 +546,7 @@ pub fn install(
                     "the Queqiao service is installed (sign-in, lock and UAC screens)".into(),
                 );
                 lines.extend(display_driver::report_lines());
+                lines.extend(gamepad_driver::report_lines());
                 None
             }
             Ok(code) => Some(format!("installing the service failed (exit code {code})")),
@@ -731,10 +759,14 @@ fn remove_folder(folder: &Path) {
 
 fn place(entries: &[Entry], target: &Path, progress: Progress) -> Result<(), String> {
     use queqiao_core::text::trf;
-    // The display driver's files are only for the administrator's step, which takes them from this installer itself.
+    // The display driver's files and the controller bus' setup are only for the administrator's step, which takes them
+    // from this installer itself.
     let entries: Vec<&Entry> = entries
         .iter()
-        .filter(|entry| !display_driver::FILES.contains(&entry.name.as_str()))
+        .filter(|entry| {
+            !display_driver::FILES.contains(&entry.name.as_str())
+                && !gamepad_driver::is_setup(&entry.name)
+        })
         .collect();
     std::fs::create_dir_all(target).map_err(|e| format!("{}: {e}", target.display()))?;
     // Before anything goes in: the programs inherit the folder's permissions.
@@ -925,6 +957,7 @@ pub fn remove_service(lines: &mut Vec<String>) -> Result<(), String> {
     if let Err(error) = display_driver::remove(&crate::payload::own().unwrap_or_default(), lines) {
         lines.push(format!("display driver: {error}"));
     }
+    gamepad_driver::left_in(lines);
     Ok(())
 }
 
@@ -999,17 +1032,7 @@ fn stop_running(folder: &Path, lines: &mut Vec<String>) {
 pub fn install_service(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String> {
     use std::io::Write;
     let staging = program_files().with_file_name("Queqiao.install");
-    if let Ok(meta) = std::fs::symlink_metadata(&staging) {
-        let removed = if meta.is_dir() && !meta.file_type().is_symlink() {
-            std::fs::remove_dir_all(&staging)
-        } else if meta.is_dir() {
-            std::fs::remove_dir(&staging)
-        } else {
-            std::fs::remove_file(&staging)
-        };
-        removed.map_err(|e| format!("{}: {e}", staging.display()))?;
-    }
-    std::fs::create_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    fresh_folder(&staging)?;
     let result = (|| {
         for program in [PROGRAMS[2], PROGRAMS[1]] {
             let entry = entries
@@ -1047,10 +1070,11 @@ pub fn install_service(entries: &[Entry], lines: &mut Vec<String>) -> Result<(),
         }
     })();
     let _ = std::fs::remove_dir_all(&staging);
-    // The display driver (Super Screen) once the service is in; without it Queqiao works, so its failure is only
-    // reported (display_driver::report_lines for the person's install).
+    // The display driver (Super Screen) and the game controllers' bus once the service is in; without them Queqiao
+    // works, so their failures are only reported (report_lines for the person's install).
     if result.is_ok() {
         let _ = display_driver::install_reported(entries, lines);
+        let _ = gamepad_driver::install_reported(entries, lines);
     }
     result
 }

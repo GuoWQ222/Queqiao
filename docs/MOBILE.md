@@ -282,9 +282,8 @@ Status (this file records what is done as it lands):
     every event (no press twice), Back and Forward from a mouse are its side buttons.
   - Controllers (Bluetooth, USB) are that PC's controllers 1 to 4 where it plays them (Message::InputKinds):
     virtual Xbox 360 controllers through uinput on Linux, where the signed-in account may write /dev/uinput (Steam's
-    device rules give it). Windows has no way to make a controller without a driver (an Xbox controller's bus, as
-    ViGEmBus makes one, or a signed driver of Queqiao's own), macOS none without a DriverKit extension. Rumble does
-    not come back yet.
+    device rules give it); on Windows virtual Xbox 360 controllers on ViGEmBus, which Queqiao's installer puts in
+    where none runs. macOS has no way to make one without a DriverKit extension. Rumble does not come back yet.
   - The control center has a Peripherals page (Controllers, Keyboards, Mice: what is attached and what it does on
     that PC, Queqiao keyboard's state and the way to the accessibility settings, the mouse kept in the picture).
   - "Screen touch" or "Mouse pointer". Screen touch has a tablet touch mode (every finger a finger on the PC's touch

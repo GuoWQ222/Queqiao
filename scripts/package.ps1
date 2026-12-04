@@ -11,9 +11,13 @@
 # its SHA-256 (the v0.1.0 release did, 2026-11-30): refused unless -NoServer says it is meant so (a self-hosted server).
 # -NoDriver: an installer without the display driver (a build PC without the Windows Driver Kit): Super Screen is then
 # not available where it is installed.
-# Usage: scripts\package.ps1 [-Ship (-Server <host:port> -Pin <sha256> | -NoServer) | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver]
+# The game controllers' bus (ViGEmBus) goes in as its official setup, unchanged: packaging\windows\vigembus.txt pins it.
+# Taken from target\third-party, downloaded from its release when missing; packed only with the pinned SHA-256 and a
+# valid signature. -NoGamepadDriver: an installer without it (game controllers then only where another program put a
+# bus in).
+# Usage: scripts\package.ps1 [-Ship (-Server <host:port> -Pin <sha256> | -NoServer) | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver] [-NoGamepadDriver]
 # Prints PACKAGE_PASS <file> <sha256> or PACKAGE_FAIL <reason>. ASCII only.
-param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoServer, [switch]$NoTimestamp, [switch]$NoDriver)
+param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoServer, [switch]$NoTimestamp, [switch]$NoDriver, [switch]$NoGamepadDriver)
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Ship -and $Bin) { 'PACKAGE_FAIL -Ship builds its own programs: no -Bin with it'; return }
@@ -162,11 +166,40 @@ if ($NoDriver) {
     "display driver signed by $($public.Subject) ($($public.Thumbprint)), certificate public part only"
 }
 
+# The game controllers' bus: ViGEmBus' official setup as pinned, its publisher's signature valid.
+$padFiles = @()
+if ($NoGamepadDriver) {
+    'WARNING no game controller bus (-NoGamepadDriver): game controllers only where another program put ViGEmBus in'
+} else {
+    $pinnedPad = @{}
+    Get-Content -LiteralPath (Join-Path $root 'packaging\windows\vigembus.txt') | Where-Object { $_ -match '^(file|sha256|url) (\S+)$' } | ForEach-Object { $pinnedPad[$Matches[1]] = $Matches[2] }
+    if ($pinnedPad.Count -ne 3) { 'PACKAGE_FAIL packaging\windows\vigembus.txt lacks file, sha256 or url'; return }
+    $thirdParty = Join-Path $root 'target\third-party'
+    New-Item -ItemType Directory -Force $thirdParty | Out-Null
+    $padSetup = Join-Path $thirdParty $pinnedPad.file
+    if (-not (Test-Path -LiteralPath $padSetup)) {
+        # Kept under its own name only once it is the pinned file (a broken download is not left in its place).
+        $download = "$padSetup.download"
+        Remove-Item -LiteralPath $download -ErrorAction SilentlyContinue
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        try { Invoke-WebRequest -UseBasicParsing -Uri $pinnedPad.url -OutFile $download } catch { "PACKAGE_FAIL downloading $($pinnedPad.url): $_"; return }
+        $got = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($got -ne $pinnedPad.sha256) { Remove-Item -LiteralPath $download; "PACKAGE_FAIL $($pinnedPad.url) gave SHA-256 $got, not the pinned $($pinnedPad.sha256)"; return }
+        Move-Item -LiteralPath $download -Destination $padSetup
+    }
+    $padHash = (Get-FileHash -LiteralPath $padSetup -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($padHash -ne $pinnedPad.sha256) { "PACKAGE_FAIL $padSetup has SHA-256 $padHash, not the pinned $($pinnedPad.sha256)"; return }
+    $padSignature = Get-AuthenticodeSignature -LiteralPath $padSetup
+    if ($padSignature.Status -ne 'Valid') { "PACKAGE_FAIL $padSetup's signature is $($padSignature.Status)"; return }
+    "game controller bus: $($pinnedPad.file), signed by $($padSignature.SignerCertificate.Subject)"
+    $padFiles = @($padSetup)
+}
+
 $out = Join-Path $root 'target\package'
 New-Item -ItemType Directory -Force $out | Out-Null
 $installer = Join-Path $out "queqiao-setup-$version.exe"
 Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue
-$packed = @(& (Join-Path $release 'queqiao-setup.exe') pack --output $installer @programs @texts @driverFiles 2>&1 | ForEach-Object { "$_" })
+$packed = @(& (Join-Path $release 'queqiao-setup.exe') pack --output $installer @programs @texts @driverFiles @padFiles 2>&1 | ForEach-Object { "$_" })
 $packed
 if (-not (Test-Path -LiteralPath $installer)) { 'PACKAGE_FAIL packing'; return }
 

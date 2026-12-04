@@ -38,6 +38,8 @@ mod touch_win;
 /// The kernel's virtual devices, for the Queqiao service's desktop helper (root), and a viewer's game controllers.
 #[cfg(target_os = "linux")]
 mod uinput;
+#[cfg(windows)]
+mod vigem;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
@@ -64,6 +66,8 @@ pub use mac::*;
 pub use touch_win::Touch;
 #[cfg(target_os = "linux")]
 pub use uinput::{Gamepads, UinputInjector};
+#[cfg(windows)]
+pub use vigem::Gamepads;
 #[cfg(windows)]
 pub use win::*;
 #[cfg(target_os = "linux")]
@@ -97,25 +101,20 @@ impl Touch {
     pub fn lift_all(&mut self, _cancel: bool) {}
 }
 
-/// A viewer's game controllers played on this PC (`Message::Gamepad`): Linux only so far (uinput.rs). Windows has
-/// no way to make a game controller without a driver (an Xbox controller's bus, as ViGEmBus makes one), macOS none
-/// without a DriverKit extension.
-#[cfg(not(target_os = "linux"))]
+/// A viewer's game controllers played on this PC (`Message::Gamepad`): Linux (uinput.rs) and Windows (vigem.rs) so
+/// far. macOS has no way to make one without a DriverKit extension.
+#[cfg(not(any(target_os = "linux", windows)))]
 #[derive(Default)]
 pub struct Gamepads;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Gamepads {
     pub fn new() -> Gamepads {
         Gamepads
     }
 
     pub fn available() -> Result<u8, String> {
-        Err(if cfg!(windows) {
-            "game controllers need a virtual controller driver on Windows, which Queqiao does not have yet".into()
-        } else {
-            "game controllers are not played on this system yet".into()
-        })
+        Err("game controllers are not played on this system yet".into())
     }
 
     pub fn state(

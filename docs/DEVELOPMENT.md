@@ -77,7 +77,12 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   certificate's public part: with the service it trusts that certificate on the machine (Trusted Root and Trusted
   Publishers: Windows refuses a driver package signed with our own certificate otherwise) and installs the driver;
   uninstalling removes both. `--install-display-driver` and `--remove-display-driver` do that step alone (as an
-  administrator).
+  administrator). It also carries the official setup of ViGEmBus, the virtual game controller bus a phone's
+  controllers are played on (`packaging/windows/vigembus.txt` pins it; `package.ps1` downloads it into
+  `target\third-party` once, checks its SHA-256 and signature and packs it unchanged, `-NoGamepadDriver` to leave it
+  out): with the service it runs that setup silently where no such bus runs (one that runs, another program's, is used
+  as it is). Uninstalling Queqiao leaves it in (Apps & features lists it on its own). `--install-gamepad-driver` does
+  that step alone.
 - **Linux:** `scripts/package_linux.sh (--server <host:port> --pin <sha256> | --no-server)` makes a .deb and an .rpm
   (`--test` for the tests' build needs neither).
 - **Updates (Windows):** `queqiao-setup release-key --output <file>` makes the release key once, sealed with a

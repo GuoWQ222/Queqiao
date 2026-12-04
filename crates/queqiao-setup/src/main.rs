@@ -13,6 +13,8 @@
 //! - `--install-display-driver [<folder>]`: as an administrator, the virtual display driver (Super Screen) from this
 //!   installer's own files (or an administrator's folder holding them, for tests): its certificate trusted, the driver
 //!   installed or updated (display_driver). `--install-service` and `--service-update` do the same after their step.
+//! - `--install-gamepad-driver`: as an administrator, ViGEmBus (the game controllers' bus) from this installer's own
+//!   setup where none runs (gamepad_driver). `--install-service` and `--service-update` do the same after their step.
 //! - `--remove-display-driver`: as an administrator, the driver, its device, packages and display records, and the
 //!   certificate removed (`--remove-service` does the same).
 //! - `--ui-picture <file>`: shows the window, saves a picture of each page and leaves without installing (tests).
@@ -31,6 +33,8 @@
 
 #[cfg(windows)]
 mod display_driver;
+#[cfg(windows)]
+mod gamepad_driver;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
