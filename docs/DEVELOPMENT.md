@@ -45,7 +45,9 @@ Driver Kit](https://learn.microsoft.com/windows-hardware/drivers/download-the-wd
 `target\queqiao-idd`, signed with the programs' certificate. Its INF must need nothing that only newer Windows has: it
 names Windows' UMDF reflector (WUDFRd) as the device's service itself, because Windows 10 has no `WUDFRD.inf` to
 include (until 2026-12-04 the driver included it, and every install on Windows 10 failed with 0xE0000219 while every
-test PC ran Windows 11). A test checks this (`cargo test -p queqiao-vdisplay`); try a driver change on Windows 10 too.
+test PC ran Windows 11). A test checks this (`cargo test -p queqiao-vdisplay`); try a driver or installer change on a
+newly installed Windows 10 too: it has no Visual C++ runtime and no TrustedPublisher certificate store of its own yet,
+and until 2026-12-04 each of them broke the first install there.
 
 **Linux:** Rust, a C toolchain with clang, CMake, NASM and pkg-config, and the X11, Wayland, PipeWire, PulseAudio,
 D-Bus and OpenSSL development packages (on Ubuntu: `tools/linux/cc4_setup.sh` lists them).

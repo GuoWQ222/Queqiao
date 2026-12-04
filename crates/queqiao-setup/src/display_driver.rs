@@ -381,13 +381,15 @@ impl Drop for Store {
     }
 }
 
-/// The machine's certificate store `name` ("Root", "TrustedPublisher").
+/// The machine's certificate store `name` ("Root", "TrustedPublisher"). Opened to write, Windows makes its part of the
+/// store if there is none yet: a new Windows 10 has no TrustedPublisher of its own (only the empty, read-only part of
+/// its enterprise policy), and opened as existing, adding to it failed with "access denied": no Super Screen after the
+/// first install on such a PC (2026-12-04).
 fn open_store(name: &str, write: bool) -> Result<Store, String> {
     let name_w = wide(name);
-    let mut flags =
-        CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE) | CERT_STORE_OPEN_EXISTING_FLAG;
+    let mut flags = CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE);
     if !write {
-        flags |= CERT_STORE_READONLY_FLAG;
+        flags |= CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG;
     }
     unsafe {
         CertOpenStore(
