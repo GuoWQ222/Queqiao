@@ -160,7 +160,7 @@
     <string name="rail_show">Show the controls</string>
     <string name="tile_sound">Sound</string>
     <string name="input_title">Input</string>
-    <string name="caption_touch">Tap to click where you touch · hold for a right click · drag to drag</string>
+    <string name="caption_touch">Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)</string>
     <string name="caption_mouse">Move the pointer like a touchpad · tap to click · hold to drag</string>
     <string name="guide_open">Gesture guide</string>
     <string name="page_security">Security</string>
@@ -216,6 +216,7 @@
     <string name="guide_drag">Drag - drag</string>
     <string name="guide_two_tap">Two-finger tap - right click</string>
     <string name="guide_two_fingers">Two fingers - scroll, pinch to zoom</string>
+    <string name="guide_zoomed">Zoomed in - drag to move the picture; hold, then drag, to drag</string>
     <string name="guide_mouse">Mouse mode - move the pointer like a touchpad, tap to click, hold to drag</string>
     <string name="guide_next">Next</string>
     <string name="guide_done">Got it</string>

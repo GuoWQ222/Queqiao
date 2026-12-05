@@ -971,7 +971,7 @@ export struct GestureGuide {
         }
 
         ForEach(this.step === 0 ? ['guide_tap', 'guide_hold', 'guide_drag', 'guide_two_tap'] :
-          ['guide_two_fingers', 'guide_mouse'], (line: string) => {
+          ['guide_two_fingers', 'guide_zoomed', 'guide_mouse'], (line: string) => {
           Row() {
             Circle().width(6).height(6).fill(Q.Gold).margin({ top: 7 })
             Text(Res.s(line)).fontColor(Q.NightText).fontSize(14).margin({ left: 10 }).layoutWeight(1)

@@ -70,7 +70,7 @@
 "Hide" = "收起";
 "Sound" = "声音";
 "Input" = "操作方式";
-"Tap to click where you touch · hold for a right click · drag to drag" = "轻点即在该处点击 · 长按为右键 · 拖动即拖拽";
+"Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)" = "轻点即在该处点击 · 长按为右键 · 拖动即拖拽（放大后为移动画面，长按后再拖动为拖拽）";
 "Move the pointer like a touchpad · tap to click · hold to drag" = "像触控板一样移动指针 · 轻点为点击 · 长按后拖动";
 "Gesture guide" = "手势说明";
 "Privacy screen on" = "隐私屏已开";
@@ -106,6 +106,7 @@
 "Two-finger tap - right click" = "双指轻点 - 右键";
 "Two fingers and mouse mode" = "双指与鼠标模式";
 "Two fingers - scroll, pinch to zoom" = "双指 - 滚动，捏合缩放";
+"Zoomed in - drag to move the picture; hold, then drag, to drag" = "放大后 - 拖动即移动画面；长按后再拖动为拖拽";
 "Mouse mode - move the pointer like a touchpad, tap to click, hold to drag" = "鼠标模式 - 像触控板移动指针，轻点点击，长按拖动";
 "Next" = "下一步";
 "Got it" = "知道了";

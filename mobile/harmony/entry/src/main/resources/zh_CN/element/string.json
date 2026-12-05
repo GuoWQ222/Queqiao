@@ -294,7 +294,7 @@
     },
     {
       "name": "caption_touch",
-      "value": "轻点即在该处点击 · 长按为右键 · 拖动即拖拽"
+      "value": "轻点即在该处点击 · 长按为右键 · 拖动即拖拽（放大后为移动画面，长按后再拖动为拖拽）"
     },
     {
       "name": "caption_mouse",
@@ -499,6 +499,10 @@
     {
       "name": "guide_two_fingers",
       "value": "双指 - 滚动，捏合缩放"
+    },
+    {
+      "name": "guide_zoomed",
+      "value": "放大后 - 拖动即移动画面；长按后再拖动为拖拽"
     },
     {
       "name": "guide_mouse",

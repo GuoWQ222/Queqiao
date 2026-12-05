@@ -381,12 +381,14 @@ class SessionTest {
      * 1 tap: a left click there; 2 two-finger tap: a right click; 3 long press: a right click; 4 drag: the left button
      * down at its start, up at its end; 5 two fingers down: wheel up only; 6 two fingers up: wheel down only; 7 pinch
      * out: no button (the phone zooms; checked here); 8 a tap in the zoomed picture: a left click where the finger is
-     * on it; 9 pinch in: no button (back to the whole picture); mouse mode: 10 a finger's move: the pointer right, no
-     * button; 11 a tap, then a double tap held and moved: a click, then the left button down, moved right, up; touch
-     * mode again: 12 the rail put away, its tab dragged and tapped ([railTab]): nothing at all; an external mouse
-     * ([Mouse]): 13 its clicks on the open control center's "Screen touch" and on the picture beside it (which closes
-     * the control center): no button; 14 its left click on the picture: a left click there; 15 its right click: a right
-     * click there.
+     * on it; 9 a hold in the zoomed picture, lifted: a right click there; 10 a hold in the zoomed picture, then a drag:
+     * the left button down at its start, up at its end; 11 one finger moved in the zoomed picture: nothing at all (the
+     * picture moves with it; checked here); 12 pinch in: no button (back to the whole picture); mouse mode: 13 a
+     * finger's move: the pointer right, no button; 14 a tap, then a double tap held and moved: a click, then the left
+     * button down, moved right, up; touch mode again: 15 the rail put away, its tab dragged and tapped ([railTab]):
+     * nothing at all; an external mouse ([Mouse]): 16 its clicks on the open control center's "Screen touch" and on the
+     * picture beside it (which closes the control center): no button; 17 its left click on the picture: a left click
+     * there; 18 its right click: a right click there.
      */
     private fun gestures() {
         val engine = Engine.get(rule.activity)
@@ -477,7 +479,39 @@ class SessionTest {
         )
         touch.tap(inZoomed)
         mark()
-        // 9 Pinch in: back to the whole picture.
+        fun inView(p: PointF) = p.x - origin[0] in 0f..wide.toFloat() && p.y - origin[1] in 0f..high.toFloat()
+        // 9 A hold in the zoomed picture, lifted where it was (zoomed in, a hold makes the finger the PC's).
+        val zoomedHold = at(GESTURE_POINTS[8].x, GESTURE_POINTS[8].y)
+        assertTrue("the zoomed hold's point is in the view", inView(zoomedHold))
+        touch.down(0, zoomedHold)
+        Thread.sleep(900)
+        touch.up(0)
+        mark()
+        // 10 A hold in the zoomed picture, then a drag: the PC's drag.
+        val zoomedFrom = at(GESTURE_POINTS[9].x, GESTURE_POINTS[9].y)
+        val zoomedTo = at(GESTURE_POINTS[10].x, GESTURE_POINTS[10].y)
+        assertTrue("the zoomed drag's points are in the view", inView(zoomedFrom) && inView(zoomedTo))
+        touch.down(0, zoomedFrom)
+        Thread.sleep(900)
+        touch.glide(500, 0 to (zoomedFrom to zoomedTo))
+        touch.up(0)
+        mark()
+        // 11 One finger moved in the zoomed picture (a user's report, 2026-12-05: it moved only with two fingers): the
+        // picture follows it, 80 dp right; nothing goes to the PC.
+        val unmoved = area()
+        val start = at(0.5f, 0.5f)
+        touch.down(0, start)
+        touch.glide(400, 0 to (start to offset(start, 80f)))
+        touch.up(0)
+        Thread.sleep(300)
+        val panned = (area().left - unmoved.left) / density
+        Log.i(TAG, "gestures: one finger moved the zoomed picture ${"%.1f".format(panned)} dp")
+        assertTrue(
+            "one finger moves the zoomed picture (${"%.1f".format(panned)} dp of 80)",
+            kotlin.math.abs(panned - 80f) < 4f,
+        )
+        mark()
+        // 12 Pinch in: back to the whole picture.
         twoFingers(
             offset(middle, -200f), offset(middle, 200f), offset(middle, -40f), offset(middle, 40f), 500,
         )
@@ -492,12 +526,12 @@ class SessionTest {
         press("rail_controls")
         rule.waitUntil(5_000) { !rule.exists("mode_mouse") }
         Thread.sleep(300)
-        // 10 One finger moved right.
+        // 13 One finger moved right.
         touch.down(0, at(0.55f, 0.5f))
         touch.glide(400, 0 to (at(0.55f, 0.5f) to at(0.75f, 0.5f)))
         touch.up(0)
         mark()
-        // 11 A tap; then down again at once (within 300 ms), held and moved right: a drag.
+        // 14 A tap; then down again at once (within 300 ms), held and moved right: a drag.
         touch.tap(at(0.6f, 0.6f))
         Thread.sleep(100)
         touch.down(0, at(0.6f, 0.6f))
@@ -509,10 +543,10 @@ class SessionTest {
         press("mode_touch")
         press("rail_controls")
         rule.waitUntil(5_000) { !rule.exists("mode_touch") }
-        // 12 The rail's tab, in touch mode (where a finger's down alone moves the PC's pointer).
+        // 15 The rail's tab, in touch mode (where a finger's down alone moves the PC's pointer).
         railTab(touch)
         mark()
-        // 13 A mouse on the control center (a user's report, 2026-12-04: a click on its "Screen touch" also clicked a
+        // 16 A mouse on the control center (a user's report, 2026-12-04: a click on its "Screen touch" also clicked a
         // link on the PC's page under it): its press goes to the control center, its ACTION_BUTTON_PRESS to the view
         // under it (Compose passes those to the views by place alone); neither is the PC's. "Screen touch" is chosen
         // already: nothing changes. Then a click on the picture beside it closes it (the scrim's), again not the PC's.
@@ -535,7 +569,7 @@ class SessionTest {
         mouse.click(beside, MotionEvent.BUTTON_PRIMARY)
         rule.waitUntil(5_000) { !rule.exists("tools") }
         mark()
-        // 14 and 15 The mouse's left and right clicks on the picture: each the PC's once, where it points.
+        // 17 and 18 The mouse's left and right clicks on the picture: each the PC's once, where it points.
         mouse.click(mouse.inWindow(at(GESTURE_POINTS[6].x, GESTURE_POINTS[6].y)), MotionEvent.BUTTON_PRIMARY)
         mark()
         mouse.click(mouse.inWindow(at(GESTURE_POINTS[7].x, GESTURE_POINTS[7].y)), MotionEvent.BUTTON_SECONDARY)
@@ -549,7 +583,7 @@ class SessionTest {
      * edge at the height it was let go; dragged from there towards the top it goes to the top edge where it was let go.
      * The place is kept (landscape's only: portrait's stays the bottom's middle), and the tab is there again after the
      * rail was shown and put away once more. A tap on it still brings the rail back. None of it reaches the picture:
-     * no touch event reaches the session view (checked here) and nothing reaches the PC (the gesture record's 12th
+     * no touch event reaches the session view (checked here) and nothing reaches the PC (the gesture record's 15th
      * part, scripts/check_gestures.py).
      */
     private fun railTab(touch: Touch) {
@@ -973,12 +1007,14 @@ class SessionTest {
 
         /**
          * Where the gestures land on the PC's screen (fractions of it): tap, two-finger tap (the first finger), long
-         * press, drag from, drag to, the tap in the zoomed picture, the mouse's left click, its right click. Clear of the
-         * test PC's clock window (its upper left).
+         * press, drag from, drag to, the tap in the zoomed picture, the mouse's left click, its right click, the hold
+         * in the zoomed picture, the zoomed drag from, to (near the middle: four times zoomed, about the middle quarter
+         * of the picture is in view). Clear of the test PC's clock window (its upper left).
          */
         val GESTURE_POINTS = listOf(
             PointF(0.60f, 0.30f), PointF(0.70f, 0.50f), PointF(0.75f, 0.40f), PointF(0.55f, 0.70f),
             PointF(0.85f, 0.75f), PointF(0.55f, 0.45f), PointF(0.45f, 0.60f), PointF(0.65f, 0.65f),
+            PointF(0.45f, 0.55f), PointF(0.42f, 0.42f), PointF(0.58f, 0.58f),
         )
     }
 }

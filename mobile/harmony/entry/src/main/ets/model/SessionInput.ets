@@ -26,10 +26,11 @@ export function scrollBoost(speed: number): number {
 /**
  * The touches and typing of the session turned into the PC's mouse and keys (the Android app's SessionView.kt). Two
  * ways to use the mouse: touch (a finger is the pointer: tap to click where it lands, hold for a right click, drag to
- * drag) and mouse (the screen is a touchpad moving a pointer drawn on the picture, in that PC's own pointer shape). Two
- * fingers scroll, pinch zooms the picture and moves it. While that PC hides its pointer (a game, a video) moves go as
- * movement, not as positions ("game mouse"). A keyboard attached to the phone sends its keys as the PC's scancodes; a
- * mouse attached to it moves that PC's pointer where it points and its buttons are the PC's.
+ * drag; zoomed in, a finger's drag moves the picture) and mouse (the screen is a touchpad moving a pointer drawn on the
+ * picture, in that PC's own pointer shape). Two fingers scroll, pinch zooms the picture and moves it. While that PC
+ * hides its pointer (a game, a video) moves go as movement, not as positions ("game mouse"). A keyboard attached to
+ * the phone sends its keys as the PC's scancodes; a mouse attached to it moves that PC's pointer where it points and
+ * its buttons are the PC's.
  *
  * The phone's own keyboard comes through HarmonyOS's input method framework as for a text field of our own: every
  * input method composes as it does anywhere (Pinyin, handwriting, voice) and only what it commits goes to the PC.
@@ -82,6 +83,16 @@ export class SessionInput {
   private deltaRestY: number = 0;
   private keyboardOn: boolean = false;
   private keyboardListening: boolean = false;
+  /**
+   * The gesture is touch mode's in a zoomed-in picture (pansPicture when the finger came down, or when a pinch left one
+   * finger; a user's report, 2026-12-05: the zoomed picture moved only with two fingers): a finger's move moves the
+   * picture, as the phone's own photos do, and nothing goes to that PC; a tap still clicks where it lands. A hold makes
+   * the finger that PC's (held): lifted, a right click; moved, a drag with the left button from where it came down. At
+   * the whole picture a finger's move stays a drag, as before.
+   */
+  private zoomedTouch: boolean = false;
+  /** The hold came in a zoomed picture (zoomedTouch): a move now drags on that PC, a lift right-clicks. */
+  private held: boolean = false;
 
   constructor(engine: Engine, choices: SessionChoices) {
     this.engine = engine;
@@ -91,6 +102,11 @@ export class SessionInput {
   /** While moves go as movement. */
   private get relative(): boolean {
     return this.pointerHidden && this.choices.gameMouse;
+  }
+
+  /** A finger's move would move the picture (zoomedTouch): touch mode, that PC's pointer shown, zoomed in. */
+  private pansPicture(): boolean {
+    return this.choices.mode === InputMode.Touch && !this.relative && this.layout.zoom > 1;
   }
 
   // Every input to the PC goes through these: nothing in view only.
@@ -204,6 +220,9 @@ export class SessionInput {
         if (this.points.size === 0) {
           this.allUp(changed.x, changed.y, now, event.type === TouchType.Up);
         } else {
+          if (this.points.size === 1 && this.fingers >= 2) {
+            this.oneLeft(now);
+          }
           this.fingers = this.points.size;
         }
         break;
@@ -223,6 +242,8 @@ export class SessionInput {
     this.maxFingers = 1;
     this.moved = false;
     this.dragging = false;
+    this.zoomedTouch = this.pansPicture();
+    this.held = false;
     // Mouse mode: a second tap held right after a tap drags (the touchpad's double tap and drag).
     if (this.choices.mode === InputMode.Mouse && now - this.lastTapTime < DOUBLE_TAP_MS) {
       this.dragging = true;
@@ -231,11 +252,27 @@ export class SessionInput {
       this.cancelLongPress();
       this.longPress = setTimeout(() => this.onLongPress(), LONG_PRESS_MS);
     }
-    // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump).
-    if (this.choices.mode === InputMode.Touch && !this.relative) {
+    // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump; nor in a zoomed
+    // picture, where the finger may only move the picture: the pointer goes there on a tap or a hold).
+    if (this.choices.mode === InputMode.Touch && !this.relative && !this.zoomedTouch) {
       const r = this.layout.toRemote(x, y);
       this.move(r[0], r[1]);
     }
+  }
+
+  /**
+   * One finger left of two or more: its moves go on from where it is, not from the two fingers' middle (the pointer
+   * jumped by that in mouse mode). In a picture zoomed in by now, it moves the picture.
+   */
+  private oneLeft(now: number): void {
+    this.points.forEach((p: Array<number>) => {
+      this.lastX = p[0];
+      this.lastY = p[1];
+      this.downX = p[0];
+      this.downY = p[1];
+    });
+    this.lastTime = now;
+    this.zoomedTouch = this.pansPicture();
   }
 
   private twoPoints(): Array<Array<number>> {
@@ -256,6 +293,8 @@ export class SessionInput {
       if (this.leftDown && !this.dragging) {
         this.press(false);
       }
+      // A second finger ends a hold's drag: it is a pinch or a two-finger move now.
+      this.held = false;
       const two = this.twoPoints();
       this.pinchStart = SessionInput.spread(two);
       this.zoomStart = this.layout.zoom;
@@ -285,14 +324,27 @@ export class SessionInput {
     if (!this.moved && Math.hypot(x - this.downX, y - this.downY) > TOUCH_SLOP) {
       this.moved = true;
       this.cancelLongPress();
-      // Touch mode drags with the button down; while that PC hides its pointer a drag only moves (looks).
-      if (this.choices.mode === InputMode.Touch && !this.leftDown && !this.relative) {
+      if (this.zoomedTouch && !this.held) {
+        // A zoomed picture follows the finger from where it came down.
+        this.lastX = this.downX;
+        this.lastY = this.downY;
+      } else if (this.zoomedTouch) {
+        // After the hold: the left button down where the finger came down, then the drag.
+        const r = this.layout.toRemote(this.downX, this.downY);
+        this.move(r[0], r[1]);
+        this.press(true);
+      } else if (this.choices.mode === InputMode.Touch && !this.leftDown && !this.relative) {
+        // Touch mode drags with the button down; while that PC hides its pointer a drag only moves (looks).
         this.press(true);
       }
     }
     if (this.moved) {
       const dt = Math.max(1, now - this.lastTime);
-      if (this.relative) {
+      if (this.zoomedTouch && !this.held) {
+        this.layout.panX += x - this.lastX;
+        this.layout.panY += y - this.lastY;
+        this.placeAgain();
+      } else if (this.relative) {
         this.delta((x - this.lastX) * COUNTS_PER_VP * this.choices.sensitivity,
           (y - this.lastY) * COUNTS_PER_VP * this.choices.sensitivity);
       } else if (this.choices.mode === InputMode.Touch) {
@@ -368,8 +420,13 @@ export class SessionInput {
           const r = this.layout.toRemote(x, y);
           this.move(r[0], r[1]);
         }
-        this.click('left');
-        this.lastTapTime = now;
+        if (this.held) {
+          // A hold in a zoomed picture, lifted where it was: a right click there.
+          this.click('right');
+        } else {
+          this.click('left');
+          this.lastTapTime = now;
+        }
       }
     }
     if (this.leftDown) {
@@ -377,6 +434,7 @@ export class SessionInput {
     }
     this.fingers = 0;
     this.dragging = false;
+    this.held = false;
   }
 
   /** Keeps the pointer in view while zoomed (mouse mode). */
@@ -426,6 +484,11 @@ export class SessionInput {
       vibrator.startVibration({ type: 'time', duration: 25 }, { id: 0, usage: 'touch' }).catch(() => {
       });
     } catch (e) {
+    }
+    if (this.zoomedTouch) {
+      // Zoomed in: the finger is that PC's from now on; what it does next says which button (held).
+      this.held = true;
+      return;
     }
     if (this.choices.mode === InputMode.Touch && !this.relative) {
       // Hold: right click where the finger is.

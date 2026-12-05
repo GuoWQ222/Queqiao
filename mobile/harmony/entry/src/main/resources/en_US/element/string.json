@@ -294,7 +294,7 @@
     },
     {
       "name": "caption_touch",
-      "value": "Tap to click where you touch · hold for a right click · drag to drag"
+      "value": "Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)"
     },
     {
       "name": "caption_mouse",
@@ -499,6 +499,10 @@
     {
       "name": "guide_two_fingers",
       "value": "Two fingers - scroll, pinch to zoom"
+    },
+    {
+      "name": "guide_zoomed",
+      "value": "Zoomed in - drag to move the picture; hold, then drag, to drag"
     },
     {
       "name": "guide_mouse",

@@ -1546,7 +1546,7 @@ fun GestureGuide(onDone: () -> Unit) {
                 val lines = if (step == 0) {
                     listOf(R.string.guide_tap, R.string.guide_hold, R.string.guide_drag, R.string.guide_two_tap)
                 } else {
-                    listOf(R.string.guide_two_fingers, R.string.guide_mouse)
+                    listOf(R.string.guide_two_fingers, R.string.guide_zoomed, R.string.guide_mouse)
                 }
                 lines.forEach { line ->
                     Row {

@@ -57,8 +57,9 @@ Controlling a PC (both apps):
 - [x] Connect; remote help with a help ID and code (the invitation link: not yet); wake a PC up (Wake-on-LAN through
       another device of the account)
 - [x] The PC's Windows password when it is locked or signed out (as on the desktop)
-- [x] Touch mode (the finger is the pointer: tap = click, long press = right click, drag = drag) and mouse mode (a
-      pointer moved like a touchpad, its buttons on screen); two fingers scroll, pinch zooms the picture, it pans.
+- [x] Touch mode (the finger is the pointer: tap = click, long press = right click, drag = drag; zoomed in, a drag
+      moves the picture and a hold, then a drag, drags) and mouse mode (a pointer moved like a touchpad, its buttons on
+      screen); two fingers scroll, pinch zooms the picture, it pans.
       Android (2026-12-03): "Screen touch" with a tablet touch mode (real touch on a Windows PC) and a virtual mouse,
       "Mouse pointer" with round mouse buttons and a wheel strip
 - [x] The phone's keyboard, typing any language (Unicode text to the PC); a key bar: Esc, Tab, Ctrl, Alt, Shift, Win,
@@ -210,7 +211,8 @@ Status (this file records what is done as it lands):
     session must become relayed, the picture going on), chooses the account's first relay server, then both back.
   - The touch gestures checked end to end (the user tests with a cloud phone, which cannot make two-finger gestures):
     the emulator test injects each one through the system's input as fingers make it (tap, two-finger tap, long press,
-    drag, two-finger scroll both ways, pinch out, a tap in the zoomed picture, pinch in; in mouse mode a move and a
+    drag, two-finger scroll both ways, pinch out, a tap, a hold, a hold and drag and a one-finger move in the zoomed
+    picture, pinch in; in mouse mode a move and a
     double tap held and dragged; a mouse's clicks on the control center and its scrim, which must not reach the PC,
     then its left and right clicks on the picture), a middle click between them, and the test PC's display records
     what it got (xev over the whole display): `scripts/check_gestures.py` checks each gesture's button, place and wheel
@@ -340,6 +342,15 @@ Status (this file records what is done as it lands):
   acted out there). The log also showed that the tablet had not been on the PC's network in those sessions (the
   entries above took the user's word for it): it was behind a NAT with random ports and a pool of public addresses,
   which punching now sweeps on each (DESIGN.md, "Direct paths past ICE").
+- 2026-12-05: one finger moves a zoomed-in picture, in all three apps. A user zoomed in and could move the picture
+  only with two fingers, a one-finger drag being the PC's drag. Now, in touch mode while the picture is zoomed in, a
+  finger's drag moves the picture (as the phone's own photos) and nothing goes to the PC; a tap still clicks where it
+  lands; a hold makes the finger the PC's: lifted, a right click there; moved, a drag with the left button from where
+  it came down. At the whole picture a drag stays the PC's drag, and mouse mode, tablet touch, a hidden pointer ("game
+  mouse") and a mouse attached to the phone are as before. A finger left after a pinch goes on from where it is (it
+  moved the picture, or the mouse mode's pointer, by half the fingers' spread at once before). The Android emulator
+  test adds a hold, a hold and drag, and a one-finger move in the zoomed picture (the picture must follow the finger
+  80 dp; the PC must get nothing at all) to the gesture record; iOS and HarmonyOS have no gesture test.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

@@ -9,9 +9,9 @@ import sys
 
 W, H = 1280, 720
 # SessionTest.GESTURE_POINTS: tap, two-finger tap, long press, drag from, drag to, the tap in the zoomed picture, the
-# mouse's left click, its right click.
+# mouse's left click, its right click, the hold in the zoomed picture, the zoomed drag from, to.
 POINTS = [(0.60, 0.30), (0.70, 0.50), (0.75, 0.40), (0.55, 0.70), (0.85, 0.75), (0.55, 0.45), (0.45, 0.60),
-          (0.65, 0.65)]
+          (0.65, 0.65), (0.45, 0.55), (0.42, 0.42), (0.58, 0.58)]
 NAMES = [
     "tap: a left click there",
     "two-finger tap: a right click",
@@ -21,6 +21,9 @@ NAMES = [
     "two fingers up: wheel down only",
     "pinch out: no button",
     "tap in the zoomed picture: a left click where the finger is",
+    "hold in the zoomed picture, lifted: a right click there",
+    "hold in the zoomed picture, then a drag: left button down at its start, up at its end",
+    "one finger moved in the zoomed picture (the picture moves): nothing at all",
     "pinch in: no button",
     "mouse mode, a finger moved right: the pointer right, no button",
     "mouse mode, tap then double tap held and moved: a click, then a drag right",
@@ -84,6 +87,15 @@ def one_click(seg, button, where, tolerance):
     return ok, f"button {button} at {at(p[0])}, wanted ({where[0]:.0f},{where[1]:.0f}) +-{tolerance}"
 
 
+def drag(seg, start, end):
+    p, r = presses(seg), releases(seg)
+    if len(p) != 1 or len(r) != 1 or p[0][1] != 1 or r[0][1] != 1:
+        return False, f"buttons {[e[1] for e in p]} down, {[e[1] for e in r]} up"
+    moved = [e for e in seg if e[0] == "MotionNotify" and seg.index(e) > seg.index(p[0])]
+    ok = near(p[0], point(start), 8) and near(r[0], point(end), 10) and len(moved) >= 3
+    return ok, f"down at {at(p[0])}, up at {at(r[0])}, {len(moved)} moves between"
+
+
 def check(n, seg):
     if n == 0:
         return one_click(seg, 1, point(0), 6)
@@ -92,29 +104,30 @@ def check(n, seg):
     if n == 2:
         return one_click(seg, 3, point(2), 6)
     if n == 3:
-        p, r = presses(seg), releases(seg)
-        if len(p) != 1 or len(r) != 1 or p[0][1] != 1 or r[0][1] != 1:
-            return False, f"buttons {[e[1] for e in p]} down, {[e[1] for e in r]} up"
-        moved = [e for e in seg if e[0] == "MotionNotify" and seg.index(e) > seg.index(p[0])]
-        ok = near(p[0], point(3), 8) and near(r[0], point(4), 10) and len(moved) >= 3
-        return ok, f"down at {at(p[0])}, up at {at(r[0])}, {len(moved)} moves between"
+        return drag(seg, 3, 4)
     if n in (4, 5):
         want, other = (4, 5) if n == 4 else (5, 4)
         p = presses(seg)
         ok = len(p) >= 2 and all(e[1] == want for e in p)
         return ok, f"{len(presses(seg, want))} wheel steps of button {want}, {len(presses(seg, other))} of {other}, " \
                    f"other buttons {[e[1] for e in p if e[1] not in (4, 5)]}"
-    if n in (6, 8):
+    if n in (6, 11):
         p = presses(seg)
         return not p, f"buttons {[e[1] for e in p]}"
     if n == 7:
         return one_click(seg, 1, point(5), 8)
+    if n == 8:
+        return one_click(seg, 3, point(8), 8)
     if n == 9:
+        return drag(seg, 9, 10)
+    if n in (10, 14):
+        return not seg, f"{len(presses(seg))} buttons down, {len(releases(seg))} up, {len(motions(seg))} moves"
+    if n == 12:
         p, m = presses(seg), motions(seg)
         if p or len(m) < 2:
             return False, f"buttons {[e[1] for e in p]}, {len(m)} moves"
         return m[-1][2] - m[0][2] >= 40, f"{len(m)} moves, from {at(m[0])} to {at(m[-1])}"
-    if n == 10:
+    if n == 13:
         p, r = presses(seg), releases(seg)
         if [e[1] for e in p] != [1, 1] or [e[1] for e in r] != [1, 1]:
             return False, f"buttons {[e[1] for e in p]} down, {[e[1] for e in r]} up"
@@ -122,15 +135,13 @@ def check(n, seg):
         moved = [e for e in motions(seg) if seg.index(e) > seg.index(p[1])]
         drag_ok = r[1][2] > p[1][2] + 20 and len(moved) >= 2
         return click_ok and drag_ok, f"click at {at(p[0])}; down at {at(p[1])}, {len(moved)} moves, up at {at(r[1])}"
-    if n == 11:
-        return not seg, f"{len(presses(seg))} buttons down, {len(releases(seg))} up, {len(motions(seg))} moves"
-    if n == 12:
+    if n == 15:
         # The pointer may move (a mouse over the picture moves it once the control center is gone), no button.
         p, r = presses(seg), releases(seg)
         return not p and not r, f"buttons {[e[1] for e in p]} down, {[e[1] for e in r]} up"
-    if n == 13:
+    if n == 16:
         return one_click(seg, 1, point(6), 8)
-    if n == 14:
+    if n == 17:
         return one_click(seg, 3, point(7), 8)
     return False, "?"
 

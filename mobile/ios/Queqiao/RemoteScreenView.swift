@@ -7,9 +7,10 @@ final class PictureView: UIView {
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
 }
 
-/// The remote screen: the picture fitted into the view (zoomed and moved with two fingers), and the touches and typing
-/// turned into the PC's mouse and keys. Two ways to use the mouse: touch (a finger is the pointer:
-/// tap to click where it lands) and mouse (the screen is a touchpad moving a pointer drawn here).
+/// The remote screen: the picture fitted into the view (zoomed with two fingers, moved with two, or in touch mode with
+/// one while zoomed in), and the touches and typing turned into the PC's mouse and keys. Two ways to use the mouse:
+/// touch (a finger is the pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a pointer
+/// drawn here).
 final class RemoteScreenView: UIView, UIKeyInput {
     enum Mode { case touch, mouse }
 
@@ -109,6 +110,21 @@ final class RemoteScreenView: UIView, UIKeyInput {
     private var longPress: DispatchWorkItem?
     private let slop: CGFloat = 10
 
+    /// The gesture is touch mode's in a zoomed-in picture (`pansPicture` when the finger came down, or when a pinch
+    /// left one finger; a user's report, 2026-12-05: the zoomed picture moved only with two fingers): a finger's move
+    /// moves the picture, as the phone's own photos do, and nothing goes to the PC; a tap still clicks where it lands.
+    /// A hold makes the finger the PC's (`held`): lifted, a right click; moved, a drag with the left button from where
+    /// it came down. At the whole picture a finger's move stays a drag, as before; so does a mouse's (an iPad's).
+    private var zoomedTouch = false
+
+    /// The hold came in a zoomed picture (`zoomedTouch`): a move now drags on the PC, a lift right-clicks.
+    private var held = false
+
+    /// A finger's move would move the picture (`zoomedTouch`): touch mode, zoomed in, a finger (not a mouse).
+    private func pansPicture(_ touch: UITouch) -> Bool {
+        mode == .touch && zoom > 1 && touch.type != .indirectPointer
+    }
+
     /// The fingers on the picture now. The event lists every finger on the screen: one on the rail's tab or a button
     /// over the picture is none of them, so it never counts as a second finger here (a scroll or a zoom on the PC).
     private func active(_ event: UIEvent?) -> [UITouch] {
@@ -127,6 +143,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
             last = p
             moved = false
             mostFingers = 1
+            zoomedTouch = pansPicture(touch)
+            held = false
             if mode == .mouse && Date().timeIntervalSince(lastTap) < 0.3 {
                 // Double tap and hold: drag (as a touchpad).
                 press(true)
@@ -135,7 +153,9 @@ final class RemoteScreenView: UIView, UIKeyInput {
                 longPress = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
             }
-            if mode == .touch {
+            // Touch mode: the pointer to the finger (not in a zoomed picture, where the finger may only move the
+            // picture: the pointer goes there on a tap or a hold).
+            if mode == .touch && !zoomedTouch {
                 let r = toRemote(p)
                 engine.move(r.x, r.y)
             }
@@ -145,6 +165,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
         if fingers >= 2 {
             longPress?.cancel()
             if leftDown && mode == .touch { press(false) }
+            // A second finger ends a hold's drag: it is a pinch or a two-finger move now.
+            held = false
             let a = now[0].location(in: self)
             let b = now[1].location(in: self)
             pinchStart = hypot(a.x - b.x, a.y - b.y)
@@ -163,13 +185,36 @@ final class RemoteScreenView: UIView, UIKeyInput {
             return
         }
         guard fingers == 1, let touch = now.first else { return }
-        // View only: one finger does nothing (the drawn pointer stays where the PC's is); two still zoom and move.
-        guard !engine.viewOnly else { return }
         let p = touch.location(in: self)
+        if zoomedTouch && !held {
+            // The zoomed picture follows the finger from where it came down (in view only too: nothing goes to the PC).
+            if !moved && hypot(p.x - downAt.x, p.y - downAt.y) > slop {
+                moved = true
+                longPress?.cancel()
+                last = downAt
+            }
+            if moved {
+                pan.x += p.x - last.x
+                pan.y += p.y - last.y
+                setNeedsLayout()
+            }
+            last = p
+            return
+        }
+        // View only: one finger does nothing else (the drawn pointer stays where the PC's is); two still zoom and
+        // move.
+        guard !engine.viewOnly else { return }
         if !moved && hypot(p.x - downAt.x, p.y - downAt.y) > slop {
             moved = true
             longPress?.cancel()
-            if mode == .touch && !leftDown { press(true) }
+            if zoomedTouch {
+                // After the hold: the left button down where the finger came down, then the drag.
+                let r = toRemote(downAt)
+                engine.move(r.x, r.y)
+                press(true)
+            } else if mode == .touch && !leftDown {
+                press(true)
+            }
         }
         if moved {
             if mode == .touch {
@@ -189,7 +234,16 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        let remaining = active(event).count
+        let still = active(event)
+        let remaining = still.count
+        if remaining == 1 && fingers >= 2, let stays = still.first {
+            // One finger left: its moves go on from where it is, not from the two fingers' middle (the pointer jumped
+            // by that in mouse mode). In a picture zoomed in by now, it moves the picture.
+            let p = stays.location(in: self)
+            last = p
+            downAt = p
+            zoomedTouch = pansPicture(stays)
+        }
         fingers = remaining
         guard remaining == 0 else { return }
         longPress?.cancel()
@@ -204,11 +258,17 @@ final class RemoteScreenView: UIView, UIKeyInput {
                     let r = toRemote(touch.location(in: self))
                     engine.move(r.x, r.y)
                 }
-                click("left")
-                lastTap = Date()
+                if held {
+                    // A hold in a zoomed picture, lifted where it was: a right click there.
+                    click("right")
+                } else {
+                    click("left")
+                    lastTap = Date()
+                }
             }
         }
         if leftDown { press(false) }
+        held = false
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -242,6 +302,11 @@ final class RemoteScreenView: UIView, UIKeyInput {
     private func onLongPress() {
         guard !moved, fingers == 1, !engine.viewOnly else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if zoomedTouch {
+            // Zoomed in: the finger is the PC's from now on; what it does next says which button (`held`).
+            held = true
+            return
+        }
         moved = true
         if mode == .touch {
             click("right")

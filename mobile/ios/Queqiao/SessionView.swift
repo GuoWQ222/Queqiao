@@ -604,7 +604,7 @@ struct SessionView: View {
 
     private var modeCaption: LocalizedStringKey {
         mode == .touch
-            ? "Tap to click where you touch · hold for a right click · drag to drag"
+            ? "Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)"
             : "Move the pointer like a touchpad · tap to click · hold to drag"
     }
 
