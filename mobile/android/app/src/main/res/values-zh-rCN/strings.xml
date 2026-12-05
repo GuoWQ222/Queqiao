@@ -185,8 +185,7 @@
     <string name="sc_lock">锁定电脑</string>
     <string name="guide_open">手势说明</string>
     <string name="page_security">安全</string>
-    <string name="page_network">网络状态</string>
-    <string name="summary_picture">%1$s · %2$d 帧</string>
+    <string name="page_network">网络</string>
     <string name="summary_privacy_on">隐私屏已开</string>
     <string name="summary_off">未开启</string>
     <string name="fps_label">帧率</string>
@@ -197,7 +196,7 @@
     <string name="resolution_label">分辨率</string>
     <string name="res_own">电脑原始</string>
     <string name="data_now">当前流量：约每分钟 %1$d MB</string>
-    <string name="screens_label">显示器</string>
+    <string name="screens_label">屏幕</string>
     <string name="caption_privacy">电脑本地显示器变黑，你仍能看到画面</string>
     <string name="mute_pc_speakers">电脑扬声器静音</string>
     <string name="caption_mute">声音仍在手机上播放</string>
@@ -240,7 +239,7 @@
     <string name="guide_mouse">鼠标模式 - 像触控板移动指针，轻点点击，长按拖动</string>
     <string name="guide_next">下一步</string>
     <string name="guide_done">知道了</string>
-    <string name="page_display">显示</string>
+    <string name="page_display">画质</string>
     <string name="page_more">更多</string>
     <string name="page_shortcuts">快捷操作</string>
     <string name="tile_view_only">仅查看</string>
@@ -260,6 +259,8 @@
     <string name="sensitivity_normal">中</string>
     <string name="sensitivity_high">高</string>
     <string name="sensitivity_max">最高</string>
+    <string name="caption_sensitivity">游戏鼠标模式下，手指滑动时电脑指针移动的快慢</string>
+    <string name="tile_screen">屏幕</string>
     <string name="sync_clipboard">共享剪贴板</string>
     <string name="caption_sync_clipboard">一端复制的文字可在另一端粘贴</string>
     <string name="decoder_limit_note">本机在此帧率下最高解码 %1$d 行，画面已限制在此大小</string>
@@ -336,7 +337,6 @@
     <plurals name="files_notification_text">
         <item quantity="other">%1$d 个文件正在传输</item>
     </plurals>
-    <string name="screen_of">屏幕 %1$d / %2$d</string>
     <string name="caption_screens">手机上显示的那块屏幕。轻点后标记立即移动；如果那台电脑无法显示它，会回到之前的屏幕，并说明原因。</string>
     <string name="screen_not_now">要等那台电脑重新显示自己的桌面后才能切换屏幕（登录、锁屏或管理员确认界面显示时不行）。</string>
     <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>

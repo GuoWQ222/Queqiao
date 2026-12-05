@@ -98,10 +98,9 @@ import kotlinx.coroutines.launch
 enum class ControlPage {
     Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network, Peripherals, Controllers, Keyboards, Mice;
 
-    /** The page a back goes to: the one it opens from (More for the network status, Peripherals for its three). */
+    /** The page a back goes to: the one it opens from (Peripherals for its three, the main page for the others). */
     val parent: ControlPage
         get() = when (this) {
-            Network -> More
             Controllers, Keyboards, Mice -> Peripherals
             else -> Main
         }
@@ -752,7 +751,7 @@ fun ControlCenter(
             ControlPage.Screens -> ScreensPage(engine, actions)
             ControlPage.Display -> DisplayPage(engine, choices, actions)
             ControlPage.Security -> SecurityPage(engine, choices, actions)
-            ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
+            ControlPage.More -> MorePage(choices, actions)
             ControlPage.Shortcuts -> ShortcutGrid(3, 54.dp, actions)
             ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
             ControlPage.Peripherals -> PeripheralsPage(onPage)
@@ -831,9 +830,11 @@ private fun MainPage(
     onGuide: () -> Unit,
     onFiles: () -> Unit,
 ) {
-    // 1. Quick tiles, two rows of four (the user, 2026-12-05): disconnect, turning, sound, view only; then Super Screen
-    // and the PC's shortcuts (their pages, which were rows below), files, small window.
+    // 1. Quick tiles, three rows of four (the user, 2026-12-05): disconnect, turning, sound, view only; then Super
+    // Screen and the PC's shortcuts (their pages, which were rows below), files, small window; then the pages that
+    // were rows below too: the PC's screens, the network (its delay's colour on it), peripherals, image quality.
     val superScreen by engine.superScreen.collectAsState()
+    val figures by engine.figures.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Tile(QIcons.Power, stringResource(R.string.disconnect), false, "tile_disconnect", tint = Q.Danger) {
@@ -863,8 +864,37 @@ private fun MainPage(
                 actions.smallWindow()
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Tile(QIcons.Screens, stringResource(R.string.tile_screen), false, "tile_screens") {
+                onPage(ControlPage.Screens)
+            }
+            Tile(
+                QIcons.Network, stringResource(R.string.page_network), false, "tile_network",
+                dot = figures.rttMs?.let { delayColor(it) },
+            ) { onPage(ControlPage.Network) }
+            Tile(QIcons.Gamepad, stringResource(R.string.page_peripherals), false, "tile_peripherals") {
+                onPage(ControlPage.Peripherals)
+            }
+            Tile(QIcons.Quality, stringResource(R.string.page_display), false, "tile_quality") {
+                onPage(ControlPage.Display)
+            }
+        }
     }
-    // 2. How the picture is worked: the screen touched where the finger is, or a mouse pointer moved as on a
+    // 2. The game mouse's sensitivity, right under the tiles (the user, 2026-12-05; it was under the game mouse's
+    // switch, shown while that was on): how far a finger's move takes that PC's pointer while moves go as movement.
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(stringResource(R.string.sensitivity))
+        val labels = listOf(
+            R.string.sensitivity_low, R.string.sensitivity_normal, R.string.sensitivity_high, R.string.sensitivity_max,
+        )
+        Segmented(
+            SessionChoices.SENSITIVITIES.mapIndexed { i, value ->
+                Triple(stringResource(labels[i]), "sensitivity_$i", choices.sensitivity == value)
+            },
+        ) { index -> choices.sensitivity(SessionChoices.SENSITIVITIES[index]) }
+        Text(stringResource(R.string.caption_sensitivity), color = Q.NightMuted, fontSize = 12.sp)
+    }
+    // 3. How the picture is worked: the screen touched where the finger is, or a mouse pointer moved as on a
     // touchpad; each with its own choices.
     SectionTitle(stringResource(R.string.input_title))
     Segmented(
@@ -925,42 +955,8 @@ private fun MainPage(
         stringResource(R.string.game_mouse), stringResource(R.string.caption_game_mouse), choices.gameMouse,
         "game_mouse_switch",
     ) { choices.gameMouse(it) }
-    if (choices.gameMouse) {
-        Text(stringResource(R.string.sensitivity), color = Q.NightText, fontSize = 13.sp)
-        val labels = listOf(
-            R.string.sensitivity_low, R.string.sensitivity_normal, R.string.sensitivity_high, R.string.sensitivity_max,
-        )
-        Segmented(
-            SessionChoices.SENSITIVITIES.mapIndexed { i, value ->
-                Triple(stringResource(labels[i]), "sensitivity_$i", choices.sensitivity == value)
-            },
-        ) { index -> choices.sensitivity(SessionChoices.SENSITIVITIES[index]) }
-    }
-    // 3. The pages.
-    val qualityName = stringResource(
-        when (choices.quality) {
-            "smooth" -> R.string.smooth
-            "sharp" -> R.string.sharp
-            else -> R.string.balanced
-        },
-    )
+    // 4. The pages left as rows.
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-        // That PC's screens, the one shown said here (a PC with one screen has no row).
-        val screens by engine.screens.collectAsState()
-        if (screens.count > 1) {
-            PageRow(
-                QIcons.Screens, stringResource(R.string.screens_label),
-                stringResource(R.string.screen_of, screens.current + 1, screens.count), "page_screens",
-            ) { onPage(ControlPage.Screens) }
-        }
-        PageRow(
-            QIcons.Picture, stringResource(R.string.page_display),
-            stringResource(R.string.summary_picture, qualityName, choices.fps), "page_display",
-        ) { onPage(ControlPage.Display) }
-        // A controller, a keyboard or a mouse attached to the phone: what each does on that PC.
-        PageRow(QIcons.Gamepad, stringResource(R.string.page_peripherals), "", "page_peripherals") {
-            onPage(ControlPage.Peripherals)
-        }
         PageRow(
             QIcons.Shield, stringResource(R.string.page_security),
             stringResource(if (choices.privacy) R.string.summary_privacy_on else R.string.summary_off), "page_security",
@@ -971,7 +967,7 @@ private fun MainPage(
     }
 }
 
-/** A quick tile: a quarter of its row (four to a row). */
+/** A quick tile: a quarter of its row (four to a row); [dot], a state's colour in its corner (the network's delay). */
 @Composable
 private fun RowScope.Tile(
     icon: ImageVector,
@@ -979,9 +975,10 @@ private fun RowScope.Tile(
     on: Boolean,
     tag: String,
     tint: Color? = null,
+    dot: Color? = null,
     onClick: () -> Unit,
 ) {
-    Column(
+    Box(
         Modifier
             .weight(1f)
             .height(76.dp)
@@ -991,16 +988,23 @@ private fun RowScope.Tile(
             .clickable(onClick = onClick)
             .testTag(tag)
             .padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = tint ?: if (on) Q.Gold else Q.NightText, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.height(6.dp))
-        // Two lines where a quarter of a narrow phone is too little for the name ("Super Screen", "Small window").
-        Text(
-            label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2,
-            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-        )
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, null, tint = tint ?: if (on) Q.Gold else Q.NightText, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.height(6.dp))
+            // Two lines where a quarter of a narrow phone is too little for the name ("Super Screen", "Small window").
+            Text(
+                label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            )
+        }
+        if (dot != null) {
+            Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(7.dp).clip(CircleShape).background(dot))
+        }
     }
 }
 
@@ -1047,7 +1051,6 @@ private fun PageRow(
     summary: String,
     tag: String,
     last: Boolean = false,
-    dot: Color? = null,
     onClick: () -> Unit,
 ) {
     Column {
@@ -1062,10 +1065,6 @@ private fun PageRow(
             Icon(icon, null, tint = Q.Gold, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(12.dp))
             Text(title, color = Q.NightText, fontSize = 15.sp, modifier = Modifier.weight(1f), maxLines = 1)
-            if (dot != null) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-                Spacer(Modifier.width(6.dp))
-            }
             if (summary.isNotEmpty()) {
                 Text(summary, color = Q.NightMuted, fontSize = 12.sp, maxLines = 1)
                 Spacer(Modifier.width(4.dp))
@@ -1189,7 +1188,8 @@ private fun DisplayPage(engine: Engine, choices: SessionChoices, actions: Sessio
 private fun ScreensPage(engine: Engine, actions: SessionActions) {
     val screens by engine.screens.collectAsState()
     Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-        for (n in 0 until screens.count) {
+        // Opened from its tile before that PC listed its screens: the one shown.
+        for (n in 0 until maxOf(screens.count, 1)) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1322,28 +1322,17 @@ private fun SecurityPage(engine: Engine, choices: SessionChoices, actions: Sessi
     ActionRow(QIcons.Lock, stringResource(R.string.lock_now), "lock_row") { actions.lock() }
 }
 
+/**
+ * The rest: the phone's clipboard sent, the small window on leaving the app. (The network status became the main
+ * page's Network tile, and the gesture guide is the link beside the input modes: the user, 2026-12-05.)
+ */
 @Composable
-private fun MorePage(
-    engine: Engine,
-    choices: SessionChoices,
-    actions: SessionActions,
-    onPage: (ControlPage) -> Unit,
-    onGuide: () -> Unit,
-) {
-    val figures by engine.figures.collectAsState()
+private fun MorePage(choices: SessionChoices, actions: SessionActions) {
     ActionRow(QIcons.Clipboard, stringResource(R.string.clipboard_row), "clipboard_row") { actions.clipboard() }
     SwitchRow(
         stringResource(R.string.small_window_auto), stringResource(R.string.caption_small_window_auto),
         choices.smallWindowAuto, "small_window_auto",
     ) { choices.smallWindowAuto(it) }
-    Column(Modifier.clip(RoundedCornerShape(12.dp)).background(Q.NightChip)) {
-        PageRow(
-            QIcons.Network, stringResource(R.string.page_network),
-            figures.rttMs?.let { "%.0f ms".format(it) } ?: "", "page_network", last = true,
-            dot = delayColor(figures.rttMs),
-        ) { onPage(ControlPage.Network) }
-    }
-    ActionRow(QIcons.Guide, stringResource(R.string.guide_open), "guide_row", onClick = onGuide)
 }
 
 @Composable

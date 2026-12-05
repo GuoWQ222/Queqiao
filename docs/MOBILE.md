@@ -374,6 +374,13 @@ Status (this file records what is done as it lands):
   under the panel (landscape) moves with one finger, as a zoomed-in one does. Unit tests: `PcKeyPressesTest` (what
   reaches the PC for taps, held modifiers, combining, repeats, closing), `PictureLayoutTest` (the cover); the
   emulator test opens the panel in landscape and in portrait, presses keys on both pages and the shortcuts.
+- 2026-12-05: the Android control center rearranged (the user, with screenshots): a third row of tiles under the two,
+  Screen (the PC's screens to choose from; before, a row shown only for a PC with more than one), Network (the network
+  status, which was in More; a dot in the delay's colour on the tile), Peripherals and Image quality (the Display page,
+  renamed), all three pages that were rows below. The game mouse's sensitivity sits right under the tiles, always
+  shown (it was under the game mouse's switch while that was on), with a line saying it is the game mouse's. The rows
+  left below the input modes: Security and More; More keeps the phone's clipboard and the small window on leaving the
+  app (the gesture guide is the link beside the input modes). Every page goes back to the main page.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 
@@ -416,7 +423,8 @@ How it is built:
   the device list (remove, wake up, the being-controlled banner, take control), help someone, the session (touch and
   mouse modes, two-finger scroll, pinch zoom and pan, the phone's keyboard through the input method framework so any
   language is typed, a keyboard and a mouse attached to the phone), the quick rail and the control center with its
-  pages (Super Screen, Display, Security, More, Shortcuts, Network status and the relay server), the files screen, the
+  pages (Super Screen, Image quality, Screens, Peripherals, Security, More, Shortcuts, Network and the relay server),
+  the files screen, the
   PC's password, the PC's notices, the mobile data warnings, pause while the app is away.
 
 Where HarmonyOS differs from Android:

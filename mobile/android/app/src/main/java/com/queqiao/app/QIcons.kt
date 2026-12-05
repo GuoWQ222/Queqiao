@@ -204,6 +204,23 @@ object QIcons {
         dot(15.5f, 8.8f)
     }
 
+    /** "HD" in a frame: the picture's quality. */
+    val Quality = icon("quality") {
+        box(2.5f, 5f, 21.5f, 19f, 2.5f)
+        moveTo(6.5f, 9f)
+        lineTo(6.5f, 15f)
+        moveTo(10.5f, 9f)
+        lineTo(10.5f, 15f)
+        moveTo(6.5f, 12f)
+        lineTo(10.5f, 12f)
+        moveTo(13.5f, 9f)
+        lineTo(15.5f, 9f)
+        arcTo(3f, 3f, 0f, false, true, 18.5f, 12f)
+        arcTo(3f, 3f, 0f, false, true, 15.5f, 15f)
+        lineTo(13.5f, 15f)
+        close()
+    }
+
     val Shield = icon("shield") {
         moveTo(12f, 3f)
         lineTo(19f, 5.8f)

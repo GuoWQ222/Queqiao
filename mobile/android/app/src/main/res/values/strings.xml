@@ -188,8 +188,7 @@
     <string name="sc_lock">Lock the PC</string>
     <string name="guide_open">Gesture guide</string>
     <string name="page_security">Security</string>
-    <string name="page_network">Network status</string>
-    <string name="summary_picture">%1$s · %2$d fps</string>
+    <string name="page_network">Network</string>
     <string name="summary_privacy_on">Privacy screen on</string>
     <string name="summary_off">Off</string>
     <string name="fps_label">Frame rate</string>
@@ -243,7 +242,7 @@
     <string name="guide_mouse">Mouse mode - move the pointer like a touchpad, tap to click, hold to drag</string>
     <string name="guide_next">Next</string>
     <string name="guide_done">Got it</string>
-    <string name="page_display">Display</string>
+    <string name="page_display">Image quality</string>
     <string name="page_more">More</string>
     <string name="page_shortcuts">Shortcuts</string>
     <string name="tile_view_only">View only</string>
@@ -263,6 +262,8 @@
     <string name="sensitivity_normal">Normal</string>
     <string name="sensitivity_high">High</string>
     <string name="sensitivity_max">Max</string>
+    <string name="caption_sensitivity">For the game mouse: how far the PC\'s pointer moves for a finger\'s move</string>
+    <string name="tile_screen">Screen</string>
     <string name="sync_clipboard">Share the clipboard</string>
     <string name="caption_sync_clipboard">Text copied on one side can be pasted on the other</string>
     <string name="decoder_limit_note">This phone decodes up to %1$d lines at this frame rate, so the picture is kept to that</string>
@@ -342,7 +343,6 @@
         <item quantity="one">%1$d file on its way</item>
         <item quantity="other">%1$d files on their way</item>
     </plurals>
-    <string name="screen_of">Screen %1$d of %2$d</string>
     <string name="caption_screens">The screen shown on this phone. The mark moves as soon as you tap; if that PC cannot show it, the one before comes back and the PC says why.</string>
     <string name="screen_not_now">The screen can be changed once that PC shows its own desktop again (not while its sign-in, lock or administrator screen is up).</string>
     <string name="screen_failed">That screen (%1$d) cannot be shown: the one before (%2$d) is shown again.</string>

@@ -275,9 +275,20 @@ class SessionTest {
         val toolsHigh = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInRoot.height
         val screenHigh = rule.onRoot().fetchSemanticsNode().boundsInRoot.height
         assertTrue("the tools $toolsHigh px high of $screenHigh", toolsHigh <= screenHigh * (TOOLS_MAX_SHARE + 0.01f))
-        press("page_display")
+        // The third row of tiles (the user, 2026-12-05): the PC's screens, the network, peripherals, image quality;
+        // the game mouse's sensitivity right under the tiles, always shown.
+        assertTrue("sensitivity on the main page", rule.exists("sensitivity_1"))
+        press("tile_quality")
         rule.waitUntil(5_000) { rule.exists("quality_sharp") }
         picture("controls_display")
+        press("tools_back")
+        rule.waitUntil(5_000) { rule.exists("tile_screens") }
+        press("tile_screens")
+        rule.waitUntil(5_000) { rule.exists("screen_1") }
+        press("tools_back")
+        rule.waitUntil(5_000) { rule.exists("tile_peripherals") }
+        press("tile_peripherals")
+        rule.waitUntil(5_000) { rule.exists("page_controllers") && rule.exists("page_mice") }
         press("tools_back")
         // Super Screen, a page of its own on the main page: asked first, then the PC answers. A PC without it (the
         // test's Linux agent on X11) says why in a note; one with it shows the virtual screen's size, and it is turned
@@ -308,10 +319,14 @@ class SessionTest {
         rule.waitForIdle()
         val rowBack = rule.onNodeWithTag("page_security").fetchSemanticsNode().boundsInRoot.top
         assertTrue("back from Security the row is at $rowBack px, was at $rowAt", kotlin.math.abs(rowBack - rowAt) < 2f)
-        // The network status opens from More, and goes back there.
+        // More: the clipboard and the small window; the network is a tile now, the gesture guide beside the modes.
         press("page_more")
-        rule.waitUntil(5_000) { rule.exists("page_network") }
-        press("page_network")
+        rule.waitUntil(5_000) { rule.exists("clipboard_row") }
+        assertTrue("no network or guide row in More", !rule.exists("page_network") && !rule.exists("guide_row"))
+        press("tools_back")
+        // The network from its tile, and back to the main page.
+        rule.waitUntil(5_000) { rule.exists("tile_network") }
+        press("tile_network")
         rule.waitUntil(5_000) { rule.exists("net_path") }
         // How the packets travel, from the session's path: UDP here (no relay over TCP in this test).
         rule.waitUntil(5_000) { Engine.get(rule.activity).session.value.transport == "UDP" }
@@ -321,8 +336,6 @@ class SessionTest {
         rule.waitUntil(5_000) { Engine.get(rule.activity).session.value.network.isNotEmpty() }
         picture("controls_network")
         relayChoice()
-        press("tools_back")
-        rule.waitUntil(5_000) { rule.exists("clipboard_row") }
         press("tools_back")
         rule.waitUntil(5_000) { rule.exists("tile_rotate") }
         // The rotate tile: held in landscape while the phone stays upright, the picture going on; then through
