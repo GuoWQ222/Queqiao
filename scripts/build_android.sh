@@ -27,6 +27,8 @@ if ! echo "$core" | tail -1 | grep -q CORE_BUILT; then
     exit 1
 fi
 task=assemble$(echo "${kind:0:1}" | tr a-z A-Z)${kind:1}
+# QUEQIAO_UNSIGNED=1: a release APK left unsigned, for the release keystore (app-release-unsigned.apk).
+[ "${QUEQIAO_UNSIGNED:-0}" = 1 ] && property="$property -Pqueqiao.unsigned=true"
 log=${CARGO_TARGET_DIR:-target}/android-gradle.log
 if ! (cd mobile/android && ${GRADLE:-gradle} -q "$task" $property) > "$log" 2>&1; then
     grep -E "^e: |error:|What went wrong" -A 3 "$log" | head -40

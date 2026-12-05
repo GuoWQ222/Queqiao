@@ -12,6 +12,11 @@ plugins {
 val play = providers.gradleProperty("queqiao.play").orNull == "true"
 if (play) layout.buildDirectory.set(layout.projectDirectory.dir("build-play"))
 
+// A release for people (-Pqueqiao.unsigned=true; scripts/build_android.sh with QUEQIAO_UNSIGNED=1): built unsigned,
+// then signed with the release keystore where that is kept (docs/DEVELOPMENT.md), so the keystore never goes to the
+// build machine. Android installs an update over the app only when both are signed with the same key.
+val unsigned = providers.gradleProperty("queqiao.unsigned").orNull == "true"
+
 // The app's version is the workspace's (Cargo.toml's [workspace.package] version, which the desktop programs carry),
 // so a release has one version everywhere and "Check for updates" compares the feed's with it. versionCode, which
 // Android compares to refuse a downgrade: major * 10000 + minor * 100 + patch (minor and patch under 100).
@@ -60,8 +65,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so it installs as it is (no store).
-            signingConfig = signingConfigs.getByName("debug")
+            // Signed with the debug key so it installs as it is (no store), or unsigned for the release keystore.
+            signingConfig = if (unsigned) null else signingConfigs.getByName("debug")
         }
     }
 

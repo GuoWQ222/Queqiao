@@ -120,9 +120,10 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   `update.rs`: the release key, not older than the newest seen, a later version, an .apk over HTTPS), downloads the APK,
   checks its size and SHA-256 and hands it to Android's installer, which asks the person to confirm. Its version is
   the workspace's (`versionCode` major * 10000 + minor * 100 + patch). Android installs an APK over the app only when
-  both are signed with the same key. Release APKs are signed with the debug key of the PC that builds them for now
-  (`build.gradle.kts`), so only APKs from that PC update each other; a release keystore, kept out of this repository,
-  is to replace it, and an app signed with a debug key must then be uninstalled once.
+  both are signed with the same key. From 0.3.0 a release APK is built unsigned (`QUEQIAO_UNSIGNED=1
+  scripts/build_android.sh release`, `-Pqueqiao.unsigned=true`) and signed with `apksigner` by the release keystore,
+  which is kept out of this repository and off the build machine, where the release key is. An app installed from an
+  APK signed with a debug key (before 0.3.0) must be uninstalled once; after that the releases update it.
 
 ## The server
 
