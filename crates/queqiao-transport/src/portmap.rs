@@ -269,7 +269,8 @@ fn find<T>(
             None
         }
     };
-    match gateway(local) {
+    let router_address = gateway(local);
+    match router_address {
         Some(gateway) => {
             let at = SocketAddrV4::new(gateway, PCP_PORT);
             let mut nat_pmp = true;
@@ -299,10 +300,13 @@ fn find<T>(
         }
         None => notes.push("PCP, NAT-PMP: the router's address is not known".into()),
     }
-    let devices = devices.recv().unwrap_or_default();
+    let mut devices = devices.recv().unwrap_or_default();
     if devices.is_empty() {
         notes.push("UPnP: no gateway answered the search".into());
     }
+    // This network's router first, when its address is known; another device that answers is still asked after it
+    // (a side router as this PC's gateway, the main router doing the address translation and answering).
+    devices.sort_by_key(|(_, from)| router_address != Some(*from));
     for (location, from) in devices.into_iter().take(MAX_DEVICES) {
         match control_of(local, &location, from) {
             Ok(control) => {
@@ -732,9 +736,12 @@ fn control_of(local: Ipv4Addr, location: &str, from: Ipv4Addr) -> Result<Control
     if *address.ip() != from {
         return Err("its description is on another address".into());
     }
-    // A device on this network (the loopback: tests' stand-in routers).
-    if !(behind_router(from) || from.is_loopback()) {
+    // A device on this network (the loopback only for the tests' stand-in routers).
+    if !(behind_router(from) || (cfg!(test) && from.is_loopback())) {
         return Err("not a device on this network".into());
+    }
+    if path.chars().any(char::is_control) {
+        return Err("its description URL has control characters".into());
     }
     let (code, body) = http(local, address, "GET", &path, &[], "")?;
     if code != 200 {
@@ -748,6 +755,10 @@ fn control_of(local: Ipv4Addr, location: &str, from: Ipv4Addr) -> Result<Control
         parse_url(&join_url(&base, &control)).ok_or("its control URL is not plain http://")?;
     if *address.ip() != from {
         return Err("its control URL is on another address".into());
+    }
+    // Both go into the request's first line and a header.
+    if path.chars().any(char::is_control) || service.chars().any(char::is_control) {
+        return Err("its control URL or service type has control characters".into());
     }
     Ok(Control {
         address,
@@ -917,7 +928,8 @@ fn dechunk(data: &[u8]) -> Vec<u8> {
         if size == 0 {
             break;
         }
-        let stop = (at + size).min(data.len());
+        // A size past the end (or past usize: a device's answer is not trusted) takes what is there.
+        let stop = at.saturating_add(size).min(data.len());
         out.extend_from_slice(&data[at..stop]);
         at = stop + 2;
     }
@@ -998,6 +1010,21 @@ mod tests {
 <service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType><serviceId>urn:upnp-org:serviceId:WANPPPConn1</serviceId><controlURL>/ppp</controlURL></service>
 <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId><controlURL>ctl/IPConn</controlURL></service>
 </serviceList></device></deviceList></device></deviceList></device></root>"#;
+
+    #[test]
+    fn chunked_answers_are_joined_and_a_huge_chunk_size_takes_what_is_there() {
+        assert_eq!(
+            dechunk(b"4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\n\r\n"),
+            b"Wikipedia"
+        );
+        // A device's answer naming more than it sends, up to usize's limit: no overflow, the rest is taken.
+        assert_eq!(
+            dechunk(format!("{:x}\r\nabc", usize::MAX).as_bytes()),
+            b"abc"
+        );
+        assert_eq!(dechunk(b"10\r\nabc"), b"abc");
+        assert!(dechunk(b"zz\r\nabc").is_empty());
+    }
 
     #[test]
     fn urls_and_tags() {

@@ -1,10 +1,12 @@
 //! The game controllers attached to this PC, as XInput reads them: the desktop viewer plays them on that PC
 //! (`Message::Gamepad`; vigem.rs makes them there). XInputGetStateEx of xinput1_4 (ordinal 100: the Xbox button too,
 //! which the documented XInputGetState leaves out), else XInputGetState of xinput1_4 or of xinput9_1_0; loaded when
-//! first needed, so a PC without XInput just has no controllers.
+//! first needed, from System32 only (not the program's folder), so a PC without XInput just has no controllers.
 
 use queqiao_core::protocol::GamepadState;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 use windows::core::{PCSTR, s, w};
 
@@ -37,7 +39,9 @@ impl XInputPads {
         let as_get = |function: unsafe extern "system" fn() -> isize| unsafe {
             std::mem::transmute::<unsafe extern "system" fn() -> isize, GetState>(function)
         };
-        if let Ok(library) = unsafe { LoadLibraryW(w!("xinput1_4.dll")) } {
+        if let Ok(library) =
+            unsafe { LoadLibraryExW(w!("xinput1_4.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        {
             if let Some(function) = unsafe { GetProcAddress(library, PCSTR(100 as *const u8)) } {
                 return Some(XInputPads {
                     get: as_get(function),
@@ -51,7 +55,9 @@ impl XInputPads {
                 });
             }
         }
-        let library = unsafe { LoadLibraryW(w!("xinput9_1_0.dll")) }.ok()?;
+        let library =
+            unsafe { LoadLibraryExW(w!("xinput9_1_0.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .ok()?;
         let function = unsafe { GetProcAddress(library, s!("XInputGetState")) }?;
         Some(XInputPads {
             get: as_get(function),
