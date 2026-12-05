@@ -52,8 +52,13 @@ pub(crate) const MENU_MAC_SHORTCUTS: u16 = 238;
 pub(crate) const MENU_MAC_COMMAND_WINDOWS: u16 = 239;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) const MENU_MAC_COMMAND_CTRL: u16 = 240;
+// macOS's system permissions (Settings > System permissions): "Allow all", then each one's "Open" (MENU_PERMISSION +
+// its index in settings::PERMISSIONS). Above every other id: until 2026-12-06 they started at 241, and 242 and 243
+// (Accessibility's and Input Monitoring's "Open") were Change password's and Rename's, which won.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(crate) const MENU_PERMISSION: u16 = 241;
+pub(crate) const MENU_PERMISSIONS_ALL: u16 = 259;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const MENU_PERMISSION: u16 = 260;
 // macOS: keep this Mac awake (never, always, on the power adapter).
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) const MENU_KEEP_AWAKE_NEVER: u16 = 246;
@@ -182,11 +187,15 @@ pub(crate) fn choose_local(item: u16, dialogs: &dyn Dialogs) -> Local {
     }
 }
 
-/// macOS's own settings: the keyboard options (kept with the session keys) and a system permission's "Open" (System
-/// Settings at its list). None: not one of them.
+/// macOS's own settings: the keyboard options (kept with the session keys), a system permission's "Open" (System
+/// Settings at its list) and "Allow all" (each list in turn). None: not one of them.
 #[cfg(target_os = "macos")]
 fn choose_mac(item: u16, dialogs: &dyn Dialogs) -> Option<Local> {
     use queqiao_core::viewer_settings::MacKeyboard;
+    if item == MENU_PERMISSIONS_ALL {
+        crate::mac::permissions::allow_all();
+        return Some(Local::Unchanged);
+    }
     if let Some(index) = item.checked_sub(MENU_PERMISSION)
         && let Some(permission) = crate::settings::PERMISSIONS.get(usize::from(index))
     {

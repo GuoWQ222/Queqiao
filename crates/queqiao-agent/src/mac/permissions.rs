@@ -1,23 +1,22 @@
 //! What macOS must allow before a viewer sees and controls this Mac (docs/MACOS.md), and the precise reason each viewer
 //! is given when it does not:
 //!
-//! - Screen Recording ("Screen & System Audio Recording"): checked with CGPreflightScreenCaptureAccess, asked for once
-//!   with CGRequestScreenCaptureAccess (the system's own prompt). A grant takes effect only for a process started after
-//!   it, so a fresh copy of this program is asked as well (`--permission-probe`): granted there but not here means
-//!   "granted, not yet in effect", and Queqiao restarts itself (launchd starts it again) between sessions.
-//! - Accessibility: the viewer's mouse and keyboard (AXIsProcessTrustedWithOptions, which also opens the system's
-//!   prompt); it takes effect at once. Without it the session still shows the screen, and the viewer is told why its
-//!   input does nothing.
+//! - Screen Recording ("Screen & System Audio Recording"): checked with CGPreflightScreenCaptureAccess. A grant takes
+//!   effect only for a process started after it, so a fresh copy of this program is asked as well
+//!   (`--permission-probe`): granted there but not here means "granted, not yet in effect", and Queqiao restarts
+//!   itself (launchd starts it again) between sessions.
+//! - Accessibility: the viewer's mouse and keyboard (AXIsProcessTrusted); it takes effect at once. Without it the
+//!   session still shows the screen, and the viewer is told why its input does nothing.
+//!
+//! Asking is the main window's: while either is missing it opens at its checklist of permissions (queqiao-display's
+//! mac/permissions.rs), which asks the system and opens each list in System Settings.
 //! - A display: a Mac with none connected (a Mac mini without a monitor) has no screen to capture.
 //!
-//! Builds are signed ad hoc (no Developer ID yet), so macOS takes each update for a new program: both permissions
-//! must be given again after an update (the person is told so).
+//! Signed ad hoc, each build is a new program to macOS and both permissions must be given again after an update;
+//! signed with one certificate each time (package_macos.sh --sign), they are kept.
 
-use std::ffi::c_void;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 
 /// The option of a process started only to report the permissions (and end).
 pub const PROBE_OPTION: &str = "--permission-probe";
@@ -25,7 +24,6 @@ pub const PROBE_OPTION: &str = "--permission-probe";
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
 }
 
 /// Screen Recording for this process.
@@ -48,23 +46,9 @@ pub fn screen_recording() -> ScreenAccess {
     }
 }
 
-/// Asks for Screen Recording the system's way (its prompt, once per program; later System Settings only).
-pub fn ask_screen_recording() -> bool {
-    objc2_core_graphics::CGRequestScreenCaptureAccess()
-}
-
 /// Whether the viewer's input reaches this Mac (Accessibility).
 pub fn accessibility() -> bool {
     unsafe { AXIsProcessTrusted() }
-}
-
-/// Asks for Accessibility the system's way (its prompt pointing at System Settings); whether it is granted already.
-pub fn ask_accessibility() -> bool {
-    let key = CFString::from_str("AXTrustedCheckOptionPrompt");
-    let options =
-        CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
-    let options: *const CFDictionary<CFString, CFBoolean> = &*options;
-    unsafe { AXIsProcessTrustedWithOptions(options.cast()) }
 }
 
 /// How many displays are connected (online: also those asleep or mirrored).

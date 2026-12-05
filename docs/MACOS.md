@@ -104,10 +104,22 @@ What each viewer is told, instead of a session that just fails:
 - a session without Accessibility starts with the notice "Queqiao may not control that Mac's mouse and keyboard: allow
   it there in System Settings > Privacy & Security > Accessibility".
 
-The builds are signed ad hoc (no Developer ID yet), and macOS ties these permissions to the signature: after each update
-they must be granted again; the texts say so. The main window lists each permission with its state and a button that
-opens its page (`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`, `Privacy_Accessibility`,
-`Privacy_Microphone`, `Privacy_FilesAndFolders`, `Privacy_AllFiles`) *(to come: viewer)*.
+macOS ties these permissions to the program's signature. Signed ad hoc, each build is a new program and they must be
+granted again after every update; `scripts/package_macos.sh --sign <identity> [--keychain <file>]` signs every
+program with one certificate instead (its designated requirement: the identifier and that certificate's leaf), so an
+update signed by the same certificate keeps them. A self-signed code-signing certificate is enough for that (the Mac
+that builds the packages keeps one in a keychain of its own, never in the repository); a Developer ID would also spare
+the first opening's warning.
+
+The main window's **Settings > System permissions** is the checklist: each permission with its state (a green tick
+where allowed, else "Open...", which asks the system and opens its list in System Settings), and **Allow all...**,
+which opens the lists still missing one after the other (Accessibility, Input Monitoring, Microphone, then Screen
+Recording; Full Disk Access is optional) and goes on to the next once Queqiao is on in the one open (read every 2 s).
+While Screen Recording or Accessibility is missing the agent opens the checklist by itself at start, instead of the
+system's prompts one after another (the user, 2026-12-06: "dealing with them one by one is exhausting"). Screen
+Recording takes effect only in a new process: while the checklist shows it missing, the agent asks a fresh copy of
+itself every 2 s, and once it is allowed there the agent restarts (launchd starts it again; nobody is controlling,
+since sessions run in its loop) and opens the checklist again, every line ticked.
 
 ## Process layout
 

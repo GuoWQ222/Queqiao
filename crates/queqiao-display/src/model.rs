@@ -85,6 +85,10 @@ pub enum PresenceEvent {
     /// word the agent's settings keep.
     #[cfg(target_os = "macos")]
     SetKeepAwake(String),
+    /// macOS: the permissions checklist shows Screen Recording not allowed: the agent checks whether it was allowed
+    /// since it started (a fresh copy of it is asked), and restarts to put it in effect (between sessions).
+    #[cfg(target_os = "macos")]
+    CheckScreenRecording,
     /// A setting was chosen while settings are locked (someone of another account is controlling, or the
     /// settings password was not given): refused.
     SettingsLocked,

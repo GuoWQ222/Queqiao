@@ -2,12 +2,23 @@
 //! Accessibility, Input Monitoring, Microphone, Full Disk Access): whether each is allowed, for the Settings page's
 //! "System permissions" tab, and the way to each list in System Settings. macOS keeps them per program and asks the
 //! person; Queqiao cannot change them, only ask (the system's own question, once) and open the list. Builds that are
-//! not signed with a developer certificate lose them with each update: the page shows that at once.
+//! signed ad hoc lose them with each update (signed with one certificate each time, they are kept): the page shows
+//! that at once.
+//!
+//! "Allow all" (`allow_all`) opens the lists one after the other instead of one prompt after another (the user,
+//! 2026-12-06: "dealing with them one by one is exhausting"): the first one still missing, and once Queqiao is on in it
+//! (`walk_on`, every 2 s while the page shows) the next. Screen Recording is last: it takes effect in a new process,
+//! so the agent restarts by itself once it is allowed (PresenceEvent::CheckScreenRecording).
 
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_foundation::{NSBundle, NSString, NSURL};
 
-use crate::settings::{PERMISSIONS, PermissionKind};
+use std::sync::Mutex;
+
+use crate::settings::{ALLOW_ALL_ORDER, PERMISSIONS, PermissionKind};
+
+/// "Allow all": the permissions still to allow, the first one's list open in System Settings (empty: none under way).
+static WALK: Mutex<Vec<PermissionKind>> = Mutex::new(Vec::new());
 
 /// Each permission of settings::PERMISSIONS allowed or not, in its order (None: macOS does not say).
 pub(crate) fn states() -> Vec<Option<bool>> {
@@ -74,6 +85,42 @@ pub(crate) fn open(kind: PermissionKind) {
     }
     if let Some(permission) = PERMISSIONS.iter().find(|p| p.kind == kind) {
         open_url(&settings_url(permission.pane));
+    }
+}
+
+/// "Allow all...": the lists of those of ALLOW_ALL_ORDER not allowed yet, one after the other, from the first.
+pub(crate) fn allow_all() {
+    let missing: Vec<PermissionKind> = ALLOW_ALL_ORDER
+        .iter()
+        .copied()
+        .filter(|kind| state(*kind) != Some(true))
+        .collect();
+    let first = missing.first().copied();
+    if let Ok(mut walk) = WALK.lock() {
+        *walk = missing;
+    }
+    if let Some(kind) = first {
+        open(kind);
+    }
+}
+
+/// "Allow all" going on (called every 2 s while the page shows): the list open now done with, the next one opens.
+/// Screen Recording, last, stays: this process never sees it allowed (the agent restarts for it).
+pub(crate) fn walk_on() {
+    let next = {
+        let Ok(mut walk) = WALK.lock() else {
+            return;
+        };
+        match walk.first().copied() {
+            Some(current) if state(current) == Some(true) => {
+                walk.remove(0);
+                walk.first().copied()
+            }
+            _ => None,
+        }
+    };
+    if let Some(kind) = next {
+        open(kind);
     }
 }
 

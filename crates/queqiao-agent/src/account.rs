@@ -255,6 +255,16 @@ pub(crate) fn run_account(
                     settings.keep_awake = word;
                     let _ = settings.save();
                 }
+                // The checklist shows Screen Recording not allowed (every 2 s while it shows): allowed since this agent
+                // started, it restarts to put it in effect (nobody is controlling now: sessions run in this loop) and
+                // the next one opens the checklist again.
+                #[cfg(target_os = "macos")]
+                PresenceEvent::CheckScreenRecording => {
+                    use crate::mac::permissions::{ScreenAccess, screen_recording};
+                    if !options.logon && screen_recording() == ScreenAccess::NotYetEffective {
+                        crate::mac::restart_for_checklist(lines);
+                    }
+                }
                 PresenceEvent::SetLidClosed(on) => {
                     settings.lid_closed = on;
                     let _ = settings.save();

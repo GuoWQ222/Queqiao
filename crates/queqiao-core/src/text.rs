@@ -1843,6 +1843,18 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Open...", "打开..."),
     (
+        "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
+        "未允许。{purpose}请在列表中打开 Queqiao：Queqiao 会自动重新启动。",
+    ),
+    ("Allow everything Queqiao uses", "允许 Queqiao 用到的全部权限"),
+    (
+        "System Settings shows each list in turn: switch Queqiao on in each.",
+        "系统设置会依次打开每个列表：在每个列表中打开 Queqiao。",
+    ),
+    ("All allowed.", "已全部允许。"),
+    ("Allow all...", "全部允许..."),
+    ("Allowed", "已允许"),
+    (
         "Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)",
         "将系统快捷键发送到那台电脑（Cmd+Tab、Cmd+Space）",
     ),

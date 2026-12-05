@@ -3519,6 +3519,8 @@ fn cards(state: &State) -> Vec<Card> {
                 }
             }
             Control::Keys { id, .. } => hits.push(([right - 30, middle - 15, 30, 30], *id)),
+            // macOS's permissions only: nothing to click.
+            Control::Allowed => {}
         }
         cards.push(Card {
             row,
@@ -3760,6 +3762,17 @@ fn paint_card(dc: HDC, state: &State, card: &Card) {
                     DT_CENTER.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
                 );
             }
+        }
+        // macOS's permissions only (that tab is not on Windows): "Allowed".
+        Control::Allowed => {
+            text(
+                dc,
+                tr("Allowed"),
+                rect(right - 110, middle - 12, 110, 24, s),
+                f.body,
+                SECONDARY,
+                DT_RIGHT.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
+            );
         }
         Control::Keys { keys, .. } => {
             text(

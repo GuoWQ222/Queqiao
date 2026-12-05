@@ -50,6 +50,8 @@ enum Command {
     FixedCode(bool),
     /// The main window, on that page if given.
     ShowMain(Option<Page>),
+    #[cfg(target_os = "macos")]
+    ShowPermissions,
     /// The account's devices and name, for the main window.
     Devices(Vec<MainDevice>),
     User(String),
@@ -244,6 +246,12 @@ impl Ui {
         self.send(Command::ShowMain(page));
     }
 
+    /// macOS: opens the main window at its checklist of system permissions (Settings > System permissions).
+    #[cfg(target_os = "macos")]
+    pub fn show_permissions(&self) {
+        self.send(Command::ShowPermissions);
+    }
+
     pub fn set_devices(&self, devices: Vec<MainDevice>) {
         self.send(Command::Devices(devices));
     }
@@ -433,6 +441,10 @@ fn run(
                 }
                 Ok(Command::ShowMain(page)) => {
                     let _ = presence.show_main(page);
+                }
+                #[cfg(target_os = "macos")]
+                Ok(Command::ShowPermissions) => {
+                    let _ = presence.show_permissions();
                 }
                 Ok(Command::Devices(devices)) => presence.set_devices(devices),
                 Ok(Command::User(user)) => presence.set_user(&user),

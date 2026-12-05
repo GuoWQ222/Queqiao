@@ -126,10 +126,13 @@ impl MainView {
         }
     }
 
-    /// macOS: the permissions' states read again every 2 s while their tab shows.
+    /// macOS: the permissions' states read again every 2 s while their tab shows; "Allow all" goes on to the next list,
+    /// and while Screen Recording is not allowed the agent checks whether it was since it started (it then restarts
+    /// by itself to put it in effect: this process never sees it).
     #[cfg(target_os = "macos")]
     fn read_permissions(&mut self, shown: &Shown) {
-        if shown.tab != Tab::Permissions
+        if shown.page != Page::Settings
+            || shown.tab != Tab::Permissions
             || self
                 .permissions_read
                 .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
@@ -137,6 +140,12 @@ impl MainView {
             return;
         }
         self.permissions_read = Some(std::time::Instant::now());
+        crate::mac::permissions::walk_on();
+        if crate::mac::permissions::state(crate::settings::PermissionKind::ScreenRecording)
+            != Some(true)
+        {
+            self.send(Action::CheckScreenRecording);
+        }
         let states = crate::mac::permissions::states();
         if states != shown.settings.permissions
             && let Ok(mut state) = self.shown.lock()
@@ -1344,6 +1353,7 @@ impl MainView {
             Control::Choice { .. } => 200.0,
             Control::Buttons(buttons) => buttons.len() as f32 * 150.0,
             Control::Keys { keys, .. } => 40.0 + keys.len() as f32 * 56.0,
+            Control::Allowed => 110.0,
         };
         let title_width = (right - control_width - 16.0 - (rect.left() + 56.0)).max(80.0);
         let (title_y, detail_y) = if row.detail.is_empty() {
@@ -1434,6 +1444,38 @@ impl MainView {
                     }
                     x -= 10.0;
                 }
+            }
+            Control::Allowed => {
+                // A green tick and "Allowed".
+                let green = theme::ONLINE;
+                let tick =
+                    Rect::from_min_size(Pos2::new(right - 92.0, middle - 8.0), Vec2::splat(16.0));
+                let stroke = Stroke::new(2.0_f32, green);
+                painter.line_segment(
+                    [
+                        tick.left_center() + Vec2::new(1.0, 0.0),
+                        tick.center_bottom() + Vec2::new(-2.0, -3.0),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        tick.center_bottom() + Vec2::new(-2.0, -3.0),
+                        tick.right_top() + Vec2::new(-1.0, 3.0),
+                    ],
+                    stroke,
+                );
+                theme::text_in(
+                    &painter,
+                    Rect::from_min_size(
+                        Pos2::new(right - 70.0, middle - 10.0),
+                        Vec2::new(70.0, 20.0),
+                    ),
+                    Align2::LEFT_CENTER,
+                    tr("Allowed"),
+                    theme::regular(14.0),
+                    green,
+                );
             }
             Control::Keys { id, keys } => {
                 let pencil =

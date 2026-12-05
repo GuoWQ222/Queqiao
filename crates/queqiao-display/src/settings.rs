@@ -21,7 +21,7 @@ use crate::tray::{
 use crate::tray::{
     MENU_KEEP_AWAKE_ALWAYS, MENU_KEEP_AWAKE_NEVER, MENU_KEEP_AWAKE_POWER, MENU_MAC_COMMAND_CTRL,
     MENU_MAC_COMMAND_WINDOWS, MENU_MAC_SHORTCUTS, MENU_MAC_SYSTEM_SHORTCUTS, MENU_PERMISSION,
-    keep_awake_word,
+    MENU_PERMISSIONS_ALL, keep_awake_word,
 };
 #[cfg(any(target_os = "macos", test))]
 use queqiao_core::viewer_settings::MacKeyboard;
@@ -120,6 +120,9 @@ pub(crate) enum Control {
     Buttons(Vec<(u16, String)>),
     /// A shortcut's keys ("Ctrl", "Alt", "Enter"; none: not set) and the pencil that changes it (`id`).
     Keys { id: u16, keys: Vec<String> },
+    /// Done, nothing to click: a green tick and "Allowed" (macOS's system permissions).
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    Allowed,
 }
 
 /// One card: its icon (a Segoe MDL2 glyph on Windows), title, the line under it, and its control. A `sub` card belongs
@@ -554,6 +557,16 @@ pub(crate) enum PermissionKind {
     FullDiskAccess,
 }
 
+/// "Allow all" opens these lists one after the other (mac/permissions.rs `allow_all`): those taking effect at once
+/// first, Screen Recording last (Queqiao restarts by itself for it). Full Disk Access is optional: its own "Open" only.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const ALLOW_ALL_ORDER: [PermissionKind; 4] = [
+    PermissionKind::Accessibility,
+    PermissionKind::InputMonitoring,
+    PermissionKind::Microphone,
+    PermissionKind::ScreenRecording,
+];
+
 /// The permissions, in the order the page shows them (and their "Open" ids: MENU_PERMISSION + index).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) const PERMISSIONS: [Permission; 5] = [
@@ -594,41 +607,74 @@ pub(crate) const PERMISSIONS: [Permission; 5] = [
     },
 ];
 
-/// The cards of the permissions tab: each permission's state with what it is for, and "Open".
+/// The cards of the permissions tab, a checklist (opened by itself while Screen Recording or Accessibility is missing):
+/// "Allow all" first, then each permission's state with what it is for, and "Open" where it is not allowed yet (a
+/// green tick where it is).
 #[cfg(any(target_os = "macos", test))]
 fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
-    PERMISSIONS
-        .iter()
-        .enumerate()
-        .map(|(index, permission)| {
-            let purpose = tr(permission.purpose);
-            let detail = match states.get(index).copied().flatten() {
-                Some(true) => trf("Allowed. {purpose}", &[("purpose", purpose)]),
-                _ if permission.restart => trf(
-                    "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
-                    &[("purpose", purpose)],
-                ),
-                _ => trf(
-                    "Not allowed. {purpose} Turn Queqiao on in the list.",
-                    &[("purpose", purpose)],
-                ),
-            };
-            row(
-                match permission.kind {
-                    PermissionKind::ScreenRecording => "\u{E7F4}",
-                    PermissionKind::Accessibility | PermissionKind::InputMonitoring => "\u{E765}",
-                    PermissionKind::Microphone => "\u{E8BD}",
-                    PermissionKind::FullDiskAccess => "\u{E8B7}",
-                },
-                tr(permission.title),
-                &detail,
+    let allowed = |kind: PermissionKind| {
+        PERMISSIONS
+            .iter()
+            .position(|permission| permission.kind == kind)
+            .and_then(|index| states.get(index).copied().flatten())
+            == Some(true)
+    };
+    let all = ALLOW_ALL_ORDER.iter().all(|kind| allowed(*kind));
+    let mut rows = vec![row(
+        "\u{E72E}",
+        tr("Allow everything Queqiao uses"),
+        if all {
+            tr("All allowed.")
+        } else {
+            tr("System Settings shows each list in turn: switch Queqiao on in each.")
+        },
+        if all {
+            Control::Allowed
+        } else {
+            Control::Buttons(vec![(MENU_PERMISSIONS_ALL, tr("Allow all...").to_string())])
+        },
+    )];
+    rows.extend(PERMISSIONS.iter().enumerate().map(|(index, permission)| {
+        let purpose = tr(permission.purpose);
+        let granted = allowed(permission.kind);
+        let detail = if granted {
+            trf("Allowed. {purpose}", &[("purpose", purpose)])
+        } else if permission.kind == PermissionKind::ScreenRecording {
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
+                &[("purpose", purpose)],
+            )
+        } else if permission.restart {
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                &[("purpose", purpose)],
+            )
+        } else {
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list.",
+                &[("purpose", purpose)],
+            )
+        };
+        row(
+            match permission.kind {
+                PermissionKind::ScreenRecording => "\u{E7F4}",
+                PermissionKind::Accessibility | PermissionKind::InputMonitoring => "\u{E765}",
+                PermissionKind::Microphone => "\u{E8BD}",
+                PermissionKind::FullDiskAccess => "\u{E8B7}",
+            },
+            tr(permission.title),
+            &detail,
+            if granted {
+                Control::Allowed
+            } else {
                 Control::Buttons(vec![(
                     MENU_PERMISSION + index as u16,
                     tr("Open...").to_string(),
-                )]),
-            )
-        })
-        .collect()
+                )])
+            },
+        )
+    }));
+    rows
 }
 
 /// A key's name as the person reads it (arrows as arrows).
@@ -664,6 +710,7 @@ mod tests {
                         assert!(options.iter().filter(|(_, _, chosen)| *chosen).count() == 1);
                     }
                     Control::Buttons(buttons) => assert!(!buttons.is_empty()),
+                    Control::Allowed => {}
                 }
             }
         }
@@ -739,9 +786,16 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        let permissions = permission_rows(&[Some(true), Some(false), None]);
-        assert_eq!(permissions.len(), PERMISSIONS.len());
-        for (index, row) in permissions.iter().enumerate() {
+        // The checklist: "Allow all" first, then each permission (allowed: a tick, else "Open...").
+        let rows = permission_rows(&[Some(true), Some(false), None]);
+        assert_eq!(rows.len(), PERMISSIONS.len() + 1);
+        assert_eq!(
+            rows[0].control,
+            Control::Buttons(vec![(MENU_PERMISSIONS_ALL, tr("Allow all...").into())])
+        );
+        let permissions = &rows[1..];
+        assert_eq!(permissions[0].control, Control::Allowed);
+        for (index, row) in permissions.iter().enumerate().skip(1) {
             assert_eq!(
                 row.control,
                 Control::Buttons(vec![(MENU_PERMISSION + index as u16, tr("Open...").into())])
@@ -761,17 +815,38 @@ mod tests {
                 &[("purpose", purpose(1))]
             )
         );
-        // Screen Recording and Input Monitoring take effect after a restart; the page says so where not allowed.
-        assert!(PERMISSIONS[0].restart);
+        // Screen Recording takes effect after a restart, which Queqiao does by itself; Input Monitoring's is the
+        // person's.
+        assert!(PERMISSIONS[0].restart && PERMISSIONS[2].restart);
         assert_eq!(
-            permission_rows(&[Some(false)])[0].detail,
+            permission_rows(&[Some(false)])[1].detail,
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
                 &[("purpose", purpose(0))]
             )
         );
+        assert_eq!(
+            permission_rows(&[Some(true), Some(true), Some(false)])[3].detail,
+            trf(
+                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                &[("purpose", purpose(2))]
+            )
+        );
+        // Everything "Allow all" asks for allowed: its card is ticked too (Full Disk Access is optional).
+        let all = permission_rows(&[Some(true), Some(true), Some(true), Some(true), Some(false)]);
+        assert_eq!(all[0].control, Control::Allowed);
+        assert!(!ALLOW_ALL_ORDER.contains(&PermissionKind::FullDiskAccess));
+        assert_eq!(
+            ALLOW_ALL_ORDER.last(),
+            Some(&PermissionKind::ScreenRecording)
+        );
         assert!(PERMISSIONS.iter().all(|p| p.pane.starts_with("Privacy_")));
-        // Their ids stay below the language's and keys' (none taken twice).
-        assert!(MENU_PERMISSION + PERMISSIONS.len() as u16 <= 250);
+        // Their ids are taken by nothing else: above every other menu id (Accessibility's and Input Monitoring's
+        // "Open" had been Change password's and Rename's, 242 and 243, until 2026-12-06).
+        const {
+            assert!(MENU_PERMISSIONS_ALL > MENU_KEY_NEXT_SCREEN);
+            assert!(MENU_PERMISSION == MENU_PERMISSIONS_ALL + 1);
+            assert!(MENU_PERMISSION + (PERMISSIONS.len() as u16) < 300);
+        }
     }
 }

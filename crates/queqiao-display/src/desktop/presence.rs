@@ -102,6 +102,9 @@ pub(super) enum Action {
     Update(crate::UpdateAction),
     /// The update window was closed (its frame's button, Esc).
     UpdateClosed,
+    /// macOS: the permissions tab shows Screen Recording not allowed (for the agent to check again).
+    #[cfg(target_os = "macos")]
+    CheckScreenRecording,
 }
 
 /// What the main window shows (kept also while it is closed).
@@ -404,6 +407,15 @@ impl Presence {
         Ok(())
     }
 
+    /// macOS: the main window at Settings > System permissions, the checklist of what Queqiao needs allowed.
+    #[cfg(target_os = "macos")]
+    pub fn show_permissions(&mut self) -> Result<()> {
+        if let Ok(mut shown) = self.shown.lock() {
+            shown.tab = crate::settings::Tab::Permissions;
+        }
+        self.show_main(Some(Page::Settings))
+    }
+
     /// Tests, as on Windows: the Settings page's cards; a click on "Ask before each session"'s switch (as the window
     /// sends it) turns it over through the usual path (the agent reports the change); choosing English draws the
     /// windows in it at once. Run with a settings folder of the test's own (XDG_CONFIG_HOME).
@@ -657,6 +669,8 @@ impl Presence {
     fn act(&mut self, action: Action) -> Option<PresenceEvent> {
         match action {
             Action::Choose(item) => self.choose(item),
+            #[cfg(target_os = "macos")]
+            Action::CheckScreenRecording => Some(PresenceEvent::CheckScreenRecording),
             Action::OpenMain => self.show_main(None).ok().map(|()| PresenceEvent::MainShown),
             // The help form filled in from the link: the person presses Connect (a link alone starts nothing).
             Action::Link(link) => {

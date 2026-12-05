@@ -6,13 +6,15 @@
 # What goes where:
 #   /Applications/Queqiao.app                          the agent (the app's program), the viewer and the service in
 #                                                      Contents/MacOS; the icon, the virtual microphone (when built) and
-#                                                      uninstall.sh in Contents/Resources; signed ad hoc with the
-#                                                      hardened runtime and the microphone entitlement
+#                                                      uninstall.sh in Contents/Resources; signed (ad hoc, or with
+#                                                      --sign's certificate) with the hardened runtime and the
+#                                                      microphone entitlement
 #   /Library/LaunchDaemons/com.queqiao.service.plist   the service (root)
 #   /Library/LaunchAgents/com.queqiao.agent.plist      the agent in each session and at the login window
 # The package's scripts stop the running Queqiao first and start the new one (packaging/macos/scripts).
 #
-# Usage: scripts/package_macos.sh [--test] [--version x.y.z] [--out <folder>] (--server <host:port> --pin <sha256> | --no-server)
+# Usage: scripts/package_macos.sh [--test] [--version x.y.z] [--out <folder>] [--sign <identity> [--keychain <file>]]
+#        (--server <host:port> --pin <sha256> | --no-server)
 #   --test     the tests' build (the test-switches features); never published
 #   --version  the package's and the programs' version (QUEQIAO_VERSION; default the workspace's)
 #   --out      where the package goes (default $CARGO_TARGET_DIR/packages)
@@ -22,6 +24,11 @@
 #   --no-server  a package without a server built in, meant so (a self-hosted server: every new person types it and
 #              its SHA-256). One of the two is needed, except with --test.
 #   --arch     aarch64 or x86_64: one architecture only (quicker; tests), not universal
+#   --sign     the code-signing identity (its SHA-1 or name) every program is signed with, instead of ad hoc. macOS
+#              keeps its permissions (Screen Recording, Accessibility, ...) for a program by its signature: signed by
+#              the same certificate each time, an update keeps them (ad hoc, each build is a new program and they are
+#              asked again). A self-signed certificate is enough for that; a Developer ID also spares the first
+#              opening's warning. --keychain: the keychain that holds it (unlocked by the caller).
 #   --microphone <QueqiaoMicrophone.driver>  the virtual microphone's bundle to put in the app (else none): what
 #              drivers/queqiao-mac-mic/scripts/build.sh makes; the service installs it from there
 # Environment: CARGO_ARGS (more for cargo build, e.g. --offline).
@@ -37,6 +44,8 @@ pin=''
 no_server=0
 arches=(aarch64 x86_64)
 microphone=''
+identity=-
+keychain=''
 while [ $# -gt 0 ]; do
     case "$1" in
         --test) test=1 ;;
@@ -47,6 +56,8 @@ while [ $# -gt 0 ]; do
         --no-server) no_server=1 ;;
         --arch) arches=("$2"); shift ;;
         --microphone) microphone=$2; shift ;;
+        --sign) identity=$2; shift ;;
+        --keychain) keychain=$2; shift ;;
         *) echo "PACKAGE_FAIL unknown option $1"; exit 2 ;;
     esac
     shift
@@ -246,12 +257,17 @@ if [ -n "$server" ]; then
     echo "server built in (agent, viewer): $server"
 fi
 
-# Signed ad hoc (no Developer ID yet) with the hardened runtime: the nested code first, the app last. macOS keys its
-# permissions (Screen Recording, Accessibility) to the signature, so they are asked again after each update.
+# Signed with the hardened runtime, the nested code first, the app last: ad hoc, or with --sign's certificate. macOS
+# keys its permissions (Screen Recording, Accessibility) to the signature: signed ad hoc they are asked again after
+# each update, signed by one certificate they are kept (its designated requirement: the identifier and that
+# certificate).
 entitlements=$ws/packaging/macos/entitlements.plist
-sign() { codesign --force --timestamp=none --options runtime --entitlements "$entitlements" --sign - "$@"; }
+signing=(--sign "$identity")
+[ -n "$keychain" ] && signing+=(--keychain "$keychain")
+sign() { codesign --force --timestamp=none --options runtime --entitlements "$entitlements" "${signing[@]}" "$@"; }
 if [ -n "$microphone" ]; then
-    codesign --force --timestamp=none --sign - "$app/Contents/Resources/QueqiaoMicrophone.driver" || fail "sign the microphone"
+    codesign --force --timestamp=none "${signing[@]}" "$app/Contents/Resources/QueqiaoMicrophone.driver" \
+        || fail "sign the microphone"
 fi
 for program in queqiao-viewer queqiao-service; do
     sign --identifier "com.queqiao.mac.${program#queqiao-}" "$app/Contents/MacOS/$program" || fail "sign $program"
@@ -259,6 +275,10 @@ done
 sign "$app" || fail "sign the app"
 codesign --verify --deep --strict "$app" || fail "the app's signature does not verify"
 codesign -d --entitlements - "$app" 2> /dev/null | grep -q audio-input || fail "the app lacks the microphone entitlement"
+if [ "$identity" != - ]; then
+    codesign -dr - "$app" 2> /dev/null | grep -q 'certificate leaf' || fail "the app is not signed with $identity"
+    echo "signed with $identity: $(codesign -dr - "$app" 2> /dev/null | sed -n 's/.*designated => //p')"
+fi
 
 # The package: one component (the app not relocatable: installed where the launchd jobs name it), its scripts, and
 # the distribution that names both architectures.

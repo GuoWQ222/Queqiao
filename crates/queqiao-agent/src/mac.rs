@@ -137,6 +137,29 @@ pub(crate) fn symbol(path: &str, name: &str) -> Option<*mut c_void> {
     (!found.is_null()).then_some(found)
 }
 
+/// The permissions checklist to open again after a restart for Screen Recording: a mark in the person's private
+/// temporary folder, taken by the next agent (`take_checklist_mark`).
+fn checklist_mark() -> Option<std::path::PathBuf> {
+    Some(queqiao_core::platform::runtime_folder()?.join("show_permissions"))
+}
+
+/// Restarts for a Screen Recording the person just allowed in the checklist (PresenceEvent::CheckScreenRecording):
+/// the next agent opens the checklist again, every line ticked.
+pub(crate) fn restart_for_checklist(lines: &mut Vec<String>) {
+    if !autostart::launched_by_launchd() {
+        return;
+    }
+    if let Some(mark) = checklist_mark() {
+        let _ = std::fs::write(mark, b"");
+    }
+    restart_for_permission(lines);
+}
+
+/// Whether the agent before this one restarted for the checklist (the mark taken away).
+fn take_checklist_mark() -> bool {
+    checklist_mark().is_some_and(|mark| std::fs::remove_file(mark).is_ok())
+}
+
 /// Started by launchd at the login window: root, with nobody at the console.
 fn login_window_agent() -> bool {
     autostart::launched_by_launchd()
@@ -145,10 +168,14 @@ fn login_window_agent() -> bool {
 }
 
 /// A Screen Recording grant waits for a new process: when launchd keeps this agent alive, it ends in a moment (after the
-/// viewer has its answer) and launchd starts it again.
+/// viewer has its answer) and launchd starts it again. Once: asked again meanwhile, it is under way already.
 pub(crate) fn restart_for_permission(lines: &mut Vec<String>) -> bool {
+    static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !autostart::launched_by_launchd() {
         return false;
+    }
+    if RESTARTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return true;
     }
     lines.push(
         "Screen Recording was granted since this agent started: restarting to put it in effect"
@@ -292,15 +319,6 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
         ));
         Some(identity)
     } else {
-        // The system's own prompts, once per program (after each update again: builds are signed ad hoc).
-        if permissions::screen_recording() == permissions::ScreenAccess::Missing
-            && !permissions::ask_screen_recording()
-        {
-            lines.push("Screen Recording: asked the person (System Settings)".into());
-        }
-        if !permissions::accessibility() && !permissions::ask_accessibility() {
-            lines.push("Accessibility: asked the person (System Settings)".into());
-        }
         None
     };
     // Started without options (at sign-in, or by hand): one agent per user; opened again, it shows the running one.
@@ -343,6 +361,32 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     }
     let mut shown = settings.clone();
     shown.ask_before_session |= options.ask;
+    // What this Mac needs allowed, missing: the main window's checklist (Settings > System permissions) opens, rather
+    // than the system's prompts one after another (the user, 2026-12-06: "dealing with them one by one is
+    // exhausting"); its "Allow all" goes through the lists. Missing again after an update signed ad hoc; signed with
+    // the same certificate, kept. Also after a restart for Screen Recording allowed there. Not in tests (--seconds).
+    let restarted_for_checklist = !options.logon && take_checklist_mark();
+    let screen = if options.logon {
+        permissions::ScreenAccess::Granted
+    } else {
+        permissions::screen_recording()
+    };
+    let checklist = !options.logon
+        && options.seconds.is_none()
+        && (restarted_for_checklist
+            || screen != permissions::ScreenAccess::Granted
+            || !permissions::accessibility());
+    if checklist {
+        lines.push(format!(
+            "permissions: Screen Recording {screen:?}, Accessibility {}: the checklist opens{}",
+            permissions::accessibility(),
+            if restarted_for_checklist {
+                " (again, after the restart for Screen Recording)"
+            } else {
+                ""
+            }
+        ));
+    }
     let ui = if options.logon {
         ui::Ui::headless()?
     } else {
@@ -360,7 +404,9 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             queqiao_core::VERSION
         ));
     }
-    if (options.show || first_start) && !options.logon {
+    if checklist {
+        ui.show_permissions();
+    } else if (options.show || first_start) && !options.logon {
         ui.show_main(None);
     }
     lines.push(format!(
