@@ -769,6 +769,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     }
     val landscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     // Back: the guide away, a page back to the control center's main page, the control center closed or opened.
+    // How much of the screen's bottom the keyboard panel covers (pixels): the picture may move up above it.
+    var covered by remember { mutableStateOf(0) }
     BackHandler {
         when {
             guide -> {
@@ -776,6 +778,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 choices.guideDone()
             }
             panel && page != ControlPage.Main -> page = ControlPage.Main
+            choices.keyboard && !panel -> actions.keyboard(false)
             else -> panel = !panel
         }
     }
@@ -798,6 +801,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                 it.smartMouse = choices.gameMouse
                 it.sensitivity = choices.sensitivity
                 it.frameRate = choices.fps
+                it.coveredBottom = covered
                 if (it.remotePointer != pointer) it.remotePointer = pointer
                 if (it.pointerHidden == pointerVisible) it.pointerHidden = !pointerVisible
             },
@@ -883,12 +887,16 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         }
         // Over the picture, not while the control center, the files or a small window cover it: in mouse pointer mode
         // the mouse's buttons and wheel; in screen touch mode the virtual mouse.
-        val over = !choices.viewOnly && !small && !panel && !files && state.stage == "picture"
+        val over = !choices.viewOnly && !small && !panel && !files && !choices.keyboard && state.stage == "picture"
         if (over && choices.mode == SessionView.Mode.Mouse && choices.mouseButtons) {
             androidx.compose.runtime.key(landscape) { MouseButtons(engine, choices.viewOnly, landscape) }
         }
         if (over && choices.mode == SessionView.Mode.Touch && choices.virtualMouse) {
             androidx.compose.runtime.key(landscape) { VirtualMouse(engine, { view }, choices.viewOnly, landscape) }
+        }
+        // The keyboard panel (the rail's keyboard button), under the rail, above the picture.
+        if (choices.keyboard && !small && !files && state.stage == "picture") {
+            KeyboardPanel(landscape, !choices.railHidden, choices, actions) { covered = it }
         }
         if (!small) QuickRail(
             landscape = landscape,
@@ -897,6 +905,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             onControls = {
                 panel = !panel
                 page = ControlPage.Main
+                // The control center takes the screen's bottom (portrait) or side: the keyboard panel goes.
+                if (panel) actions.keyboard(false)
             },
             actions = actions,
             modifier = Modifier.align(if (landscape) Alignment.CenterEnd else Alignment.BottomCenter),

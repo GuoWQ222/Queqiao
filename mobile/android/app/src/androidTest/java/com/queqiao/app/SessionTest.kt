@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -254,6 +255,7 @@ class SessionTest {
         turn(UiAutomation.ROTATION_FREEZE_90, "landscape")
         edgeSwipe()
         gestures()
+        keyboardPanel()
         turn(UiAutomation.ROTATION_FREEZE_0, "portrait")
 
         // Touch mode: a tap clicks where it lands, two fingers scroll; then typing through the keyboard path.
@@ -264,6 +266,7 @@ class SessionTest {
             view?.type("queqiao 鹊桥\n")
         }
         Thread.sleep(2000)
+        keyboardPanel()
         // The control center from the rail: its tiles, the input mode, its pages.
         press("rail_controls")
         rule.waitUntil(5_000) { rule.exists("tile_disconnect") }
@@ -575,6 +578,44 @@ class SessionTest {
         mouse.click(mouse.inWindow(at(GESTURE_POINTS[7].x, GESTURE_POINTS[7].y)), MotionEvent.BUTTON_SECONDARY)
         mark()
         Log.i(TAG, "gestures: done")
+    }
+
+    /**
+     * The keyboard panel (the rail's keyboard button; a user's request, 2026-12-05): its three pages under their tabs,
+     * the PC keyboard's two a swipe apart and its keys pressed, the shortcuts; beside the rail in landscape, the
+     * picture moved above it in portrait (it fits there whole); closed again with its own button.
+     */
+    private fun keyboardPanel() {
+        press("rail_keyboard")
+        rule.waitUntil(5_000) { rule.exists("keyboard_panel") }
+        press("keyboard_tab_pc")
+        rule.waitUntil(5_000) { rule.exists("pc_key_Q") && rule.exists("pc_mod_Ctrl") }
+        press("pc_key_Q")
+        rule.waitForIdle()
+        Thread.sleep(300)
+        val panel = rule.onNodeWithTag("keyboard_panel").fetchSemanticsNode().boundsInRoot
+        if (landscape()) {
+            val rail = rule.onNodeWithTag("rail").fetchSemanticsNode().boundsInRoot
+            assertTrue("the keyboard panel ($panel) ends where the rail ($rail) begins", panel.right <= rail.left + 1f)
+        } else {
+            var area: Area? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { area = findSession()?.pictureArea }
+            val shown = area ?: error("no session view")
+            assertTrue(
+                "the picture ($shown) above the keyboard panel ($panel)",
+                shown.top + shown.height <= panel.top + 2f,
+            )
+        }
+        picture(if (landscape()) "keyboard_pc_landscape" else "keyboard_pc")
+        rule.onNodeWithTag("pc_pager").performTouchInput { swipeLeft() }
+        rule.waitUntil(5_000) { rule.exists("pc_key_F5") && !rule.exists("pc_key_Q") }
+        press("pc_key_End")
+        picture(if (landscape()) "keyboard_pc_2_landscape" else "keyboard_pc_2")
+        press("keyboard_tab_shortcuts")
+        rule.waitUntil(5_000) { rule.exists("shortcut_Ctrl+C") }
+        picture(if (landscape()) "keyboard_shortcuts_landscape" else "keyboard_shortcuts")
+        press("keyboard_close")
+        rule.waitUntil(5_000) { !rule.exists("keyboard_panel") }
     }
 
     /**

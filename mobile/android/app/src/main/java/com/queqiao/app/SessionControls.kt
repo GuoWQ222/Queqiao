@@ -116,7 +116,26 @@ class SessionChoices(context: Context) {
         if (prefs.getString(MODE, null) == "mouse") SessionView.Mode.Mouse else SessionView.Mode.Touch,
     )
     var turning by mutableStateOf(Turning.load(context))
+    /** The keyboard panel is open ([KeyboardPanel]), on [keyboardTab]. */
     var keyboard by mutableStateOf(false)
+    /** The keyboard panel's page, kept: the phone's keyboard (input method), the shortcuts or the PC's keyboard. */
+    var keyboardTab by mutableStateOf(
+        KeyboardTab.entries.firstOrNull { it.name == prefs.getString(KEYBOARD_TAB, null) } ?: KeyboardTab.Input,
+    )
+        private set
+    /** The PC keyboard's Ctrl, Shift, Alt and Win stay down until the next key once tapped (kept; off). */
+    var combineKeys by mutableStateOf(prefs.getBoolean(COMBINE_KEYS, false))
+        private set
+
+    fun keyboardTab(tab: KeyboardTab) {
+        keyboardTab = tab
+        prefs.edit().putString(KEYBOARD_TAB, tab.name).apply()
+    }
+
+    fun combineKeys(on: Boolean) {
+        combineKeys = on
+        prefs.edit().putBoolean(COMBINE_KEYS, on).apply()
+    }
     /** Nothing goes to the PC: the picture only (zoom and pan still work). */
     var viewOnly by mutableStateOf(false)
     /** The PC's sound plays on the phone (kept). */
@@ -245,6 +264,8 @@ class SessionChoices(context: Context) {
         private const val FPS = "fps"
         private const val RESOLUTION = "resolution"
         private const val MAX_BITRATE = "max_bitrate"
+        private const val KEYBOARD_TAB = "keyboard_tab"
+        private const val COMBINE_KEYS = "combine_keys"
 
         /** The sensitivities offered while moves go as movement. */
         val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
@@ -267,15 +288,30 @@ class SessionActions(
     /** The picture's view (its controllers, its mouse), while there is one. */
     val sessionView: SessionView? get() = view()
 
+    /** Nothing goes to the PC. */
+    val viewOnly: Boolean get() = choices.viewOnly
+
     fun disconnect() = engine.disconnect()
 
     fun keys(vararg codes: Int) {
         view()?.combo(*codes)
     }
 
-    fun keyboard() {
-        choices.keyboard = !choices.keyboard
-        view()?.showKeyboard(choices.keyboard)
+    /** The keyboard panel opened (on its kept page) or closed; the phone's keyboard with it on the input method's. */
+    fun keyboard(open: Boolean = !choices.keyboard) {
+        choices.keyboard = open
+        view()?.showKeyboard(open && choices.keyboardTab == KeyboardTab.Input)
+    }
+
+    /** The keyboard panel's page: the phone's keyboard up on the input method's, away on the others. */
+    fun keyboardTab(tab: KeyboardTab) {
+        choices.keyboardTab(tab)
+        view()?.showKeyboard(choices.keyboard && tab == KeyboardTab.Input)
+    }
+
+    /** A key of the keyboard panel down or up on the PC. */
+    fun pcKey(code: Int, down: Boolean) {
+        view()?.pcKey(code, down)
     }
 
     /** Auto-rotate, then held in landscape, then in portrait, then auto again. */
@@ -412,7 +448,8 @@ class SessionActions(
 }
 
 internal val RAIL = 68.dp
-private val BAR = 64.dp
+/** The portrait rail's height (its buttons' bar, without the system's bar below it). */
+internal val BAR = 64.dp
 
 // The quick rail.
 
@@ -437,7 +474,7 @@ fun QuickRail(
         val input = !choices.viewOnly
         RailItem(
             stringResource(R.string.keyboard), choices.keyboard, "rail_keyboard", enabled = input,
-            onClick = actions::keyboard,
+            onClick = { actions.keyboard() },
         ) { RailIcon(QIcons.Keyboard, choices.keyboard) }
         RailItem(stringResource(R.string.rail_desktop), false, "rail_desktop", enabled = input, onClick = {
             actions.keys(Keys.WIN, 0x20)
@@ -716,7 +753,7 @@ fun ControlCenter(
             ControlPage.Display -> DisplayPage(engine, choices, actions)
             ControlPage.Security -> SecurityPage(engine, choices, actions)
             ControlPage.More -> MorePage(engine, choices, actions, onPage, onGuide)
-            ControlPage.Shortcuts -> ShortcutsPage(landscape, actions)
+            ControlPage.Shortcuts -> ShortcutGrid(3, 54.dp, actions)
             ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
             ControlPage.Peripherals -> PeripheralsPage(onPage)
             ControlPage.Controllers -> ControllersPage(engine, actions)
@@ -1307,40 +1344,6 @@ private fun MorePage(
         ) { onPage(ControlPage.Network) }
     }
     ActionRow(QIcons.Guide, stringResource(R.string.guide_open), "guide_row", onClick = onGuide)
-}
-
-@Composable
-private fun ShortcutsPage(landscape: Boolean, actions: SessionActions) {
-    ActionRow(QIcons.Keys, stringResource(R.string.send_cad), "cad_row") { actions.ctrlAltDel() }
-    val keys = listOf(
-        "Esc" to intArrayOf(Keys.ESC), "Tab" to intArrayOf(Keys.TAB), "Win" to intArrayOf(Keys.WIN),
-        "Ctrl+C" to intArrayOf(Keys.CTRL, 0x2E), "Ctrl+V" to intArrayOf(Keys.CTRL, 0x2F),
-        "Ctrl+Z" to intArrayOf(Keys.CTRL, 0x2C), "Alt+Tab" to intArrayOf(Keys.ALT, Keys.TAB),
-        "Alt+F4" to intArrayOf(Keys.ALT, Keys.F[3]), "Win+D" to intArrayOf(Keys.WIN, 0x20),
-        "Win+Tab" to intArrayOf(Keys.WIN, Keys.TAB), "←" to intArrayOf(Keys.LEFT), "↑" to intArrayOf(Keys.UP),
-        "↓" to intArrayOf(Keys.DOWN), "→" to intArrayOf(Keys.RIGHT), "Del" to intArrayOf(Keys.DELETE),
-        "F5" to intArrayOf(Keys.F[4]),
-    )
-    val perRow = if (landscape) 4 else 3
-    keys.chunked(perRow).forEach { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEach { (label, codes) ->
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Q.NightChip)
-                        .clickable { actions.keys(*codes) }
-                        .testTag("key_$label"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(label, color = Q.NightText, fontSize = 13.sp, maxLines = 1)
-                }
-            }
-            repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
-        }
-    }
 }
 
 @Composable

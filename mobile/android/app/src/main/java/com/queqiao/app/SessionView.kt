@@ -30,10 +30,10 @@ import kotlin.math.roundToInt
 
 /**
  * The remote screen: the decoded picture fitted into the view (zoomed with two fingers, moved with two, or in touch
- * mode with one while zoomed in), and the touches and typing turned into the PC's mouse and keys. Two ways to use the
- * mouse: touch (a finger is the pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a
- * pointer drawn here, in that PC's own pointer shape). While that PC hides its pointer (a game looking around, a video)
- * moves go as movement, not as positions ("game mouse").
+ * mode with one while zoomed in or partly under the keyboard), and the touches and typing turned into the PC's mouse
+ * and keys. Two ways to use the mouse: touch (a finger is the pointer: tap to click where it lands) and mouse (the
+ * screen is a touchpad moving a pointer drawn here, in that PC's own pointer shape). While that PC hides its pointer
+ * (a game looking around, a video) moves go as movement, not as positions ("game mouse").
  *
  * A mouse, a touchpad and a keyboard attached to the phone work as on a PC. The mouse and the touchpad are told by
  * their source, not by the tool Android names (a touchpad's fingers come as fingers): they move that PC's pointer,
@@ -90,8 +90,27 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     // Every input to the PC goes through these.
     private fun move(x: Float, y: Float) {
+        sentY = y
         if (!viewOnly) engine.move(x, y)
     }
+
+    /** The height the pointer was last sent to (0..1 on the remote screen): where the typing goes, kept in sight. */
+    private var sentY = 0.5f
+
+    /**
+     * How much of the view's bottom the keyboard panel or the phone's keyboard covers (pixels): the picture may move
+     * up as far ([PictureLayout.coveredBottom]); as the cover grows, the place last pointed at (a tap in touch mode,
+     * the pointer in mouse mode) is moved above it.
+     */
+    var coveredBottom = 0
+        set(value) {
+            if (field == value) return
+            val growing = value > field
+            field = value
+            layout.coveredBottom = value.toFloat()
+            if (growing) layout.bringIntoSight(sentY, 48f * density)
+            layoutPicture()
+        }
 
     private fun button(name: String, down: Boolean) {
         if (!viewOnly) engine.button(name, down)
@@ -376,18 +395,20 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private val longPress = Runnable { onLongPress() }
 
     /**
-     * The gesture is touch mode's in a zoomed-in picture ([pansPicture] when the finger came down, or when a pinch
-     * left one finger; a user's report, 2026-12-05: the zoomed picture moved only with two fingers): a finger's move
-     * moves the picture, as a phone's own photos do, and nothing goes to that PC; a tap still clicks where it lands. A
-     * hold makes the finger that PC's ([held]): lifted, a right click; moved, a drag with the left button from where
-     * it came down. At the whole picture a finger's move stays a drag, as before.
+     * The gesture is touch mode's in a picture larger than what is seen of it: zoomed in, or partly under the keyboard
+     * ([pansPicture] when the finger came down, or when a pinch left one finger; a user's report, 2026-12-05: the
+     * zoomed picture moved only with two fingers). A finger's move moves the picture, as a phone's own photos do, and
+     * nothing goes to that PC; a tap still clicks where it lands. A hold makes the finger that PC's ([held]): lifted, a
+     * right click; moved, a drag with the left button from where it came down. At the whole picture a finger's move
+     * stays a drag, as before.
      */
-    private var zoomedTouch = false
+    private var panTouch = false
 
-    /** A finger's move would move the picture ([zoomedTouch]): touch mode, that PC's pointer shown, zoomed in. */
-    private fun pansPicture() = mode == Mode.Touch && !relative && zoom > 1f
+    /** A finger's move would move the picture ([panTouch]): touch mode, that PC's pointer shown, the picture movable.
+     */
+    private fun pansPicture() = mode == Mode.Touch && !relative && layout.movable()
 
-    /** The hold came in a zoomed picture ([zoomedTouch]): a move now drags on that PC, a lift right-clicks. */
+    /** The hold came in a picture a finger moves ([panTouch]): a move now drags on that PC, a lift right-clicks. */
     private var held = false
 
     /** The system's touch slop (a finger moved less is a tap, not a drag). */
@@ -415,7 +436,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 maxFingers = 1
                 moved = false
                 dragging = false
-                zoomedTouch = pansPicture()
+                panTouch = pansPicture()
                 held = false
                 // Mouse mode: a second tap held right after a tap drags (the touchpad's double tap and drag).
                 if (mode == Mode.Mouse && downTime - lastTapTime < DOUBLE_TAP_MS) {
@@ -424,10 +445,9 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 } else {
                     postDelayed(longPress, LONG_PRESS_MS)
                 }
-                // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump; nor in
-                // a zoomed picture, where the finger may only move the picture: the pointer goes there on a tap or a
-                // hold).
-                if (mode == Mode.Touch && !relative && !zoomedTouch) {
+                // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump; nor
+                // where the finger may only move the picture: the pointer goes there on a tap or a hold).
+                if (mode == Mode.Touch && !relative && !panTouch) {
                     val (rx, ry) = toRemote(x, y)
                     move(rx, ry)
                 }
@@ -462,13 +482,13 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                     moved = true
                     removeCallbacks(longPress)
                     when {
-                        // A zoomed picture follows the finger from where it came down.
-                        zoomedTouch && !held -> {
+                        // The picture follows the finger from where it came down.
+                        panTouch && !held -> {
                             lastX = downX
                             lastY = downY
                         }
                         // After the hold: the left button down where the finger came down, then the drag.
-                        zoomedTouch -> {
+                        panTouch -> {
                             val (rx, ry) = toRemote(downX, downY)
                             move(rx, ry)
                             press(true)
@@ -481,7 +501,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 if (moved) {
                     val dt = max(1L, event.eventTime - lastTime)
                     when {
-                        zoomedTouch && !held -> {
+                        panTouch && !held -> {
                             panX += x - lastX
                             panY += y - lastY
                             layoutPicture()
@@ -514,14 +534,14 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 fingers = event.pointerCount - 1
                 if (fingers == 1) {
                     // One finger left: its moves go on from where it is, not from the two fingers' middle (the pointer
-                    // jumped by that in mouse mode). In a picture zoomed in by now, it moves the picture.
+                    // jumped by that in mouse mode). In a picture a finger moves by now, it moves the picture.
                     val stays = if (event.actionIndex == 0) 1 else 0
                     lastX = event.getX(stays)
                     lastY = event.getY(stays)
                     downX = lastX
                     downY = lastY
                     lastTime = event.eventTime
-                    zoomedTouch = pansPicture()
+                    panTouch = pansPicture()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -539,7 +559,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                             move(rx, ry)
                         }
                         if (held) {
-                            // A hold in a zoomed picture, lifted where it was: a right click there.
+                            // A hold where a finger moves the picture, lifted where it was: a right click there.
                             click("right")
                         } else {
                             click("left")
@@ -660,26 +680,27 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         lastTime = event.eventTime
     }
 
-    /** Keeps the pointer in view while zoomed (mouse mode). */
+    /** Keeps the pointer in view while zoomed or partly covered (mouse mode): above the keyboard too. */
     private fun followPointer() {
-        if (zoom <= 1f) return
+        if (!layout.movable()) return
         val s = shown()
         val px = s.left + pointerX * s.width
         val py = s.top + pointerY * s.height
         val margin = 40f * density
+        val bottom = height - coveredBottom - margin
         var changed = false
         if (px < margin) { panX += margin - px; changed = true }
         if (px > width - margin) { panX -= px - (width - margin); changed = true }
         if (py < margin) { panY += margin - py; changed = true }
-        if (py > height - margin) { panY -= py - (height - margin); changed = true }
+        if (py > bottom) { panY -= py - bottom; changed = true }
         if (changed) layoutPicture()
     }
 
     private fun onLongPress() {
         if (moved || fingers != 1) return
         performHapticFeedback(HAPTIC_FEEDBACK_ENABLED)
-        if (zoomedTouch) {
-            // Zoomed in: the finger is that PC's from now on; what it does next says which button ([held]).
+        if (panTouch) {
+            // The finger is that PC's from now on; what it does next says which button ([held]).
             held = true
             return
         }
@@ -1267,6 +1288,9 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     /** Key combinations: all keys down in order, then up in reverse. */
+    /** A key of the keyboard panel down or up on that PC (let go with the others if the app loses the focus). */
+    fun pcKey(code: Int, down: Boolean) = key(code, down)
+
     fun combo(vararg codes: Int) {
         for (c in codes) key(c, true)
         for (c in codes.reversed()) key(c, false)

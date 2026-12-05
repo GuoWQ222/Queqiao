@@ -8,9 +8,11 @@ data class Area(val left: Float, val top: Float, val width: Float, val height: F
 
 /**
  * Where the PC's picture goes in the session view: fitted whole (its aspect kept, centred), then zoomed about its
- * centre and moved with two fingers. The renderer draws it there ([placement]) and a touch is mapped back through the
+ * centre and moved with the fingers. The renderer draws it there ([placement]) and a touch is mapped back through the
  * same rectangle ([toRemote]), so the point under the finger is the point the PC gets. The view itself never moves or
- * changes size for this: zoom and pan are only a transform of the drawing.
+ * changes size for this: zoom and pan are only a transform of the drawing. While the view's bottom is covered (the
+ * keyboard panel, the phone's keyboard: [coveredBottom]) the picture keeps its size and may move up as far as that,
+ * so every part of it can be brought above the cover.
  */
 class PictureLayout {
     var viewWidth = 0
@@ -23,6 +25,11 @@ class PictureLayout {
     /** The zoomed picture's offset from its centred place, in view pixels. */
     var panX = 0f
     var panY = 0f
+    /** How much of the view's bottom something covers (view pixels); 0: none. */
+    var coveredBottom = 0f
+
+    /** The view's height not covered at its bottom. */
+    private fun openHeight(): Float = viewHeight - coveredBottom.coerceIn(0f, viewHeight.toFloat())
 
     /** The fitted picture at zoom 1, in view pixels. */
     fun fitted(): Area {
@@ -42,17 +49,45 @@ class PictureLayout {
         return Area(f.left - (w - f.width) / 2 + panX, f.top - (h - f.height) / 2 + panY, w, h)
     }
 
-    /** Keeps the zoomed picture over the view: no empty band where the picture could cover it. */
+    /**
+     * Keeps the picture over the view's uncovered part: no empty band there where the picture could cover it. A
+     * picture that fits that part whole stays where it is centred, or is moved up just enough to clear the cover.
+     */
     fun clampPan() {
         val f = fitted()
         val w = f.width * zoom
         val h = f.height * zoom
         val limitX = max(0f, (w - viewWidth) / 2)
-        val limitY = max(0f, (h - viewHeight) / 2)
         panX = panX.coerceIn(-limitX, limitX)
-        panY = panY.coerceIn(-limitY, limitY)
         if (w <= viewWidth) panX = 0f
-        if (h <= viewHeight) panY = 0f
+        if (coveredBottom <= 0f) {
+            val limitY = max(0f, (h - viewHeight) / 2)
+            panY = panY.coerceIn(-limitY, limitY)
+            if (h <= viewHeight) panY = 0f
+            return
+        }
+        val open = openHeight()
+        val centred = (viewHeight - h) / 2
+        val top = if (h <= open) min(centred, open - h) else (centred + panY).coerceIn(open - h, 0f)
+        panY = top - centred
+    }
+
+    /** The picture is larger than the part of the view it may be seen in: a finger may move it. */
+    fun movable(): Boolean {
+        val f = fitted()
+        return f.width * zoom > viewWidth + 0.5f || f.height * zoom > openHeight() + 0.5f
+    }
+
+    /**
+     * The picture moved up, if need be, so that the point [fy] of its height (0..1: where the PC's pointer is, so
+     * where the typing goes) is at least [margin] above the cover; then kept within the view ([clampPan]).
+     */
+    fun bringIntoSight(fy: Float, margin: Float) {
+        val s = shown()
+        val y = s.top + fy.coerceIn(0f, 1f) * s.height
+        val bottom = openHeight() - margin
+        if (y > bottom) panY -= y - bottom
+        clampPan()
     }
 
     /** A view point on the remote screen, 0..1 each way (a point beside the picture goes to its nearest edge). */

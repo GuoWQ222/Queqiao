@@ -351,6 +351,29 @@ Status (this file records what is done as it lands):
   moved the picture, or the mouse mode's pointer, by half the fingers' spread at once before). The Android emulator
   test adds a hold, a hold and drag, and a one-finger move in the zoomed picture (the picture must follow the finger
   80 dp; the PC must get nothing at all) to the gesture record; iOS and HarmonyOS have no gesture test.
+- 2026-12-05: the keyboard panel on Android (a user's request, with another app's screenshots: three pages, and the
+  PC's keyboard on two pages a swipe apart). The rail's keyboard button opens a panel at the screen's bottom (above
+  the portrait rail, beside the landscape one) with three tabs and a close button; the page last used is kept:
+  - Input method: the phone's own keyboard, the tabs sitting on it (put away with its own key or Back, the panel goes
+    too).
+  - Shortcuts: 18 tiles, the keys and what they do (copy, paste, cut, select all, undo, redo, save, find, Caps Lock,
+    Start, the desktop, File Explorer, switching apps, task view, closing a window, Task Manager, Ctrl+Alt+Del and
+    Win+L, which is the lock command: Windows takes no sent Win+L). The control center's Shortcuts page shows the same.
+  - PC keyboard: the typing keys (punctuation with its Shift character, digits, letters, Backspace, Space, Enter) and,
+    a swipe away, Esc, Tab, the backquote, Print Screen, Scroll Lock, the Menu key, F1-F12, Insert, Home, Page Up,
+    Delete, End, Page Down, Caps Lock and the arrows; Ctrl, Shift, Alt and Win above both pages (portrait) or in a
+    column beside them (landscape, where height is short). The keys are the PC's: scancodes, so the PC's own layout
+    and input method decide the characters. A tap sends the key down and up; a finger resting on a key puts it down
+    and repeats it as a PC keyboard does; a swipe that starts on a key sends nothing. The modifiers go down and up
+    with the finger (one thumb holds Ctrl, the other taps C; Shift alone switches a Chinese input method's language,
+    Win alone opens Start), or with "Combine" on, a tapped modifier waits for the next key and is let go after it.
+    Closing the panel (or the session) lets go of every key it holds.
+  The panel no longer just covers the picture, nor does the phone's keyboard: the picture keeps its size and may move
+  up as far as the panel covers (`PictureLayout.coveredBottom`). As the panel opens, the place last tapped (where the
+  typing goes) is moved above it; a picture that fits above whole (portrait) moves up just enough; a picture partly
+  under the panel (landscape) moves with one finger, as a zoomed-in one does. Unit tests: `PcKeyPressesTest` (what
+  reaches the PC for taps, held modifiers, combining, repeats, closing), `PictureLayoutTest` (the cover); the
+  emulator test opens the panel in landscape and in portrait, presses keys on both pages and the shortcuts.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

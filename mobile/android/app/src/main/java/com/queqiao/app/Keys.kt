@@ -25,13 +25,18 @@ object Keys {
     const val END = 0x4F // extended
     const val PAGE_UP = 0x49 // extended
     const val PAGE_DOWN = 0x51 // extended
+    const val INSERT = 0x52 // extended
+    const val PRINT_SCREEN = 0x37 // extended
+    const val MENU = 0x5D // extended
+    const val CAPS_LOCK = 0x3A
+    const val SCROLL_LOCK = 0x46
 
     /** F1..F12. */
     val F = intArrayOf(0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58)
 
     /** Which keys are extended (E0 prefix). */
     fun extended(scancode: Int): Boolean =
-        scancode in setOf(WIN, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN)
+        scancode in setOf(WIN, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGE_UP, PAGE_DOWN, INSERT, PRINT_SCREEN, MENU)
 
     private const val ROW1 = "1234567890-="
     private const val ROW1_SHIFTED = "!@#$%^&*()_+"

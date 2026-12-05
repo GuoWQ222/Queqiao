@@ -159,4 +159,77 @@ class PictureLayoutTest {
             assertEquals(s.top + s.height, bottom, tolerance)
         }
     }
+
+    @Test
+    fun aCoveredPortraitViewMovesThePictureUpJustAboveTheCover() {
+        // 1080x2400 portrait, the picture 607.5 high centred at 896.25; the keyboard panel covers 1200 px.
+        val l = layout(1080, 2400, 1920, 1080)
+        l.coveredBottom = 1200f
+        l.clampPan()
+        assertEquals(1200f - 607.5f, l.shown().top, 1e-3f)
+        // It fits the uncovered part whole: nothing to move with a finger, and a pan does not move it.
+        assertEquals(false, l.movable())
+        l.panY = 300f
+        l.clampPan()
+        assertEquals(1200f - 607.5f, l.shown().top, 1e-3f)
+        // A cover that leaves it where it is (below the centred picture's bottom) changes nothing.
+        l.coveredBottom = 500f
+        l.clampPan()
+        assertEquals(0f, l.panY, 0f)
+        // Uncovered again: centred.
+        l.coveredBottom = 0f
+        l.clampPan()
+        assertEquals(896.25f, l.shown().top, 1e-3f)
+    }
+
+    @Test
+    fun aCoveredLandscapeViewLetsThePictureMoveUpAsFarAsTheCover() {
+        // 2400x1080 landscape, the picture its whole height; the panel covers 600 px: the picture may move up 600.
+        val l = layout(2400, 1080, 1920, 1080)
+        l.coveredBottom = 600f
+        l.clampPan()
+        assertEquals(0f, l.panY, 0f)
+        assertEquals(true, l.movable())
+        l.panY = -5000f
+        l.clampPan()
+        assertEquals(-600f, l.panY, 0f)
+        l.panY = 5000f
+        l.clampPan()
+        assertEquals(0f, l.panY, 0f)
+        // Without the cover it is fitted again and stays put.
+        l.panY = -600f
+        l.coveredBottom = 0f
+        l.clampPan()
+        assertEquals(0f, l.panY, 0f)
+        assertEquals(false, l.movable())
+    }
+
+    @Test
+    fun thePointerIsBroughtAboveTheCover() {
+        val l = layout(2400, 1080, 1920, 1080)
+        l.coveredBottom = 600f
+        // The pointer at 80 % of the picture's height (864 px): moved to 480 - 40 = 440, so up by 424.
+        l.bringIntoSight(0.8f, 40f)
+        assertEquals(-424f, l.panY, 1e-3f)
+        // Near the top already: nothing moves.
+        val top = layout(2400, 1080, 1920, 1080).apply { coveredBottom = 600f }
+        top.bringIntoSight(0.1f, 40f)
+        assertEquals(0f, top.panY, 0f)
+        // At the very bottom: as far as the cover allows.
+        val bottom = layout(2400, 1080, 1920, 1080).apply { coveredBottom = 600f }
+        bottom.bringIntoSight(1f, 40f)
+        assertEquals(-600f, bottom.panY, 1e-3f)
+    }
+
+    @Test
+    fun aZoomedCoveredPictureMovesAcrossTheUncoveredPartOnly() {
+        // Twice zoomed in landscape: 2160 high; uncovered 480: its top from 480 - 2160 = -1680 to 0.
+        val l = layout(2400, 1080, 1920, 1080, zoom = 2f, panY = -5000f)
+        l.coveredBottom = 600f
+        l.clampPan()
+        assertEquals(480f - 2160f, l.shown().top, 1e-3f)
+        l.panY = 5000f
+        l.clampPan()
+        assertEquals(0f, l.shown().top, 1e-3f)
+    }
 }
