@@ -176,8 +176,9 @@ pub(crate) fn run_account(
         && !options.test_tray_login
         && (update::installed_here() || links.service.is_some()))
         || options.update_test)
-        .then(|| update::Updater::start(lines, links.service.is_some() || options.update_test));
-    // The update window is open (the person asked for a look), and what it was last told, when.
+        .then(|| update::start(lines, links.service.is_some() || options.update_test));
+    // The update window is open (the person asked for a look, or a later version is offered in it), and what it was
+    // last told, when.
     let mut update_window = false;
     let mut update_told: Option<(queqiao_display::UpdateView, Instant)> = None;
     loop {
@@ -418,12 +419,15 @@ pub(crate) fn run_account(
                     update_window = false;
                     update_told = None;
                 }
-                PresenceEvent::SetAutoUpdate(on) => {
-                    settings.auto_update = on;
-                    let _ = settings.save();
-                    lines.push(format!(
-                        "the person at this PC set: install updates automatically: {on}"
-                    ));
+                // "Download and install": the version offered comes down, is checked and installed (Found::Ready).
+                PresenceEvent::UpdateInstall => {
+                    if let Some(updater) = updater.as_ref()
+                        && updater.progress().stage == crate::update_progress::Stage::Idle
+                    {
+                        lines.push("updates: the person chose to install it".into());
+                        install_offered(ui, updater, &mut update_told);
+                        update_window = true;
+                    }
                 }
                 PresenceEvent::SettingsLocked => {
                     lines.push("a setting was chosen while someone of another account controls this PC: refused".into())
@@ -651,7 +655,8 @@ pub(crate) fn run_account(
                     ..queqiao_display::UpdateView::checking(queqiao_core::VERSION)
                 }
             };
-        // An update found: installed between sessions, by itself if the person lets it, or at once when they asked.
+        // How a look ended: a later version is offered (never installed unasked: the user, 2026-12-05), and installed
+        // once the person chose it.
         if let Some(found) = updater.as_ref().and_then(update::Updater::try_result) {
             match found {
                 update::Found::UpToDate { by_hand } => {
@@ -700,20 +705,47 @@ pub(crate) fn run_account(
                         );
                     }
                 }
+                update::Found::Available {
+                    version,
+                    notes,
+                    size,
+                    by_hand,
+                } => {
+                    lines.push(format!(
+                        "updates: {version} is offered ({size} bytes; {})",
+                        if by_hand {
+                            "asked for"
+                        } else {
+                            "the daily look"
+                        }
+                    ));
+                    // Shown also when the daily look found it: nothing is installed before the person says so.
+                    let view = queqiao_display::UpdateView {
+                        stage: queqiao_display::UpdateStage::Available,
+                        version,
+                        notes,
+                        total: size,
+                        ..queqiao_display::UpdateView::checking(queqiao_core::VERSION)
+                    };
+                    ui.show_update(view.clone());
+                    update_told = Some((view, Instant::now()));
+                    update_window = true;
+                    if let Some(updater) = updater.as_ref()
+                        && updater.approves_for_tests()
+                    {
+                        lines.push("updates: \"Download and install\" pressed for the test".into());
+                        install_offered(ui, updater, &mut update_told);
+                    }
+                }
                 update::Found::Ready {
                     version,
                     notes,
                     installer,
                     manifest,
                     signature,
-                    by_hand,
                 } => {
                     lines.push(format!("updates: {version} downloaded and checked"));
-                    // Asked for by hand: installed at once, over this version (the user, 2026-12-05: "Check for
-                    // updates" checks, downloads and installs a later version by itself); found by the daily look:
-                    // only if the person lets updates install by themselves.
-                    // The update window open: the person asked, also when it was the daily look that found it.
-                    let install = by_hand || update_window || settings.auto_update;
+                    // The person chose it ("Download and install"): installed at once, over this version.
                     if update_window {
                         ui.show_update(ended(
                             queqiao_display::UpdateStage::Installing,
@@ -721,7 +753,7 @@ pub(crate) fn run_account(
                             &notes,
                             "",
                         ));
-                    } else if by_hand {
+                    } else {
                         notify(
                             false,
                             trf(
@@ -730,46 +762,43 @@ pub(crate) fn run_account(
                             ),
                         );
                     }
-                    if install {
-                        match links.service.as_mut() {
-                            // The service replaces its programs and starts this agent again.
-                            Some(service) => {
-                                if let Err(error) = update::apply_through_service(
-                                    service, &installer, &version, &manifest, &signature, lines,
-                                ) {
-                                    lines.push(format!("updates: {error}"));
-                                    if update_window {
-                                        ui.show_update(ended(
-                                            queqiao_display::UpdateStage::Failed,
-                                            &version,
-                                            "",
-                                            &error,
-                                        ));
-                                    }
+                    match links.service.as_mut() {
+                        // The service replaces its programs and starts this agent again.
+                        Some(service) => {
+                            if let Err(error) = update::apply_through_service(
+                                service, &installer, &version, &manifest, &signature, lines,
+                            ) {
+                                lines.push(format!("updates: {error}"));
+                                if update_window {
+                                    ui.show_update(ended(
+                                        queqiao_display::UpdateStage::Failed,
+                                        &version,
+                                        "",
+                                        &error,
+                                    ));
                                 }
                             }
-                            None => match update::apply(&installer, &version) {
-                                Ok(()) => {
-                                    lines.push(format!(
-                                        "updates: installing {version}; this agent leaves"
-                                    ));
-                                    break;
-                                }
-                                Err(error) => {
-                                    lines.push(format!(
-                                        "updates: the installer did not start: {error}"
-                                    ));
-                                    if update_window {
-                                        ui.show_update(ended(
-                                            queqiao_display::UpdateStage::Failed,
-                                            &version,
-                                            "",
-                                            &error,
-                                        ));
-                                    }
-                                }
-                            },
                         }
+                        None => match update::apply(&installer, &version) {
+                            Ok(()) => {
+                                lines.push(format!(
+                                    "updates: installing {version}; this agent leaves"
+                                ));
+                                break;
+                            }
+                            Err(error) => {
+                                lines
+                                    .push(format!("updates: the installer did not start: {error}"));
+                                if update_window {
+                                    ui.show_update(ended(
+                                        queqiao_display::UpdateStage::Failed,
+                                        &version,
+                                        "",
+                                        &error,
+                                    ));
+                                }
+                            }
+                        },
                     }
                 }
             }
@@ -1238,7 +1267,27 @@ fn password_problem(error: &str) -> String {
     }
 }
 
-/// A message for the person at this PC, on a thread of its own (the agent goes on meanwhile).
+/// "Download and install" (the person's choice, or pressed for a test): the version offered comes down. The window
+/// shows its download at once; the update thread's figures follow.
+fn install_offered(
+    ui: &ui::Ui,
+    updater: &update::Updater,
+    update_told: &mut Option<(queqiao_display::UpdateView, Instant)>,
+) {
+    if let Some((offered, _)) = update_told.as_ref()
+        && offered.stage == queqiao_display::UpdateStage::Available
+    {
+        let view = queqiao_display::UpdateView {
+            stage: queqiao_display::UpdateStage::Downloading,
+            done: 0,
+            ..offered.clone()
+        };
+        ui.show_update(view.clone());
+        *update_told = Some((view, Instant::now()));
+    }
+    updater.install();
+}
+
 /// The update window's view of the look under way.
 fn update_view(progress: &crate::update_progress::Progress) -> queqiao_display::UpdateView {
     use crate::update_progress::Stage;
@@ -1258,6 +1307,7 @@ fn update_view(progress: &crate::update_progress::Progress) -> queqiao_display::
     }
 }
 
+/// A message for the person at this PC, on a thread of its own (the agent goes on meanwhile).
 fn notify(error: bool, text: String) {
     std::thread::spawn(move || {
         let title = queqiao_core::text::tr("Queqiao");

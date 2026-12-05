@@ -1,9 +1,9 @@
-//! Updates of an installed Queqiao: the agent that runs from the folder queqiao-setup put it in (the person's choice,
-//! `%LOCALAPPDATA%\Programs\Queqiao` by default) looks at the update feed two minutes after it starts and then once a day (or when the person asks),
-//! on a thread of its own. A later version, signed by the release key, is downloaded into
-//! `%LOCALAPPDATA%\Queqiao\updates` and checked (queqiao_update); the main loop then starts its installer with
-//! `--quiet --update` between sessions and leaves. The installer puts the earlier version back if the new agent does
-//! not keep running.
+//! Updates of an installed Queqiao on Windows: the agent that runs from the folder queqiao-setup put it in (the
+//! person's choice, `%LOCALAPPDATA%\Programs\Queqiao` by default) looks at the update feed (crate::update_flow: two
+//! minutes after it starts, then once a day, or when the person asks). A later version, signed by the release key, is
+//! offered in the update window; once the person chooses "Download and install" it is downloaded into
+//! `%LOCALAPPDATA%\Queqiao\updates` and checked (queqiao_update), and the main loop starts its installer with
+//! `--quiet --update` and leaves. The installer puts the earlier version back if the new agent does not keep running.
 //!
 //! A version that was tried and did not keep running (the installer put this one back) is not tried again: the agent
 //! notes the version it installs in the person's own installation (`UpdateTried` in `HKCU\Software\Queqiao`) and
@@ -15,10 +15,10 @@
 //! older feed served again from being taken.
 //!
 //! Tests point it elsewhere in the person's registry (`HKCU\Software\Queqiao`: `UpdateFeed`, a feed address, HTTPS or
-//! HTTP on this PC only; `UpdateFirstCheckSeconds`): whatever the feed, only what the release key signed is installed.
+//! HTTP on this PC only; `UpdateFirstCheckSeconds`; `UpdateApprove` = 1: "Download and install" pressed for the
+//! person): whatever the feed, only what the release key signed is installed.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use windows::Win32::System::Registry::{
@@ -27,174 +27,37 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{PCWSTR, w};
 
-const DAY: Duration = Duration::from_secs(24 * 3600);
-/// After a failed check (no network, the feed unreachable), the next one.
-const AFTER_FAILURE: Duration = Duration::from_secs(3600);
+pub use crate::update_flow::{Found, Updater};
 
-pub enum Found {
-    UpToDate {
-        by_hand: bool,
-    },
-    Ready {
-        version: String,
-        notes: String,
-        installer: PathBuf,
-        /// The manifest's exact bytes and signature, for the service (it checks them itself).
-        manifest: Vec<u8>,
-        signature: String,
-        by_hand: bool,
-    },
-    Failed {
-        error: String,
-        by_hand: bool,
-    },
-    /// This version was tried here and did not keep running.
-    Skipped {
-        version: String,
-        by_hand: bool,
-    },
-}
-
-pub struct Updater {
-    requests: Sender<()>,
-    results: Receiver<Found>,
-    /// The account loop's side of the account server's copy of the feed (crate::update_copy).
-    link: crate::update_copy::Link,
-    /// How far a look has come (the update window).
-    progress: crate::update_progress::Shared,
-}
-
-impl Updater {
-    /// `through_service`: the Queqiao service updates its own copy (and decides what it tries again).
-    pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
-        let (requests, wanted) = mpsc::channel::<()>();
-        let (found, results) = mpsc::channel();
-        let (asker, link) = crate::update_copy::pair();
-        let progress = crate::update_progress::Shared::default();
-        let shown = progress.clone();
-        let feed = feed();
-        // Tests look sooner (builds with the `test-switches` feature only).
-        let first_check = if cfg!(feature = "test-switches") {
-            read_number("UpdateFirstCheckSeconds")
+/// `through_service`: the Queqiao service updates its own copy (and decides what it tries again).
+pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
+    // Tests look sooner, and press "Download and install" themselves (builds with the `test-switches` feature only).
+    let test = |name: &str| {
+        if cfg!(feature = "test-switches") {
+            read_number(name)
         } else {
             None
-        };
-        let first = Duration::from_secs(u64::from(first_check.unwrap_or(120)));
-        lines.push(format!(
-            "updates: from {feed} (else the account server's copy), first look in {} s",
-            first.as_secs()
-        ));
-        let _ = std::thread::Builder::new()
-            .name("queqiao-update".into())
-            .spawn(move || {
-                let mut wait = first;
-                loop {
-                    let by_hand = match wanted.recv_timeout(wait) {
-                        Ok(()) => true,
-                        Err(RecvTimeoutError::Timeout) => false,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    };
-                    let result = look(&feed, &asker, by_hand, through_service, &shown);
-                    shown.idle();
-                    wait = if matches!(result, Found::Failed { .. }) {
-                        AFTER_FAILURE
-                    } else {
-                        DAY
-                    };
-                    if found.send(result).is_err() {
-                        return;
-                    }
-                }
-            });
-        Updater {
-            requests,
-            results,
-            link,
-            progress,
         }
-    }
-
-    /// The manifest the update thread asks the account server for (crate::update_copy), if it does.
-    pub fn server_ask(&self) -> Option<String> {
-        self.link.asked()
-    }
-
-    /// No account connection to ask through.
-    pub fn server_unreachable(&self, why: &str) {
-        self.link.answer(Err(why.to_string()));
-    }
-
-    /// The account server's answer (`AccountEvent::Update`).
-    pub fn server_update(&self, manifest: String, signature: String) {
-        self.link.answer_update(manifest, signature);
-    }
-
-    /// Looks now (the person chose "Check for updates...").
-    pub fn request(&self) {
-        let _ = self.requests.send(());
-    }
-
-    pub fn try_result(&self) -> Option<Found> {
-        self.results.try_recv().ok()
-    }
-
-    /// How far the look under way has come (Idle between looks).
-    pub fn progress(&self) -> crate::update_progress::Progress {
-        self.progress.get()
-    }
-}
-
-fn look(
-    feed: &str,
-    asker: &crate::update_copy::Asker,
-    by_hand: bool,
-    through_service: bool,
-    progress: &crate::update_progress::Shared,
-) -> Found {
-    progress.checking();
-    let newest_seen = read_text("UpdateNewestPublished")
-        .and_then(|text| text.parse::<u64>().ok())
-        .unwrap_or(0);
-    let checked = crate::update_copy::check(feed, queqiao_update::MANIFEST, asker, newest_seen);
-    if let Ok((checked, _)) = &checked
-        && checked.published > newest_seen
-    {
-        let _ = write_text("UpdateNewestPublished", &checked.published.to_string());
-    }
-    match checked.map(|(checked, from)| (checked.offer, from)) {
-        Ok((None, _)) => Found::UpToDate { by_hand },
-        Ok((Some(offer), _)) if tried_before(&offer.manifest.version, through_service) => {
-            Found::Skipped {
-                version: offer.manifest.version,
-                by_hand,
-            }
-        }
-        Ok((Some(offer), from)) => {
-            progress.downloading(
-                &offer.manifest.version,
-                &offer.manifest.notes,
-                offer.manifest.size,
-            );
-            let downloaded = queqiao_update::download_with(
-                from.as_deref(),
-                &offer.manifest,
-                &folder(),
-                &mut |done| progress.downloaded(done),
-            );
-            match downloaded {
-                Ok(installer) => Found::Ready {
-                    version: offer.manifest.version,
-                    notes: offer.manifest.notes,
-                    installer,
-                    manifest: offer.raw,
-                    signature: offer.signature,
-                    by_hand,
-                },
-                Err(error) => Found::Failed { error, by_hand },
-            }
-        }
-        Err(error) => Found::Failed { error, by_hand },
-    }
+    };
+    crate::update_flow::start(
+        lines,
+        crate::update_flow::Source {
+            feed: feed(),
+            manifest: Ok(queqiao_update::MANIFEST),
+            first: Duration::from_secs(u64::from(test("UpdateFirstCheckSeconds").unwrap_or(120))),
+            folder: folder(),
+            newest_seen: || {
+                read_text("UpdateNewestPublished")
+                    .and_then(|text| text.parse::<u64>().ok())
+                    .unwrap_or(0)
+            },
+            saw: |published| {
+                let _ = write_text("UpdateNewestPublished", &published.to_string());
+            },
+            tried_before: Box::new(move |version: &str| tried_before(version, through_service)),
+            approve_for_tests: test("UpdateApprove") == Some(1),
+        },
+    )
 }
 
 /// Where downloaded installers go.

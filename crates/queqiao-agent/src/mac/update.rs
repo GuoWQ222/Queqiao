@@ -1,153 +1,76 @@
 //! Updates on macOS (docs/MACOS.md): Queqiao comes as an installer package (.pkg) that root installs, so only the
-//! Queqiao service updates it, as on Linux. The person's agent looks at the update feed two minutes after it starts and
-//! then once a day (or when the person asks), on a thread of its own: the manifest for the macOS package
-//! (queqiao_update::MANIFEST_PKG), signed by the release key, a later version; the package is downloaded into the
-//! person's caches (`~/Library/Caches/Queqiao/updates`) and checked, and handed to the service between sessions, which
-//! checks all of it again itself and installs it (`installer -pkg`). A version the service tried is not tried again for
+//! Queqiao service updates it, as on Linux. The person's agent looks at the update feed (crate::update_flow: two
+//! minutes after it starts, then once a day, or when the person asks): the manifest for the macOS package
+//! (queqiao_update::MANIFEST_PKG), signed by the release key, a later version, offered in the update window. Once the
+//! person chooses "Download and install" the package is downloaded into the person's caches
+//! (`~/Library/Caches/Queqiao/updates`) and checked, and handed to the service, which checks all of it again itself
+//! and installs it (`installer -pkg`). A version the service tried is not tried again for
 //! a week (its `update_tried.txt`, which the agent reads). The newest manifest seen (`update_seen.txt` in the person's
 //! Queqiao folder) keeps an older feed served again from being taken.
 //!
 //! Tests point it elsewhere (builds with the `test-switches` feature only): `update.conf` in the person's Queqiao
-//! folder with `feed=<address>` (HTTPS, or HTTP on this Mac) and `first_check_seconds=<n>`.
+//! folder with `feed=<address>` (HTTPS, or HTTP on this Mac), `first_check_seconds=<n>` and `approve=1` ("Download
+//! and install" pressed for the person).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-const DAY: Duration = Duration::from_secs(24 * 3600);
-/// After a failed check (no network, the feed unreachable), the next one.
-const AFTER_FAILURE: Duration = Duration::from_secs(3600);
 /// What the service notes of the versions it tried (readable by all).
 const SERVICE_TRIED: &str = "/Library/Application Support/Queqiao/update_tried.txt";
 /// The package's LaunchDaemon: there when Queqiao was installed from the package.
 const SERVICE_PLIST: &str = "/Library/LaunchDaemons/com.queqiao.service.plist";
 
-pub enum Found {
-    UpToDate {
-        by_hand: bool,
-    },
-    Ready {
-        version: String,
-        notes: String,
-        installer: PathBuf,
-        /// The manifest's exact bytes and signature, for the service (it checks them itself).
-        manifest: Vec<u8>,
-        signature: String,
-        by_hand: bool,
-    },
-    Failed {
-        error: String,
-        by_hand: bool,
-    },
-    /// This version was tried here and did not keep running.
-    Skipped {
-        version: String,
-        by_hand: bool,
-    },
-}
+pub use crate::update_flow::{Found, Updater};
 
-pub struct Updater {
-    requests: Sender<()>,
-    results: Receiver<Found>,
-    /// The account loop's side of the account server's copy of the feed (crate::update_copy).
-    link: crate::update_copy::Link,
-    /// How far a look has come (the update window).
-    progress: crate::update_progress::Shared,
-}
-
-impl Updater {
-    /// Only with the service (`through_service`): it alone installs packages.
-    pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
-        let (requests, wanted) = mpsc::channel::<()>();
-        let (found, results) = mpsc::channel();
-        let (asker, link) = crate::update_copy::pair();
-        let progress = crate::update_progress::Shared::default();
-        let shown = progress.clone();
-        let feed = feed();
-        let first_check = if cfg!(feature = "test-switches") {
-            setting("first_check_seconds").and_then(|value| value.parse::<u64>().ok())
+/// Only with the service (`through_service`): it alone installs packages.
+pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
+    // Tests look sooner, and press "Download and install" themselves (builds with the `test-switches` feature only).
+    let test = |name: &str| {
+        if cfg!(feature = "test-switches") {
+            setting(name)
         } else {
             None
-        };
-        let first = Duration::from_secs(first_check.unwrap_or(120));
-        let manifest = package_manifest();
-        lines.push(match (manifest, through_service) {
-            (Some(manifest), true) => format!(
-                "updates: {manifest} from {feed} (else the account server's copy), first look in {} s",
-                first.as_secs()
-            ),
-            (None, _) => "updates: Queqiao was not installed from a package here: none".into(),
-            (_, false) => "updates: through the Queqiao service only (it is not running)".into(),
-        });
-        let _ = std::thread::Builder::new()
-            .name("queqiao-update".into())
-            .spawn(move || {
-                let mut wait = first;
-                loop {
-                    let by_hand = match wanted.recv_timeout(wait) {
-                        Ok(()) => true,
-                        Err(RecvTimeoutError::Timeout) => false,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    };
-                    let result = match (manifest, through_service) {
-                        (Some(manifest), true) => look(&feed, manifest, &asker, by_hand, &shown),
-                        (None, _) => Found::Failed {
-                            error: "Queqiao was not installed from a package on this PC".into(),
-                            by_hand,
-                        },
-                        (_, false) => Found::Failed {
-                            error: "updates go through the Queqiao service, which does not run"
-                                .into(),
-                            by_hand,
-                        },
-                    };
-                    shown.idle();
-                    wait = if matches!(result, Found::Failed { .. }) {
-                        AFTER_FAILURE
-                    } else {
-                        DAY
-                    };
-                    if found.send(result).is_err() {
-                        return;
-                    }
-                }
-            });
-        Updater {
-            requests,
-            results,
-            link,
-            progress,
         }
-    }
+    };
+    let manifest = match (package_manifest(), through_service) {
+        (Some(manifest), true) => Ok(manifest),
+        (None, _) => Err("Queqiao was not installed from a package on this Mac".to_string()),
+        (_, false) => Err("updates go through the Queqiao service, which does not run".to_string()),
+    };
+    crate::update_flow::start(
+        lines,
+        crate::update_flow::Source {
+            feed: feed(),
+            manifest,
+            first: Duration::from_secs(
+                test("first_check_seconds")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(120),
+            ),
+            folder: folder(),
+            newest_seen: || {
+                seen_file()
+                    .and_then(|file| std::fs::read_to_string(file).ok())
+                    .and_then(|text| text.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            },
+            saw: |published| {
+                if let Some(file) = seen_file() {
+                    if let Some(folder) = file.parent() {
+                        let _ = std::fs::create_dir_all(folder);
+                    }
+                    let _ = std::fs::write(file, published.to_string());
+                }
+            },
+            tried_before: Box::new(tried_before),
+            approve_for_tests: test("approve").as_deref() == Some("1"),
+        },
+    )
+}
 
-    /// The manifest the update thread asks the account server for (crate::update_copy), if it does.
-    pub fn server_ask(&self) -> Option<String> {
-        self.link.asked()
-    }
-
-    /// No account connection to ask through.
-    pub fn server_unreachable(&self, why: &str) {
-        self.link.answer(Err(why.to_string()));
-    }
-
-    /// The account server's answer (`AccountEvent::Update`).
-    pub fn server_update(&self, manifest: String, signature: String) {
-        self.link.answer_update(manifest, signature);
-    }
-
-    /// Looks now (the person chose "Check for updates...").
-    pub fn request(&self) {
-        let _ = self.requests.send(());
-    }
-
-    pub fn try_result(&self) -> Option<Found> {
-        self.results.try_recv().ok()
-    }
-
-    /// How far the look under way has come (Idle between looks).
-    pub fn progress(&self) -> crate::update_progress::Progress {
-        self.progress.get()
-    }
+/// The newest manifest seen here (its `published`).
+fn seen_file() -> Option<PathBuf> {
+    config_folder().map(|folder| folder.join("update_seen.txt"))
 }
 
 /// The macOS package's manifest when Queqiao was installed from it; None otherwise (a build run by hand).
@@ -159,64 +82,6 @@ fn package_manifest() -> Option<&'static str> {
 
 fn config_folder() -> Option<PathBuf> {
     queqiao_core::config_folder().ok()
-}
-
-fn look(
-    feed: &str,
-    manifest: &str,
-    asker: &crate::update_copy::Asker,
-    by_hand: bool,
-    progress: &crate::update_progress::Shared,
-) -> Found {
-    progress.checking();
-    let seen_file = config_folder().map(|folder| folder.join("update_seen.txt"));
-    let newest_seen = seen_file
-        .as_ref()
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .unwrap_or(0);
-    let checked = crate::update_copy::check(feed, manifest, asker, newest_seen);
-    if let Ok((checked, _)) = &checked
-        && checked.published > newest_seen
-        && let Some(file) = &seen_file
-    {
-        if let Some(folder) = file.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = std::fs::write(file, checked.published.to_string());
-    }
-    match checked.map(|(checked, from)| (checked.offer, from)) {
-        Ok((None, _)) => Found::UpToDate { by_hand },
-        Ok((Some(offer), _)) if tried_before(&offer.manifest.version) => Found::Skipped {
-            version: offer.manifest.version,
-            by_hand,
-        },
-        Ok((Some(offer), from)) => {
-            progress.downloading(
-                &offer.manifest.version,
-                &offer.manifest.notes,
-                offer.manifest.size,
-            );
-            let downloaded = queqiao_update::download_with(
-                from.as_deref(),
-                &offer.manifest,
-                &folder(),
-                &mut |done| progress.downloaded(done),
-            );
-            match downloaded {
-                Ok(installer) => Found::Ready {
-                    version: offer.manifest.version,
-                    notes: offer.manifest.notes,
-                    installer,
-                    manifest: offer.raw,
-                    signature: offer.signature,
-                    by_hand,
-                },
-                Err(error) => Found::Failed { error, by_hand },
-            }
-        }
-        Err(error) => Found::Failed { error, by_hand },
-    }
 }
 
 /// Where downloaded packages go.

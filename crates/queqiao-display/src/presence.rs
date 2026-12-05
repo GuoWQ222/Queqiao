@@ -597,7 +597,6 @@ impl Presence {
             lid_closed: self.menu.lid_closed,
             user: self.menu.user.clone(),
             pc_name: self.menu.pc_name.clone(),
-            auto_update: self.menu.auto_update,
             password: self.menu.password_check.is_some(),
             fixed_code: self.menu.fixed_code,
             language: queqiao_core::text::saved_choice(),
@@ -756,6 +755,7 @@ impl Presence {
         if let Some(action) = self.update.as_ref().and_then(|window| window.take()) {
             return Some(match action {
                 crate::UpdateAction::Retry => PresenceEvent::UpdateRetry,
+                crate::UpdateAction::Install => PresenceEvent::UpdateInstall,
                 crate::UpdateAction::Hide | crate::UpdateAction::Close => {
                     self.update = None;
                     PresenceEvent::UpdateClosed
@@ -889,12 +889,6 @@ impl Presence {
     /// Whether a fixed help code is set (the menu offers to remove it).
     pub fn set_fixed_code(&mut self, set: bool) {
         self.menu.fixed_code = set;
-        self.refresh_main();
-    }
-
-    /// Whether updates are installed by themselves (the menu's check mark).
-    pub fn set_auto_update(&mut self, on: bool) {
-        self.menu.auto_update = on;
         self.refresh_main();
     }
 

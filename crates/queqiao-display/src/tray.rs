@@ -19,7 +19,7 @@ pub(crate) const MENU_HELP: u16 = 208;
 pub(crate) const MENU_LOCK_AFTER: u16 = 209;
 pub(crate) const MENU_LOGIN: u16 = 215;
 pub(crate) const MENU_UPDATE_CHECK: u16 = 216;
-pub(crate) const MENU_AUTO_UPDATE: u16 = 217;
+// 217 was "Install updates automatically" (gone 2026-12-05: updates are always offered first).
 pub(crate) const MENU_FIXED_CODE: u16 = 219;
 pub(crate) const MENU_PASSWORD: u16 = 220;
 pub(crate) const MENU_WOL_CHECK: u16 = 222;
@@ -253,7 +253,6 @@ pub(crate) fn is_checkable(id: u16) -> bool {
             | MENU_AUTOSTART
             | MENU_LOCK_AFTER
             | MENU_LID_CLOSED
-            | MENU_AUTO_UPDATE
     )
 }
 
@@ -280,7 +279,6 @@ pub(crate) struct Tray {
     pub(crate) password_check: Option<PasswordCheck>,
     pub(crate) viewer: Option<String>,
     pub(crate) account: AccountState,
-    pub(crate) auto_update: bool,
     pub(crate) fixed_code: bool,
     pub(crate) help_mode: HelpMode,
     pub(crate) help_files: bool,
@@ -316,7 +314,6 @@ impl Tray {
             password_check: None,
             viewer: None,
             account: AccountState::Online,
-            auto_update: true,
             fixed_code: false,
             help_mode: HelpMode::default(),
             help_files: false,
@@ -432,12 +429,6 @@ impl Tray {
         ));
         entries.push(Entry::Separator);
         entries.push(item(
-            MENU_AUTO_UPDATE,
-            tr("Install updates automatically"),
-            self.auto_update,
-            true,
-        ));
-        entries.push(item(
             MENU_UPDATE_CHECK,
             tr("Check for updates..."),
             false,
@@ -469,7 +460,6 @@ impl Tray {
                 | MENU_LID_CLOSED
                 | MENU_CHANGE_PASSWORD
                 | MENU_RENAME_PC
-                | MENU_AUTO_UPDATE
                 | MENU_QUIT
                 | MENU_HELP_BOTH
                 | MENU_HELP_CODE_ONLY
@@ -581,10 +571,6 @@ impl Tray {
                     device_id: String::new(),
                     name: name.trim().to_string(),
                 })
-            }
-            MENU_AUTO_UPDATE => {
-                self.auto_update = !self.auto_update;
-                Some(PresenceEvent::SetAutoUpdate(self.auto_update))
             }
             MENU_UPDATE_CHECK => Some(PresenceEvent::CheckUpdates),
             MENU_WOL_CHECK => Some(PresenceEvent::CheckWakeOnLan),

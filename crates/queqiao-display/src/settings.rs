@@ -10,12 +10,12 @@ use queqiao_core::text::{LanguageChoice, tr, trf};
 
 use crate::model::HelpMode;
 use crate::tray::{
-    MENU_ALLOW, MENU_ASK, MENU_AUTO_UPDATE, MENU_AUTOSTART, MENU_CHANGE_PASSWORD, MENU_CLIPBOARD,
-    MENU_FILES, MENU_FIXED_CODE, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY,
-    MENU_HELP_FILES, MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE,
-    MENU_KEY_NEXT_SCREEN, MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN,
-    MENU_LANGUAGE_SYSTEM, MENU_LANGUAGE_ZH, MENU_LID_CLOSED, MENU_LOCK_AFTER, MENU_PASSWORD,
-    MENU_RENAME_PC, MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
+    MENU_ALLOW, MENU_ASK, MENU_AUTOSTART, MENU_CHANGE_PASSWORD, MENU_CLIPBOARD, MENU_FILES,
+    MENU_FIXED_CODE, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY, MENU_HELP_FILES,
+    MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE, MENU_KEY_NEXT_SCREEN,
+    MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN, MENU_LANGUAGE_SYSTEM,
+    MENU_LANGUAGE_ZH, MENU_LID_CLOSED, MENU_LOCK_AFTER, MENU_PASSWORD, MENU_RENAME_PC,
+    MENU_TERMINAL, MENU_UPDATE_CHECK, MENU_WOL_CHECK, autostart_text,
 };
 #[cfg(any(target_os = "macos", test))]
 use crate::tray::{
@@ -43,7 +43,6 @@ pub(crate) struct Shown {
     /// The account's user name and this PC's name in it (empty: not known yet).
     pub user: String,
     pub pc_name: String,
-    pub auto_update: bool,
     pub password: bool,
     pub fixed_code: bool,
     pub language: LanguageChoice,
@@ -169,12 +168,6 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
             )
         }))
         .chain([
-            row(
-                "\u{E895}",
-                tr("Install updates automatically"),
-                tr("New versions are installed while no session runs."),
-                switch(MENU_AUTO_UPDATE, shown.auto_update),
-            ),
             row(
                 "\u{E946}",
                 tr("Version"),

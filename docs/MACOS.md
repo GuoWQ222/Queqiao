@@ -47,7 +47,7 @@ event loop (queqiao-display's main loop) and run the program on a thread of thei
 | Languages | Windows' display language | LANG | the first of the person's preferred languages (System Settings) |
 | Wake-on-LAN check | powercfg, driver keys | ethtool, sysfs | "Wake for network access" (pmset's `womp`) and the Ethernet ports networksetup lists; the cards' MAC addresses from getifaddrs |
 | Security software | named when it blocks the sound | none | none |
-| Self-update | signed manifest + installer | the .deb / .rpm by the service | the .pkg (`queqiao-update-pkg.json`, the same release key): the person's agent downloads and checks it, the service checks it again and installs it with `installer -pkg` in a session of its own, and puts the earlier package back if the new service does not run |
+| Self-update | signed manifest + installer | the .deb / .rpm by the service | the .pkg (`queqiao-update-pkg.json`, the same release key): offered to the person first ("Download and install"), the person's agent downloads and checks it, the service checks it again and installs it with `installer -pkg` in a session of its own, and puts the earlier package back if the new service does not run |
 
 ## Permissions (TCC)
 

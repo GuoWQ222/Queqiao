@@ -104,10 +104,10 @@ pub enum PresenceEvent {
     CheckUpdates,
     /// The update window's "Try again".
     UpdateRetry,
+    /// The update window's "Download and install": the person chose to install the version offered.
+    UpdateInstall,
     /// The update window was hidden or closed (an update under way goes on by itself).
     UpdateClosed,
-    /// Install updates by itself (true) or only when asked.
-    SetAutoUpdate(bool),
     /// A fixed help code for this PC (normalized: upper-case letters and digits), or none any more.
     SetFixedHelpCode(Option<String>),
     /// "Wake-on-LAN check...".

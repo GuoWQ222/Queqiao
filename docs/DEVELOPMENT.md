@@ -121,9 +121,12 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   checks its size and SHA-256 and hands it to Android's installer, which asks the person to confirm. Its version is
   the workspace's (`versionCode` major * 10000 + minor * 100 + patch). Android installs an APK over the app only when
   both are signed with the same key. From 0.3.0 a release APK is built unsigned (`QUEQIAO_UNSIGNED=1
-  scripts/build_android.sh release`, `-Pqueqiao.unsigned=true`) and signed with `apksigner` by the release keystore,
-  which is kept out of this repository and off the build machine, where the release key is. An app installed from an
-  APK signed with a debug key (before 0.3.0) must be uninstalled once; after that the releases update it.
+  scripts/build_android.sh release`, `-Pqueqiao.unsigned=true`) and signed with `apksigner` where the release key is,
+  out of this repository and off the build machine: APK Signature Scheme v3 by the release keystore, with a lineage from
+  the debug key that signed the releases before it (`apksigner rotate`, then `sign --lineage ...
+  --rotation-min-sdk-version 28`), and v1/v2 by that debug key. So the apps installed before 0.3.0 update in place on
+  every Android the app runs on (8.0 and later: 9 and later follow the lineage to the release key, 8.x takes the old
+  key's v2 signature); keep signing this way, the keystore, the old key and the lineage together.
 
 ## The server
 

@@ -347,7 +347,6 @@ fn run(
         }
     };
     presence.set_password_check(password_check(password));
-    presence.set_auto_update(settings.auto_update);
     #[cfg(target_os = "macos")]
     presence.set_keep_awake(&settings.keep_awake);
     #[cfg(windows)]
@@ -514,9 +513,8 @@ pub struct Settings {
     /// The settings password's stored form (PBKDF2); empty: none.
     #[serde(default)]
     pub settings_password: String,
-    /// Install updates by themselves (signed by the release key; never during a session).
-    #[serde(default = "yes")]
-    pub auto_update: bool,
+    // `auto_update` (install updates by themselves) went on 2026-12-05: updates are always offered first. A file
+    // that still has it is read all the same (serde passes over it).
     /// A fixed help code (DPAPI-encrypted for this person, hex); empty: none. Whoever has this PC's help ID and the
     /// code may ask to help; the person here is asked every time all the same.
     #[serde(default)]
@@ -624,7 +622,6 @@ impl Default for Settings {
             allow_terminal: true,
             lock_after_session: false,
             settings_password: String::new(),
-            auto_update: true,
             fixed_help_code: String::new(),
             help_mode: help_mode_both(),
             help_files: false,

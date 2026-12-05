@@ -151,7 +151,8 @@ impl View for UpdateWindowView {
             });
         if let Some(action) = pressed {
             let _ = self.sender.send(Action::Update(action));
-            if action != UpdateAction::Retry {
+            // Hide and Close end the window; Try again and Download and install go on in it.
+            if !matches!(action, UpdateAction::Retry | UpdateAction::Install) {
                 keep = false;
             }
         }

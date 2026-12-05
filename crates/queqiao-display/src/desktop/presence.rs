@@ -282,7 +282,6 @@ impl Presence {
                 lid_closed: m.lid_closed,
                 user: m.user.clone(),
                 pc_name: m.pc_name.clone(),
-                auto_update: m.auto_update,
                 password: m.password_check.is_some(),
                 fixed_code: m.fixed_code,
                 language: queqiao_core::text::saved_choice(),
@@ -589,11 +588,6 @@ impl Presence {
         self.refresh();
     }
 
-    pub fn set_auto_update(&mut self, on: bool) {
-        self.menu.auto_update = on;
-        self.refresh();
-    }
-
     /// macOS: keep this Mac awake as the person set it (the agent's settings word).
     #[cfg(target_os = "macos")]
     pub fn set_keep_awake(&mut self, word: &str) {
@@ -755,6 +749,7 @@ impl Presence {
             Action::OpenReceived => Some(PresenceEvent::OpenReceivedFiles),
             Action::ClearTransfers => Some(PresenceEvent::ClearTransfers),
             Action::Update(crate::UpdateAction::Retry) => Some(PresenceEvent::UpdateRetry),
+            Action::Update(crate::UpdateAction::Install) => Some(PresenceEvent::UpdateInstall),
             Action::Update(_) | Action::UpdateClosed => {
                 self.update = None;
                 Some(PresenceEvent::UpdateClosed)

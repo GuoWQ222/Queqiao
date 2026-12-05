@@ -74,6 +74,8 @@ const RIGHT: f32 = 576.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateStage {
     Checking,
+    /// A later version found: offered, nothing downloaded until the person chooses "Download and install".
+    Available,
     Downloading,
     Verifying,
     Installing,
@@ -127,6 +129,7 @@ impl UpdateView {
                 (self.done as f64 / self.total as f64).clamp(0.0, 1.0) as f32
             }
             UpdateStage::Checking
+            | UpdateStage::Available
             | UpdateStage::Downloading
             | UpdateStage::Skipped
             | UpdateStage::Failed => 0.0,
@@ -148,6 +151,13 @@ pub fn samples() -> Vec<(&'static str, UpdateView)> {
     };
     vec![
         ("update_checking", base.clone()),
+        (
+            "update_available",
+            UpdateView {
+                stage: UpdateStage::Available,
+                ..found.clone()
+            },
+        ),
         (
             "update_downloading",
             UpdateView {
@@ -206,6 +216,8 @@ pub enum UpdateAction {
     Hide,
     Close,
     Retry,
+    /// "Download and install": the version offered (the window stays and shows it coming).
+    Install,
 }
 
 impl UpdateAction {
@@ -213,8 +225,10 @@ impl UpdateAction {
         match (self, stage) {
             (UpdateAction::Hide, UpdateStage::Downloading) => tr("Download in background"),
             (UpdateAction::Hide, _) => tr("Continue in background"),
+            (UpdateAction::Close, UpdateStage::Available) => tr("Not now"),
             (UpdateAction::Close, _) => tr("Close"),
             (UpdateAction::Retry, _) => tr("Try again"),
+            (UpdateAction::Install, _) => tr("Download and install"),
         }
     }
 }
@@ -225,6 +239,8 @@ pub fn buttons(view: &UpdateView) -> (Option<UpdateAction>, Option<UpdateAction>
         UpdateStage::Checking | UpdateStage::Downloading | UpdateStage::Verifying => {
             (Some(UpdateAction::Hide), None)
         }
+        // Nothing is installed unless the person chooses it (the user, 2026-12-05: "ask for user's approval first").
+        UpdateStage::Available => (Some(UpdateAction::Install), Some(UpdateAction::Close)),
         // Queqiao itself closes for the install.
         UpdateStage::Installing => (None, None),
         UpdateStage::UpToDate | UpdateStage::Skipped => (Some(UpdateAction::Close), None),
@@ -237,7 +253,9 @@ pub fn centre(view: &UpdateView) -> String {
     match view.stage {
         UpdateStage::Downloading => format!("{}%", (view.fraction() * 100.0).floor() as u32),
         UpdateStage::Verifying => "100%".into(),
-        UpdateStage::Installing | UpdateStage::Skipped => view.version.clone(),
+        UpdateStage::Available | UpdateStage::Installing | UpdateStage::Skipped => {
+            view.version.clone()
+        }
         UpdateStage::UpToDate => view.current.clone(),
         UpdateStage::Checking | UpdateStage::Failed => String::new(),
     }
@@ -247,6 +265,7 @@ pub fn centre(view: &UpdateView) -> String {
 pub fn heading(view: &UpdateView) -> &'static str {
     match view.stage {
         UpdateStage::Checking => tr("Checking for updates"),
+        UpdateStage::Available => tr("A new version is ready"),
         UpdateStage::Downloading => tr("Downloading the update"),
         UpdateStage::Verifying => tr("Checking the update"),
         UpdateStage::Installing => tr("Installing the update"),
@@ -271,6 +290,10 @@ pub fn detail(view: &UpdateView) -> String {
         UpdateStage::Checking => trf(
             "Version {version} on this PC; asking where updates are published.",
             &[("version", &view.current)],
+        ),
+        UpdateStage::Available => trf(
+            "The download is {size}. It is checked before it is installed.",
+            &[("size", &crate::model::size_text(view.total))],
         ),
         UpdateStage::Downloading => size_done(view),
         UpdateStage::Verifying => {
@@ -342,7 +365,10 @@ pub fn notes(view: &UpdateView) -> (&'static str, Vec<String>) {
                 tr("Or leave it: Queqiao tries again by itself tomorrow.").into(),
             ],
         ),
-        UpdateStage::Downloading | UpdateStage::Verifying | UpdateStage::Installing
+        UpdateStage::Available
+        | UpdateStage::Downloading
+        | UpdateStage::Verifying
+        | UpdateStage::Installing
             if !lines.is_empty() =>
         {
             (tr("What's new"), lines)
@@ -360,8 +386,11 @@ pub fn notes(view: &UpdateView) -> (&'static str, Vec<String>) {
 /// The line beside the buttons.
 pub fn footer(view: &UpdateView) -> String {
     match view.stage {
-        UpdateStage::Checking | UpdateStage::Downloading | UpdateStage::Verifying => {
-            tr("Installs by itself after remote sessions end").into()
+        UpdateStage::Checking => tr("Nothing is installed without your OK").into(),
+        // Shorter: two buttons beside it.
+        UpdateStage::Available => tr("Installed only if you agree").into(),
+        UpdateStage::Downloading | UpdateStage::Verifying => {
+            tr("Installs as soon as it is checked").into()
         }
         UpdateStage::Installing => tr("Your settings and devices stay as they are").into(),
         UpdateStage::UpToDate => tr("Checked just now").into(),
@@ -1253,6 +1282,26 @@ mod tests {
             (Some(UpdateAction::Retry), Some(UpdateAction::Close))
         );
         assert_eq!(buttons(&view(UpdateStage::Installing, 1, 1)), (None, None));
+        // Offered: nothing comes down before the person says so (the user, 2026-12-05).
+        let offered = UpdateView {
+            notes: "Faster pictures".into(),
+            ..view(UpdateStage::Available, 0, 30 << 20)
+        };
+        assert_eq!(
+            buttons(&offered),
+            (Some(UpdateAction::Install), Some(UpdateAction::Close))
+        );
+        assert_eq!(
+            UpdateAction::Close.label(UpdateStage::Available),
+            tr("Not now")
+        );
+        assert_eq!(
+            UpdateAction::Install.label(UpdateStage::Available),
+            tr("Download and install")
+        );
+        assert_eq!(centre(&offered), "0.2.0");
+        assert_eq!(versions(&offered), "0.1.0 → 0.2.0");
+        assert_eq!(notes(&offered).1, vec!["Faster pictures".to_string()]);
         let going = UpdateView {
             speed: 1024.0 * 1024.0,
             notes: "- Faster pictures\n\n  • Android updates itself\n".into(),

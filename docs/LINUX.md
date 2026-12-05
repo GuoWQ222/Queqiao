@@ -60,7 +60,7 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
 | Service (sign-in, lock screens) | Windows service as SYSTEM + desktop helper | A systemd service (root): for the session on seat0 (logind) it starts the person's agent (as them, with their session's display and bus) or, at the sign-in screen, the agent for it (system user `queqiao`), and a desktop helper (root, reduced) whose KMS capture and uinput work on the sign-in and lock screens; never on the person's own desktop, which goes through the portals and their consent |
 | Start at sign-in | Run key | XDG autostart entry (or the service, as on Windows) |
 | Installer, uninstall | setup.exe | A .deb (Ubuntu, Debian) and an .rpm (Fedora, openSUSE, RHEL) from one build (scripts/package_linux.sh): the system user, folders and uinput module, the service enabled and started; `apt remove --purge` / `rpm -e` take everything out |
-| Self-update | Signed manifest + installer | The same signed manifest (Ed25519, the same key) naming the .deb or .rpm with its SHA-256 (queqiao-update-deb.json, -rpm.json); downloaded by the person's agent, checked again and installed by the service (root) in a systemd unit of its own, the earlier package put back if the new one does not keep running |
+| Self-update | Signed manifest + installer | The same signed manifest (Ed25519, the same key) naming the .deb or .rpm with its SHA-256 (queqiao-update-deb.json, -rpm.json); offered to the person first ("Download and install"), downloaded by the person's agent, checked again and installed by the service (root) in a systemd unit of its own, the earlier package put back if the new one does not keep running |
 | Settings secrets | DPAPI | Secret Service (GNOME Keyring, KWallet); without one, a key file readable by the person only |
 | Wake-on-LAN check | powercfg, driver keys | ethtool (`SIOCETHTOOL`: WoL modes) and sysfs `power/wakeup` |
 | Network interfaces | GetAdaptersAddresses | `getifaddrs` + netlink routes (uplinks, tunnels by the same rule: a tunnel holds no gateway of its own) |
@@ -393,12 +393,13 @@ programs need glibc 2.31 at most and run on Ubuntu 20.04, Debian 11, Fedora 32 a
 into them (no libssl of the system's). The package script checks both and writes the glibc the programs need into the
 .deb's and the .rpm's dependencies (2026-12-01: packages built on 22.04 needed glibc 2.35 and OpenSSL 3, and Ubuntu
 20.04 could neither install nor run them). On 20.04 the person's desktop is captured on X11 (its default session);
-Wayland there would need PipeWire 0.3, which 20.04 does not have. An installed Queqiao updates through the service:
-the person's agent finds the manifest for its kind of package on the feed, downloads and checks it, and hands it to the
-service, which checks it again (the release key, size and SHA-256, a later version, the system's kind of package and
-Queqiao's name), installs it from a systemd unit of its own (installing restarts the service) and puts back the package
-an earlier update installed if the new service or its agent does not keep running. `queqiao-setup release-package`
-signs a package's manifest from its name, size and SHA-256 where the release key is.
+Wayland there would need PipeWire 0.3, which 20.04 does not have. An installed Queqiao updates through the service: the
+person's agent finds the manifest for its kind of package on the feed and offers the version (it is installed only when
+the person chooses "Download and install"), downloads and checks it, and hands it to the service, which checks it again
+(the release key, size and SHA-256, a later version, the system's kind of package and Queqiao's name), installs it from
+a systemd unit of its own (installing restarts the service) and puts back the package an earlier update installed if the
+new service or its agent does not keep running. `queqiao-setup release-package` signs a package's manifest from its
+name, size and SHA-256 where the release key is.
 
 Tested in a virtual machine on the Linux build machine (scripts/vm_linux.sh: Ubuntu 24.04, GNOME and GDM on Wayland, systemd, uinput,
 virtio-gpu's KMS; QEMU without KVM) by scripts/run_service_vm_linux.sh, with the server and viewer on the Linux build machine: the .deb

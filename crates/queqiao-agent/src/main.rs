@@ -49,6 +49,8 @@ mod update;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod update_copy;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod update_flow;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod update_progress;
 #[cfg(windows)]
 mod win;

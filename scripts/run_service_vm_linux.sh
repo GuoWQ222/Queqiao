@@ -195,9 +195,10 @@ for step in "${steps[@]}"; do
             < /dev/null > /dev/null 2>&1 || { fail "$step" "no tunnel to the machine"; continue; }
         pgrep -n -f -- "^ssh -f .*-R 47320:127.0.0.1:47320 qq@" > "$out/tunnel.pid"
         sleep 2
-        # qq's agent looks at the test feed 5 s after it starts; the service starts it again (a test build reads it),
-        # without the test login options (an agent given them never updates): with the login it saved before.
-        vm ssh "mkdir -p ~/.config/queqiao && printf 'feed=http://127.0.0.1:47320/\nfirst_check_seconds=5\n' > ~/.config/queqiao/update.conf && printf 'logon_arguments=--sessions 1 --report /var/lib/queqiao-signin/agent.txt\n' | sudo tee /etc/queqiao/service.conf > /dev/null && sudo systemctl restart queqiao"
+        # qq's agent looks at the test feed 5 s after it starts and presses "Download and install" itself (approve=1: a
+        # later version is only offered); the service starts it again (a test build reads it), without the test login
+        # options (an agent given them never updates): with the login it saved before.
+        vm ssh "mkdir -p ~/.config/queqiao && printf 'feed=http://127.0.0.1:47320/\nfirst_check_seconds=5\napprove=1\n' > ~/.config/queqiao/update.conf && printf 'logon_arguments=--sessions 1 --report /var/lib/queqiao-signin/agent.txt\n' | sudo tee /etc/queqiao/service.conf > /dev/null && sudo systemctl restart queqiao"
         result=
         for _ in $(seq 1 60); do
             result=$(vm ssh "sudo journalctl -u 'queqiao-update-*' --no-pager -o cat --since '$since' | grep -E 'installed and keeps running|did not keep running' | tail -1" 2> /dev/null)

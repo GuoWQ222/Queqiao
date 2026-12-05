@@ -100,6 +100,8 @@ Start-Sleep -Seconds 2
 New-Item -Path $userKey -Force | Out-Null
 Set-ItemProperty -LiteralPath $userKey -Name UpdateFeed -Value "http://127.0.0.1:$Port/" -Type String
 Set-ItemProperty -LiteralPath $userKey -Name UpdateFirstCheckSeconds -Value 20 -Type DWord
+# A later version is only offered ("Download and install"): the test build presses it for the person.
+Set-ItemProperty -LiteralPath $userKey -Name UpdateApprove -Value 1 -Type DWord
 Remove-ItemProperty -LiteralPath $userKey -Name UpdateTried -ErrorAction SilentlyContinue
 
 function Invoke-AsUser([string]$Name, [string]$Program, [string]$Arguments, [string]$Report, [int]$TimeoutSec = 120) {
@@ -192,7 +194,7 @@ try {
     Start-Sleep -Seconds 4
     Add-Check 'uninstall: RESULT PASS' (@(Get-Content -LiteralPath $uninstallReport -ErrorAction SilentlyContinue) -contains 'RESULT PASS')
     Add-Check 'uninstall: the programs and downloaded updates are gone' (-not (Test-Path -LiteralPath $target) -and -not (Test-Path -LiteralPath $updates))
-    foreach ($valueName in 'UpdateFeed', 'UpdateFirstCheckSeconds', 'UpdateTried') { Remove-ItemProperty -LiteralPath $userKey -Name $valueName -ErrorAction SilentlyContinue }
+    foreach ($valueName in 'UpdateFeed', 'UpdateFirstCheckSeconds', 'UpdateApprove', 'UpdateTried') { Remove-ItemProperty -LiteralPath $userKey -Name $valueName -ErrorAction SilentlyContinue }
     Stop-Job $server -ErrorAction SilentlyContinue
     Remove-Job $server -Force -ErrorAction SilentlyContinue
 }

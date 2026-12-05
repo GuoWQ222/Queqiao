@@ -400,7 +400,6 @@ const CHINESE: &[(&str, &str)] = &[
         "To set: Device Manager > Network adapters > the wired card > Power Management: Allow this device to wake the computer, and Only allow a magic packet; Advanced: Wake on Magic Packet: Enabled (this needs an administrator). Then Wake on LAN in the BIOS/UEFI.",
         "设置方法：设备管理器 > 网络适配器 > 有线网卡 > 电源管理：勾选“允许此设备唤醒计算机”和“只允许幻数据包唤醒计算机”；高级：Wake on Magic Packet 设为“启用”（需要管理员）。然后在 BIOS/UEFI 中开启 Wake on LAN。",
     ),
-    ("Install updates automatically", "自动安装更新"),
     (
         "Queqiao is up to date (version {version}).",
         "鹊桥已是最新版本（{version}）。",
@@ -466,10 +465,17 @@ const CHINESE: &[(&str, &str)] = &[
         "Or leave it: Queqiao tries again by itself tomorrow.",
         "也可以稍后再说：鹊桥明天会自动再试。",
     ),
+    // A later version offered (the update window asks first: the user, 2026-12-05; the words as Android's).
+    ("A new version is ready", "有新版本"),
+    ("Download and install", "下载并安装"),
+    ("Not now", "以后再说"),
     (
-        "Installs by itself after remote sessions end",
-        "远程连接结束后自动安装",
+        "The download is {size}. It is checked before it is installed.",
+        "需要下载 {size}，安装前会先校验。",
     ),
+    ("Nothing is installed without your OK", "未经你同意不会安装"),
+    ("Installed only if you agree", "仅在你同意后安装"),
+    ("Installs as soon as it is checked", "校验通过后立即安装"),
     (
         "Your settings and devices stay as they are",
         "设置和设备列表保持不变",
@@ -1608,10 +1614,6 @@ const CHINESE: &[(&str, &str)] = &[
     (
         "Queqiao starts with this PC, so your devices can reach it.",
         "开机后自动运行鹊桥，你的设备随时可以连接这台电脑。",
-    ),
-    (
-        "New versions are installed while no session runs.",
-        "有新版本时，在没有远控进行时自动安装。",
     ),
     ("Version", "版本"),
     ("Queqiao {version}", "鹊桥 {version}"),
