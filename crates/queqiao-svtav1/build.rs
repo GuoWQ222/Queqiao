@@ -20,7 +20,13 @@ fn main() {
         return;
     }
     let source = hwcodec_svt_av1_src::source_dir();
+    // Its CMakeLists writes the library into the source folder (Bin/Release), which every build of this version
+    // shares (the cargo registry): a build with other flags or another system's root put its library there, and a
+    // shipping build whose objects were up to date installed that one (found 2026-12-05: the build machine's paths in
+    // a package). The library goes into this build's own folder instead.
+    let own = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("bin");
     let built = cmake::Config::new(&source)
+        .define("CMAKE_OUTPUT_DIRECTORY", &own)
         .profile("Release")
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("BUILD_APPS", "OFF")
