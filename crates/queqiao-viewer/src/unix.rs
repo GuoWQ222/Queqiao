@@ -69,9 +69,10 @@ pub(crate) fn program() -> ! {
         }
         None => lines.iter().for_each(|line| println!("{line}")),
     }
-    // Started by a person (from the desktop): the error in a message too.
+    // Started by a person (the device list, or the main window's Connect with --open): the error in a message too.
+    // Connect's refusals by that PC (a Mac without Screen Recording, control turned off, ...) had ended it silently.
     if let Some(error) = failure
-        && options.interactive()
+        && options.may_ask()
     {
         queqiao_display::show_error(queqiao_core::text::tr("Queqiao"), &error);
     }

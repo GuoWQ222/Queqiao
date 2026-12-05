@@ -99,8 +99,10 @@ pub(crate) fn main() {
         }
         None => lines.iter().for_each(|line| println!("{line}")),
     }
+    // Started by a person (the device list, or the main window's Connect with --open): the error in a message too.
+    // Connect's refusals by that PC (a Mac without Screen Recording, control turned off, ...) had ended it silently.
     if let Some(error) = failure
-        && options.interactive()
+        && options.may_ask()
     {
         show_error(tr("Queqiao"), &error);
     }
