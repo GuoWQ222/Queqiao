@@ -84,11 +84,47 @@ export class SessionActions {
   phoneSound(): void {
     this.choices.phoneSound = !this.choices.phoneSound;
     queqiao.audioMute(!this.choices.phoneSound);
+    this.choices.keep();
   }
 
   mutePc(mute: boolean): void {
     this.choices.pcMuted = mute;
     Engine.get().muteSpeakers(mute);
+    this.choices.keep();
+  }
+
+  /** The input mode (touch or mouse), kept. */
+  mode(mode: InputMode): void {
+    this.choices.mode = mode;
+    this.choices.keep();
+  }
+
+  /**
+   * The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
+   * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on, no Super Screen,
+   * the whole picture: SessionInput.restoreZoom).
+   */
+  sendKept(): void {
+    if (this.choices.fps !== 60 || this.choices.quality !== 'balanced') {
+      Engine.get().picture(this.choices.fps, this.choices.quality);
+    }
+    if (this.choices.resolution !== 0) {
+      Engine.get().resolution(this.choices.resolution);
+    }
+    if (this.choices.maxBitrate !== 0) {
+      Engine.get().maxBitrate(this.choices.maxBitrate);
+    }
+    if (this.choices.pcMuted) {
+      Engine.get().muteSpeakers(true);
+    }
+    // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
+    if (this.choices.superScreenOn) {
+      this.superScreen(true);
+    }
+    const zoom = this.choices.zoom();
+    if (zoom[0] > 1) {
+      this.input.restoreZoom(zoom[0], zoom[1], zoom[2]);
+    }
   }
 
   privacy(on: boolean): void {
@@ -111,6 +147,7 @@ export class SessionActions {
     const fpsChanged = fps !== this.choices.fps;
     this.choices.fps = fps;
     this.choices.quality = quality;
+    this.choices.keep();
     Engine.get().picture(fps, quality);
     // A Super Screen on refreshes at the session's frame rate: changed with it.
     const now = AppStorage.get<SuperScreen>(K.superScreen) ?? new SuperScreen();
@@ -122,11 +159,13 @@ export class SessionActions {
 
   maxBitrate(kbit: number): void {
     this.choices.maxBitrate = kbit;
+    this.choices.keep();
     Engine.get().maxBitrate(kbit);
   }
 
   resolution(shortSide: number): void {
     this.choices.resolution = shortSide;
+    this.choices.keep();
     Engine.get().resolution(shortSide);
   }
 
@@ -140,6 +179,7 @@ export class SessionActions {
    * PC's own screens again.
    */
   superScreen(on: boolean): void {
+    this.choices.setSuperScreenOn(on);
     if (!on) {
       Engine.get().superScreen(0, 0, 0, 0);
       return;
@@ -160,7 +200,7 @@ export class SessionActions {
 
   /** A new scale: at once on the Super Screen that is on (the virtual screen stays). */
   superScale(scale: number, now: SuperScreen): void {
-    this.choices.superScale = scale;
+    this.choices.setSuperScale(scale);
     if (now.on) {
       Engine.get().superScreen(now.width, now.height, this.choices.fps, scale);
     }
@@ -509,7 +549,7 @@ export struct ControlCenter {
       labels: [Res.s('mode_touch'), Res.s('mode_mouse')],
       chosen: this.choices.mode === InputMode.Touch ? 0 : 1,
       onChoose: (index: number) => {
-        this.choices.mode = index === 0 ? InputMode.Touch : InputMode.Mouse;
+        this.actions?.mode(index === 0 ? InputMode.Touch : InputMode.Mouse);
       }
     })
     Row() {

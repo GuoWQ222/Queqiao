@@ -48,6 +48,16 @@ export class SessionInput {
   /** The phone's keyboard went away by itself (its own hide key). */
   onKeyboardHidden: () => void = () => {
   };
+  /**
+   * A finger's gesture changed the zoom or moved the zoomed picture: the zoom (1 = fitted) and the picture's point at
+   * the view's centre (0..1 each way), kept for the next session with this PC.
+   */
+  onZoomed: (zoom: number, cx: number, cy: number) => void = () => {
+  };
+  /** A zoom to put back (restoreZoom) once the picture's size is known: zoom, centre x, centre y. */
+  private pendingZoom: Array<number> = [];
+  /** The zoom and the picture's offset as a touch gesture began: changed by it, onZoomed is told at its end. */
+  private gestureFrom: Array<number> = [1, 0, 0];
 
   // The pointer in mouse mode (and of a mouse attached to the phone), 0..1 on the remote screen.
   pointerX: number = 0.5;
@@ -182,6 +192,37 @@ export class SessionInput {
     this.onLayout();
   }
 
+  /**
+   * The zoom kept from the last session with this PC: `zoom` (1 = fitted) with the picture's point `cx`, `cy` (0..1)
+   * at the view's centre, as soon as the picture's size is known (zoomWhenSized).
+   */
+  restoreZoom(zoom: number, cx: number, cy: number): void {
+    this.pendingZoom = [zoom, cx, cy];
+    this.zoomWhenSized();
+  }
+
+  /** The picture's or the view's size known: a kept zoom put back. */
+  zoomWhenSized(): void {
+    const p = this.pendingZoom;
+    if (p.length < 3 || this.layout.pictureWidth <= 0 || this.layout.viewWidth <= 0 || this.layout.viewHeight <= 0) {
+      return;
+    }
+    this.pendingZoom = [];
+    this.layout.zoomAt(p[0], p[1], p[2]);
+    this.placeAgain();
+  }
+
+  /** The picture's size from the decoder: a zoomed picture of another size keeps the same point in the middle. */
+  pictureSize(width: number, height: number): void {
+    const keep = this.layout.zoom > 1 && this.layout.pictureWidth > 0 ? this.layout.centre() : [];
+    this.layout.pictureWidth = width;
+    this.layout.pictureHeight = height;
+    if (keep.length === 2) {
+      this.layout.zoomAt(this.layout.zoom, keep[0], keep[1]);
+    }
+    this.zoomWhenSized();
+  }
+
   // Touches (vp, relative to the session view).
 
   touch(event: TouchEvent): void {
@@ -199,6 +240,7 @@ export class SessionInput {
           this.points.set(t.id, [t.x, t.y]);
         }
         if (this.points.size === 1) {
+          this.gestureFrom = [this.layout.zoom, this.layout.panX, this.layout.panY];
           this.firstDown(changed.x, changed.y, now);
         } else {
           this.otherDown(now);
@@ -219,6 +261,11 @@ export class SessionInput {
         }
         if (this.points.size === 0) {
           this.allUp(changed.x, changed.y, now, event.type === TouchType.Up);
+          const from = this.gestureFrom;
+          if (from[0] !== this.layout.zoom || from[1] !== this.layout.panX || from[2] !== this.layout.panY) {
+            const centre = this.layout.centre();
+            this.onZoomed(this.layout.zoom, centre[0], centre[1]);
+          }
         } else {
           if (this.points.size === 1 && this.fingers >= 2) {
             this.oneLeft(now);

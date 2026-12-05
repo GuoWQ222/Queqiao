@@ -158,6 +158,15 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         private set
 
     var onFramesShown: (Long) -> Unit = {}
+    /**
+     * A finger's gesture changed the zoom or moved the zoomed picture: the zoom (1 = fitted) and the picture's point at
+     * the view's centre (0..1 each way), kept for the next session with this PC.
+     */
+    var onZoomed: (Float, Float, Float) -> Unit = { _, _, _ -> }
+    /** A zoom to put back ([restoreZoom]) once the picture's size is known. */
+    private var pendingZoom: Triple<Float, Float, Float>? = null
+    /** The zoom and the picture's offset as a touch gesture began: changed by it, [onZoomed] is told at its end. */
+    private var gestureFrom = Triple(1f, 0f, 0f)
     private val surface = SurfaceView(context)
     private val overlay = Overlay(context)
     private var decoder: VideoDecoder? = null
@@ -311,10 +320,14 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             post {
                 // Only the decoder of now (a stopped one's last report is dropped).
                 if (made != null && decoder === made) {
+                    // A zoomed picture of another size (Super Screen, another screen of the PC) keeps the same
+                    // point in the middle.
+                    val keep = if (zoom > 1f && layout.pictureWidth > 0) layout.centre() else null
                     pictureWidth = w
                     pictureHeight = h
                     layout.pictureWidth = w
                     layout.pictureHeight = h
+                    if (keep != null) layout.zoomAt(zoom, keep.first, keep.second)
                     layoutPicture()
                 }
             }
@@ -361,9 +374,23 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     /** Where the picture is now (zoomed and moved), in view pixels. */
     private fun shown(): Area = layout.shown()
 
+    /**
+     * The zoom kept from the last session with this PC: [zoom] (1 = fitted) with the picture's point [cx], [cy] (0..1)
+     * at the view's centre, as soon as the picture's size is known.
+     */
+    fun restoreZoom(zoom: Float, cx: Float, cy: Float) {
+        pendingZoom = Triple(zoom, cx, cy)
+        layoutPicture()
+    }
+
     /** The picture placed again (after a zoom, a move, a new size): the renderer redraws the last frame there. */
     private fun layoutPicture() {
         if (width == 0 || height == 0) return
+        val kept = pendingZoom
+        if (kept != null && layout.pictureWidth > 0) {
+            pendingZoom = null
+            layout.zoomAt(kept.first, kept.second, kept.third)
+        }
         layout.clampPan()
         renderer?.place(layout.placement())
         overlay.invalidate()
@@ -416,6 +443,18 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private val density = resources.displayMetrics.density
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) gestureFrom = Triple(zoom, panX, panY)
+        val handled = touchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            if (Triple(zoom, panX, panY) != gestureFrom) {
+                val (cx, cy) = layout.centre()
+                onZoomed(zoom, cx, cy)
+            }
+        }
+        return handled
+    }
+
+    private fun touchEvent(event: MotionEvent): Boolean {
         if (fromMouse(event)) return mouseTouch(event)
         if (tabletTouch && mode == Mode.Touch) {
             fingers(event)

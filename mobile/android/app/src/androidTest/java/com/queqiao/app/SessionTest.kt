@@ -265,6 +265,13 @@ class SessionTest {
             "the size's trial over and the PC's own size kept",
             prefs.getInt(SessionChoices.SIZE_TRIAL, -1) == 0 && prefs.getInt(SessionChoices.RESOLUTION, -1) == 0,
         )
+        // Kept for this PC too (the picture's choices are each PC's own).
+        val pc = Engine.get(rule.activity).devices.value.first { it.name == device }.id
+        assertTrue(
+            "the PC's own size kept for this PC",
+            prefs.getInt(SessionChoices.pcKey(pc, SessionChoices.RESOLUTION), -1) == 0 &&
+                prefs.getInt(SessionChoices.pcKey(pc, SessionChoices.SIZE_TRIAL), -1) == 0,
+        )
         // Tapped away: the card would take the gestures' touches below.
         rule.waitUntil(5_000) { rule.exists("pc_notice") }
         picture("size_trial_told")
@@ -729,7 +736,8 @@ class SessionTest {
                 "let go, the tab slid to the left edge where it was let go: $left, let go at $held",
                 left.x < origin[0] + 30 * density && kotlin.math.abs(left.y - held.y) < 2 * density,
             )
-            val kept = SessionChoices(activity)
+            // The tab's place is the phone's own, whichever PC (none named here).
+            val kept = SessionChoices(activity, "")
             assertTrue("landscape's place kept: ${kept.tabLandscape}", kept.tabLandscape.edge == TabEdge.Left)
             assertTrue("portrait's place its own: ${kept.tabPortrait}", kept.tabPortrait == TabPlace.default(false))
             // From there towards the top, right of the middle: the top edge.
@@ -752,7 +760,7 @@ class SessionTest {
                 "then at the top edge where it was let go: $top (the safe area from $safeTop), let go near $toTop",
                 top.y < origin[1] + safeTop + 30 * density && kotlin.math.abs(top.x - toTop.x) < 24 * density,
             )
-            val keptTop = SessionChoices(activity).tabLandscape
+            val keptTop = SessionChoices(activity, "").tabLandscape
             assertTrue("kept: $keptTop", keptTop.edge == TabEdge.Top)
             // A tap brings the rail back; put away again, the tab is where it was left.
             touch.tap(top)

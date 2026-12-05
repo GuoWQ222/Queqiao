@@ -68,6 +68,29 @@ export class PictureLayout {
     }
   }
 
+  /**
+   * The point of the picture at the view's centre, 0..1 each way: with `zoom`, where the picture is, in a form that
+   * holds for another view or picture size (the zoom kept for the next session with that PC; a new picture size).
+   */
+  centre(): Array<number> {
+    const s = this.shown();
+    if (s.width <= 0 || s.height <= 0) {
+      return [0.5, 0.5];
+    }
+    return [Math.min(1, Math.max(0, (this.viewWidth / 2 - s.left) / s.width)),
+      Math.min(1, Math.max(0, (this.viewHeight / 2 - s.top) / s.height))];
+  }
+
+  /** Zoomed to `zoom` (1..5) with the picture's point `cx`, `cy` (0..1) at the view's centre, then kept in view. */
+  zoomAt(zoom: number, cx: number, cy: number): void {
+    this.zoom = Math.min(5, Math.max(1, zoom));
+    const f = this.fitted();
+    // Centred, the picture's middle is at the view's: moving it by (0.5 - c) of its size brings c there.
+    this.panX = f.width * this.zoom * (0.5 - Math.min(1, Math.max(0, cx)));
+    this.panY = f.height * this.zoom * (0.5 - Math.min(1, Math.max(0, cy)));
+    this.clampPan();
+  }
+
   /** A view point on the remote screen, 0..1 each way (a point beside the picture goes to its nearest edge). */
   toRemote(x: number, y: number): Array<number> {
     const s = this.shown();

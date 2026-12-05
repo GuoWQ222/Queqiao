@@ -26,6 +26,15 @@ final class RemoteScreenView: UIView, UIKeyInput {
     private var zoom: CGFloat = 1
     private var pan = CGPoint.zero
     private var pointerAt = CGPoint(x: 0.5, y: 0.5)
+    /// The decoder told the picture's size (`pictureSize` is 16:9 until then).
+    private var sized = false
+    /// A zoom to put back (`restoreZoom`) once the picture's size is known: the zoom and the centre's point.
+    private var pendingZoom: (CGFloat, CGPoint)?
+    /// The zoom and the picture's offset as a touch gesture began: changed by it, `onZoomed` is told at its end.
+    private var gestureFrom: (CGFloat, CGPoint) = (1, .zero)
+    /// A finger's gesture changed the zoom or moved the zoomed picture: the zoom (1 = fitted) and the picture's point
+    /// at the view's centre (0..1 each way), kept for the next session with this PC.
+    var onZoomed: (CGFloat, CGPoint) -> Void = { _, _ in }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -40,7 +49,11 @@ final class RemoteScreenView: UIView, UIKeyInput {
         isAccessibilityElement = true
         decoder = VideoDecoder(layer: picture.displayLayer) { [weak self] size in
             guard let self, size.width > 0, size.height > 0 else { return }
+            // A zoomed picture of another size (another screen of the PC) keeps the same point in the middle.
+            let keep = self.sized && self.zoom > 1 ? self.centre() : nil
             self.pictureSize = size
+            self.sized = true
+            if let keep { self.zoomAt(self.zoom, keep) }
             self.setNeedsLayout()
         }
     }
@@ -75,8 +88,38 @@ final class RemoteScreenView: UIView, UIKeyInput {
         pan.y = min(max(pan.y, -limitY), limitY)
     }
 
+    /// The point of the picture at the view's centre, 0..1 each way: with `zoom`, where the picture is, in a form that
+    /// holds for another view or picture size (the zoom kept for the next session with that PC; a new picture size).
+    private func centre() -> CGPoint {
+        let s = shown()
+        guard s.width > 0, s.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        return CGPoint(x: min(max((bounds.width / 2 - s.minX) / s.width, 0), 1),
+                       y: min(max((bounds.height / 2 - s.minY) / s.height, 0), 1))
+    }
+
+    /// Zoomed to `to` (1...5) with the picture's point `at` (0..1) at the view's centre, then kept in view.
+    private func zoomAt(_ to: CGFloat, _ at: CGPoint) {
+        zoom = min(max(to, 1), 5)
+        let f = fitted()
+        // Centred, the picture's middle is at the view's: moving it by (0.5 - c) of its size brings c there.
+        pan = CGPoint(x: f.width * zoom * (0.5 - min(max(at.x, 0), 1)),
+                      y: f.height * zoom * (0.5 - min(max(at.y, 0), 1)))
+        clampPan()
+    }
+
+    /// The zoom kept from the last session with this PC: `zoom` (1 = fitted) with the picture's point `at` (0..1) at
+    /// the view's centre, as soon as the picture's size is known.
+    func restoreZoom(_ zoom: CGFloat, _ at: CGPoint) {
+        pendingZoom = (zoom, at)
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if sized, bounds.width > 0, bounds.height > 0, let pending = pendingZoom {
+            pendingZoom = nil
+            zoomAt(pending.0, pending.1)
+        }
         clampPan()
         picture.frame = shown()
         placePointer()
@@ -137,6 +180,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
         let now = active(event)
         if fingers == 0, let touch = touches.first {
             becomeFirstResponderIfKeyboard()
+            gestureFrom = (zoom, pan)
             let p = touch.location(in: self)
             downTime = Date()
             downAt = p
@@ -269,6 +313,10 @@ final class RemoteScreenView: UIView, UIKeyInput {
         }
         if leftDown { press(false) }
         held = false
+        clampPan()
+        if zoom != gestureFrom.0 || pan != gestureFrom.1 {
+            onZoomed(zoom, centre())
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

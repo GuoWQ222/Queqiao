@@ -106,9 +106,17 @@ enum class ControlPage {
         }
 }
 
-/** The session's choices, for as long as the session screen is open (some kept for the next session). */
-class SessionChoices(context: Context) {
+/**
+ * The session's choices, for as long as the session screen is open (some kept for the next session). The picture's
+ * choices, Super Screen and the zoom are kept for each PC ([pc], its device id: each phone and PC their own; the user,
+ * 2026-12-05), a PC's first session starting from the picture's choices last made on this phone; the rest is the
+ * phone's, whichever PC it controls.
+ */
+class SessionChoices(context: Context, private val pc: String) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+
+    /** This PC's own key for [name]. */
+    private fun mine(name: String) = pcKey(pc, name)
 
     /** Touch or mouse, kept for the next session (as the picture's choices below: the user, 2026-12-02). */
     var mode by mutableStateOf(
@@ -145,12 +153,12 @@ class SessionChoices(context: Context) {
     var privacy by mutableStateOf(false)
     // The picture's choices, kept for the next sessions (the user, 2026-12-02: "Queqiao should retain the values the
     // user selected next time when they connect"); sent to the PC with the first picture ([SessionActions.sendKept]).
-    var quality by mutableStateOf(prefs.getString(QUALITY, null) ?: "balanced")
-    var fps by mutableStateOf(prefs.getInt(FPS, 60))
+    var quality by mutableStateOf(prefs.getString(mine(QUALITY), null) ?: prefs.getString(QUALITY, null) ?: "balanced")
+    var fps by mutableStateOf(prefs.getInt(mine(FPS), prefs.getInt(FPS, 60)))
     /** The picture's short side at most (1080, 720), or 0: the PC's own size. */
-    var resolution by mutableStateOf(prefs.getInt(RESOLUTION, 0))
+    var resolution by mutableStateOf(prefs.getInt(mine(RESOLUTION), prefs.getInt(RESOLUTION, 0)))
     /** The highest bitrate, kbit/s, instead of the quality's (a custom bitrate); 0: the quality's. */
-    var maxBitrate by mutableStateOf(prefs.getInt(MAX_BITRATE, 0))
+    var maxBitrate by mutableStateOf(prefs.getInt(mine(MAX_BITRATE), prefs.getInt(MAX_BITRATE, 0)))
 
     /**
      * A picture size asked for and not yet seen working (its short side; 0: none) and when (wall clock), written at
@@ -158,26 +166,35 @@ class SessionChoices(context: Context) {
      * pictures went on for a while at that size leaves it here, and the next session starts at the PC's own size
      * instead of asking for it again (a user's report, 2026-12-05: 1080p chosen on a tablet, the app closed, and closed
      * again at every Connect until the size was set back). Read from the preferences each time: a session's choices
-     * made again (the activity made again) see the same trial.
+     * made again (the activity made again) see the same trial. This PC's, as its size; else one left for the phone as
+     * a whole (by an app before sizes were kept for each PC), which this session settles.
      */
-    val sizeTrial: Int get() = prefs.getInt(SIZE_TRIAL, 0)
-    val sizeTrialAt: Long get() = prefs.getLong(SIZE_TRIAL_AT, 0L)
+    val sizeTrial: Int get() = prefs.getInt(mine(SIZE_TRIAL), 0).takeIf { it != 0 } ?: prefs.getInt(SIZE_TRIAL, 0)
+    val sizeTrialAt: Long
+        get() = if (prefs.getInt(mine(SIZE_TRIAL), 0) != 0) prefs.getLong(mine(SIZE_TRIAL_AT), 0L) else
+            prefs.getLong(SIZE_TRIAL_AT, 0L)
 
     // commit: on the disk before the size is asked for (apply writes later, and the app may die first).
     @android.annotation.SuppressLint("ApplySharedPref")
     fun sizeTrial(shortSide: Int) {
         prefs.edit()
-            .putInt(SIZE_TRIAL, shortSide)
-            .putLong(SIZE_TRIAL_AT, if (shortSide == 0) 0L else System.currentTimeMillis())
+            .putInt(mine(SIZE_TRIAL), shortSide)
+            .putLong(mine(SIZE_TRIAL_AT), if (shortSide == 0) 0L else System.currentTimeMillis())
+            .putInt(SIZE_TRIAL, 0)
+            .putLong(SIZE_TRIAL_AT, 0L)
             .commit()
     }
 
-    /** The kept choices written as they are now. */
+    /** The kept choices written as they are now: the picture's for this PC, and as the phone's last ones. */
     fun keep() {
         prefs.edit()
             .putString(MODE, if (mode == SessionView.Mode.Mouse) "mouse" else "touch")
             .putBoolean(PHONE_SOUND, phoneSound)
             .putBoolean(PC_MUTED, pcMuted)
+            .putString(mine(QUALITY), quality)
+            .putInt(mine(FPS), fps)
+            .putInt(mine(RESOLUTION), resolution)
+            .putInt(mine(MAX_BITRATE), maxBitrate)
             .putString(QUALITY, quality)
             .putInt(FPS, fps)
             .putInt(RESOLUTION, resolution)
@@ -193,8 +210,32 @@ class SessionChoices(context: Context) {
         smallWindowAuto = on
         prefs.edit().putBoolean(SMALL_WINDOW_AUTO, on).apply()
     }
-    /** Windows' scale (%) chosen for a Super Screen; null: from its size ([superScaleFor]). */
-    var superScale by mutableStateOf<Int?>(null)
+    /** Windows' scale (%) chosen for a Super Screen; null: from its size ([superScaleFor]). Kept for this PC. */
+    var superScale by mutableStateOf(prefs.getInt(mine(SUPER_SCALE), 0).takeIf { it > 0 })
+        private set
+    /** Super Screen was on when this PC's last session ended: on again once its picture is here. */
+    var superScreenOn = prefs.getBoolean(mine(SUPER_ON), false)
+        private set
+
+    fun superScale(scale: Int) {
+        superScale = scale
+        prefs.edit().putInt(mine(SUPER_SCALE), scale).apply()
+    }
+
+    fun superScreenOn(on: Boolean) {
+        superScreenOn = on
+        prefs.edit().putBoolean(mine(SUPER_ON), on).apply()
+    }
+
+    /** This PC's zoom as last left: the zoom (1 = the whole picture) and the picture's point at the view's centre. */
+    val zoom: Triple<Float, Float, Float>
+        get() = Triple(
+            prefs.getFloat(mine(ZOOM), 1f), prefs.getFloat(mine(ZOOM_X), 0.5f), prefs.getFloat(mine(ZOOM_Y), 0.5f),
+        )
+
+    fun zoomed(zoom: Float, cx: Float, cy: Float) {
+        prefs.edit().putFloat(mine(ZOOM), zoom).putFloat(mine(ZOOM_X), cx).putFloat(mine(ZOOM_Y), cy).apply()
+    }
 
     /** Moves go as movement while that PC hides its pointer (kept for the next session; on by default). */
     var gameMouse by mutableStateOf(prefs.getBoolean(GAME_MOUSE, true))
@@ -285,8 +326,16 @@ class SessionChoices(context: Context) {
         const val SIZE_TRIAL = "size_trial"
         const val SIZE_TRIAL_AT = "size_trial_at"
         private const val MAX_BITRATE = "max_bitrate"
+        private const val SUPER_ON = "super_screen"
+        private const val SUPER_SCALE = "super_scale"
+        private const val ZOOM = "zoom"
+        private const val ZOOM_X = "zoom_x"
+        private const val ZOOM_Y = "zoom_y"
         private const val KEYBOARD_TAB = "keyboard_tab"
         private const val COMBINE_KEYS = "combine_keys"
+
+        /** A PC's own key for [name] ([pc]: its device id). */
+        fun pcKey(pc: String, name: String) = "pc.$pc.$name"
 
         /** The sensitivities offered while moves go as movement. */
         val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
@@ -384,9 +433,9 @@ class SessionActions(
 
     /**
      * The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
-     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on). A picture size
-     * whose last trial failed ([SessionChoices.sizeTrial]) is not asked for again: the PC's own size, and the person is
-     * told why (with how the app ended, when Android says).
+     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on, no Super
+     * Screen, the whole picture). A picture size whose last trial failed ([SessionChoices.sizeTrial]) is not asked for
+     * again: the PC's own size, and the person is told why (with how the app ended, when Android says).
      */
     fun sendKept() {
         audio.muted = !choices.phoneSound
@@ -408,6 +457,10 @@ class SessionActions(
         }
         if (choices.maxBitrate != 0) engine.command(org.json.JSONObject().put("max_bitrate", choices.maxBitrate))
         if (choices.pcMuted) engine.muteSpeakers(true)
+        // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
+        if (choices.superScreenOn) superScreen(true)
+        val (zoom, cx, cy) = choices.zoom
+        if (zoom > 1f) view()?.restoreZoom(zoom, cx, cy)
     }
 
     fun privacy(on: Boolean) {
@@ -502,6 +555,7 @@ class SessionActions(
      * frame rate, the chosen scale or one from its size. Off: the PC's own screens again.
      */
     fun superScreen(on: Boolean) {
+        choices.superScreenOn(on)
         if (!on) {
             engine.superScreen(0, 0, 0, 0)
             return
@@ -514,7 +568,7 @@ class SessionActions(
 
     /** A new scale: at once on the Super Screen that is on (the virtual screen stays). */
     fun superScale(scale: Int, now: SuperScreen) {
-        choices.superScale = scale
+        choices.superScale(scale)
         if (now.on) engine.superScreen(now.width, now.height, choices.fps, scale)
     }
 

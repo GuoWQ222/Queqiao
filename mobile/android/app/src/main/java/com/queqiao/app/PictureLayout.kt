@@ -90,6 +90,27 @@ class PictureLayout {
         clampPan()
     }
 
+    /**
+     * The point of the picture at the view's centre, 0..1 each way: with [zoom], where the picture is, in a form that
+     * holds for another view or picture size (the zoom kept for the next session with that PC; a new picture size).
+     */
+    fun centre(): Pair<Float, Float> {
+        val s = shown()
+        if (s.width <= 0f || s.height <= 0f) return 0.5f to 0.5f
+        return ((viewWidth / 2f - s.left) / s.width).coerceIn(0f, 1f) to
+            ((viewHeight / 2f - s.top) / s.height).coerceIn(0f, 1f)
+    }
+
+    /** Zoomed to [zoom] (1..5) with the picture's point [cx], [cy] (0..1) at the view's centre, then kept in view. */
+    fun zoomAt(zoom: Float, cx: Float, cy: Float) {
+        this.zoom = zoom.coerceIn(1f, 5f)
+        val f = fitted()
+        // Centred, the picture's middle is at the view's: moving it by (0.5 - c) of its size brings c there.
+        panX = f.width * this.zoom * (0.5f - cx.coerceIn(0f, 1f))
+        panY = f.height * this.zoom * (0.5f - cy.coerceIn(0f, 1f))
+        clampPan()
+    }
+
     /** A view point on the remote screen, 0..1 each way (a point beside the picture goes to its nearest edge). */
     fun toRemote(x: Float, y: Float): Pair<Float, Float> {
         val s = shown()

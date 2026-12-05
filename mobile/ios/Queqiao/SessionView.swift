@@ -22,6 +22,50 @@ struct RemoteScreen: UIViewRepresentable {
     }
 }
 
+/// The session's choices kept on this phone (the Android app's SessionChoices): the picture's and the zoom for each PC
+/// (`pc`, its device id: each phone and PC their own; the user, 2026-12-05), a PC's first session starting from the
+/// picture's choices last made on this phone; the input mode and the sound for the phone, whichever PC it controls.
+struct KeptChoices {
+    let pc: String
+    private var store: UserDefaults { .standard }
+
+    /// This PC's own key for `name`.
+    private func mine(_ name: String) -> String { "pc.\(pc).\(name)" }
+
+    private func int(_ key: String) -> Int? { store.object(forKey: key) as? Int }
+
+    private func double(_ key: String) -> Double? { store.object(forKey: key) as? Double }
+
+    var mode: RemoteScreenView.Mode { store.string(forKey: "mode") == "mouse" ? .mouse : .touch }
+    var phoneMuted: Bool { store.bool(forKey: "phoneMuted") }
+    var speakersMuted: Bool { store.bool(forKey: "speakersMuted") }
+    var quality: String { store.string(forKey: mine("quality")) ?? store.string(forKey: "quality") ?? "balanced" }
+    var fps: Int { int(mine("fps")) ?? int("fps") ?? 60 }
+    var resolution: Int { int(mine("resolution")) ?? int("resolution") ?? 0 }
+    /// This PC's zoom as last left: the zoom (1 = the whole picture) and the picture's point at the view's centre.
+    var zoom: (CGFloat, CGPoint) {
+        (CGFloat(double(mine("zoom")) ?? 1),
+         CGPoint(x: double(mine("zoomX")) ?? 0.5, y: double(mine("zoomY")) ?? 0.5))
+    }
+
+    /// The kept choices written as they are now: the picture's for this PC, and as the phone's last ones.
+    func keep(mode: RemoteScreenView.Mode, phoneMuted: Bool, speakersMuted: Bool, quality: String, fps: Int,
+              resolution: Int) {
+        store.set(mode == .mouse ? "mouse" : "touch", forKey: "mode")
+        store.set(phoneMuted, forKey: "phoneMuted")
+        store.set(speakersMuted, forKey: "speakersMuted")
+        for key in [mine("quality"), "quality"] { store.set(quality, forKey: key) }
+        for key in [mine("fps"), "fps"] { store.set(fps, forKey: key) }
+        for key in [mine("resolution"), "resolution"] { store.set(resolution, forKey: key) }
+    }
+
+    func zoomed(_ zoom: CGFloat, _ at: CGPoint) {
+        store.set(Double(zoom), forKey: mine("zoom"))
+        store.set(Double(at.x), forKey: mine("zoomX"))
+        store.set(Double(at.y), forKey: mine("zoomY"))
+    }
+}
+
 /// The control center's pages: the main page, its four sub-pages, and the network status (opened from More).
 private enum ToolsPage {
     case main, display, security, more, shortcuts, network
@@ -93,6 +137,37 @@ struct SessionView: View {
     /// The figures shown in the picture's corner (the Network page's switch).
     @AppStorage("figuresOverlay") private var figuresOverlay = false
     @AppStorage("gestureGuideSeen") private var guideSeen = false
+    /// The kept choices went to the PC (once, with the first picture).
+    @State private var keptSent = false
+
+    /// The input mode, the sound and this PC's picture choices as kept from the last sessions (`KeptChoices`).
+    init(device: Device) {
+        self.device = device
+        let kept = KeptChoices(pc: device.id)
+        _mode = State(initialValue: kept.mode)
+        _muted = State(initialValue: kept.phoneMuted)
+        _speakersMuted = State(initialValue: kept.speakersMuted)
+        _quality = State(initialValue: kept.quality)
+        _fps = State(initialValue: kept.fps)
+        _resolution = State(initialValue: kept.resolution)
+    }
+
+    /// The kept choices written as they are now.
+    private func keepChoices() {
+        KeptChoices(pc: device.id).keep(mode: mode, phoneMuted: muted, speakersMuted: speakersMuted, quality: quality,
+                                        fps: fps, resolution: resolution)
+    }
+
+    /// The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
+    /// session starts with (the PC's own size, 60 fps, balanced, its speakers on, the whole picture).
+    private func sendKept() {
+        audio?.muted = muted
+        if fps != 60 || quality != "balanced" { engine.picture(fps: fps, quality: quality) }
+        if resolution != 0 { engine.resolution(resolution) }
+        if speakersMuted { engine.muteSpeakers(true) }
+        let (zoom, at) = KeptChoices(pc: device.id).zoom
+        if zoom > 1 { screenView?.restoreZoom(zoom, at) }
+    }
 
     /// UI tests start the app with this argument: the gesture guide never shows.
     private static let skipGuide = ProcessInfo.processInfo.arguments.contains("-queqiaoSkipGuide")
@@ -129,7 +204,9 @@ struct SessionView: View {
             }
             .ignoresSafeArea()
             .onPreferenceChange(ScreenSize.self) { screenSize = $0 }
-            RemoteScreen(mode: mode, keyboard: keyboard) { view in
+            RemoteScreen(mode: mode, keyboard: keyboard) { [device] view in
+                // Zoomed or moved by the fingers: kept for the next session with this PC.
+                view.onZoomed = { zoom, at in KeptChoices(pc: device.id).zoomed(zoom, at) }
                 DispatchQueue.main.async { screenView = view }
             }
             .ignoresSafeArea()
@@ -152,6 +229,7 @@ struct SessionView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             audio = AudioPlayer()
+            audio?.muted = muted
             turning.apply()
         }
         .onDisappear {
@@ -179,6 +257,10 @@ struct SessionView: View {
     private func sessionChanged(_ state: SessionState) {
         if connectedAt == nil && (state.stage == "connected" || state.stage == "picture") {
             connectedAt = Date()
+        }
+        if state.stage == "picture" && !keptSent {
+            keptSent = true
+            sendKept()
         }
         if state.stage == "picture" && !guideSeen && !SessionView.skipGuide && !guideShown {
             withAnimation(.easeOut(duration: 0.2)) { guideShown = true }
@@ -520,6 +602,7 @@ struct SessionView: View {
                     QChoice(value: "mouse", title: "Mouse", id: "mode_mouse"),
                 ], selected: mode == .mouse ? "mouse" : "touch") { value in
                     mode = value == "mouse" ? .mouse : .touch
+                    keepChoices()
                 }
                 Text(modeCaption)
                     .font(.system(size: 12))
@@ -568,6 +651,7 @@ struct SessionView: View {
                       id: "tile_sound") {
                     muted.toggle()
                     audio?.muted = muted
+                    keepChoices()
                 }
                 QTile(title: "View only", icon: "eye", on: engine.viewOnly, id: "tile_view_only") {
                     engine.viewOnly.toggle()
@@ -596,6 +680,7 @@ struct SessionView: View {
     private func setSpeakersMuted(_ mute: Bool) {
         speakersMuted = mute
         engine.muteSpeakers(mute)
+        keepChoices()
     }
 
     private func openGuide() {
@@ -632,6 +717,7 @@ struct SessionView: View {
             ], selected: String(fps)) { value in
                 fps = Int(value) ?? 60
                 engine.picture(fps: fps, quality: quality)
+                keepChoices()
             }
             QSegmented(choices: [
                 QChoice(value: "smooth", title: "Smooth", id: "quality_smooth"),
@@ -640,6 +726,7 @@ struct SessionView: View {
             ], selected: quality) { value in
                 quality = value
                 engine.picture(fps: fps, quality: quality)
+                keepChoices()
             }
             Text(qualityCaption).font(.system(size: 12)).foregroundColor(Q.nightMuted)
             if dataPerMinute > 0 {
@@ -659,6 +746,7 @@ struct SessionView: View {
             ], selected: String(resolution)) { value in
                 resolution = Int(value) ?? 0
                 engine.resolution(resolution)
+                keepChoices()
             }
         }
     }

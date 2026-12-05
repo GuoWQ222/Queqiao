@@ -84,7 +84,10 @@ export struct SessionView {
   private noticeTimer: number = -1;
 
   aboutToAppear(): void {
+    // This PC's own picture choices, Super Screen and zoom (kept for each PC).
+    this.choices.forPc(this.device.id);
     this.input.onLayout = () => this.placePicture();
+    this.input.onZoomed = (zoom: number, cx: number, cy: number) => this.choices.zoomed(zoom, cx, cy);
     this.input.onPointer = () => this.placePointer();
     this.input.onKeyboardHidden = () => {
       this.choices.keyboard = false;
@@ -125,6 +128,8 @@ export struct SessionView {
   onSession(): void {
     if (this.state.stage === 'picture' && this.connectedAt === 0) {
       this.connectedAt = Date.now();
+      // The picture's choices kept from the last sessions go to the PC now.
+      this.actions.sendKept();
       // The gestures, once: the first session with a picture.
       if (!this.choices.guideSeen) {
         this.guide = true;
@@ -154,8 +159,7 @@ export struct SessionView {
   }
 
   onVideoSize(): void {
-    this.input.layout.pictureWidth = this.videoSize.width;
-    this.input.layout.pictureHeight = this.videoSize.height;
+    this.input.pictureSize(this.videoSize.width, this.videoSize.height);
     this.placePicture();
   }
 
@@ -441,6 +445,7 @@ export struct SessionView {
     .onAreaChange((before: Area, now: Area) => {
       this.input.layout.viewWidth = Number(now.width);
       this.input.layout.viewHeight = Number(now.height);
+      this.input.zoomWhenSized();
       this.placePicture();
     })
   }

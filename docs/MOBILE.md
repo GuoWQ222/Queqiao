@@ -403,6 +403,18 @@ Status (this file records what is done as it lands):
   of 48 dp instead of 64 (Android's smallest touch target), the wheel a 32 x 112 dp strip instead of 48 x 200 with a
   24 x 40 dp thumb, the grips smaller to match. The virtual mouse's panel keeps its sizes. The emulator test checks
   the sizes and keeps a picture (mouse_buttons).
+- 2026-12-05: a session's choices kept for each PC, in all three apps (a user's report: their choices were gone when
+  they connected again; the user: Super Screen, its scale and the zoom kept too, for each phone and PC). Kept for
+  each PC (by its device id, on the phone): quality, frame rate, picture size and the bitrate cap; Super Screen (on
+  again when the PC's last session ended with it on: the person agreed to it then) and its scale; the zoom, as the
+  zoom and the picture's point at the view's centre, so it holds when the phone is turned another way or the PC's
+  screen has another size (a zoomed picture whose size changes keeps that point in the middle too). A PC's first
+  session starts from the picture's choices last made on the phone. Kept for the phone, whichever PC: touch or mouse,
+  the phone's sound, the PC's speakers muted (and, on Android, as before, the mouse settings, the rotation and the
+  keyboard panel's page). Android kept the picture's choices for the phone as a whole since 2026-12-02; iOS and
+  HarmonyOS kept none of these before. The size trial above is each PC's too (one left by an app before is settled
+  by the next session). iOS has no Super Screen or bitrate cap. Unit test: `PictureLayoutTest` (a zoomed place holds
+  for another view and picture size); the emulator test checks the size trial's choice kept for the PC.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

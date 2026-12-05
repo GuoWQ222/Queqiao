@@ -62,6 +62,35 @@ class PictureLayoutTest {
     }
 
     @Test
+    fun aZoomedPlaceHoldsForAnotherViewAndPictureSize() {
+        // Zoomed 2.5x on the picture's point (0.7, 0.3) in a landscape view.
+        val before = layout(2400, 1080, 2560, 1440)
+        before.zoomAt(2.5f, 0.7f, 0.3f)
+        val (cx, cy) = before.centre()
+        assertEquals(0.7f, cx, 1e-3f)
+        assertEquals(0.3f, cy, 1e-3f)
+        assertEquals(before.toRemote(1200f, 540f).first, 0.7f, 1e-3f)
+        // The next session: the phone upright, the PC's picture another size: the same point in the middle.
+        val after = layout(1080, 2400, 1920, 1080)
+        after.zoomAt(2.5f, cx, cy)
+        assertEquals(2.5f, after.zoom, 1e-6f)
+        val (x, y) = after.toRemote(540f, 1200f)
+        assertEquals(0.7f, x, 1e-3f)
+        // Upright, the zoomed picture is shorter than the view: centred that way, as clampPan keeps it.
+        assertEquals(0.5f, y, 1e-3f)
+        // A point near the edge goes only as far as the picture reaches (no empty band).
+        val edge = layout(2400, 1080, 2560, 1440)
+        edge.zoomAt(2f, 1f, 0f)
+        assertEquals(edge.viewWidth.toFloat(), edge.shown().left + edge.shown().width, 1e-2f)
+        assertEquals(0f, edge.shown().top, 1e-2f)
+        // Not zoomed: centred whatever the point.
+        val whole = layout(2400, 1080, 2560, 1440)
+        whole.zoomAt(1f, 0.9f, 0.9f)
+        assertEquals(0f, whole.panX, 1e-6f)
+        assertEquals(0f, whole.panY, 1e-6f)
+    }
+
+    @Test
     fun touchesMapOntoTheRemoteScreen() {
         val l = layout(2400, 1080, 1920, 1080)
         assertEquals(0f to 0f, l.toRemote(240f, 0f))

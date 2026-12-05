@@ -612,7 +612,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         onDispose { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     var view by remember { mutableStateOf<SessionView?>(null) }
-    val choices = remember { SessionChoices(context) }
+    val choices = remember { SessionChoices(context, device.id) }
     // Opened for files only (Engine.filesOnly): no picture, the files screen, and leaving it ends the session.
     val filesOnly = remember { engine.filesOnly }
     var password by remember { mutableStateOf("") }
@@ -790,6 +790,8 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
                     view = it
                     // A keyboard attached to the phone typed on: the phone's own keyboard was put away.
                     it.onKeyboardTyped = { choices.keyboard = false }
+                    // Zoomed or moved by the fingers: kept for the next session with this PC.
+                    it.onZoomed = { zoom, cx, cy -> choices.zoomed(zoom, cx, cy) }
                 }
             },
             modifier = Modifier.fillMaxSize().testTag("picture"),
