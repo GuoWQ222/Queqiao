@@ -1,0 +1,8 @@
+online as sim-test-pc
+[OpenH264] this = 0x0x600002c25350, Warning:ParamValidation(), AdaptiveQuant(1) is not supported yet for screen content, auto turned off
+[OpenH264] this = 0x0x600002c25350, Warning:ParamValidation(), BackgroundDetection(1) is not supported yet for screen content, auto turned off
+session: yes
+frames sent: 998
+input events: 1
+typed: typed 中文 é
+ended: time is up

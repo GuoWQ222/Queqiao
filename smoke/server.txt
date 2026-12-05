@@ -1,0 +1,8 @@
+queqiao-server 0.3.0 (protocol 1)
+listening on 127.0.0.1:47715, data in /tmp/ios_results/smoke/server
+certificate fingerprint (clients: --pin): 74a2f8a7c1aa33db9aa185f702f2599637771d83d58271bcabb163b0ebf3110a
+STUN/TURN off
+new accounts from the login form: no (queqiao-server add-user)
+127.0.0.1:49193: TLS: tls handshake eof
+relays for a agent session: 
+relays for a viewer session: ; one asked for first; TCP both
