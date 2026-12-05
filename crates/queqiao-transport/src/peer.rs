@@ -2840,6 +2840,19 @@ impl Network {
                 RESTART_LIMIT.as_secs()
             )));
         }
+        // A restart begun while ICE still counted the path alive (it went quiet: `Stalled`) leaves ICE checking, never
+        // "disconnected", so the limit above never starts. An offer still unanswered, and nothing on the control
+        // channel (where the other side sends at least every second) for as long: the other side is gone. Found
+        // 2026-12-05: an agent whose session ended without its Leave left the viewer offering restarts for minutes.
+        if self.restart.pending.is_some()
+            && let Some(last) = self.control_rx
+            && now >= last + RESTART_LIMIT
+        {
+            return Err(Error(format!(
+                "the other side sent nothing for {} s and answered no ICE restart",
+                RESTART_LIMIT.as_secs()
+            )));
+        }
         if now < self.restart.next_check || self.restart.main_gone {
             return Ok(());
         }

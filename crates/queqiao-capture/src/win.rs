@@ -38,6 +38,8 @@ pub struct Duplicator {
     duplication: IDXGIOutputDuplication,
     info: OutputInfo,
     holding_frame: bool,
+    /// Why a frame could not be given back: from then on the duplication takes none (see [`Duplicator::release`]).
+    lost: Option<Error>,
     staging: Option<(ID3D11Texture2D, (u32, u32))>,
     /// A new pointer shape since it was last taken.
     pointer_shape: Option<PointerShapeRaw>,
@@ -103,6 +105,7 @@ impl Duplicator {
             duplication,
             info,
             holding_frame: false,
+            lost: None,
             staging: None,
             pointer_shape: None,
             pointer_visible: None,
@@ -187,6 +190,9 @@ impl Duplicator {
     /// `present_qpc != 0` carry a new desktop image.
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<Option<Frame>> {
         self.release()?;
+        if let Some(error) = &self.lost {
+            return Err(error.clone());
+        }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         let dup = &self.duplication;
@@ -295,10 +301,18 @@ impl Duplicator {
     }
 
     /// Gives the current frame back to Windows (the next `acquire` does this by itself).
+    ///
+    /// A frame Windows did not take back (the desktop switched between taking and giving it back: ACCESS_LOST) stays
+    /// the duplication's, which then refuses every next frame with INVALID_CALL, an error the callers did not take for
+    /// "open it again": the session ended at Ctrl+Alt+Del (2026-12-05). The callers give frames back without looking
+    /// at the result, so the error is kept and every next `acquire` returns it.
     pub fn release(&mut self) -> Result<()> {
         if self.holding_frame {
             self.holding_frame = false;
-            unsafe { self.duplication.ReleaseFrame() }?;
+            if let Err(error) = unsafe { self.duplication.ReleaseFrame() } {
+                self.lost = Some(error.clone());
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -353,9 +367,10 @@ impl Duplicator {
 }
 
 /// True if the duplication must be created again: desktop switch (login screen, UAC), display mode
-/// change, or a full-screen exclusive application.
+/// change, or a full-screen exclusive application (ACCESS_LOST); or a frame it still holds, which it can no longer
+/// give back (INVALID_CALL: see [`Duplicator::release`]), so that only a new duplication goes on.
 pub fn needs_restart(error: &Error) -> bool {
-    error.code() == DXGI_ERROR_ACCESS_LOST
+    error.code() == DXGI_ERROR_ACCESS_LOST || error.code() == DXGI_ERROR_INVALID_CALL
 }
 
 /// Current QueryPerformanceCounter value, the clock of [`Frame::present_qpc`].

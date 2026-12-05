@@ -26,8 +26,8 @@ use queqiao_input::{
 use queqiao_local::FromHelper;
 use queqiao_terminal::{TerminalMessage, Terminals};
 use queqiao_transport::{
-    Addresses, BUSY, Interruption, Peer, PeerEvent, Role, Signaling, Stream, check_hello,
-    start_bitrate,
+    Addresses, BUSY, Interruption, Peer, PeerEvent, Role, Signaling, Stream, TrackSender,
+    check_hello, start_bitrate,
 };
 
 use crate::options::Options;
@@ -908,6 +908,24 @@ pub(crate) struct SessionOutcome {
     pub(crate) lock_after: bool,
 }
 
+/// Tells the viewer the session ended here (its Leave) when dropped, unless the session ended there. Every way out
+/// of the session goes by it: an error that ended it (the capture, at Ctrl+Alt+Del, 2026-12-05) said nothing, and the
+/// viewer took the silence for a network change and offered ICE restarts for minutes, its window black.
+struct LeaveOnDrop {
+    sender: TrackSender,
+    armed: bool,
+}
+
+impl Drop for LeaveOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.sender.send_data(Message::Leave.encode());
+            // Out before the peer closes the connection.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 /// Takes the banner down however the session ends.
 pub(crate) struct BannerGuard<'a>(&'a ui::Ui);
 
@@ -1650,6 +1668,11 @@ fn session_with(
         Addresses::All
     };
     let peer = Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?;
+    // Dropped before the peer: the viewer hears of the end at once, an end by an error too.
+    let mut leave = LeaveOnDrop {
+        sender: peer.track_sender(),
+        armed: true,
+    };
     lines.extend(peer.candidates().iter().cloned());
     // macOS: the viewer learns at once why its mouse and keyboard would do nothing (Accessibility not allowed).
     #[cfg(target_os = "macos")]
@@ -4959,11 +4982,9 @@ fn session_with(
     if controller_told {
         signal.set_controller(None);
     }
-    if closed.is_none() || ended_here {
-        // Our end (time is up, or the person here ended it): tell the viewer at once.
-        peer.send_data(Message::Leave.encode());
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // Our end (time is up, or the person here ended it): tell the viewer at once.
+    leave.armed = closed.is_none() || ended_here;
+    drop(leave);
     drop(peer);
     if options.verify_input {
         set_cursor_position(pointer_start.0, pointer_start.1);
