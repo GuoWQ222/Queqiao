@@ -1335,7 +1335,9 @@ mod tests {
                 let _ = socket.send_to(&answer, from);
             }
         });
-        let local = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 9), 50002);
+        // 127.0.0.1: macOS's loopback has no other address (Linux and Windows answer the whole 127/8). No other test
+        // leaves anything known of it (`ask` turns a loopback socket away first).
+        let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 50002);
         let why = map(local, Some(Router::Pcp(at))).err().unwrap();
         assert!(why.contains("not public"), "{why}");
         assert!(matches!(known(*local.ip()), Some((Err(_), true))));
