@@ -1609,6 +1609,10 @@ fn session_with(
     // A viewer's fingers (a phone's tablet touch mode) and game controllers, where this PC takes them: the viewer
     // learns which once the channel is open (Message::InputKinds).
     let mut touch = queqiao_input::Touch::new();
+    // On another desktop (sign-in, lock, UAC), where the desktop helper takes a mouse and keys only, the first finger
+    // is the mouse (queqiao_input::TouchAsMouse); the touches that came there, for the report.
+    let mut touch_mouse = queqiao_input::TouchAsMouse::new();
+    let mut secure_touches = 0u32;
     let mut gamepads = queqiao_input::Gamepads::new();
     let mut gamepad_errors: u32 = 0;
     let gamepads_here = queqiao_input::Gamepads::available();
@@ -2431,15 +2435,39 @@ fn session_with(
                         }
                     }
                     Some(Message::Touch { .. } | Message::Gamepad { .. }) if gate.closed() => {}
-                    // A viewer's fingers on the shown screen. Not while another desktop takes input (sign-in, lock,
-                    // UAC): the desktop helper takes a mouse and keys there; fingers down are lifted.
+                    // A viewer's fingers on the shown screen. While another desktop takes input (sign-in, lock, UAC)
+                    // the desktop helper takes a mouse and keys only: fingers down here are lifted, and the first
+                    // finger is the mouse there (the user, 2026-12-05: a phone's "Screen touch" could not touch a
+                    // locked PC's lock screen at all); never for someone helping from another account.
                     Some(Message::Touch { points, cancel }) => {
                         stats.inputs += 1;
                         if duplicator.is_none() {
                             touch.lift_all(true);
-                        } else if let Err(error) = touch.touch(injector.screen(), &points, cancel) {
-                            stats.inject_failures += 1;
-                            stats.last_inject_error = error;
+                            if let Some(link) = links.desktop.as_mut() {
+                                if helper {
+                                    if !secure_refused_told {
+                                        secure_refused_told = true;
+                                        let notice = queqiao_core::text::tr("The person at that PC answers this screen (sign-in, UAC or Ctrl+Alt+Del) themselves: someone helping cannot operate it.").to_string();
+                                        peer.send_data(Message::Notice(notice).encode());
+                                        lines.push("helper: input on a secure desktop refused".into());
+                                    }
+                                    continue;
+                                }
+                                secure_touches += 1;
+                                for event in touch_mouse.fingers(&points, cancel) {
+                                    link.input(event, injector.screen());
+                                    secure_inputs += 1;
+                                }
+                            }
+                        } else {
+                            // Back on this PC's own desktop: a finger that held the button on the other one lets go.
+                            for event in touch_mouse.release() {
+                                let _ = injector.inject(&event);
+                            }
+                            if let Err(error) = touch.touch(injector.screen(), &points, cancel) {
+                                stats.inject_failures += 1;
+                                stats.last_inject_error = error;
+                            }
                         }
                     }
                     Some(Message::Gamepad { index, state }) => {
@@ -4810,6 +4838,11 @@ fn session_with(
         lines.push(format!(
             "desktop helper: {secure_switches} switches to another desktop, {secure_frames} pictures from it, {secure_inputs} inputs passed to it"
         ));
+        if secure_touches > 0 {
+            lines.push(format!(
+                "desktop helper: {secure_touches} touches passed as the mouse (the first finger)"
+            ));
+        }
         #[cfg(windows)]
         if typed_as_keys > 0 {
             lines.push(format!(

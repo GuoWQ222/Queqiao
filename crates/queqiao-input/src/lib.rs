@@ -33,6 +33,7 @@ pub mod mac_keymap;
 #[cfg(any(target_os = "macos", test))]
 mod pasteboard;
 pub mod scancode;
+mod touch_mouse;
 #[cfg(windows)]
 mod touch_win;
 /// The kernel's virtual devices, for the Queqiao service's desktop helper (root), and a viewer's game controllers.
@@ -65,6 +66,7 @@ pub use clipboard_x11::{
 };
 #[cfg(target_os = "macos")]
 pub use mac::*;
+pub use touch_mouse::TouchAsMouse;
 #[cfg(windows)]
 pub use touch_win::Touch;
 #[cfg(target_os = "linux")]
