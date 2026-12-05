@@ -1,8 +1,9 @@
 {
-  "version": "0.1.0",
-  "installer": "queqiao-setup-0.1.0.exe",
-  "size": 26669200,
-  "sha256": "65e5a09c80a2fa8da0df79f5e1c46cc78d4c1771b5756bb030808410657dfdd3",
-  "notes": "",
-  "published": 1795921836
+  "version": "0.3.0",
+  "installer": "queqiao-setup-0.3.0.exe",
+  "size": 36434576,
+  "sha256": "242dc2d1569649df24e3ab889e65aad6d9ffa09ea94d6f987925561fb7b1024c",
+  "notes": "鹊桥 0.3.0\n· 自动更新：“检查更新”从清华云盘找到新版本，经你同意后下载安装\n· 手机：触控或鼠标模式、虚拟鼠标和更小的鼠标按键、键盘面板；控制中心重新整理（屏幕、网络、外设、画质）\n· 更稳：选的画面尺寸失败时自动退回；4K H.265 不再只显示半幅；丢包后恢复更快\n· 网络：向路由器申请端口（UPnP、NAT-PMP、PCP），多条线路的网络各线都能直连\n· Windows：登录、锁屏和 UAC 界面也能用超级屏幕；手机手柄可在电脑上玩；NVIDIA 显卡画面更清晰\n\nQueqiao 0.3.0\n· Updates: Check for updates finds new versions on the cloud drive and installs them once you agree\n· Phones: touch or mouse mode, a virtual mouse and smaller mouse buttons, a keyboard panel; the control center rearranged (Screen, Network, Peripherals, Image quality)\n· Steadier: a picture size that fails goes back by itself; 4K H.265 arrives whole; faster recovery from loss\n· Network: ports asked of the router (UPnP, NAT-PMP, PCP); direct paths on each line of a network with several\n· Windows: Super Screen on the sign-in, lock and UAC screens; a phone's game controllers play on the PC; sharper pictures on NVIDIA",
+  "published": 1796475115,
+  "url": "https://cloud.tsinghua.edu.cn/d/4260e0dcf3c843fdac14/files/?dl=1&p=/queqiao-setup-0.3.0.exe"
 }
