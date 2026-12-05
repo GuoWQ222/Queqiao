@@ -173,6 +173,49 @@ pub fn preferred_language() -> Option<String> {
     first.flatten()
 }
 
+/// The person signed in at the Mac's screen (their account number and name), as the system's configuration keeps it
+/// (`SCDynamicStoreCopyConsoleUser`, what `scutil`'s State:/Users/ConsoleUser shows); None at the login window (nobody
+/// signed in). Not the owner of /dev/console: on macOS 27 that stayed root while the person was signed in (after the
+/// screen was locked and unlocked; found 2026-12-06), which made a signed-in Mac look like its login window.
+pub fn console_user() -> Option<(u32, String)> {
+    use std::ffi::c_void;
+    #[link(name = "SystemConfiguration", kind = "framework")]
+    unsafe extern "C" {
+        fn SCDynamicStoreCopyConsoleUser(
+            store: *const c_void,
+            uid: *mut u32,
+            gid: *mut u32,
+        ) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut std::ffi::c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x0800_0100;
+    let (mut uid, mut gid) = (0u32, 0u32);
+    // SAFETY: no store (the function opens its own), out pointers valid; a name returned is +1, released below.
+    let name = unsafe { SCDynamicStoreCopyConsoleUser(std::ptr::null(), &mut uid, &mut gid) };
+    if name.is_null() {
+        return None;
+    }
+    let mut buffer = [0 as std::ffi::c_char; 256];
+    // SAFETY: a CFString and a buffer of the size given.
+    let copied =
+        unsafe { CFStringGetCString(name, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) } != 0;
+    // SAFETY: the name returned above, owned here.
+    unsafe { CFRelease(name) };
+    let account = copied
+        .then(|| unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())?;
+    // The login window: "loginwindow" (as root), or no name.
+    (uid != 0 && !account.is_empty() && account != "loginwindow").then_some((uid, account))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

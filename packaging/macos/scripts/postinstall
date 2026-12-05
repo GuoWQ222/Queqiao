@@ -16,13 +16,30 @@ done
 /bin/launchctl enable "system/$LABEL_SERVICE" 2> /dev/null || true
 /bin/launchctl bootstrap system "$SERVICE_PLIST" 2> /dev/null || /bin/launchctl kickstart -k "system/$LABEL_SERVICE"
 # The person at the screen (the console's owner; root at the login window, where nobody is signed in).
-console=$(/usr/bin/stat -f %Su /dev/console)
+# The system configuration's console user ("loginwindow" or none at the login window), as scutil shows it; not
+# /dev/console's owner, which stayed root on macOS 27 while the person was signed in (found 2026-12-06).
+console=$(echo "show State:/Users/ConsoleUser" | /usr/sbin/scutil | /usr/bin/awk '/Name :/ { print $3; exit }')
+[ -n "$console" ] || console=$(/usr/bin/stat -f %Su /dev/console)
 if [ -n "$console" ] && [ "$console" != root ] && [ "$console" != loginwindow ]; then
     uid=$(/usr/bin/id -u "$console")
     /bin/launchctl bootout "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
     /bin/launchctl enable "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
-    /bin/launchctl bootstrap "gui/$uid" "$AGENT_PLIST" 2> /dev/null || /bin/launchctl kickstart -k "gui/$uid/$LABEL_AGENT"
+    # What fails is said (this script's output goes to /var/log/install.log). On macOS 27 the agent was not in the
+    # person's domain after an install (found 2026-12-06), while their own launchctl bootstrap started it: tried next.
+    if ! out=$(/bin/launchctl bootstrap "gui/$uid" "$AGENT_PLIST" 2>&1); then
+        echo "postinstall: launchctl bootstrap gui/$uid: $out"
+        out=$(/bin/launchctl asuser "$uid" /usr/bin/sudo -u "$console" /bin/launchctl bootstrap "gui/$uid" "$AGENT_PLIST" 2>&1) \
+            || echo "postinstall: as $console: $out"
+    fi
+    if /bin/launchctl print "gui/$uid/$LABEL_AGENT" > /dev/null 2>&1; then
+        echo "postinstall: the agent is started for $console"
+    else
+        echo "postinstall: the agent is not started for $console (it starts at their next sign-in)"
+    fi
     /bin/sleep 2
-    /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$console" /usr/bin/open -b com.queqiao.mac 2> /dev/null || true
+    out=$(/bin/launchctl asuser "$uid" /usr/bin/sudo -u "$console" /usr/bin/open -b com.queqiao.mac 2>&1) \
+        || echo "postinstall: opening the app for $console: $out"
+else
+    echo "postinstall: nobody signed in at the screen (${console:-none}): the agent starts at the next sign-in"
 fi
 exit 0

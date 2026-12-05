@@ -5,10 +5,9 @@
 //!   and its changes as they come: the system's `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked`
 //!   distributed notifications, heard on a thread of their own (`watch`): the session's report counts the changes,
 //!   and they stand in for the window server where it gives no answer.
-//! - The console user: the owner of `/dev/console` (as the system's own console-user lookup gives it: root at the
-//!   login window).
+//! - The console user: the system configuration's (`SCDynamicStoreCopyConsoleUser`, queqiao-core's
+//!   `platform::console_user`); none at the login window. Not /dev/console's owner, which stayed root on macOS 27.
 
-use std::os::unix::fs::MetadataExt;
 use std::sync::Once;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
@@ -95,10 +94,9 @@ unsafe extern "C-unwind" fn heard(
     }
 }
 
-/// The user at the Mac's screen (its number and name): the owner of the console, root at the login window.
+/// The user at the Mac's screen (its number and name); None at the login window.
 pub fn console_user() -> Option<(u32, String)> {
-    let uid = std::fs::metadata("/dev/console").ok()?.uid();
-    Some((uid, account_name(uid)?))
+    queqiao_core::platform::console_user()
 }
 
 /// Whether nobody is signed in at the screen (the login window).

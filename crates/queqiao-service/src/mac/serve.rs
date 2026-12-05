@@ -36,14 +36,6 @@ enum Agent {
     LoginWindow,
 }
 
-/// The user at the Mac's screen: the console's owner (root at the login window).
-fn console_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/dev/console")
-        .ok()
-        .map(|meta| meta.uid())
-}
-
 fn account_name(uid: u32) -> Option<String> {
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buffer = vec![0 as libc::c_char; 16384];
@@ -90,7 +82,9 @@ fn identify(peer: Peer) -> Result<Agent, String> {
     if Some(&program) != agent_program().as_ref() {
         return Err(format!("{} is not Queqiao's agent", program.display()));
     }
-    let console = console_uid();
+    // The person at the Mac's screen (None at the login window): the system configuration's, not /dev/console's
+    // owner, which stayed root on macOS 27 while they were signed in.
+    let console = queqiao_core::platform::console_user().map(|(uid, _)| uid);
     if peer.uid == 0 {
         return if console.is_none_or(|uid| uid == 0) {
             Ok(Agent::LoginWindow)
