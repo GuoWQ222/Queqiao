@@ -40,7 +40,7 @@ use windows::core::{PCWSTR, Result, w};
 
 use crate::model::AccountState;
 use crate::model::{ConnectionRow, MainDevice, Page, TransferRow};
-use crate::settings::{Control, Row, Shown, Tab};
+use crate::settings::{Control, Row, Shown, Signal, Tab};
 
 const CLASS: PCWSTR = w!("QueqiaoMain");
 static REGISTER: Once = Once::new();
@@ -3519,8 +3519,14 @@ fn cards(state: &State) -> Vec<Card> {
                 }
             }
             Control::Keys { id, .. } => hits.push(([right - 30, middle - 15, 30, 30], *id)),
-            // macOS's permissions only: nothing to click.
-            Control::Allowed => {}
+            // macOS's permissions only (that tab is not on Windows): "Open..." while not allowed.
+            Control::Permission { open, .. } => {
+                if let Some(id) = open {
+                    let width =
+                        unscaled(text_width(dc, tr("Open..."), state.fonts.body), state.scale) + 32;
+                    hits.push(([right - width, middle - 16, width, 32], *id));
+                }
+            }
         }
         cards.push(Card {
             row,
@@ -3763,14 +3769,40 @@ fn paint_card(dc: HDC, state: &State, card: &Card) {
                 );
             }
         }
-        // macOS's permissions only (that tab is not on Windows): "Allowed".
-        Control::Allowed => {
+        // macOS's permissions only (that tab is not on Windows): "Open..." while not allowed, and the signal's word in
+        // its colour.
+        Control::Permission { signal, open } => {
+            let mut x = right;
+            if let (Some(_), Some(([left, top, width, height], _))) = (open, card.hits.first()) {
+                outlined(
+                    dc,
+                    &rect(*left, *top, *width, *height, s),
+                    px(8, s),
+                    WHITE,
+                    BUTTON_BORDER,
+                );
+                text(
+                    dc,
+                    tr("Open..."),
+                    rect(*left, *top, *width, *height, s),
+                    f.body,
+                    TEXT_COLOR,
+                    DT_CENTER.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
+                );
+                x = left - 12;
+            }
+            let color = match signal {
+                Signal::Allowed => ONLINE,
+                Signal::Missing => CLOSE_RED,
+                Signal::Optional => 0x0008_66A8,
+                Signal::Unknown => SECONDARY,
+            };
             text(
                 dc,
-                tr("Allowed"),
-                rect(right - 110, middle - 12, 110, 24, s),
+                signal.word(),
+                rect(x - 110, middle - 12, 110, 24, s),
                 f.body,
-                SECONDARY,
+                color,
                 DT_RIGHT.0 | DT_SINGLELINE.0 | DT_VCENTER.0,
             );
         }

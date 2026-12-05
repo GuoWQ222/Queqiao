@@ -365,6 +365,10 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     // than the system's prompts one after another (the user, 2026-12-06: "dealing with them one by one is
     // exhausting"); its "Allow all" goes through the lists. Missing again after an update signed ad hoc; signed with
     // the same certificate, kept. Also after a restart for Screen Recording allowed there. Not in tests (--seconds).
+    // Entries kept for an earlier signature (switched on, no longer counting) go first: the checklist then asks anew.
+    if !options.logon && options.seconds.is_none() {
+        permissions::forget_stale_grants(lines);
+    }
     let restarted_for_checklist = !options.logon && take_checklist_mark();
     let screen = if options.logon {
         permissions::ScreenAccess::Granted

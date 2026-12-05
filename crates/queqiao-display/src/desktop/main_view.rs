@@ -17,7 +17,7 @@ use super::gui::View;
 use super::presence::{Action, Shown};
 use super::theme::{self, Icon};
 use crate::model::{AccountState, MainDevice, Page};
-use crate::settings::{Control, Tab};
+use crate::settings::{Control, Signal, Tab};
 use crate::tray::{MENU_FIXED_CODE, MENU_HELP};
 
 // Layout, as Windows' (96-DPI units are egui's points). WIDTH x HEIGHT is the window's first size and its smallest:
@@ -1353,7 +1353,7 @@ impl MainView {
             Control::Choice { .. } => 200.0,
             Control::Buttons(buttons) => buttons.len() as f32 * 150.0,
             Control::Keys { keys, .. } => 40.0 + keys.len() as f32 * 56.0,
-            Control::Allowed => 110.0,
+            Control::Permission { open, .. } => 124.0 + if open.is_some() { 96.0 } else { 0.0 },
         };
         let title_width = (right - control_width - 16.0 - (rect.left() + 56.0)).max(80.0);
         let (title_y, detail_y) = if row.detail.is_empty() {
@@ -1434,47 +1434,65 @@ impl MainView {
                         theme::fitted(&painter, label, theme::regular(14.0), theme::TEXT, 300.0);
                     let width = galley.size().x + 32.0;
                     x -= width;
-                    if theme::button(
+                    // Told apart by their ids: a page may have several with the same words.
+                    if theme::keyed_button(
                         ui,
                         Rect::from_min_size(Pos2::new(x, middle - 16.0), Vec2::new(width, 32.0)),
                         label,
                         true,
+                        ("settings button", *id),
                     ) {
                         self.send(Action::Choose(*id));
                     }
                     x -= 10.0;
                 }
             }
-            Control::Allowed => {
-                // A green tick and "Allowed".
-                let green = theme::ONLINE;
-                let tick =
-                    Rect::from_min_size(Pos2::new(right - 92.0, middle - 8.0), Vec2::splat(16.0));
-                let stroke = Stroke::new(2.0_f32, green);
-                painter.line_segment(
-                    [
-                        tick.left_center() + Vec2::new(1.0, 0.0),
-                        tick.center_bottom() + Vec2::new(-2.0, -3.0),
-                    ],
-                    stroke,
+            Control::Permission { signal, open } => {
+                let mut x = right;
+                // "Open..." while not allowed, each with its own id (one shared id let only the last be clicked).
+                if let Some(id) = open {
+                    let label = tr("Open...");
+                    let galley =
+                        theme::fitted(&painter, label, theme::regular(14.0), theme::TEXT, 300.0);
+                    let width = galley.size().x + 32.0;
+                    x -= width;
+                    if theme::keyed_button(
+                        ui,
+                        Rect::from_min_size(Pos2::new(x, middle - 16.0), Vec2::new(width, 32.0)),
+                        label,
+                        true,
+                        ("settings button", *id),
+                    ) {
+                        self.send(Action::Choose(*id));
+                    }
+                    x -= 12.0;
+                }
+                // The signal: a tinted pill, its dot and word in the signal's colour.
+                let (dot, ink) = match signal {
+                    Signal::Allowed => theme::SIGNAL_GREEN,
+                    Signal::Missing => theme::SIGNAL_RED,
+                    Signal::Optional => theme::SIGNAL_AMBER,
+                    Signal::Unknown => theme::SIGNAL_GREY,
+                };
+                let word = signal.word();
+                let galley = theme::fitted(&painter, word, theme::regular(13.0), ink, 200.0);
+                let width = galley.size().x + 36.0;
+                let pill = Rect::from_min_size(
+                    Pos2::new(x - width, middle - 13.0),
+                    Vec2::new(width, 26.0),
                 );
-                painter.line_segment(
-                    [
-                        tick.center_bottom() + Vec2::new(-2.0, -3.0),
-                        tick.right_top() + Vec2::new(-1.0, 3.0),
-                    ],
-                    stroke,
-                );
+                painter.rect_filled(pill, CornerRadius::same(13), dot.gamma_multiply(0.14));
+                painter.circle_filled(Pos2::new(pill.left() + 15.0, middle), 4.5, dot);
                 theme::text_in(
                     &painter,
-                    Rect::from_min_size(
-                        Pos2::new(right - 70.0, middle - 10.0),
-                        Vec2::new(70.0, 20.0),
+                    Rect::from_min_max(
+                        Pos2::new(pill.left() + 25.0, pill.top()),
+                        Pos2::new(pill.right() - 11.0, pill.bottom()),
                     ),
                     Align2::LEFT_CENTER,
-                    tr("Allowed"),
-                    theme::regular(14.0),
-                    green,
+                    word,
+                    theme::regular(13.0),
+                    ink,
                 );
             }
             Control::Keys { id, keys } => {

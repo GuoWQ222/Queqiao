@@ -120,9 +120,37 @@ pub(crate) enum Control {
     Buttons(Vec<(u16, String)>),
     /// A shortcut's keys ("Ctrl", "Alt", "Enter"; none: not set) and the pencil that changes it (`id`).
     Keys { id: u16, keys: Vec<String> },
-    /// Done, nothing to click: a green tick and "Allowed" (macOS's system permissions).
+    /// A system permission's state as a coloured signal (macOS), and "Open..." (`open`, its own id) while not
+    /// allowed.
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    Permission { signal: Signal, open: Option<u16> },
+}
+
+/// A system permission's state at a glance (the user, 2026-12-06: "give each permission a signal color"): a coloured
+/// dot and word.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signal {
+    /// Allowed: green.
     Allowed,
+    /// Needed and not allowed: red.
+    Missing,
+    /// Optional and not allowed: amber.
+    Optional,
+    /// macOS does not say: grey.
+    Unknown,
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+impl Signal {
+    /// Its word, in the language in use.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Signal::Allowed => tr("Allowed"),
+            Signal::Missing | Signal::Optional => tr("Not allowed"),
+            Signal::Unknown => tr("Unknown"),
+        }
+    }
 }
 
 /// One card: its icon (a Segoe MDL2 glyph on Windows), title, the line under it, and its control. A `sub` card belongs
@@ -629,29 +657,39 @@ fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
             tr("System Settings shows each list in turn: switch Queqiao on in each.")
         },
         if all {
-            Control::Allowed
+            Control::Permission {
+                signal: Signal::Allowed,
+                open: None,
+            }
         } else {
             Control::Buttons(vec![(MENU_PERMISSIONS_ALL, tr("Allow all...").to_string())])
         },
     )];
     rows.extend(PERMISSIONS.iter().enumerate().map(|(index, permission)| {
         let purpose = tr(permission.purpose);
-        let granted = allowed(permission.kind);
-        let detail = if granted {
-            trf("Allowed. {purpose}", &[("purpose", purpose)])
+        let state = states.get(index).copied().flatten();
+        let signal = match state {
+            Some(true) => Signal::Allowed,
+            Some(false) if ALLOW_ALL_ORDER.contains(&permission.kind) => Signal::Missing,
+            Some(false) => Signal::Optional,
+            None => Signal::Unknown,
+        };
+        // The signal says whether it is allowed; the line under the title what it is for and what to do.
+        let detail = if signal == Signal::Allowed {
+            purpose.to_string()
         } else if permission.kind == PermissionKind::ScreenRecording {
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
+                "{purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
                 &[("purpose", purpose)],
             )
         } else if permission.restart {
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                "{purpose} Turn Queqiao on in the list, then restart Queqiao.",
                 &[("purpose", purpose)],
             )
         } else {
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list.",
+                "{purpose} Turn Queqiao on in the list.",
                 &[("purpose", purpose)],
             )
         };
@@ -664,13 +702,9 @@ fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
             },
             tr(permission.title),
             &detail,
-            if granted {
-                Control::Allowed
-            } else {
-                Control::Buttons(vec![(
-                    MENU_PERMISSION + index as u16,
-                    tr("Open...").to_string(),
-                )])
+            Control::Permission {
+                signal,
+                open: (signal != Signal::Allowed).then_some(MENU_PERMISSION + index as u16),
             },
         )
     }));
@@ -710,7 +744,9 @@ mod tests {
                         assert!(options.iter().filter(|(_, _, chosen)| *chosen).count() == 1);
                     }
                     Control::Buttons(buttons) => assert!(!buttons.is_empty()),
-                    Control::Allowed => {}
+                    Control::Permission { signal, open } => {
+                        assert_eq!(open.is_none(), signal == Signal::Allowed);
+                    }
                 }
             }
         }
@@ -786,7 +822,9 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        // The checklist: "Allow all" first, then each permission (allowed: a tick, else "Open...").
+        // The checklist: "Allow all" first, then each permission with its signal (the user, 2026-12-06): green allowed,
+        // red needed and missing, grey unknown; "Open..." with an id of its own wherever not allowed (they all had one
+        // egui id, their words, so only the last one could be clicked).
         let rows = permission_rows(&[Some(true), Some(false), None]);
         assert_eq!(rows.len(), PERMISSIONS.len() + 1);
         assert_eq!(
@@ -794,24 +832,54 @@ mod tests {
             Control::Buttons(vec![(MENU_PERMISSIONS_ALL, tr("Allow all...").into())])
         );
         let permissions = &rows[1..];
-        assert_eq!(permissions[0].control, Control::Allowed);
-        for (index, row) in permissions.iter().enumerate().skip(1) {
+        assert_eq!(
+            permissions[0].control,
+            Control::Permission {
+                signal: Signal::Allowed,
+                open: None
+            }
+        );
+        assert_eq!(
+            permissions[1].control,
+            Control::Permission {
+                signal: Signal::Missing,
+                open: Some(MENU_PERMISSION + 1)
+            }
+        );
+        // Not said (the list given was short, as when macOS does not say): grey, and still openable.
+        for (index, row) in permissions.iter().enumerate().skip(2) {
             assert_eq!(
                 row.control,
-                Control::Buttons(vec![(MENU_PERMISSION + index as u16, tr("Open...").into())])
+                Control::Permission {
+                    signal: Signal::Unknown,
+                    open: Some(MENU_PERMISSION + index as u16)
+                }
             );
         }
-        // In the system's language (the PC running the tests may be set to Chinese).
-        let purpose = |index: usize| tr(PERMISSIONS[index].purpose);
+        // Full Disk Access is optional: amber, not red.
+        let fda = PERMISSIONS
+            .iter()
+            .position(|p| p.kind == PermissionKind::FullDiskAccess)
+            .unwrap();
+        let mut states = vec![Some(true); PERMISSIONS.len()];
+        states[fda] = Some(false);
         assert_eq!(
-            permissions[0].detail,
-            trf("Allowed. {purpose}", &[("purpose", purpose(0))])
+            permission_rows(&states)[fda + 1].control,
+            Control::Permission {
+                signal: Signal::Optional,
+                open: Some(MENU_PERMISSION + fda as u16)
+            }
         );
+        assert_eq!(Signal::Missing.word(), Signal::Optional.word());
+        assert_ne!(Signal::Allowed.word(), Signal::Missing.word());
+        // The line under the title: what it is for, and what to do while it is not allowed (the signal says which).
+        let purpose = |index: usize| tr(PERMISSIONS[index].purpose);
+        assert_eq!(permissions[0].detail, purpose(0));
         assert!(!PERMISSIONS[1].restart);
         assert_eq!(
             permissions[1].detail,
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list.",
+                "{purpose} Turn Queqiao on in the list.",
                 &[("purpose", purpose(1))]
             )
         );
@@ -821,20 +889,26 @@ mod tests {
         assert_eq!(
             permission_rows(&[Some(false)])[1].detail,
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
+                "{purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
                 &[("purpose", purpose(0))]
             )
         );
         assert_eq!(
             permission_rows(&[Some(true), Some(true), Some(false)])[3].detail,
             trf(
-                "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
+                "{purpose} Turn Queqiao on in the list, then restart Queqiao.",
                 &[("purpose", purpose(2))]
             )
         );
         // Everything "Allow all" asks for allowed: its card is ticked too (Full Disk Access is optional).
         let all = permission_rows(&[Some(true), Some(true), Some(true), Some(true), Some(false)]);
-        assert_eq!(all[0].control, Control::Allowed);
+        assert_eq!(
+            all[0].control,
+            Control::Permission {
+                signal: Signal::Allowed,
+                open: None
+            }
+        );
         assert!(!ALLOW_ALL_ORDER.contains(&PermissionKind::FullDiskAccess));
         assert_eq!(
             ALLOW_ALL_ORDER.last(),

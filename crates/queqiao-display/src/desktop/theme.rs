@@ -27,6 +27,21 @@ pub(crate) const ONLINE: Color32 = Color32::from_rgb(0x2F, 0xBF, 0x71);
 pub(crate) const OFFLINE: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xB8);
 pub(crate) const BUTTON_BORDER: Color32 = Color32::from_rgb(0xCB, 0xCF, 0xDA);
 pub(crate) const SWITCH_OFF: Color32 = Color32::from_rgb(0xB6, 0xBB, 0xC9);
+// Signals (macOS's system permissions): the dot, and the word in a darker shade that reads on white.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const SIGNAL_GREEN: (Color32, Color32) = (ONLINE, Color32::from_rgb(0x1B, 0x8A, 0x4C));
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const SIGNAL_RED: (Color32, Color32) = (
+    Color32::from_rgb(0xE5, 0x48, 0x3E),
+    Color32::from_rgb(0xC0, 0x32, 0x2A),
+);
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const SIGNAL_AMBER: (Color32, Color32) = (
+    Color32::from_rgb(0xF0, 0xA0, 0x2C),
+    Color32::from_rgb(0xA8, 0x66, 0x08),
+);
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) const SIGNAL_GREY: (Color32, Color32) = (OFFLINE, SECONDARY);
 /// Pills: (background, text).
 pub(crate) const PILL_ON: (Color32, Color32) = (
     Color32::from_rgb(0xE3, 0xF6, 0xEC),
@@ -231,12 +246,25 @@ pub(crate) fn hit(ui: &mut egui::Ui, rect: Rect, id: impl std::hash::Hash) -> eg
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A white button with a grey border (Windows' standard button on the page): clicked or not.
+/// A white button with a grey border (Windows' standard button on the page): clicked or not. Told apart by its words:
+/// buttons with the same words on one page need `keyed_button`.
 pub(crate) fn button(ui: &mut egui::Ui, rect: Rect, label: &str, enabled: bool) -> bool {
+    keyed_button(ui, rect, label, enabled, ("button", label))
+}
+
+/// `button` told apart by `key` (each permission's "Open...": with one id, egui kept only the last one's place, and a
+/// click on any other did nothing).
+pub(crate) fn keyed_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    key: impl std::hash::Hash,
+) -> bool {
     let response = if enabled {
-        hit(ui, rect, ("button", label))
+        hit(ui, rect, key)
     } else {
-        ui.interact(rect, ui.id().with(("button", label)), egui::Sense::hover())
+        ui.interact(rect, ui.id().with(key), egui::Sense::hover())
     };
     let painter = ui.painter();
     let fill = if response.hovered() { CARD } else { WHITE };

@@ -1832,21 +1832,23 @@ const CHINESE: &[(&str, &str)] = &[
         "Optional: files can be sent from and to every folder without macOS asking each time.",
         "可选：文件可以从任何文件夹发送或接收到任何文件夹，macOS 不再每次询问。",
     ),
-    ("Allowed. {purpose}", "已允许。{purpose}"),
     (
-        "Not allowed. {purpose} Turn Queqiao on in the list, then restart Queqiao.",
-        "未允许。{purpose}请在列表中打开 Queqiao，然后重新启动 Queqiao。",
+        "{purpose} Turn Queqiao on in the list, then restart Queqiao.",
+        "{purpose}请在列表中打开 Queqiao，然后重新启动 Queqiao。",
     ),
     (
-        "Not allowed. {purpose} Turn Queqiao on in the list.",
-        "未允许。{purpose}请在列表中打开 Queqiao。",
+        "{purpose} Turn Queqiao on in the list.",
+        "{purpose}请在列表中打开 Queqiao。",
     ),
     ("Open...", "打开..."),
     (
-        "Not allowed. {purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
-        "未允许。{purpose}请在列表中打开 Queqiao：Queqiao 会自动重新启动。",
+        "{purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
+        "{purpose}请在列表中打开 Queqiao：Queqiao 会自动重新启动。",
     ),
-    ("Allow everything Queqiao uses", "允许 Queqiao 用到的全部权限"),
+    (
+        "Allow everything Queqiao uses",
+        "允许 Queqiao 用到的全部权限",
+    ),
     (
         "System Settings shows each list in turn: switch Queqiao on in each.",
         "系统设置会依次打开每个列表：在每个列表中打开 Queqiao。",
@@ -1854,6 +1856,8 @@ const CHINESE: &[(&str, &str)] = &[
     ("All allowed.", "已全部允许。"),
     ("Allow all...", "全部允许..."),
     ("Allowed", "已允许"),
+    ("Not allowed", "未允许"),
+    ("Unknown", "未知"),
     (
         "Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)",
         "将系统快捷键发送到那台电脑（Cmd+Tab、Cmd+Space）",

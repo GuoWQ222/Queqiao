@@ -109,10 +109,16 @@ granted again after every update; `scripts/package_macos.sh --sign <identity> [-
 program with one certificate instead (its designated requirement: the identifier and that certificate's leaf), so an
 update signed by the same certificate keeps them. A self-signed code-signing certificate is enough for that (the Mac
 that builds the packages keeps one in a keychain of its own, never in the repository); a Developer ID would also spare
-the first opening's warning.
+the first opening's warning. After a change of signature (the first build signed with the certificate after ad hoc
+ones, or any ad hoc rebuild) the old entries stay in the lists, switched on, but macOS no longer counts them for the
+new program (tccd: "Failed to match existing code requirement") and turning them on again does nothing: the agent
+notes its designated requirement at each start (`signature.txt` in its folder) and, when it changed, resets Queqiao's
+own entries once (`tccutil reset All com.queqiao.mac`) so that the checklist puts fresh ones in the lists.
 
-The main window's **Settings > System permissions** is the checklist: each permission with its state (a green tick
-where allowed, else "Open...", which asks the system and opens its list in System Settings), and **Allow all...**,
+The main window's **Settings > System permissions** is the checklist: each permission with its signal (a pill with a
+coloured dot and word: green allowed, red needed and not allowed, amber optional and not allowed, grey where macOS
+does not say) and, while not allowed, "Open...", which asks the system and opens its list in System Settings (each
+button has an egui id of its own: with their words as the id, only the last one could be clicked), and **Allow all...**,
 which opens the lists still missing one after the other (Accessibility, Input Monitoring, Microphone, then Screen
 Recording; Full Disk Access is optional) and goes on to the next once Queqiao is on in the one open (read every 2 s).
 While Screen Recording or Accessibility is missing the agent opens the checklist by itself at start, instead of the

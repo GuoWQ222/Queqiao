@@ -13,7 +13,8 @@
 //! - A display: a Mac with none connected (a Mac mini without a monitor) has no screen to capture.
 //!
 //! Signed ad hoc, each build is a new program to macOS and both permissions must be given again after an update;
-//! signed with one certificate each time (package_macos.sh --sign), they are kept.
+//! signed with one certificate each time (package_macos.sh --sign), they are kept. After a change of signature the old
+//! entries stay switched on in System Settings without counting (`forget_stale_grants` clears them).
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -49,6 +50,93 @@ pub fn screen_recording() -> ScreenAccess {
 /// Whether the viewer's input reaches this Mac (Accessibility).
 pub fn accessibility() -> bool {
     unsafe { AXIsProcessTrusted() }
+}
+
+/// macOS keeps each permission for the designated requirement of the program it was given to. After an update signed
+/// differently (from an ad hoc build to one signed with the certificate, or ad hoc to ad hoc) the old entries stay,
+/// switched on in System Settings, but no longer match: macOS answers "not allowed", and turning them on again does
+/// nothing (2026-12-06, the first build signed with the certificate: "Failed to match existing code requirement").
+/// So the requirement is noted at each start, and when it changed (or none was noted and Screen Recording or
+/// Accessibility is missing) Queqiao's own entries are reset once, before the checklist asks: it puts fresh ones in
+/// the lists. Only for the installed app (a build run from its folder has another identity). Whether they were reset.
+pub fn forget_stale_grants(lines: &mut Vec<String>) -> bool {
+    let Ok(program) = std::env::current_exe() else {
+        return false;
+    };
+    if !program.to_string_lossy().contains(".app/Contents/MacOS/") {
+        return false;
+    }
+    let Some((identifier, requirement)) = Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=1", "--requirements", "-"])
+        .arg(&program)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|output| {
+            parse_signature(&format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout)
+            ))
+        })
+    else {
+        return false;
+    };
+    if !identifier.starts_with("com.queqiao.") {
+        return false;
+    }
+    let Ok(folder) = queqiao_core::config_folder() else {
+        return false;
+    };
+    let note = folder.join("signature.txt");
+    let noted = std::fs::read_to_string(&note).ok();
+    let reset = match noted.as_deref().map(str::trim) {
+        Some(noted) => noted != requirement,
+        None => screen_recording() != ScreenAccess::Granted || !accessibility(),
+    };
+    if reset {
+        let done = Command::new("/usr/bin/tccutil")
+            .args(["reset", "All", &identifier])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        lines.push(format!(
+            "permissions: {} since the last start: {identifier}'s entries {}",
+            if noted.is_some() {
+                "signed differently"
+            } else {
+                "not noted, some missing"
+            },
+            if done {
+                "reset (the checklist asks again)"
+            } else {
+                "could not be reset (tccutil failed)"
+            }
+        ));
+    }
+    let _ = std::fs::write(&note, &requirement);
+    reset
+}
+
+/// codesign's identifier and designated requirement ("Identifier=..." and "designated => ...", commented out with "#"
+/// where it is implicit, as for code signed ad hoc).
+fn parse_signature(text: &str) -> Option<(String, String)> {
+    let identifier = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Identifier="))?;
+    let requirement = text.lines().find_map(|line| {
+        let line = line.trim();
+        line.strip_prefix("designated => ")
+            .or_else(|| line.strip_prefix("# designated => "))
+    })?;
+    (!identifier.is_empty() && !requirement.is_empty()).then(|| {
+        (
+            identifier.trim().to_string(),
+            requirement.trim().to_string(),
+        )
+    })
 }
 
 /// How many displays are connected (online: also those asleep or mirrored).
@@ -171,6 +259,26 @@ pub const SETTINGS_ACCESSIBILITY: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signature_is_read_from_codesign() {
+        let signed = "Executable=/Applications/Queqiao.app/Contents/MacOS/queqiao-agent\n\
+                      Identifier=com.queqiao.mac\nFormat=app bundle with Mach-O thin (arm64)\n\
+                      designated => identifier \"com.queqiao.mac\" and certificate leaf = H\"6b70\"\n";
+        assert_eq!(
+            parse_signature(signed),
+            Some((
+                "com.queqiao.mac".into(),
+                "identifier \"com.queqiao.mac\" and certificate leaf = H\"6b70\"".into()
+            ))
+        );
+        let ad_hoc = "Identifier=com.queqiao.mac\n# designated => cdhash H\"ab12\"\n";
+        assert_eq!(
+            parse_signature(ad_hoc).map(|(_, requirement)| requirement),
+            Some("cdhash H\"ab12\"".into())
+        );
+        assert_eq!(parse_signature("code object is not signed at all"), None);
+    }
 
     #[test]
     fn the_probe_answer_is_read_strictly() {
