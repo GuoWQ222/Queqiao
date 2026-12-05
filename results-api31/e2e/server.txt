@@ -1,0 +1,8 @@
+queqiao-server 0.3.0 (protocol 1)
+listening on 127.0.0.1:47693, data in /tmp/android_e2e/e2e/server
+certificate fingerprint (clients: --pin): 52064a3d54671b3a8b323afd0cb9dba7b63843955d2f96f56bd7763f30ec1256
+STUN/TURN off
+new accounts from the login form: no (queqiao-server add-user)
+127.0.0.1:43578: TLS: tls handshake eof
+relays for a agent session: 
+relays for a viewer session: ; one asked for first; TCP both

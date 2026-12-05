@@ -1,0 +1,20 @@
+279 events, 19 middle clicks
+GESTURE 1 tap: a left click there: PASS button 1 at (767,215), wanted (767,216) +-6
+GESTURE 2 two-finger tap: a right click: PASS button 3 at (895,359), wanted (895,360) +-6
+GESTURE 3 long press: a right click: PASS button 3 at (959,287), wanted (959,288) +-6
+GESTURE 4 drag: left button down at its start, up at its end: PASS down at (703,503), up at (1087,539), 48 moves between
+GESTURE 5 two fingers down: wheel up only: PASS 3 wheel steps of button 4, 0 of 5, other buttons []
+GESTURE 6 two fingers up: wheel down only: PASS 3 wheel steps of button 5, 0 of 4, other buttons []
+GESTURE 7 pinch out: no button: PASS buttons []
+GESTURE 8 tap in the zoomed picture: a left click where the finger is: PASS button 1 at (703,323), wanted (703,324) +-8
+GESTURE 9 hold in the zoomed picture, lifted: a right click there: PASS button 3 at (575,395), wanted (576,395) +-8
+GESTURE 10 hold in the zoomed picture, then a drag: left button down at its start, up at its end: PASS down at (537,301), up at (741,417), 50 moves between
+GESTURE 11 one finger moved in the zoomed picture (the picture moves): nothing at all: PASS 0 buttons down, 0 up, 0 moves
+GESTURE 12 pinch in: no button: PASS buttons []
+GESTURE 13 mouse mode, a finger moved right: the pointer right, no button: PASS 38 moves, from (649,359) to (970,359)
+GESTURE 14 mouse mode, tap then double tap held and moved: a click, then a drag right: PASS click at (970,359); down at (970,359), 29 moves, up at (1279,359)
+GESTURE 15 touch mode, the rail's tab dragged twice and tapped twice: nothing at all: PASS 0 buttons down, 0 up, 0 moves
+GESTURE 16 a mouse's clicks on the control center and on the scrim beside it: no button: PASS buttons [] down, [] up
+GESTURE 17 a mouse's left click on the picture: a left click there: PASS button 1 at (575,431), wanted (576,431) +-8
+GESTURE 18 a mouse's right click on the picture: a right click there: PASS button 3 at (831,467), wanted (831,467) +-8
+GESTURES_PASS

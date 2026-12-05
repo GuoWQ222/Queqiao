@@ -1,0 +1,1275 @@
+--------- beginning of main
+12-05 13:31:03.739  2749  2751 W dex2oat : Class androidx.compose.runtime.snapshots.SnapshotStateList failed lock verification and will run slower.
+12-05 13:31:03.739  2749  2751 W dex2oat : Common causes for lock verification issues are non-optimized dex code
+12-05 13:31:03.739  2749  2751 W dex2oat : and incorrect proguard optimizations.
+12-05 13:31:03.740  2749  2749 W dex2oat : Class androidx.compose.runtime.snapshots.SnapshotStateMap failed lock verification and will run slower.
+--------- beginning of system
+12-05 13:31:04.480  1599  1642 E BatteryExternalStatsWorker: modem info is invalid: ModemActivityInfo{ mTimestamp=0 mSleepTimeMs=0 mIdleTimeMs=0 mTxTimeMs[]=[0, 0, 0, 0, 0] mRxTimeMs=0 mEnergyUsed=0}
+12-05 13:31:04.979  2749  2749 I dex2oat : Explicit concurrent copying GC freed 50323(6MB) AllocSpace objects, 0(0B) LOS objects, 95% free, 66KB/1602KB, paused 427us total 2.641ms
+12-05 13:31:04.985  2749  2749 I dex2oat : Explicit concurrent copying GC freed 262(63KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 66KB/1602KB, paused 433us total 2.082ms
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.create(java.lang.Object, kotlin.coroutines.Continuation)
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.create(kotlin.coroutines.Continuation)
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.jvm.internal.CoroutineStackFrame kotlin.coroutines.jvm.internal.BaseContinuationImpl.getCallerFrame()
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.getCompletion()
+12-05 13:31:05.005  2749  2754 W dex2oat : Method processed more than once: java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.releaseIntercepted()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object)
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.<init>(kotlin.coroutines.Continuation, kotlin.coroutines.CoroutineContext)
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.jvm.internal.ContinuationImpl.getContext()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.ContinuationImpl.intercepted()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.releaseIntercepted()
+12-05 13:31:05.006  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.Lambda.<init>(int)
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.SuspendLambda.<init>(int)
+12-05 13:31:05.006  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.Lambda.getArity()
+12-05 13:31:05.006  2749  2754 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.SuspendLambda.<init>(int, kotlin.coroutines.Continuation)
+12-05 13:31:05.006  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.Lambda.toString()
+12-05 13:31:05.007  2749  2754 W dex2oat : Method processed more than once: int kotlin.coroutines.jvm.internal.SuspendLambda.getArity()
+12-05 13:31:05.007  2749  2754 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.SuspendLambda.toString()
+12-05 13:31:05.011  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.011  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.getContext()
+12-05 13:31:05.011  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int)
+12-05 13:31:05.011  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int, kotlin.coroutines.Continuation)
+12-05 13:31:05.012  2749  2749 W dex2oat : Method processed more than once: int kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.getArity()
+12-05 13:31:05.012  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.toString()
+12-05 13:31:05.019  2749  2754 W dex2oat : Method processed more than once: androidx.lifecycle.viewmodel.CreationExtras androidx.lifecycle.HasDefaultViewModelProviderFactory.getDefaultViewModelCreationExtras()
+12-05 13:31:05.158  2749  2749 I dex2oat : Explicit concurrent copying GC freed 5097(747KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 75KB/1611KB, paused 420us total 2.630ms
+12-05 13:31:05.180  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.LongIterator.<init>()
+12-05 13:31:05.181  2749  2755 W dex2oat : Method processed more than once: java.lang.Long kotlin.collections.LongIterator.next()
+12-05 13:31:05.181  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.LongIterator.next()
+12-05 13:31:05.181  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.LongIterator.remove()
+12-05 13:31:05.181  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.Lambda.<init>(int)
+12-05 13:31:05.181  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.Lambda.getArity()
+12-05 13:31:05.181  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.Lambda.toString()
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: androidx.core.util.Predicate androidx.core.util.Predicate.isEqual(java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.util.Predicate.lambda$and$0(androidx.core.util.Predicate, androidx.core.util.Predicate, java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.util.Predicate.lambda$isEqual$3(java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.util.Predicate.lambda$isEqual$4(java.lang.Object, java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.util.Predicate.lambda$negate$1(androidx.core.util.Predicate, java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.util.Predicate.lambda$or$2(androidx.core.util.Predicate, androidx.core.util.Predicate, java.lang.Object)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: androidx.core.util.Predicate androidx.core.util.Predicate.not(androidx.core.util.Predicate)
+12-05 13:31:05.182  2749  2749 W dex2oat : Method processed more than once: androidx.core.util.Predicate androidx.core.util.Predicate.and(androidx.core.util.Predicate)
+12-05 13:31:05.183  2749  2749 W dex2oat : Method processed more than once: androidx.core.util.Predicate androidx.core.util.Predicate.negate()
+12-05 13:31:05.183  2749  2749 W dex2oat : Method processed more than once: androidx.core.util.Predicate androidx.core.util.Predicate.or(androidx.core.util.Predicate)
+12-05 13:31:05.183  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.IntIterator.<init>()
+12-05 13:31:05.183  2749  2755 W dex2oat : Method processed more than once: java.lang.Integer kotlin.collections.IntIterator.next()
+12-05 13:31:05.183  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.IntIterator.next()
+12-05 13:31:05.183  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.IntIterator.remove()
+12-05 13:31:05.185  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.<clinit>()
+12-05 13:31:05.185  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.<init>()
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.<init>(android.view.View$AccessibilityDelegate)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: java.util.List androidx.core.view.AccessibilityDelegateCompat.getActionList(android.view.View)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.view.AccessibilityDelegateCompat.isSpanStillValid(android.text.style.ClickableSpan, android.view.View)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.view.AccessibilityDelegateCompat.performClickableSpanAction(int, android.view.View)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.view.AccessibilityDelegateCompat.dispatchPopulateAccessibilityEvent(android.view.View, android.view.accessibility.AccessibilityEvent)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: androidx.core.view.accessibility.AccessibilityNodeProviderCompat androidx.core.view.AccessibilityDelegateCompat.getAccessibilityNodeProvider(android.view.View)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: android.view.View$AccessibilityDelegate androidx.core.view.AccessibilityDelegateCompat.getBridge()
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.onInitializeAccessibilityEvent(android.view.View, android.view.accessibility.AccessibilityEvent)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.onInitializeAccessibilityNodeInfo(android.view.View, androidx.core.view.accessibility.AccessibilityNodeInfoCompat)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.onPopulateAccessibilityEvent(android.view.View, android.view.accessibility.AccessibilityEvent)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.view.AccessibilityDelegateCompat.onRequestSendAccessibilityEvent(android.view.ViewGroup, android.view.View, android.view.accessibility.AccessibilityEvent)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: boolean androidx.core.view.AccessibilityDelegateCompat.performAccessibilityAction(android.view.View, int, android.os.Bundle)
+12-05 13:31:05.186  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.sendAccessibilityEvent(android.view.View, int)
+12-05 13:31:05.187  2749  2749 W dex2oat : Method processed more than once: void androidx.core.view.AccessibilityDelegateCompat.sendAccessibilityEventUnchecked(android.view.View, android.view.accessibility.AccessibilityEvent)
+12-05 13:31:05.199  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.create(java.lang.Object, kotlin.coroutines.Continuation)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.create(kotlin.coroutines.Continuation)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.jvm.internal.CoroutineStackFrame kotlin.coroutines.jvm.internal.BaseContinuationImpl.getCallerFrame()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.BaseContinuationImpl.getCompletion()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: java.lang.StackTraceElement kotlin.coroutines.jvm.internal.BaseContinuationImpl.getStackTraceElement()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.releaseIntercepted()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(java.lang.Object)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.BaseContinuationImpl.toString()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.jvm.internal.RestrictedContinuationImpl.getContext()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.<init>(int, kotlin.coroutines.Continuation)
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: int kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.getArity()
+12-05 13:31:05.200  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.RestrictedSuspendLambda.toString()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.CallableReference.<clinit>()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.CallableReference.<init>()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.CallableReference.<init>(java.lang.Object)
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.CallableReference.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, boolean)
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.CallableReference.call(java.lang.Object[])
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.CallableReference.callBy(java.util.Map)
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.CallableReference.compute()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.util.List kotlin.jvm.internal.CallableReference.getAnnotations()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.CallableReference.getBoundReceiver()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.CallableReference.getName()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KDeclarationContainer kotlin.jvm.internal.CallableReference.getOwner()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: java.util.List kotlin.jvm.internal.CallableReference.getParameters()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.CallableReference.getReflected()
+12-05 13:31:05.201  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KType kotlin.jvm.internal.CallableReference.getReturnType()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.CallableReference.getSignature()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: java.util.List kotlin.jvm.internal.CallableReference.getTypeParameters()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KVisibility kotlin.jvm.internal.CallableReference.getVisibility()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.CallableReference.isAbstract()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.CallableReference.isFinal()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.CallableReference.isOpen()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.CallableReference.isSuspend()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReference.<init>(int)
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReference.<init>(int, java.lang.Object)
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReference.<init>(int, java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.FunctionReference.computeReflected()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.equals(java.lang.Object)
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.FunctionReference.getArity()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.FunctionReference.getReflected()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KFunction kotlin.jvm.internal.FunctionReference.getReflected()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.FunctionReference.hashCode()
+12-05 13:31:05.202  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.isExternal()
+12-05 13:31:05.203  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.isInfix()
+12-05 13:31:05.203  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.isInline()
+12-05 13:31:05.203  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.isOperator()
+12-05 13:31:05.203  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.FunctionReference.isSuspend()
+12-05 13:31:05.203  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.FunctionReference.toString()
+12-05 13:31:05.203  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReferenceImpl.<init>(int, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.203  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReferenceImpl.<init>(int, java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.203  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.FunctionReferenceImpl.<init>(int, kotlin.reflect.KDeclarationContainer, java.lang.String, java.lang.String)
+12-05 13:31:05.206  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.WindowInsetsAnimationCompat$Callback.<init>(int)
+12-05 13:31:05.206  2749  2755 W dex2oat : Method processed more than once: int androidx.core.view.WindowInsetsAnimationCompat$Callback.getDispatchMode()
+12-05 13:31:05.206  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.WindowInsetsAnimationCompat$Callback.onEnd(androidx.core.view.WindowInsetsAnimationCompat)
+12-05 13:31:05.206  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.WindowInsetsAnimationCompat$Callback.onPrepare(androidx.core.view.WindowInsetsAnimationCompat)
+12-05 13:31:05.206  2749  2755 W dex2oat : Method processed more than once: androidx.core.view.WindowInsetsAnimationCompat$BoundsCompat androidx.core.view.WindowInsetsAnimationCompat$Callback.onStart(androidx.core.view.WindowInsetsAnimationCompat, androidx.core.view.WindowInsetsAnimationCompat$BoundsCompat)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.accessibility.AccessibilityNodeProviderCompat.<init>()
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.accessibility.AccessibilityNodeProviderCompat.<init>(java.lang.Object)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: void androidx.core.view.accessibility.AccessibilityNodeProviderCompat.addExtraDataToAccessibilityNodeInfo(int, androidx.core.view.accessibility.AccessibilityNodeInfoCompat, java.lang.String, android.os.Bundle)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: androidx.core.view.accessibility.AccessibilityNodeInfoCompat androidx.core.view.accessibility.AccessibilityNodeProviderCompat.createAccessibilityNodeInfo(int)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: java.util.List androidx.core.view.accessibility.AccessibilityNodeProviderCompat.findAccessibilityNodeInfosByText(java.lang.String, int)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: androidx.core.view.accessibility.AccessibilityNodeInfoCompat androidx.core.view.accessibility.AccessibilityNodeProviderCompat.findFocus(int)
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: java.lang.Object androidx.core.view.accessibility.AccessibilityNodeProviderCompat.getProvider()
+12-05 13:31:05.216  2749  2755 W dex2oat : Method processed more than once: boolean androidx.core.view.accessibility.AccessibilityNodeProviderCompat.performAction(int, int, android.os.Bundle)
+12-05 13:31:05.234  2749  2749 W dex2oat : Method processed more than once: void androidx.emoji2.text.EmojiCompat$InitCallback.<init>()
+12-05 13:31:05.234  2749  2749 W dex2oat : Method processed more than once: void androidx.emoji2.text.EmojiCompat$InitCallback.onFailed(java.lang.Throwable)
+12-05 13:31:05.234  2749  2749 W dex2oat : Method processed more than once: void androidx.emoji2.text.EmojiCompat$InitCallback.onInitialized()
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onCreate(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onDestroy(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onPause(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onResume(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onStart(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.234  2749  2755 W dex2oat : Method processed more than once: void androidx.lifecycle.DefaultLifecycleObserver.onStop(androidx.lifecycle.LifecycleOwner)
+12-05 13:31:05.249  2749  2755 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.<init>(kotlin.coroutines.Continuation)
+12-05 13:31:05.249  2749  2755 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.<init>(kotlin.coroutines.Continuation, kotlin.coroutines.CoroutineContext)
+12-05 13:31:05.249  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.jvm.internal.ContinuationImpl.getContext()
+12-05 13:31:05.249  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlin.coroutines.jvm.internal.ContinuationImpl.intercepted()
+12-05 13:31:05.250  2749  2755 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.ContinuationImpl.releaseIntercepted()
+12-05 13:31:05.250  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.SuspendLambda.<init>(int)
+12-05 13:31:05.250  2749  2749 W dex2oat : Method processed more than once: void kotlin.coroutines.jvm.internal.SuspendLambda.<init>(int, kotlin.coroutines.Continuation)
+12-05 13:31:05.250  2749  2749 W dex2oat : Method processed more than once: int kotlin.coroutines.jvm.internal.SuspendLambda.getArity()
+12-05 13:31:05.250  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.coroutines.jvm.internal.SuspendLambda.toString()
+12-05 13:31:05.250  2749  2755 W dex2oat : Method processed more than once: androidx.lifecycle.viewmodel.CreationExtras androidx.lifecycle.HasDefaultViewModelProviderFactory.getDefaultViewModelCreationExtras()
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: void kotlin.coroutines.AbstractCoroutineContextElement.<init>(kotlin.coroutines.CoroutineContext$Key)
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.coroutines.AbstractCoroutineContextElement.fold(java.lang.Object, kotlin.jvm.functions.Function2)
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext$Element kotlin.coroutines.AbstractCoroutineContextElement.get(kotlin.coroutines.CoroutineContext$Key)
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext$Key kotlin.coroutines.AbstractCoroutineContextElement.getKey()
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.AbstractCoroutineContextElement.minusKey(kotlin.coroutines.CoroutineContext$Key)
+12-05 13:31:05.254  2749  2755 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlin.coroutines.AbstractCoroutineContextElement.plus(kotlin.coroutines.CoroutineContext)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: void kotlinx.coroutines.CoroutineDispatcher.<clinit>()
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: void kotlinx.coroutines.CoroutineDispatcher.<init>()
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: void kotlinx.coroutines.CoroutineDispatcher.dispatchYield(kotlin.coroutines.CoroutineContext, java.lang.Runnable)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext$Element kotlinx.coroutines.CoroutineDispatcher.get(kotlin.coroutines.CoroutineContext$Key)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.Continuation kotlinx.coroutines.CoroutineDispatcher.interceptContinuation(kotlin.coroutines.Continuation)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: boolean kotlinx.coroutines.CoroutineDispatcher.isDispatchNeeded(kotlin.coroutines.CoroutineContext)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: kotlinx.coroutines.CoroutineDispatcher kotlinx.coroutines.CoroutineDispatcher.limitedParallelism(int)
+12-05 13:31:05.254  2749  2749 W dex2oat : Method processed more than once: kotlin.coroutines.CoroutineContext kotlinx.coroutines.CoroutineDispatcher.minusKey(kotlin.coroutines.CoroutineContext$Key)
+12-05 13:31:05.255  2749  2749 W dex2oat : Method processed more than once: kotlinx.coroutines.CoroutineDispatcher kotlinx.coroutines.CoroutineDispatcher.plus(kotlinx.coroutines.CoroutineDispatcher)
+12-05 13:31:05.255  2749  2749 W dex2oat : Method processed more than once: void kotlinx.coroutines.CoroutineDispatcher.releaseInterceptedContinuation(kotlin.coroutines.Continuation)
+12-05 13:31:05.255  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlinx.coroutines.CoroutineDispatcher.toString()
+12-05 13:31:05.269  2749  2755 W dex2oat : Method processed more than once: void androidx.versionedparcelable.CustomVersionedParcelable.<init>()
+12-05 13:31:05.269  2749  2755 W dex2oat : Method processed more than once: void androidx.versionedparcelable.CustomVersionedParcelable.onPostParceling()
+12-05 13:31:05.269  2749  2755 W dex2oat : Method processed more than once: void androidx.versionedparcelable.CustomVersionedParcelable.onPreParceling(boolean)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractCollection.<init>()
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.add(java.lang.Object)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.addAll(java.util.Collection)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractCollection.clear()
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.contains(java.lang.Object)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.containsAll(java.util.Collection)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.isEmpty()
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.remove(java.lang.Object)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.removeAll(java.util.Collection)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractCollection.retainAll(java.util.Collection)
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: int kotlin.collections.AbstractCollection.size()
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: java.lang.Object[] kotlin.collections.AbstractCollection.toArray()
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: java.lang.Object[] kotlin.collections.AbstractCollection.toArray(java.lang.Object[])
+12-05 13:31:05.290  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.collections.AbstractCollection.toString()
+12-05 13:31:05.290  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractList.<clinit>()
+12-05 13:31:05.290  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractList.<init>()
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractList.add(int, java.lang.Object)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractList.addAll(int, java.util.Collection)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractList.equals(java.lang.Object)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractList.hashCode()
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractList.indexOf(java.lang.Object)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.util.Iterator kotlin.collections.AbstractList.iterator()
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractList.lastIndexOf(java.lang.Object)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.util.ListIterator kotlin.collections.AbstractList.listIterator()
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.util.ListIterator kotlin.collections.AbstractList.listIterator(int)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractList.remove(int)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractList.set(int, java.lang.Object)
+12-05 13:31:05.291  2749  2755 W dex2oat : Method processed more than once: java.util.List kotlin.collections.AbstractList.subList(int, int)
+12-05 13:31:05.291  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractSet.<clinit>()
+12-05 13:31:05.291  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractSet.<init>()
+12-05 13:31:05.291  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractSet.equals(java.lang.Object)
+12-05 13:31:05.291  2749  2749 W dex2oat : Method processed more than once: int kotlin.collections.AbstractSet.hashCode()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: java.util.Iterator kotlin.collections.AbstractSet.iterator()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMap.<clinit>()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMap.<init>()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.collections.AbstractMap.access$toString(kotlin.collections.AbstractMap, java.util.Map$Entry)
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: java.util.Map$Entry kotlin.collections.AbstractMap.implFindEntry(java.lang.Object)
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.collections.AbstractMap.toString(java.lang.Object)
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.collections.AbstractMap.toString(java.util.Map$Entry)
+12-05 13:31:05.292  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMutableCollection.<init>()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMap.clear()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractMap.containsEntry$kotlin_stdlib(java.util.Map$Entry)
+12-05 13:31:05.292  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMutableCollection.size()
+12-05 13:31:05.292  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractMap.containsKey(java.lang.Object)
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMutableList.<init>()
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractMap.containsValue(java.lang.Object)
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMap.entrySet()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractMutableList.remove(int)
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractMap.equals(java.lang.Object)
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractMap.get(java.lang.Object)
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMutableList.size()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMutableMap.<init>()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMutableMap.entrySet()
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMap.getKeys()
+12-05 13:31:05.293  2749  2749 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMap.getSize()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMutableMap.getKeys()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMutableMap.getSize()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: java.util.Collection kotlin.collections.AbstractMutableMap.getValues()
+12-05 13:31:05.293  2749  2755 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMutableMap.keySet()
+12-05 13:31:05.294  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMutableMap.size()
+12-05 13:31:05.294  2749  2755 W dex2oat : Method processed more than once: java.util.Collection kotlin.collections.AbstractMutableMap.values()
+12-05 13:31:05.294  2749  2755 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMutableSet.<init>()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.util.Collection kotlin.collections.AbstractMap.getValues()
+12-05 13:31:05.294  2749  2755 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMutableSet.size()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMap.hashCode()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.collections.AbstractMap.isEmpty()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.util.Set kotlin.collections.AbstractMap.keySet()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractMap.put(java.lang.Object, java.lang.Object)
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: void kotlin.collections.AbstractMap.putAll(java.util.Map)
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.collections.AbstractMap.remove(java.lang.Object)
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: int kotlin.collections.AbstractMap.size()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.collections.AbstractMap.toString()
+12-05 13:31:05.294  2749  2749 W dex2oat : Method processed more than once: java.util.Collection kotlin.collections.AbstractMap.values()
+12-05 13:31:05.468  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.AdaptedFunctionReference.<init>(int, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.468  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.AdaptedFunctionReference.<init>(int, java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.468  2749  2749 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.AdaptedFunctionReference.equals(java.lang.Object)
+12-05 13:31:05.469  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.AdaptedFunctionReference.getArity()
+12-05 13:31:05.469  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KDeclarationContainer kotlin.jvm.internal.AdaptedFunctionReference.getOwner()
+12-05 13:31:05.469  2749  2749 W dex2oat : Method processed more than once: int kotlin.jvm.internal.AdaptedFunctionReference.hashCode()
+12-05 13:31:05.469  2749  2749 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.AdaptedFunctionReference.toString()
+12-05 13:31:05.472  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference.<init>()
+12-05 13:31:05.472  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference.<init>(java.lang.Object)
+12-05 13:31:05.472  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.PropertyReference.compute()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.PropertyReference.equals(java.lang.Object)
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.PropertyReference.getReflected()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KProperty kotlin.jvm.internal.PropertyReference.getReflected()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: int kotlin.jvm.internal.PropertyReference.hashCode()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.PropertyReference.isConst()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: boolean kotlin.jvm.internal.PropertyReference.isLateinit()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: java.lang.String kotlin.jvm.internal.PropertyReference.toString()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0.<init>()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0.<init>(java.lang.Object)
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.PropertyReference0.computeReflected()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference0.getDelegate()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KProperty$Getter kotlin.jvm.internal.PropertyReference0.getGetter()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KProperty0$Getter kotlin.jvm.internal.PropertyReference0.getGetter()
+12-05 13:31:05.473  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference0.invoke()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference.<init>()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference.<init>(java.lang.Object)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0.<init>()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0.<init>(java.lang.Object)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.MutablePropertyReference0.computeReflected()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.MutablePropertyReference0.getDelegate()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KProperty$Getter kotlin.jvm.internal.MutablePropertyReference0.getGetter()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KProperty0$Getter kotlin.jvm.internal.MutablePropertyReference0.getGetter()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KMutableProperty$Setter kotlin.jvm.internal.MutablePropertyReference0.getSetter()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: kotlin.reflect.KMutableProperty0$Setter kotlin.jvm.internal.MutablePropertyReference0.getSetter()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.MutablePropertyReference0.invoke()
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0Impl.<init>(java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0Impl.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.474  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0Impl.<init>(kotlin.reflect.KDeclarationContainer, java.lang.String, java.lang.String)
+12-05 13:31:05.475  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.MutablePropertyReference0Impl.get()
+12-05 13:31:05.475  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.MutablePropertyReference0Impl.set(java.lang.Object)
+12-05 13:31:05.475  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0Impl.<init>(java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.475  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1.<init>()
+12-05 13:31:05.475  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0Impl.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.475  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1.<init>(java.lang.Object)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference0Impl.<init>(kotlin.reflect.KDeclarationContainer, java.lang.String, java.lang.String)
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference0Impl.get()
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KCallable kotlin.jvm.internal.PropertyReference1.computeReflected()
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference1.getDelegate(java.lang.Object)
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KProperty$Getter kotlin.jvm.internal.PropertyReference1.getGetter()
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: kotlin.reflect.KProperty1$Getter kotlin.jvm.internal.PropertyReference1.getGetter()
+12-05 13:31:05.476  2749  2755 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference1.invoke(java.lang.Object)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1Impl.<init>(java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1Impl.<init>(java.lang.Object, java.lang.Class, java.lang.String, java.lang.String, int)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: void kotlin.jvm.internal.PropertyReference1Impl.<init>(kotlin.reflect.KDeclarationContainer, java.lang.String, java.lang.String)
+12-05 13:31:05.476  2749  2749 W dex2oat : Method processed more than once: java.lang.Object kotlin.jvm.internal.PropertyReference1Impl.get(java.lang.Object)
+12-05 13:31:05.913  2749  2749 I dex2oat : Explicit concurrent copying GC freed 13186(1825KB) AllocSpace objects, 0(0B) LOS objects, 93% free, 104KB/1640KB, paused 436us total 2.428ms
+12-05 13:31:05.956  2749  2749 I dex2oat : dex2oat took 3.736s (6.472s cpu) (threads: 2) arena alloc=5MB (5664416B) java alloc=104KB (106640B) native alloc=6MB (6613200B) free=6MB (6494000B) swap=16MB (16777216B)
+12-05 13:31:05.984  1510  1697 D installd: Applied hard quotas for 10059
+12-05 13:31:05.985  1599  1656 D PackageManager: Ephemeral installer not found with new action; try old one
+12-05 13:31:05.985  1599  1656 D PackageManager: Clear ephemeral installer activity
+12-05 13:31:05.986  1599  1599 I GnssLocationProvider: WakeLock acquired by sendMessage(SET_REQUEST, 0, com.android.server.location.GnssLocationProvider$GpsRequest@5a0bf58)
+12-05 13:31:05.986  1599  1656 D VoldConnector: SND -> {34 volume remount_uid 10059 default}
+12-05 13:31:05.986  1348  1351 D vold    : Remounting 10059 as mode default
+12-05 13:31:05.988  1599  1713 D VoldConnector: RCV <- {200 34 Command succeeded}
+12-05 13:31:05.988  1599  1635 I GnssLocationProvider: WakeLock released by handleMessage(SET_REQUEST, 0, com.android.server.location.GnssLocationProvider$GpsRequest@5a0bf58)
+12-05 13:31:05.988  1599  1599 I GnssLocationProvider: WakeLock acquired by sendMessage(SET_REQUEST, 0, com.android.server.location.GnssLocationProvider$GpsRequest@b958196)
+12-05 13:31:05.989  1599  1656 D VoldConnector: SND -> {35 volume remount_uid 10059 write}
+12-05 13:31:05.989  1348  1351 D vold    : Remounting 10059 as mode write
+12-05 13:31:05.990  1599  1713 D VoldConnector: RCV <- {200 35 Command succeeded}
+12-05 13:31:05.990  1599  1635 I GnssLocationProvider: WakeLock released by handleMessage(SET_REQUEST, 0, com.android.server.location.GnssLocationProvider$GpsRequest@b958196)
+12-05 13:31:05.998  1510  1697 E         : Couldn't opendir /data/app/vmdl1827037538.tmp: No such file or directory
+12-05 13:31:05.998  1510  1697 E installd: Failed to delete /data/app/vmdl1827037538.tmp: No such file or directory
+12-05 13:31:06.010  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000010
+12-05 13:31:06.013  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:06.013  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:06.020  1599  1599 I Telecom : DefaultDialerCache: Refreshing default dialer for user 0: now com.android.dialer: DDC.oR@AGE
+12-05 13:31:06.021  1599  1783 W BroadcastQueue: Background execution not allowed: receiving Intent { act=android.intent.action.PACKAGE_ADDED dat=package:com.queqiao.app flg=0x4000010 (has extras) } to com.svox.pico/.VoiceDataInstallerReceiver
+12-05 13:31:06.028  1881  1881 D CarrierSvcBindHelper: No carrier app for: 0
+12-05 13:31:06.029  1881  1881 D ImsResolver: maybeAddedImsService, packageName: com.queqiao.app
+12-05 13:31:06.029  1881  1881 D CarrierConfigLoader: mHandler: 9 phoneId: 0
+12-05 13:31:06.039  1599  1635 D AutofillManagerServiceImpl: Reset component for user 0
+12-05 13:31:06.040  1599  1635 D AutofillManagerServiceImpl: Reset component for user 0
+12-05 13:31:06.040  1599  1635 W VoiceInteractionManagerService: no available voice recognition services found for user 0
+12-05 13:31:06.040  1599  1639 D AutofillUI: destroySaveUiUiThread(): already destroyed
+12-05 13:31:06.073  2184  2190 I zygote64: Do full code cache collection, code=125KB, data=86KB
+12-05 13:31:06.073  2184  2190 I zygote64: After code cache collection, code=111KB, data=67KB
+12-05 13:31:06.089  1599  1656 W PackageParser: Unknown element under <manifest>: queries at /data/app/vmdl1461661488.tmp/base.apk Binary XML file line #16
+12-05 13:31:06.089  1599  1656 W PackageParser: No actions in intent filter at /data/app/vmdl1461661488.tmp/base.apk Binary XML file line #33
+12-05 13:31:06.089  1599  1656 W PackageParser: No actions in intent filter at /data/app/vmdl1461661488.tmp/base.apk Binary XML file line #41
+12-05 13:31:06.089  1599  1656 W PackageParser: No actions in intent filter at /data/app/vmdl1461661488.tmp/base.apk Binary XML file line #49
+12-05 13:31:06.090  1599  1656 I PackageManager.DexOptimizer: Running dexopt (dexoptNeeded=1) on: /data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk pkg=com.queqiao.app.test isa=x86_64 dexoptFlags=boot_complete,debuggable,public target-filter=quicken oatDir=/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/oat sharedLibraries=PCL[/system/framework/android.test.mock.jar:/system/framework/android.test.runner.jar]
+12-05 13:31:06.095  2774  2774 W dex2oat : Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:06.096  2774  2774 I dex2oat : /system/bin/dex2oat --input-vdex-fd=-1 --output-vdex-fd=10 --compiler-filter=quicken --debuggable --classpath-dir=/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ== --class-loader-context=PCL[/system/framework/android.test.mock.jar:/system/framework/android.test.runner.jar]
+12-05 13:31:06.536  2774  2774 I dex2oat : Explicit concurrent copying GC freed 8353(1189KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 72KB/1608KB, paused 423us total 2.292ms
+12-05 13:31:06.540  2774  2774 I dex2oat : Explicit concurrent copying GC freed 86(31KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 73KB/1609KB, paused 416us total 2.052ms
+12-05 13:31:06.543  2774  2774 I dex2oat : Explicit concurrent copying GC freed 14(15KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 73KB/1609KB, paused 482us total 2.138ms
+12-05 13:31:06.573  2774  2774 I dex2oat : Explicit concurrent copying GC freed 351(46KB) AllocSpace objects, 0(0B) LOS objects, 95% free, 75KB/1611KB, paused 428us total 2.172ms
+12-05 13:31:06.590  2774  2774 I dex2oat : dex2oat took 495.086ms (788.255ms cpu) (threads: 2) arena alloc=639KB (655256B) java alloc=75KB (76848B) native alloc=1446KB (1481352B) free=3MB (3237240B)
+12-05 13:31:06.616  1510  1510 D installd: Applied hard quotas for 10060
+12-05 13:31:06.617  1599  1656 D PackageManager: Ephemeral installer not found with new action; try old one
+12-05 13:31:06.617  1599  1656 D PackageManager: Clear ephemeral installer activity
+12-05 13:31:06.617  1599  1656 V BackupManagerService: restoreAtInstall pkg=com.queqiao.app.test token=2 restoreSet=0
+12-05 13:31:06.617  1599  1656 V BackupManagerService: Finishing install immediately
+12-05 13:31:06.618  1510  1510 E         : Couldn't opendir /data/app/vmdl1461661488.tmp: No such file or directory
+12-05 13:31:06.618  1510  1510 E installd: Failed to delete /data/app/vmdl1461661488.tmp: No such file or directory
+12-05 13:31:06.631  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000010
+12-05 13:31:06.638  1599  1599 I Telecom : DefaultDialerCache: Refreshing default dialer for user 0: now com.android.dialer: DDC.oR@AGU
+12-05 13:31:06.643  1599  1988 W BroadcastQueue: Background execution not allowed: receiving Intent { act=android.intent.action.PACKAGE_ADDED dat=package:com.queqiao.app.test flg=0x4000010 (has extras) } to com.svox.pico/.VoiceDataInstallerReceiver
+12-05 13:31:06.658  1881  1881 D CarrierSvcBindHelper: No carrier app for: 0
+12-05 13:31:06.658  1599  1635 D AutofillManagerServiceImpl: Reset component for user 0
+12-05 13:31:06.658  1599  1635 D AutofillManagerServiceImpl: Reset component for user 0
+12-05 13:31:06.658  1599  1639 D AutofillUI: destroySaveUiUiThread(): already destroyed
+12-05 13:31:06.658  1599  1635 W VoiceInteractionManagerService: no available voice recognition services found for user 0
+12-05 13:31:06.664  1881  1881 D ImsResolver: maybeAddedImsService, packageName: com.queqiao.app.test
+12-05 13:31:06.664  1881  1881 D CarrierConfigLoader: mHandler: 9 phoneId: 0
+12-05 13:31:06.775  2785  2785 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-05 13:31:06.804  2785  2785 W app_process: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:06.807  2785  2785 I app_process: The ClassLoaderContext is a special shared library.
+12-05 13:31:06.819  2785  2785 D AndroidRuntime: Calling main entry com.android.commands.am.Am
+12-05 13:31:06.821  1599  1988 I ActivityManager: Force stopping com.queqiao.app appid=10059 user=0: start instr
+12-05 13:31:06.826  2799  2799 I zygote64: Late-enabling -Xcheck:jni
+12-05 13:31:06.831  2799  2799 W zygote64: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:06.832  1599  1988 I ActivityManager: Start proc 2799:com.queqiao.app/u0a59 for added application com.queqiao.app
+12-05 13:31:06.844  2799  2799 I zygote64: The ClassLoaderContext is a special shared library.
+12-05 13:31:06.844  2799  2799 I zygote64: The ClassLoaderContext is a special shared library.
+12-05 13:31:06.845  2799  2799 W zygote64: ClassLoaderContext classpath element mismatch for position 0. expected=/system/framework/android.test.mock.jar, found=/system/framework/android.test.runner.jar (PCL[/system/framework/android.test.mock.jar*1065265343:/system/framework/android.test.runner.jar*1742119008] | PCL[/system/framework/android.test.runner.jar*1742119008:/system/framework/android.test.mock.jar*1065265343])
+12-05 13:31:06.845  2799  2799 W zygote64: Found duplicate classes, falling back to extracting from APK : /data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk
+12-05 13:31:06.845  2799  2799 W zygote64: NOTE: This wastes RAM and hurts startup performance.
+12-05 13:31:06.845  2799  2799 W zygote64: Found duplicated class when checking oat files: 'Ljunit/runner/BaseTestRunner;' in /data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk and /system/framework/android.test.runner.jar
+12-05 13:31:06.845  2799  2799 W zygote64: 
+12-05 13:31:06.878  2799  2799 W zygote64: ClassLoaderContext classpath size mismatch for position 0. expected=0, found=6 (PCL[] | PCL[/system/framework/android.test.runner.jar*1742119008:/system/framework/android.test.mock.jar*1065265343:/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk*1032365905:/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk!classes2.dex*2866233345:/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk!classes3.dex*659763845:/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk!classes4.dex*1394648866])
+12-05 13:31:06.885  2799  2799 W System  : ClassLoader referenced unknown path: 
+12-05 13:31:06.894  2799  2799 I AndroidJUnitRunner: newApplication android.app.Application
+12-05 13:31:06.911  2799  2799 I AndroidJUnitRunner: onCreate Bundle[mParcelledData.dataSize=452]
+12-05 13:31:06.914  2799  2799 D AndroidJUnitRunner: Use the raw file system for managing file I/O.
+12-05 13:31:06.927  2799  2799 V TestEventClient: No service name argument was given (testDiscoveryService, testRunEventService or orchestratorService)
+12-05 13:31:06.928  2799  2815 D AndroidJUnitRunner: onStart is called.
+12-05 13:31:06.942  2799  2815 D TestRequestBuilder: Using class path scanning to discover tests
+12-05 13:31:06.942  2799  2815 I TestRequestBuilder: Scanning classpath to find tests in paths [/data/app/com.queqiao.app.test-2QOPIO0Cx-_JbIC9ID_rSQ==/base.apk]
+12-05 13:31:06.943  2799  2815 W zygote64: Opening an oat file without a class loader. Are you using the deprecated DexFile APIs?
+12-05 13:31:07.070  2799  2804 I zygote64: Do partial code cache collection, code=30KB, data=19KB
+12-05 13:31:07.070  2799  2804 I zygote64: After code cache collection, code=30KB, data=19KB
+12-05 13:31:07.070  2799  2804 I zygote64: Increasing code cache capacity to 128KB
+12-05 13:31:07.153  2799  2815 I TestRunner: run started: 3 tests
+12-05 13:31:07.156  2799  2815 I TestRunner: started: receivedFilesGoWhereThePhoneShowsThemAndOpenInOtherApps(com.queqiao.app.FilesStorageTest)
+12-05 13:31:07.168  2799  2815 I TestRunner: finished: receivedFilesGoWhereThePhoneShowsThemAndOpenInOtherApps(com.queqiao.app.FilesStorageTest)
+12-05 13:31:07.169  2799  2815 I TestRunner: started: theButtonsKeepTheRailsWidthWhateverTheOtherEdgesTake(com.queqiao.app.RailInsetsTest)
+12-05 13:31:07.200  2799  2815 W FileTestStorage: Output properties is not supported.
+12-05 13:31:07.202  2799  2815 I Tracing : Tracer added: class androidx.test.platform.tracing.AndroidXTracer
+12-05 13:31:07.215  2799  2799 D EventInjectionStrategy: Creating injection strategy with input manager.
+12-05 13:31:07.227  2799  2815 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@9edf872]
+12-05 13:31:07.241  2799  2815 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-05 13:31:07.246  1599  1988 I ActivityManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x14008000 cmp=com.queqiao.app/androidx.activity.ComponentActivity} from uid 10059
+12-05 13:31:07.259  1599  2185 D AutofillManagerServiceImpl: Reset component for user 0
+12-05 13:31:07.265  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: PRE_ON_CREATE
+12-05 13:31:07.266  2799  2799 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-05 13:31:07.282  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: CREATED
+12-05 13:31:07.282  2799  2799 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=androidx.activity.ComponentActivity@1a39204
+12-05 13:31:07.283  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: STARTED
+12-05 13:31:07.283  2799  2799 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=androidx.activity.ComponentActivity@1a39204
+12-05 13:31:07.285  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: RESUMED
+12-05 13:31:07.285  2799  2799 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=androidx.activity.ComponentActivity@1a39204
+12-05 13:31:07.286  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.292  1407  2225 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.294  2799  2819 D OpenGLRenderer: HWUI GL Pipeline
+12-05 13:31:07.308  2184  2251 D EGL_emulation: eglMakeCurrent: 0x7fdbf583c0c0: ver 3 0 (tinfo 0x7fdbfebbc300)
+12-05 13:31:07.312  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.313  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.313  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.318  2799  2819 D         : HostConnection::get() New Host Connection established 0x7fdc01641300, tid 2819
+12-05 13:31:07.325  2799  2819 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:31:07.325  2799  2819 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:31:07.325  2799  2819 D OpenGLRenderer: Swap behavior 1
+12-05 13:31:07.326  2799  2819 D EGL_emulation: eglCreateContext: 0x7fdc0163d220: maj 3 min 0 rcv 3
+12-05 13:31:07.328  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:07.329  1407  1427 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.334  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:07.462  1599  1646 I ActivityManager: Displayed com.queqiao.app/androidx.activity.ComponentActivity: +207ms
+12-05 13:31:07.463  2184  2184 I zygote64: Deoptimizing int android.support.v7.widget.ChildHelper.getChildCount() due to JIT inline cache
+12-05 13:31:07.604  2799  2804 I zygote64: Do partial code cache collection, code=60KB, data=37KB
+12-05 13:31:07.605  2799  2804 I zygote64: After code cache collection, code=60KB, data=37KB
+12-05 13:31:07.605  2799  2804 I zygote64: Increasing code cache capacity to 256KB
+12-05 13:31:07.654  1599  1988 I ActivityManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.queqiao.app.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity} from uid 10059
+12-05 13:31:07.659  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: PAUSED
+12-05 13:31:07.659  2799  2799 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=androidx.activity.ComponentActivity@1a39204
+12-05 13:31:07.667  2821  2821 I zygote64: Late-enabling -Xcheck:jni
+12-05 13:31:07.673  1599  1782 I ActivityManager: Start proc 2821:com.queqiao.app.test/u0a60 for activity com.queqiao.app.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity
+12-05 13:31:07.673  2821  2821 W zygote64: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:07.688  2821  2821 I zygote64: The ClassLoaderContext is a special shared library.
+12-05 13:31:07.688  2821  2821 I zygote64: The ClassLoaderContext is a special shared library.
+12-05 13:31:07.693  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.712  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:07.712  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.721  1768  2314 D         : HostConnection::get() New Host Connection established 0x7fdc01665940, tid 2314
+12-05 13:31:07.737  1599  1742 D OpenGLRenderer: HWUI GL Pipeline
+12-05 13:31:07.744  1407  2225 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.744  2821  2837 D OpenGLRenderer: HWUI GL Pipeline
+12-05 13:31:07.748  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: STOPPED
+12-05 13:31:07.748  2799  2799 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=androidx.activity.ComponentActivity@1a39204
+12-05 13:31:07.751  1407  2225 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.752  1599  2838 D         : HostConnection::get() New Host Connection established 0x7fdbee32ab00, tid 2838
+12-05 13:31:07.754  1599  2838 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:31:07.754  1599  2838 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:31:07.754  1599  2838 D OpenGLRenderer: Swap behavior 1
+12-05 13:31:07.755  1599  2838 D EGL_emulation: eglCreateContext: 0x7fdbec681fa0: maj 3 min 0 rcv 3
+12-05 13:31:07.756  2799  2799 D LifecycleMonitor: Lifecycle status change: androidx.activity.ComponentActivity@1a39204 in: DESTROYED
+12-05 13:31:07.757  1599  2838 D EGL_emulation: eglMakeCurrent: 0x7fdbec681fa0: ver 3 0 (tinfo 0x7fdbea3d0820)
+12-05 13:31:07.758  2799  2799 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-05 13:31:07.765  1407  2225 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.772  2821  2837 D         : HostConnection::get() New Host Connection established 0x7fdc01639000, tid 2837
+12-05 13:31:07.774  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.774  2821  2837 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:31:07.774  2821  2837 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:31:07.774  2821  2837 D OpenGLRenderer: Swap behavior 1
+12-05 13:31:07.777  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.778  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.778  2821  2837 D EGL_emulation: eglCreateContext: 0x7fdc0163c640: maj 3 min 0 rcv 3
+12-05 13:31:07.783  2821  2837 D EGL_emulation: eglMakeCurrent: 0x7fdc0163c640: ver 3 0 (tinfo 0x7fdc0160d3c0)
+12-05 13:31:07.789  1407  2225 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:07.802  2799  2815 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@9edf872]
+12-05 13:31:07.804  2799  2815 I TestRunner: finished: theButtonsKeepTheRailsWidthWhateverTheOtherEdgesTake(com.queqiao.app.RailInsetsTest)
+12-05 13:31:07.807  2799  2815 I TestRunner: started: logInConnectControlDisconnect(com.queqiao.app.SessionTest)
+12-05 13:31:07.886  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.888  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.890  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:07.903  2821  2837 D EGL_emulation: eglMakeCurrent: 0x7fdc0163c640: ver 3 0 (tinfo 0x7fdc0160d3c0)
+12-05 13:31:07.905  1599  2838 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:31:07.905  1599  2838 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:31:07.905  1599  2838 D OpenGLRenderer: Swap behavior 1
+12-05 13:31:07.908  1599  2838 D EGL_emulation: eglCreateContext: 0x7fdbec6820e0: maj 3 min 0 rcv 3
+12-05 13:31:07.910  1599  2838 D EGL_emulation: eglMakeCurrent: 0x7fdbec6820e0: ver 3 0 (tinfo 0x7fdbea3d0820)
+12-05 13:31:07.917  2184  2251 D EGL_emulation: eglMakeCurrent: 0x7fdbf583c0c0: ver 3 0 (tinfo 0x7fdbfebbc300)
+12-05 13:31:07.927  1599  1692 I WindowManager: Failed to capture screenshot of Token{943058c ActivityRecord{42c5abf u0 com.queqiao.app.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity t6 f}} appWin=Window{67ab454 u0 com.queqiao.app.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity} drawState=1
+12-05 13:31:07.927  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 208896
+12-05 13:31:07.935  1768  1780 D         : HostConnection::get() New Host Connection established 0x7fdbf433cc40, tid 1780
+12-05 13:31:07.949  2799  2815 D IdlingRegistry: Registering idling resources: [androidx.compose.ui.test.EspressoLink@9cfd2d9]
+12-05 13:31:07.955  2799  2815 W Settings: Setting always_finish_activities has moved from android.provider.Settings.System to android.provider.Settings.Global, returning read-only value.
+12-05 13:31:07.959  1599  1783 I ActivityManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10008000 cmp=com.queqiao.app/.MainActivity} from uid 10059
+12-05 13:31:07.970  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: PRE_ON_CREATE
+12-05 13:31:07.971  2799  2799 V ActivityScenario: Activity lifecycle changed event received but ignored because the reported transition was not ON_CREATE while the last known transition was PRE_ON_CREATE
+12-05 13:31:08.010  2799  2799 I VideoCapabilities: Unsupported profile 4 for video/mp4v-es
+12-05 13:31:08.028  1599  2693 D ConnectivityService: requestNetwork for uid/pid:10059/2799 NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ]
+12-05 13:31:08.029  1599  1723 D WIFI    : got request NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ] with score 50
+12-05 13:31:08.030  1599  1723 D WIFI_UT : got request NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ] with score 50
+12-05 13:31:08.030  1881  1881 D PhoneSwitcherNetworkRequstListener: got request NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ] with score 50
+12-05 13:31:08.040  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: CREATED
+12-05 13:31:08.040  2799  2799 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=com.queqiao.app.MainActivity@c95702
+12-05 13:31:08.040  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: STARTED
+12-05 13:31:08.040  2799  2799 V ActivityScenario: Update currentActivityStage to STARTED, currentActivity=com.queqiao.app.MainActivity@c95702
+12-05 13:31:08.042  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: RESUMED
+12-05 13:31:08.042  2799  2799 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=com.queqiao.app.MainActivity@c95702
+12-05 13:31:08.108  2821  2837 D EGL_emulation: eglMakeCurrent: 0x7fdc0163c640: ver 3 0 (tinfo 0x7fdc0160d3c0)
+12-05 13:31:08.131  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:08.166  2184  2251 D EGL_emulation: eglMakeCurrent: 0x7fdbf583c0c0: ver 3 0 (tinfo 0x7fdbfebbc300)
+12-05 13:31:08.170  2799  2799 W zygote64: Class androidx.compose.runtime.snapshots.SnapshotStateList failed lock verification and will run slower.
+12-05 13:31:08.170  2799  2799 W zygote64: Common causes for lock verification issues are non-optimized dex code
+12-05 13:31:08.170  2799  2799 W zygote64: and incorrect proguard optimizations.
+12-05 13:31:08.228  2799  2804 I zygote64: Do full code cache collection, code=123KB, data=101KB
+12-05 13:31:08.228  2799  2804 I zygote64: After code cache collection, code=101KB, data=62KB
+12-05 13:31:08.258  2799  2804 I zygote64: Do partial code cache collection, code=105KB, data=92KB
+12-05 13:31:08.258  2799  2804 I zygote64: After code cache collection, code=105KB, data=93KB
+12-05 13:31:08.258  2799  2804 I zygote64: Increasing code cache capacity to 512KB
+12-05 13:31:08.260  2799  2804 I zygote64: Compiler allocated 6MB to compile void androidx.compose.material3.OutlinedTextFieldKt.OutlinedTextFieldLayout(androidx.compose.ui.Modifier, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function3, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, boolean, float, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, androidx.compose.foundation.layout.PaddingValues, androidx.compose.runtime.Composer, int, int)
+12-05 13:31:08.372  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:08.373  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:08.374  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:08.408  2799  2804 I zygote64: Do full code cache collection, code=250KB, data=221KB
+12-05 13:31:08.409  2799  2804 I zygote64: After code cache collection, code=203KB, data=152KB
+12-05 13:31:08.435  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:08.745  1599  1646 I ActivityManager: Displayed com.queqiao.app/.MainActivity: +783ms (total +1s83ms)
+12-05 13:31:08.764  2184  2184 I zygote64: Deoptimizing int android.support.v7.widget.RecyclerView$5.getChildCount() due to JIT inline cache
+12-05 13:31:08.764  2184  2251 W OpenGLRenderer: Incorrectly called buildLayer on View: ShortcutAndWidgetContainer, destroying layer...
+12-05 13:31:08.775  1749  1749 W RichInputMethodSubtype: Can't find emoji subtype
+12-05 13:31:08.775  1749  1749 W RichInputMethodSubtype: No input method subtype found; returning dummy subtype: Multi-lingual subtype: android.view.inputmethod.InputMethodSubtype@d78b2ed0, zz
+12-05 13:31:08.821  2799  2804 I zygote64: Do partial code cache collection, code=225KB, data=202KB
+12-05 13:31:08.821  2799  2804 I zygote64: After code cache collection, code=225KB, data=202KB
+12-05 13:31:08.821  2799  2804 I zygote64: Increasing code cache capacity to 1024KB
+12-05 13:31:08.831  2799  2804 I zygote64: Compiler allocated 7MB to compile void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.runtime.Composer, int, int, int)
+12-05 13:31:08.865  1749  1755 I zygote64: Do partial code cache collection, code=30KB, data=22KB
+12-05 13:31:08.869  1749  1755 I zygote64: After code cache collection, code=22KB, data=19KB
+12-05 13:31:08.869  1749  1755 I zygote64: Increasing code cache capacity to 128KB
+12-05 13:31:08.887  2799  2804 I zygote64: Compiler allocated 10MB to compile void com.queqiao.app.MainActivityKt.LoginScreen(com.queqiao.app.Engine, androidx.compose.runtime.Composer, int)
+12-05 13:31:08.935  1749  1749 I EmojiCategory: Last Emoji category id is 8
+12-05 13:31:08.941  1749  1749 W ViewPager: Requested offscreen page limit 0 too small; defaulting to 1
+12-05 13:31:08.948  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:31:08.996  1749  1755 I zygote64: Do partial code cache collection, code=61KB, data=44KB
+12-05 13:31:08.996  1749  1755 I zygote64: After code cache collection, code=53KB, data=41KB
+12-05 13:31:08.996  1749  1755 I zygote64: Increasing code cache capacity to 256KB
+12-05 13:31:09.008  1407  2005 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:09.009  1749  2869 D OpenGLRenderer: HWUI GL Pipeline
+12-05 13:31:09.017  2799  2804 I zygote64: Compiler allocated 8MB to compile void androidx.compose.material3.internal.TextFieldImplKt.CommonDecorationBox(androidx.compose.material3.internal.TextFieldType, java.lang.String, kotlin.jvm.functions.Function2, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, boolean, boolean, boolean, androidx.compose.foundation.interaction.InteractionSource, androidx.compose.foundation.layout.PaddingValues, androidx.compose.material3.TextFieldColors, kotlin.jvm.functions.Function2, androidx.compose.runtime.Composer, int, int, int)
+12-05 13:31:09.085  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 790528
+12-05 13:31:09.086  1749  2869 D         : HostConnection::get() New Host Connection established 0x7fdbfeb14c00, tid 2869
+12-05 13:31:09.086  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 790528
+12-05 13:31:09.088  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 790528
+12-05 13:31:09.093  1749  2869 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:31:09.093  1749  2869 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:31:09.093  1749  2869 D OpenGLRenderer: Swap behavior 1
+12-05 13:31:09.096  1749  2869 D EGL_emulation: eglCreateContext: 0x7fdbf4cef060: maj 3 min 0 rcv 3
+12-05 13:31:09.098  1749  2869 D EGL_emulation: eglMakeCurrent: 0x7fdbf4cef060: ver 3 0 (tinfo 0x7fdbfea65ec0)
+12-05 13:31:09.101  1407  1429 E SurfaceFlinger: ro.sf.lcd_density must be defined as a build property
+12-05 13:31:09.120  1749  2869 D EGL_emulation: eglMakeCurrent: 0x7fdbf4cef060: ver 3 0 (tinfo 0x7fdbfea65ec0)
+12-05 13:31:09.174  2799  2804 I zygote64: Compiler allocated 4MB to compile boolean androidx.compose.runtime.snapshots.SnapshotStateObserver$ObservedScopeMap.recordInvalidation(java.util.Set)
+12-05 13:31:09.185  2799  2804 I zygote64: Do full code cache collection, code=505KB, data=465KB
+12-05 13:31:09.185  2799  2804 I zygote64: After code cache collection, code=427KB, data=374KB
+12-05 13:31:09.501  1407  1427 D PermissionCache: checking android.permission.READ_FRAME_BUFFER for uid=2000 => granted (82 us)
+12-05 13:31:09.507  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:09.509  2785  2845 D         : HostConnection::get() New Host Connection established 0x7020c5431d60, tid 2845
+12-05 13:31:09.703  2799  2804 I zygote64: Do partial code cache collection, code=503KB, data=480KB
+12-05 13:31:09.704  2799  2804 I zygote64: After code cache collection, code=503KB, data=481KB
+12-05 13:31:09.704  2799  2804 I zygote64: Increasing code cache capacity to 2MB
+12-05 13:31:09.804  2799  2799 W IInputConnectionWrapper: getTextAfterCursor on inactive InputConnection
+12-05 13:31:09.807  2799  2799 W IInputConnectionWrapper: getTextBeforeCursor on inactive InputConnection
+12-05 13:31:09.808  2799  2799 W IInputConnectionWrapper: getTextAfterCursor on inactive InputConnection
+12-05 13:31:09.810  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:31:09.948  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:31:10.146  1749  1755 I zygote64: Do full code cache collection, code=125KB, data=80KB
+12-05 13:31:10.147  1749  1755 I zygote64: After code cache collection, code=98KB, data=57KB
+12-05 13:31:10.168  1599  1636 I ActivityManager: Waited long enough for: ServiceRecord{44f5c16 u0 com.android.calendar/.alerts.InitAlarmsService}
+12-05 13:31:10.426  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:31:10.441  2799  2804 I zygote64: Do full code cache collection, code=1005KB, data=836KB
+12-05 13:31:10.446  2799  2804 I zygote64: After code cache collection, code=1005KB, data=757KB
+12-05 13:31:10.572  2799  2804 I zygote64: Do partial code cache collection, code=1006KB, data=770KB
+12-05 13:31:10.572  2799  2804 I zygote64: After code cache collection, code=1006KB, data=770KB
+12-05 13:31:10.572  2799  2804 I zygote64: Increasing code cache capacity to 3MB
+12-05 13:31:10.700  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:31:11.624  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:11.739  1749  1749 I LatinIME: Starting input. Cursor position = 32,32
+12-05 13:31:11.790  2799  2799 W queqiao-mobile: type=1400 audit(0.0:8): avc: denied { read } for name="hostname" dev="proc" ino=5872 scontext=u:r:untrusted_app:s0:c512,c768 tcontext=u:object_r:proc:s0 tclass=file permissive=0
+12-05 13:31:11.904  1599  1746 E TaskPersister: File error accessing recents directory (directory doesn't exist?).
+12-05 13:31:11.976  1749  2869 D EGL_emulation: eglMakeCurrent: 0x7fdbf4cef060: ver 3 0 (tinfo 0x7fdbfea65ec0)
+12-05 13:31:12.228  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:12.228Z[Etc/UTC]
+12-05 13:31:12.228  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:12.228Z[Etc/UTC]
+12-05 13:31:12.229  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:12.229  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:12.235  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:12.238  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:12.675  2799  2878 D ProfileInstaller: Installing profile for com.queqiao.app
+12-05 13:31:12.760  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:12.844  1768  2500 W System  : ClassLoader referenced unknown path: 
+12-05 13:31:12.861  1768  1768 I zygote64: Deoptimizing void com.android.systemui.statusbar.ViewTransformationHelper.setVisible(boolean) due to JIT inline cache
+12-05 13:31:12.922  2799  2883 D         : HostConnection::get() New Host Connection established 0x7fdc016411e0, tid 2883
+12-05 13:31:12.924  1599  1621 I WifiService: acquireWifiLock uid=10059 lockMode=3
+12-05 13:31:12.935  2799  2883 D EGL_emulation: eglCreateContext: 0x7fdc0163e940: maj 3 min 0 rcv 3
+12-05 13:31:12.937  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:31:12.952  1599  1988 D AlarmManagerService: Kernel timezone updated to 0 minutes west of GMT
+12-05 13:31:12.954  1599  1988 D AlarmManagerService: Setting time of day to sec=1796477476
+12-05 13:31:16.007  1599  1988 W AlarmManagerService: Unable to set rtc to 1796477476: No such device
+12-05 13:31:16.012  1599  1599 D ConditionProviders.SCP: onReceive android.intent.action.TIME_SET
+12-05 13:31:16.012  1599  1599 D ConditionProviders.SCP: notifyCondition condition://android/schedule?days=6.7&start=23.30&end=10.0&exitAtAlarm=false STATE_FALSE reason=!meetsSchedule
+12-05 13:31:16.012  1599  1599 D ConditionProviders.SCP: notifyCondition condition://android/schedule?days=1.2.3.4.5&start=22.0&end=7.0&exitAtAlarm=false STATE_FALSE reason=!meetsSchedule
+12-05 13:31:16.013  1599  1599 D ConditionProviders.SCP: Scheduling evaluate for Sat Dec 05 22:00:00 GMT+00:00 2026 (1796508000000), in +8h28m43s988ms, now=Sat Dec 05 13:31:16 GMT+00:00 2026 (1796477476012)
+12-05 13:31:16.019  1599  1635 I UsageStatsService: Time changed in UsageStats by 3 seconds
+12-05 13:31:16.019  1599  1635 I UsageStatsService: User[0] Flushing usage stats to disk
+12-05 13:31:16.040  1599  1635 I UsageStatsDatabase: Time changed by +3s52ms. files deleted: 0 files moved: 4
+12-05 13:31:16.041  1599  1635 I UsageStatsService: User[0] Rollover scheduled @ 2026-12-06 13:30:53(1796563853286)
+12-05 13:31:16.051  2106  2106 I AlarmClock: AlarmInitReceiver android.intent.action.TIME_SET
+12-05 13:31:16.059  2106  2228 I AlarmClock: Fixing alarm instances
+12-05 13:31:16.070  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:16.072  2799  2858 I QueqiaoNet: ICE Checking
+12-05 13:31:16.077  2799  2858 I QueqiaoNet: ICE Connected
+12-05 13:31:16.077  2799  2858 I QueqiaoNet: DTLS out 201 bytes [hs1], 192.168.200.2:54701 -> 10.1.0.247:38365
+12-05 13:31:16.083  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:31:16.084  2799  2858 I QueqiaoNet: DTLS in 718 bytes [hs2 hs11 hs12 hs13 hs14], 10.1.0.247:38365 -> 192.168.200.2:54701
+12-05 13:31:16.087  2106  2228 V AlarmClock: AlarmInitReceiver finished
+12-05 13:31:16.088  2799  2858 I QueqiaoNet: DTLS out 623 bytes [hs11 hs16 hs15 ccs enc22], 192.168.200.2:54701 -> 10.1.0.247:38365
+12-05 13:31:16.101  2799  2858 I QueqiaoNet: DTLS in 634 bytes [hs4 ccs enc22], 10.1.0.247:38365 -> 192.168.200.2:54701
+12-05 13:31:16.101  2799  2858 I QueqiaoNet: DTLS out 77 bytes [enc23], 192.168.200.2:54701 -> 10.1.0.247:38365
+12-05 13:31:16.121  2106  2106 I DigitalWidgetProvider: onReceive: Intent { act=android.intent.action.TIME_SET flg=0x25200010 cmp=com.android.deskclock/com.android.alarmclock.DigitalAppWidgetProvider }
+12-05 13:31:16.148  2799  2858 I QueqiaoNet: files: QUIC connected
+12-05 13:31:16.155  2799  2810 I zygote64: Background concurrent copying GC freed 72868(3MB) AllocSpace objects, 0(0B) LOS objects, 32% free, 12MB/18MB, paused 679us total 201.262ms
+12-05 13:31:16.171  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:16.183  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:16.191  2799  2804 I zygote64: JIT allocated 74KB for stack maps of void com.queqiao.app.MainActivityKt.SessionScreen(com.queqiao.app.Engine, com.queqiao.app.Device, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:31:16.194  2799  2804 I zygote64: Compiler allocated 17MB to compile void com.queqiao.app.MainActivityKt.SessionScreen(com.queqiao.app.Engine, com.queqiao.app.Device, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:31:16.243  2799  2881 I Queqiao : decoders for video/avc: OMX.google.h264.decoder
+12-05 13:31:16.249  2799  2891 I OMXClient: Treble IOmx obtained
+12-05 13:31:16.250  1539  1945 I OMXMaster: makeComponentInstance(OMX.google.h264.decoder) in omx@1.0-service process
+12-05 13:31:16.263  2799  2881 I Queqiao : decoder OMX.google.h264.decoder: priority=0
+12-05 13:31:16.264  2799  2890 D SurfaceUtils: connecting to surface 0x7fdc01663010, reason connectToSurface
+12-05 13:31:16.264  2799  2890 I MediaCodec: [OMX.google.h264.decoder] setting surface generation to 2866177
+12-05 13:31:16.264  2799  2890 D SurfaceUtils: disconnecting from surface 0x7fdc01663010, reason connectToSurface(reconnect)
+12-05 13:31:16.264  2799  2890 D SurfaceUtils: connecting to surface 0x7fdc01663010, reason connectToSurface(reconnect)
+12-05 13:31:16.264  1539  1809 E OMXNodeInstance: getExtensionIndex(0xe7520c00:google.h264.decoder, OMX.google.android.index.enableAndroidNativeBuffers) ERROR: UnsupportedIndex(0x8000101a)
+12-05 13:31:16.264  2799  2891 E ACodec  : [OMX.google.h264.decoder] setPortMode on output to DynamicANWBuffer failed w/ err -1010
+12-05 13:31:16.265  1539  1572 W OMXNodeInstance: [0xe7520c00:google.h264.decoder] component does not support metadata mode; using fallback
+12-05 13:31:16.265  1539  1809 D SoftVideoDecoderOMXComponent: Color Aspects preference: 1 
+12-05 13:31:16.266  1539  1945 E OMXNodeInstance: setConfig(0xe7520c00:google.h264.decoder, ConfigPriority(0x6f800002)) ERROR: UnsupportedIndex(0x8000101a)
+12-05 13:31:16.266  2799  2891 I ACodec  : codec does not support config priority (err -1010)
+12-05 13:31:16.266  1539  1572 E OMXNodeInstance: getConfig(0xe7520c00:google.h264.decoder, ConfigAndroidVendorExtension(0x6f100004)) ERROR: UnsupportedIndex(0x8000101a)
+12-05 13:31:16.267  1539  1572 E OMXNodeInstance: getConfig(0xe7520c00:google.h264.decoder, ??(0x7f000003)) ERROR: UnsupportedSetting(0x80001019)
+12-05 13:31:16.271  1386  1386 W /system/bin/hw/android.hidl.allocator@1.0-service: ashmem_create_region(1382400) returning hidl_memory(0x738e7d82b2e0, 1382400)
+12-05 13:31:16.284  1386  1386 I chatty  : uid=1000(system) allocator@1.0-s identical 14 lines
+12-05 13:31:16.284  1386  1386 W /system/bin/hw/android.hidl.allocator@1.0-service: ashmem_create_region(1382400) returning hidl_memory(0x738e7d82b2e0, 1382400)
+12-05 13:31:16.289  2799  2881 I Queqiao : decoding video/avc 1280x720 with OMX.google.h264.decoder
+12-05 13:31:16.306  1539  2893 D SoftVideoDecoderOMXComponent: Color Aspects preference: 1 
+12-05 13:31:16.318  1539  1945 E OMXNodeInstance: getConfig(0xe7520c00:google.h264.decoder, ??(0x7f000003)) ERROR: UnsupportedSetting(0x80001019)
+12-05 13:31:16.457  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 57344
+12-05 13:31:16.458  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 1 line
+12-05 13:31:16.459  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 57344
+12-05 13:31:16.468  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:16.504  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:16.539  2799  2890 D MediaCodec: [OMX.google.h264.decoder] setting dataspace on output surface to #104
+12-05 13:31:16.544  2799  2890 W GrallocMapperPassthrough: buffer descriptor with invalid usage bits 0x2000
+12-05 13:31:16.544  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 1384448
+12-05 13:31:16.598  2799  2890 D         : HostConnection::get() New Host Connection established 0x7fdc016421a0, tid 2890
+12-05 13:31:16.690  2799  2890 D SoftwareRenderer: setting dataspace on output surface to #104
+12-05 13:31:16.775  2799  2890 W GrallocMapperPassthrough: buffer descriptor with invalid usage bits 0x2000
+12-05 13:31:16.775  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 1384448
+12-05 13:31:17.038  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:17.072  2799  2858 I QueqiaoNet: path round trip (STUN), shortest so far: 1.2 ms
+12-05 13:31:17.072  2799  2858 I QueqiaoNet: video in: 85 packets, 0 NACKs and 1 PLIs sent, loss 0.0 %
+12-05 13:31:18.072  2799  2858 I QueqiaoNet: path round trip (STUN), shortest so far: 1.1 ms
+12-05 13:31:18.261  1599  1988 D WificondControl: Scan result ready event
+12-05 13:31:18.268  1599  1723 W WifiConfigManager: Looking up network with invalid networkId -1
+12-05 13:31:18.269  1599  1723 W WifiConfigManager: Looking up network with invalid networkId -1
+12-05 13:31:18.269  1599  1723 D WifiStateMachine: CMD_START_CONNECT sup state UninitializedState my state DisconnectedState nid=0 roam=false
+12-05 13:31:18.270  1538  1538 W wificond: Scan is not started. Ignore abort request
+12-05 13:31:18.270  1599  1723 D SupplicantStaIfaceHal: connectToNetwork "AndroidWifi"NONE
+12-05 13:31:18.270  1599  1723 I SupplicantStaIfaceHal: addSupplicantStaNetwork via HIDL
+12-05 13:31:18.278  1946  1946 I wpa_supplicant: wlan0: SME: Trying to authenticate with 02:00:00:00:01:00 (SSID='AndroidWifi' freq=2447 MHz)
+12-05 13:31:18.284  1669  1669 I hostapd : wlan1: STA 02:00:00:44:55:66 IEEE 802.11: authenticated
+12-05 13:31:18.284  1669  1669 I hostapd : wlan1: STA 02:00:00:44:55:66 IEEE 802.11: authenticated
+12-05 13:31:18.285  1946  1946 I wpa_supplicant: wlan0: Trying to associate with 02:00:00:00:01:00 (SSID='AndroidWifi' freq=2447 MHz)
+12-05 13:31:18.292  1669  1669 I hostapd : wlan1: STA 02:00:00:44:55:66 IEEE 802.11: associated (aid 1)
+12-05 13:31:18.292  1669  1669 I hostapd : wlan1: STA 02:00:00:44:55:66 IEEE 802.11: associated (aid 1)
+12-05 13:31:18.292  1669  1669 I hostapd : wlan1: AP-STA-CONNECTED 02:00:00:44:55:66
+12-05 13:31:18.296  1946  1946 I wpa_supplicant: wlan0: Associated with 02:00:00:00:01:00
+12-05 13:31:18.296  1946  1946 I wpa_supplicant: wlan0: CTRL-EVENT-CONNECTED - Connection to 02:00:00:00:01:00 completed [id=0 id_str=%7B%22configKey%22%3A%22%5C%22AndroidWifi%5C%22NONE%22%2C%22creatorUid%22%3A%221000%22%7D]
+12-05 13:31:18.297  1946  1946 I wpa_supplicant: wlan0: CTRL-EVENT-SUBNET-STATUS-UPDATE status=0
+12-05 13:31:18.299  1599  1723 D ConnectivityService: registerNetworkAgent NetworkAgentInfo{ ni{[type: WIFI[], state: CONNECTING/CONNECTING, reason: (unspecified), extra: "AndroidWifi", failover: false, available: true, roaming: false]}  network{101}  nethandle{433808132830}  lp{{LinkAddresses: []  Routes: [] DnsAddresses: [] Domains: null MTU: 0}}  nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN LinkUpBandwidth>=1048576Kbps LinkDnBandwidth>=1048576Kbps]}  Score{20}  everValidated{false}  lastValidated{false}  created{false} lingering{false} explicitlySelected{false} acceptUnvalidated{false} everCaptivePortalDetected{false} lastCaptivePortalDetected{false} clat{null} }
+12-05 13:31:18.299  1599  1727 D ConnectivityService: NetworkAgentInfo [WIFI () - 101] EVENT_NETWORK_INFO_CHANGED, going from null to CONNECTING
+12-05 13:31:18.341  1599  2912 D DhcpClient: Receive thread started
+12-05 13:31:18.344  1599  2910 D DhcpClient: Broadcasting DHCPDISCOVER
+12-05 13:31:18.346  1599  2912 D DhcpClient: Received packet: 02:00:00:44:55:66 OFFER, ip /192.168.232.2, mask /255.255.248.0, DNS servers: /10.0.2.3 , gateways [/192.168.232.1] lease time 1476526080, domain null
+12-05 13:31:18.346  1599  2910 D DhcpClient: Got pending lease: IP address 192.168.232.2/21 Gateway 192.168.232.1  DNS servers: [ 10.0.2.3 ] Domains  DHCP server /192.168.232.1 Vendor info null lease 1476526080 seconds
+12-05 13:31:18.347  1599  2910 D DhcpClient: Broadcasting DHCPREQUEST ciaddr=0.0.0.0 request=192.168.232.2 serverid=192.168.232.1
+12-05 13:31:18.348  1599  2912 D DhcpClient: Received packet: 02:00:00:44:55:66 ACK: your new IP /192.168.232.2, netmask /255.255.248.0, gateways [/192.168.232.1] DNS servers: /10.0.2.3 , lease time 1476526080
+12-05 13:31:18.348  1599  2910 D DhcpClient: Confirmed lease: IP address 192.168.232.2/21 Gateway 192.168.232.1  DNS servers: [ 10.0.2.3 ] Domains  DHCP server /192.168.232.1 Vendor info null lease 1476526080 seconds
+12-05 13:31:18.352  1517  1589 D CommandListener: Setting iface cfg
+12-05 13:31:18.355  1599  1727 D ConnectivityService: NetworkAgentInfo [WIFI () - 101] EVENT_NETWORK_INFO_CHANGED, going from CONNECTING to CONNECTED
+12-05 13:31:18.357  1599  1727 D ConnectivityService: Adding iface wlan0 to network 101
+12-05 13:31:18.361  1599  2910 D DhcpClient: Scheduling renewal in 738263039s
+12-05 13:31:18.361  1599  2910 D DhcpClient: Scheduling rebind in 1291960319s
+12-05 13:31:18.361  1599  2910 D DhcpClient: Scheduling expiry in 1476526079s
+12-05 13:31:18.366  1599  1727 D ConnectivityService: Setting DNS servers for network 101 to [/10.0.2.3]
+12-05 13:31:18.366  1599  1642 I WifiService: requestActivityInfo uid=1000
+12-05 13:31:18.366  1599  1642 I WifiService: reportActivityInfo uid=1000
+12-05 13:31:18.366  1599  1642 I WifiService: getSupportedFeatures uid=1000
+12-05 13:31:18.372  1599  1727 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:18.379  1599  1727 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:18.379  1599  1723 D WifiNetworkAgent: NetworkAgent: Received signal strength thresholds: []
+12-05 13:31:18.378  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.378Z[Etc/UTC]
+12-05 13:31:18.380  1599  1723 E WifiVendorHal: stopRssiMonitoring(l.2156) failed {.code = ERROR_NOT_AVAILABLE, .description = }
+12-05 13:31:18.381  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.381Z[Etc/UTC]
+12-05 13:31:18.381  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:18.382  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:18.386  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:18.389  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:18.398  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.398Z[Etc/UTC]
+12-05 13:31:18.400  1599  2913 D NetworkMonitor/NetworkAgentInfo [WIFI () - 101]: PROBE_DNS www.google.com 7ms OK 142.251.154.119
+12-05 13:31:18.400  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.399Z[Etc/UTC]
+12-05 13:31:18.401  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:18.401  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:18.403  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:18.404  1599  2914 D NetworkMonitor/NetworkAgentInfo [WIFI () - 101]: PROBE_DNS connectivitycheck.gstatic.com 11ms OK 142.251.150.120
+12-05 13:31:18.405  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:18.406  1599  1738 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:18.406  1599  1738 I GnssLocationProvider: WakeLock acquired by sendMessage(DOWNLOAD_XTRA_DATA, 0, null)
+12-05 13:31:18.406  1599  1738 I GnssLocationProvider: WakeLock acquired by sendMessage(UPDATE_NETWORK_STATE, 0, 101)
+12-05 13:31:18.406  1599  1635 D GnssLocationProvider: handleDownloadXtraData() called when Xtra not supported
+12-05 13:31:18.406  1599  1635 I GnssLocationProvider: WakeLock released by handleMessage(DOWNLOAD_XTRA_DATA, 0, null)
+12-05 13:31:18.411  1599  1635 I GnssLocationProvider: WakeLock released by handleMessage(UPDATE_NETWORK_STATE, 0, 101)
+12-05 13:31:18.441  1599  2914 D NetworkMonitor/NetworkAgentInfo [WIFI () - 101]: PROBE_HTTP http://connectivitycheck.gstatic.com/generate_204 time=37ms ret=204 request={User-Agent=[Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.32 Safari/537.36]} headers={null=[HTTP/1.1 204 No Content], Content-Length=[0], Cross-Origin-Resource-Policy=[cross-origin], Date=[Sat, 05 Dec 2026 13:31:19 GMT], X-Android-Received-Millis=[1796477478440], X-Android-Response-Source=[NETWORK 204], X-Android-Selected-Protocol=[http/1.1], X-Android-Sent-Millis=[1796477478411]}
+12-05 13:31:18.447  1599  2913 D NetworkMonitor/NetworkAgentInfo [WIFI () - 101]: PROBE_HTTPS https://www.google.com/generate_204 time=47ms ret=204 request={User-Agent=[Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.32 Safari/537.36]} headers={null=[HTTP/1.1 204 No Content], Alt-Svc=[h3=":443"; ma=2592000,h3-29=":443"; ma=2592000], Content-Length=[0], Cross-Origin-Resource-Policy=[cross-origin], Date=[Sat, 05 Dec 2026 13:31:19 GMT], X-Android-Received-Millis=[1796477478447], X-Android-Response-Source=[NETWORK 204], X-Android-Selected-Protocol=[http/1.1], X-Android-Sent-Millis=[1796477478441]}
+12-05 13:31:18.448  1599  1727 D ConnectivityService: NetworkAgentInfo [WIFI () - 101] validation passed
+12-05 13:31:18.449  1599  1727 D ConnectivityService: Switching to new default network: NetworkAgentInfo{ ni{[type: WIFI[], state: CONNECTED/CONNECTED, reason: (unspecified), extra: "AndroidWifi", failover: false, available: true, roaming: false]}  network{101}  nethandle{433808132830}  lp{{InterfaceName: wlan0 LinkAddresses: [fe80::ff:fe44:5566/64,192.168.232.2/21,]  Routes: [fe80::/64 -> :: wlan0,192.168.232.0/21 -> 0.0.0.0 wlan0,0.0.0.0/0 -> 192.168.232.1 wlan0,] DnsAddresses: [10.0.2.3,] Domains: null MTU: 0 TcpBufferSizes: 524288,1048576,2097152,262144,524288,1048576}}  nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED&FOREGROUND LinkUpBandwidth>=1048576Kbps LinkDnBandwidth>=1048576Kbps SignalStrength: -50]}  Score{57}  everValidated{true}  lastValidated{true}  created{true} lingering{false} explicitlySelected{false} acceptUnvalidated{false} everCaptivePortalDetected{false} lastCaptivePortalDetected{false} clat{null} }
+12-05 13:31:18.453  1599  1879 D NetworkTimeUpdateService: New default network 101; checking time.
+12-05 13:31:18.454  1599  1727 D ConnectivityService: Lingering NetworkAgentInfo [MOBILE (LTE) - 100] for 30000ms
+12-05 13:31:18.455  1599  1727 D ConnectivityService: Sending DISCONNECTED broadcast for type 0 NetworkAgentInfo [MOBILE (LTE) - 100] isDefaultNetwork=true
+12-05 13:31:18.457  1599  1727 D ConnectivityService: Sending CONNECTED broadcast for type 1 NetworkAgentInfo [WIFI () - 101] isDefaultNetwork=true
+12-05 13:31:18.466  1599  1720 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:18.470  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.470Z[Etc/UTC]
+12-05 13:31:18.471  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.471Z[Etc/UTC]
+12-05 13:31:18.472  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:18.472  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:18.473  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:18.475  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:18.486  1599  1720 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:18.487  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.487Z[Etc/UTC]
+12-05 13:31:18.488  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:18.488Z[Etc/UTC]
+12-05 13:31:18.489  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:18.489  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:18.493  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:18.495  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:18.522  1599  1618 D         : HostConnection::get() New Host Connection established 0x7fdbee10f480, tid 1618
+12-05 13:31:19.191  1599  1656 I ActivityManager: Killing 2274:com.android.keychain/1000 (adj 906): empty #17
+12-05 13:31:19.191  1599  1656 I ActivityManager: Killing 2087:android.ext.services/u0a11 (adj 906): empty #18
+12-05 13:31:19.193  1599  1641 W zygote64: kill(-2274, 9) failed: No such process
+12-05 13:31:19.194  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:19.194  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:19.195  1599  2693 I ActivityManager: Killing 2168:com.android.printspooler/u0a57 (adj 906): empty #17
+12-05 13:31:19.201  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:19.201  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:19.238  1599  1641 W zygote64: kill(-2274, 9) failed: No such process
+12-05 13:31:19.238  1599  1641 I zygote64: Successfully killed process cgroup uid 1000 pid 2274 in 45ms
+12-05 13:31:19.238  1599  1641 W zygote64: kill(-2087, 9) failed: No such process
+12-05 13:31:19.238  1599  1641 I zygote64: Successfully killed process cgroup uid 10011 pid 2087 in 0ms
+12-05 13:31:19.238  1599  1641 W zygote64: kill(-2168, 9) failed: No such process
+12-05 13:31:19.238  1599  1641 I zygote64: Successfully killed process cgroup uid 10057 pid 2168 in 0ms
+12-05 13:31:19.305  1517  1589 E Netd    : Error adding route ::/0 -> fe80::ff:fe00:100 wlan0 to table 1003: File exists
+12-05 13:31:19.309  1599  1727 I WifiService: getConnectionInfo uid=1000
+12-05 13:31:19.315  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:19.315Z[Etc/UTC]
+12-05 13:31:19.315  1599  1720 D RecurrenceRule: Resolving using anchor 2026-12-05T13:31:19.315Z[Etc/UTC]
+12-05 13:31:19.316  1599  1720 D RecurrenceRule: Cycle 23 from 2026-12-05T00:00Z[Etc/UTC] to 2027-01-05T00:00Z[Etc/UTC]
+12-05 13:31:19.316  1599  1720 D NetworkStats: Resolving plan for NetworkTemplate: matchRule=MOBILE_ALL, subscriberId=310260..., matchSubscriberIds=[310260...]
+12-05 13:31:19.320  1599  1720 D NetworkStats: Found active matching subId 1
+12-05 13:31:19.323  1599  1720 D NetworkStats: Resolved to plan null
+12-05 13:31:19.941  1599  1599 W WindowManager: removeWindowToken: Attempted to remove non-existing token: android.os.Binder@4b5a457
+12-05 13:31:20.071  2799  2858 I QueqiaoNet: path round trip (STUN), shortest so far: 1.0 ms
+12-05 13:31:21.021  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:21.021  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:21.940  2799  2858 I QueqiaoNet: the server connection moved to another network (192.168.200.2 -> 192.168.232.2): gathering again there
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: gathered again on 192.168.232.2:52328
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: candidate host 192.168.232.2:52328
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: no port mapping: none (PCP, NAT-PMP: the router's address is not known; UPnP: no gateway answered the search)
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: gathered in 948 ms
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: candidate host 192.168.200.2:59176
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: ICE Checking
+12-05 13:31:22.893  2799  2858 I QueqiaoNet: video in: 1327 packets, 0 NACKs and 1 PLIs sent, loss 0.0 %; parity: 1 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:31:22.896  2799  2858 I QueqiaoNet: ICE sends from 192.168.200.2:54701, a socket gathering again closed: left out (that pair fails)
+12-05 13:31:22.896  2799  2858 I QueqiaoNet: ICE restart: offer made
+12-05 13:31:22.929  2799  2858 I QueqiaoNet: ICE restarted: the other side offers 2 candidates
+12-05 13:31:22.966  2799  2858 I QueqiaoNet: ICE Connected again after 33 ms
+12-05 13:31:23.082  2799  2890 W GrallocMapperPassthrough: buffer descriptor with invalid usage bits 0x2000
+12-05 13:31:23.082  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 1384448
+12-05 13:31:23.301  2799  2858 I QueqiaoNet: control channel: data again after 1712 ms
+12-05 13:31:23.894  2799  2858 I QueqiaoNet: path round trip (STUN), shortest so far: 0.9 ms
+12-05 13:31:24.835  1599  1621 I ActivityManager: Start proc 2950:com.android.keychain/1000 for service com.android.keychain/.KeyChainService
+12-05 13:31:24.841  2950  2950 W zygote64: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:24.853  2950  2950 I zygote64: The ClassLoaderContext is a special shared library.
+12-05 13:31:24.867  1599  1783 I ActivityManager: Killing 2384:com.android.quicksearchbox/u0a54 (adj 906): empty #17
+12-05 13:31:24.869  1599  1641 W zygote64: kill(-2384, 9) failed: No such process
+12-05 13:31:24.914  1599  1641 W zygote64: kill(-2384, 9) failed: No such process
+12-05 13:31:24.914  1599  1641 I zygote64: Successfully killed process cgroup uid 10054 pid 2384 in 44ms
+12-05 13:31:26.695  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.786  2799  2804 I zygote64: Do full code cache collection, code=1510KB, data=1270KB
+12-05 13:31:26.787  2799  2804 I zygote64: After code cache collection, code=1510KB, data=1169KB
+12-05 13:31:26.788  2799  2804 I zygote64: Do partial code cache collection, code=1510KB, data=1169KB
+12-05 13:31:26.788  2799  2804 I zygote64: After code cache collection, code=1510KB, data=1169KB
+12-05 13:31:26.788  2799  2804 I zygote64: Increasing code cache capacity to 4MB
+12-05 13:31:26.804  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.812  1599  1639 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:31:26.827  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:31:26.827  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 1, mode 1, display id 0
+12-05 13:31:26.828  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:31:26.832  1599  1639 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.8}
+12-05 13:31:26.834  1599  1639 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.8} for displayId=0
+12-05 13:31:26.901  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:26.904  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.916  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:31:26.922  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:31:26.927  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.932  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.933  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:31:26.938  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.939  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.951  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:26.967  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:26.972  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:26.974  1768  1768 I zygote64: Deoptimizing void com.android.systemui.statusbar.ExpandableView.updateClipping() due to JIT inline cache
+12-05 13:31:26.975  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:31:26.978  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:26.992  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:27.006  1599  1692 I WindowManager: Screen frozen for +204ms due to Window{a5eb2f3 u0 StatusBar}
+12-05 13:31:27.021  1407  1407 D SurfaceFlinger: duplicate layer name: changing BlackSurface to BlackSurface#1
+12-05 13:31:27.022  1407  1407 D SurfaceFlinger: duplicate layer name: changing BlackSurface to BlackSurface#1
+12-05 13:31:27.043  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:27.901  2799  2858 I QueqiaoNet: video in: 8864 packets, 1 NACKs and 1 PLIs sent, loss 0.0 %; parity: 2 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:31:28.230  2400  2603 D InitAlarmsService: Clearing and rescheduling alarms.
+12-05 13:31:28.235  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:28.235  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:28.236  1599  1782 I ActivityManager: Killing 2464:com.android.carrierconfig/u0a3 (adj 906): empty #17
+12-05 13:31:28.238  1599  1641 W zygote64: kill(-2464, 9) failed: No such process
+12-05 13:31:28.243  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:28.243  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:28.249  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:28.249  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:28.254  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:28.254  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:28.259  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:28.259  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:28.281  1599  1641 W zygote64: kill(-2464, 9) failed: No such process
+12-05 13:31:28.281  1599  1641 I zygote64: Successfully killed process cgroup uid 10003 pid 2464 in 43ms
+12-05 13:31:29.041  1599  1646 I zygote64: Explicit concurrent copying GC freed 39680(2MB) AllocSpace objects, 20(1192KB) LOS objects, 42% free, 5MB/9MB, paused 441us total 16.615ms
+12-05 13:31:32.901  2799  2858 I QueqiaoNet: path round trip (STUN), shortest so far: 0.8 ms
+12-05 13:31:33.235  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.235  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.246  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.246  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.253  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.253  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.259  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.259  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.266  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.266  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.273  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.273  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.279  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.279  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.285  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:33.286  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:33.687  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:33.688  2785  2797 D         : HostConnection::get() New Host Connection established 0x7020bd43a000, tid 2797
+12-05 13:31:33.801  2997  2997 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-05 13:31:33.842  2997  2997 W app_process: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:33.844  2997  2997 I app_process: The ClassLoaderContext is a special shared library.
+12-05 13:31:33.857  2997  2997 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-05 13:31:33.859  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_DOWN, actionButton=0, id[0]=0, x[0]=320.0, y[0]=1.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67887, downTime=67887, deviceId=0, source=0x1002 }
+12-05 13:31:33.862  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=1.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67887, downTime=67887, deviceId=0, source=0x1002 }
+12-05 13:31:33.879  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=18.808, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67908, downTime=67908, deviceId=0, source=0x1002 }
+12-05 13:31:33.897  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=34.072002, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67926, downTime=67926, deviceId=0, source=0x1002 }
+12-05 13:31:33.918  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=51.879997, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67947, downTime=67947, deviceId=0, source=0x1002 }
+12-05 13:31:33.932  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=63.752, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67961, downTime=67961, deviceId=0, source=0x1002 }
+12-05 13:31:33.949  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=78.168, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67978, downTime=67978, deviceId=0, source=0x1002 }
+12-05 13:31:33.965  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=91.736, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=67994, downTime=67994, deviceId=0, source=0x1002 }
+12-05 13:31:33.983  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=107.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68012, downTime=68012, deviceId=0, source=0x1002 }
+12-05 13:31:34.002  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=123.96, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68032, downTime=68032, deviceId=0, source=0x1002 }
+12-05 13:31:34.015  1768  1768 I zygote64: Deoptimizing void android.view.ViewGroup$ChildListForAccessibility.init(android.view.ViewGroup, boolean) due to JIT same target
+12-05 13:31:34.017  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=135.832, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68046, downTime=68046, deviceId=0, source=0x1002 }
+12-05 13:31:34.033  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=150.248, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68063, downTime=68063, deviceId=0, source=0x1002 }
+12-05 13:31:34.051  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=164.664, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68080, downTime=68080, deviceId=0, source=0x1002 }
+12-05 13:31:34.069  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=179.928, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68098, downTime=68098, deviceId=0, source=0x1002 }
+12-05 13:31:34.085  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=193.496, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68114, downTime=68114, deviceId=0, source=0x1002 }
+12-05 13:31:34.102  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=207.912, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68131, downTime=68131, deviceId=0, source=0x1002 }
+12-05 13:31:34.119  2997  2997 I Input   : injectMotionEvent: MotionEvent { action=ACTION_UP, actionButton=0, id[0]=0, x[0]=320.0, y[0]=213.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=68149, downTime=68149, deviceId=0, source=0x1002 }
+12-05 13:31:34.121  2997  2997 D AndroidRuntime: Shutting down VM
+12-05 13:31:35.273  1599  1723 W AlarmManager: Unrecognized alarm listener com.android.server.wifi.WifiConfigStore$1@e234e10
+12-05 13:31:35.278  1599  1723 D WifiConfigStore: Writing to stores completed in 5 ms.
+12-05 13:31:36.135  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:36.154  2799  2815 I SessionTest: edge swipe, bars hidden: 16 events [ACTION_DOWN, ACTION_MOVE, ACTION_UP] reached the picture, focus true
+12-05 13:31:36.182  1395  1435 D         : HostConnection::get() New Host Connection established 0x7b0ecde2f600, tid 1435
+12-05 13:31:36.772  3014  3014 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-05 13:31:36.807  3014  3014 W app_process: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:31:36.809  3014  3014 I app_process: The ClassLoaderContext is a special shared library.
+12-05 13:31:36.821  3014  3014 D AndroidRuntime: Calling main entry com.android.commands.input.Input
+12-05 13:31:36.824  3014  3014 I Input   : injectMotionEvent: MotionEvent { action=ACTION_DOWN, actionButton=0, id[0]=0, x[0]=320.0, y[0]=1.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=70851, downTime=70851, deviceId=0, source=0x1002 }
+12-05 13:31:36.831  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:31:36.831  3014  3014 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=1.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=70851, downTime=70851, deviceId=0, source=0x1002 }
+12-05 13:31:36.852  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:36.853  1768  1768 I zygote64: Deoptimizing void com.android.systemui.statusbar.stack.NotificationStackScrollLayout.updateViewShadows() due to JIT inline cache
+12-05 13:31:36.855  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:36.857  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:36.862  3014  3014 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=35.768, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=70892, downTime=70892, deviceId=0, source=0x1002 }
+12-05 13:31:36.900  2799  2858 I QueqiaoNet: video in: 10980 packets, 1 NACKs and 1 PLIs sent, loss 0.0 %; parity: 3 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:31:37.034  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:37.048  3014  3014 I Input   : injectMotionEvent: MotionEvent { action=ACTION_MOVE, actionButton=0, id[0]=0, x[0]=320.0, y[0]=193.496, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=71078, downTime=71078, deviceId=0, source=0x1002 }
+12-05 13:31:37.049  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:37.078  3014  3014 I Input   : injectMotionEvent: MotionEvent { action=ACTION_UP, actionButton=0, id[0]=0, x[0]=320.0, y[0]=213.0, toolType[0]=TOOL_TYPE_UNKNOWN, buttonState=0, metaState=0, flags=0x0, edgeFlags=0x0, pointerCount=1, historySize=0, eventTime=71107, downTime=71107, deviceId=0, source=0x1002 }
+12-05 13:31:37.092  3014  3014 D AndroidRuntime: Shutting down VM
+12-05 13:31:37.653  1768  1768 I Choreographer: Skipped 31 frames!  The application may be doing too much work on its main thread.
+12-05 13:31:38.244  1599  1782 D WificondControl: Scan result ready event
+12-05 13:31:39.118  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:39.144  2785  2793 D         : HostConnection::get() New Host Connection established 0x7020bd43a300, tid 2793
+12-05 13:31:39.153  2799  2815 I SessionTest: edge swipe, bars shown (the earlier way): 0 events [], shade opened true
+12-05 13:31:39.224  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:31:39.253  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:39.258  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:39.264  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:31:39.279  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:39.331  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:31:39.365  2799  2810 I zygote64: NativeAlloc concurrent copying GC freed 33123(1545KB) AllocSpace objects, 10(584KB) LOS objects, 32% free, 12MB/18MB, paused 481us total 211.008ms
+12-05 13:31:46.912  2799  2858 I QueqiaoNet: video in: 23386 packets, 1 NACKs and 1 PLIs sent, loss 0.0 %; parity: 4 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:31:47.103  1395  1403 D hwcomposer: hw_composer sent 60 syncs in 79s
+12-05 13:31:48.449  1599  1727 D ConnectivityService: handleLingerComplete for NetworkAgentInfo [MOBILE (LTE) - 100]
+12-05 13:31:49.285  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:49.584  2799  2804 I zygote64: Compiler allocated 5MB to compile void android.view.ViewRootImpl.performTraversals()
+12-05 13:31:51.319  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:31:51.360  2799  2815 I SessionTest: gestures: pinched out to 4.00 times
+12-05 13:31:56.920  2799  2858 I QueqiaoNet: video in: 37855 packets, 1 NACKs and 1 PLIs sent, loss 0.0 %; parity: 5 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:31:57.385  1599  1782 I ActivityManager: Killing 1965:com.android.settings/1000 (adj 906): empty #17
+12-05 13:31:57.386  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:57.386  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:57.388  1599  1641 W zygote64: kill(-1965, 9) failed: No such process
+12-05 13:31:57.401  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:57.401  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:57.421  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:57.421  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:57.434  1599  1641 W zygote64: kill(-1965, 9) failed: No such process
+12-05 13:31:57.434  1599  1641 I zygote64: Successfully killed process cgroup uid 1000 pid 1965 in 46ms
+12-05 13:31:57.445  1599  1646 W ActivityManager: setHasOverlayUi called on unknown pid: 1965
+12-05 13:31:57.457  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:57.457  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:57.476  1599  3071 I BackgroundDexOptService: Pinning optimized code {}
+12-05 13:31:58.393  1405  1405 I boot-pipe: done populating /dev/random
+12-05 13:31:58.679  2799  2815 I SessionTest: gestures: one finger moved the zoomed picture 80.1 dp
+12-05 13:31:58.895  2448  2697 I Dialer  : OmtpVvmCarrierCfgHlpr - OmtpEvent:CONFIG_STATUS_SMS_TIME_OUT
+12-05 13:31:58.895  2448  2448 I Dialer  : RetryPolicy - discarding deferred status: configuration_state=4
+12-05 13:31:58.897  2448  2448 I Dialer  : VvmTaskExecutor - no more tasks, stopping service if no task are added in 5000 millis
+12-05 13:31:58.898  2448  2448 I Dialer  : VvmTaskReceiver - task received
+12-05 13:31:58.898  2448  2448 I Dialer  : VvmTaskReceiver - TaskExecutor already running
+12-05 13:31:58.898  2448  2448 I Dialer  : Task.createTask - create task:com.android.voicemail.impl.ActivationTask
+12-05 13:31:58.898  2448  2448 I Dialer  : RetryPolicy - retry #1 for com.android.voicemail.impl.ActivationTask@d84b296 queued, executing in 5000
+12-05 13:31:58.898  2448  2448 I Dialer  : VvmTaskExecutor - com.android.voicemail.impl.ActivationTask@d84b296 added
+12-05 13:31:58.898  2448  2448 I Dialer  : VvmTaskExecutor - minimal wait time:4999
+12-05 13:31:58.898  2448  2448 I Dialer  : VvmTaskExecutor - sleep for 4999 millis
+12-05 13:31:58.899  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:58.899  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:31:58.905  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:31:58.905  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:32:00.361  1599  1782 D WificondControl: Scan result ready event
+12-05 13:32:02.051  2799  2804 I zygote64: JIT allocated 64KB for stack maps of void com.queqiao.app.SessionControlsKt.MainPage(com.queqiao.app.Engine, com.queqiao.app.SessionChoices, com.queqiao.app.SessionActions, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:32:02.053  2799  2804 I zygote64: Compiler allocated 13MB to compile void com.queqiao.app.SessionControlsKt.MainPage(com.queqiao.app.Engine, com.queqiao.app.SessionChoices, com.queqiao.app.SessionActions, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:32:03.108  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:03.111  2785  3029 D         : HostConnection::get() New Host Connection established 0x7020bd43a480, tid 3029
+12-05 13:32:03.908  2448  2697 I Dialer  : VvmTaskExecutor - executing task com.android.voicemail.impl.ActivationTask@d84b296
+12-05 13:32:03.909  2448  2697 I Dialer  : PreOMigrationHandler - ComponentInfo{com.android.phone/com.android.services.telephony.TelephonyConnectionService}, [e2f7d48dd2b5ca523e7313cf4ba0f6ea830b6281], UserHandle{0} already migrated
+12-05 13:32:03.937  2448  2697 I Dialer  : VvmActivationTask - VVM content provider configured - vvm_type_cvvm
+12-05 13:32:03.938  2448  2697 I Dialer  : OmtpVvmCarrierCfgHlpr - OmtpEvent:CONFIG_ACTIVATING
+12-05 13:32:03.958  2448  2697 I Dialer  : TelephonyMangerCompat.setVisualVoicemailSmsFilterSettings - using TelephonyManager
+12-05 13:32:03.964  2448  2697 I Dialer  : TelephonyMangerCompat.sendVisualVoicemailSms - using TelephonyManager
+12-05 13:32:06.927  2799  2858 I QueqiaoNet: video in: 42628 packets, 1 NACKs and 1 PLIs sent, loss 0.0 %; parity: 6 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:07.602  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:09.320  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:09.822  2799  2804 I zygote64: Do full code cache collection, code=2014KB, data=1655KB
+12-05 13:32:09.826  2799  2804 I zygote64: After code cache collection, code=1642KB, data=1240KB
+12-05 13:32:11.048  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:11.049  2785  2798 D         : HostConnection::get() New Host Connection established 0x7020c5431b80, tid 2798
+12-05 13:32:11.660  2799  2815 I SessionTest: rail tab: right PointF(632.0, 172.0), held PointF(72.0, 113.0), left PointF(8.0, 113.0), top PointF(376.0, 32.0); 0 events to the picture
+12-05 13:32:11.931  2799  2858 I QueqiaoNet: video in: 46641 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 6 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:15.970  2799  2815 I SessionTest: gestures: done
+12-05 13:32:16.005  1749  1749 W RichInputMethodSubtype: Can't find emoji subtype
+12-05 13:32:16.005  1749  1749 W RichInputMethodSubtype: No input method subtype found; returning dummy subtype: Multi-lingual subtype: android.view.inputmethod.InputMethodSubtype@d78b2ed0, zz
+12-05 13:32:16.066  1749  1799 I zygote64: Waiting for a blocking GC ProfileSaver
+12-05 13:32:16.079  1749  1799 I zygote64: WaitForGcToComplete blocked ProfileSaver on ProfileSaver for 13.142ms
+12-05 13:32:16.091  1749  1749 I EmojiCategory: Last Emoji category id is 8
+12-05 13:32:16.095  1749  1749 W ViewPager: Requested offscreen page limit 0 too small; defaulting to 1
+12-05 13:32:16.099  1749  1749 I LatinIME: Starting input. Cursor position = 0,0
+12-05 13:32:16.156  2799  2799 W IInputConnectionWrapper: getSelectedText on inactive InputConnection
+12-05 13:32:16.179  2799  2799 W IInputConnectionWrapper: requestCursorAnchorInfo on inactive InputConnection
+12-05 13:32:16.186  2799  2799 W IInputConnectionWrapper: getTextBeforeCursor on inactive InputConnection
+12-05 13:32:16.188  1749  1749 E RichInputConnection: Unable to connect to the editor to retrieve text.
+12-05 13:32:16.189  1749  1749 D RichInputConnection: Will try to retrieve text later.
+12-05 13:32:16.196  2799  2799 W IInputConnectionWrapper: getTextBeforeCursor on inactive InputConnection
+12-05 13:32:16.196  1749  1749 E RichInputConnection: Unable to connect to the editor to retrieve text.
+12-05 13:32:16.196  1749  1749 W RichInputConnection: Unable to connect to the editor. Setting caps mode without knowing text.
+12-05 13:32:16.247  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:16.250  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 1 line
+12-05 13:32:16.251  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:16.931  2799  2858 I QueqiaoNet: video in: 47828 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 7 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:17.050  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.381  1599  1639 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:32:18.283  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 2 lines
+12-05 13:32:18.376  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.401  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:32:18.401  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 0, mode 1, display id 0
+12-05 13:32:18.402  1599  1639 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.9}
+12-05 13:32:18.403  1599  1639 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.9} for displayId=0
+12-05 13:32:18.458  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:18.462  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.476  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:18.477  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:18.479  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.484  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:18.484  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.489  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 1 line
+12-05 13:32:18.501  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:18.508  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:18.513  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:18.516  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:32:18.519  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:18.532  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:18.539  1599  1692 I WindowManager: Screen frozen for +165ms due to Window{a5eb2f3 u0 StatusBar}
+12-05 13:32:18.558  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:18.608  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:20.571  1599  1646 I zygote64: Explicit concurrent copying GC freed 23533(1437KB) AllocSpace objects, 2(40KB) LOS objects, 42% free, 5MB/10MB, paused 477us total 24.250ms
+12-05 13:32:25.115  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:26.933  2799  2858 I QueqiaoNet: video in: 60811 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 8 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:27.319  2799  2804 I zygote64: Compiler allocated 4MB to compile void com.queqiao.app.KeyboardPanelKt.PcKeyboard-uFdPcIQ(boolean, float, com.queqiao.app.PcKeyPresses, kotlin.jvm.functions.Function1, androidx.compose.runtime.Composer, int)
+12-05 13:32:28.138  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:29.986  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 3 lines
+12-05 13:32:30.552  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:30.759  2799  2804 I zygote64: Do partial code cache collection, code=2007KB, data=1617KB
+12-05 13:32:30.761  2799  2804 I zygote64: After code cache collection, code=2006KB, data=1616KB
+12-05 13:32:30.761  2799  2804 I zygote64: Increasing code cache capacity to 5MB
+12-05 13:32:30.984  1407  1407 D SurfaceFlinger: duplicate layer name: changing com.queqiao.app/com.queqiao.app.MainActivity to com.queqiao.app/com.queqiao.app.MainActivity#1
+12-05 13:32:30.987  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 483328
+12-05 13:32:30.989  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 483328
+12-05 13:32:30.989  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 483328
+12-05 13:32:30.996  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:31.114  2799  2819 I chatty  : uid=10059(com.queqiao.app) RenderThread identical 1 line
+12-05 13:32:31.134  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:31.694  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:32.088  2799  2804 I zygote64: Compiler allocated 5MB to compile void com.queqiao.app.SessionControlsKt.NetworkPage(com.queqiao.app.Engine, com.queqiao.app.Device, long, com.queqiao.app.SessionChoices, androidx.compose.runtime.Composer, int)
+12-05 13:32:32.639  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:36.940  2799  2858 I QueqiaoNet: video in: 71334 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 9 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:40.776  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:40.777  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:40.779  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:40.792  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:40.799  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:43.180  2799  2815 I SessionTest: always through a relay server, no relay servers (from the next session): path direct to 10.1.0.247:38365 (from 192.168.232.2:52328), relay 
+12-05 13:32:43.682  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:43.782  1407  1407 D SurfaceFlinger: duplicate layer name: changing Toast to Toast#1
+12-05 13:32:43.787  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:43.788  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:43.789  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:43.796  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:43.882  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:43.918  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:43.926  1599  1989 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:32:43.930  1599  1989 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.10}
+12-05 13:32:43.931  1599  1989 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.10} for displayId=0
+12-05 13:32:43.945  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:32:43.945  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 1, mode 1, display id 0
+12-05 13:32:43.987  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:43.991  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:44.004  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:44.020  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:44.021  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:44.031  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:44.031  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:44.041  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:44.051  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:44.053  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:44.054  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:32:44.058  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:44.058  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:44.061  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:44.062  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:44.068  1768  1773 I zygote64: Do full code cache collection, code=250KB, data=180KB
+12-05 13:32:44.071  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:44.072  1768  1773 I zygote64: After code cache collection, code=231KB, data=142KB
+12-05 13:32:44.072  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:44.075  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:44.078  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 86016
+12-05 13:32:44.084  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:44.084  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:44.094  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:44.116  1599  1692 I WindowManager: Screen frozen for +200ms due to Window{5701ba1 u0 com.queqiao.app/com.queqiao.app.MainActivity}
+12-05 13:32:44.189  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:46.140  1599  1646 I zygote64: Explicit concurrent copying GC freed 9815(727KB) AllocSpace objects, 0(0B) LOS objects, 42% free, 5MB/10MB, paused 469us total 15.245ms
+12-05 13:32:46.940  2799  2858 I QueqiaoNet: video in: 76187 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 10 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:47.192  1395  1403 D hwcomposer: hw_composer sent 174 syncs in 60s
+12-05 13:32:47.265  1599  1599 W WindowManager: removeWindowToken: Attempted to remove non-existing token: android.os.Binder@ffb8cc4
+12-05 13:32:51.167  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.248  1599  3169 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:32:51.262  1599  3169 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.11}
+12-05 13:32:51.262  1599  3169 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.11} for displayId=0
+12-05 13:32:51.241  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.315  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:32:51.315  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 0, mode 1, display id 0
+12-05 13:32:51.357  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:51.360  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.369  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.383  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:51.390  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:51.396  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.406  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.421  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:51.428  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.445  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.473  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:51.643  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:51.646  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:32:51.648  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:51.650  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:51.656  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:51.671  1599  1692 I WindowManager: Screen frozen for +430ms due to Window{a5eb2f3 u0 StatusBar}
+12-05 13:32:51.698  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:32:53.223  2799  2815 I QQSensor: TURN landscape
+12-05 13:32:53.617  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.623  1599  1639 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:32:53.634  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:32:53.634  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 1, mode 1, display id 0
+12-05 13:32:53.636  1599  1639 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.12}
+12-05 13:32:53.638  1599  1639 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w640dp h296dp 160dpi nrml long land finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 640, 320) s.12} for displayId=0
+12-05 13:32:53.692  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:53.695  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.703  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:53.706  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.711  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:32:53.716  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.721  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.726  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:32:53.737  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.747  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:32:53.766  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:32:53.843  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:53.845  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:53.850  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:32:53.855  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:53.872  1599  1692 I WindowManager: Screen frozen for +256ms due to Window{a5eb2f3 u0 StatusBar}
+12-05 13:32:53.860  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 65536
+12-05 13:32:55.898  1599  1646 I zygote64: Explicit concurrent copying GC freed 7280(731KB) AllocSpace objects, 3(60KB) LOS objects, 42% free, 5MB/10MB, paused 438us total 16.054ms
+12-05 13:32:56.941  2799  2858 I QueqiaoNet: video in: 90347 packets, 2 NACKs and 1 PLIs sent, loss 0.0 %; parity: 11 came, 0 packets rebuilt, 0 groups not completed from it
+12-05 13:32:57.390  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:32:57.390  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:32:57.398  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:32:57.398  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:32:57.407  1599  1635 E memtrack: Couldn't load memtrack module
+12-05 13:32:57.407  1599  1635 W android.os.Debug: failed to get memory consumption info: -1
+12-05 13:32:58.393  1405  1405 I boot-pipe: done populating /dev/random
+12-05 13:33:00.360  1599  2162 D WificondControl: Scan result ready event
+12-05 13:33:00.691  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:00.714  2799  2815 I QQSensor: TURN portrait
+12-05 13:33:01.075  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.081  1599  1639 W LocalDisplayAdapter: Unable to find color mode 0, ignoring request.
+12-05 13:33:01.090  1599  1711 I InputReader: Reconfiguring input devices.  changes=0x00000004
+12-05 13:33:01.090  1599  1711 I InputReader: Device reconfigured: id=0, name='qwerty2', size 320x640, orientation 0, mode 1, display id 0
+12-05 13:33:01.092  1599  1639 I ActivityManager: Config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.13}
+12-05 13:33:01.093  1599  1639 I ActivityManager: Override config changes=480 {1.0 310mcc260mnc [en_US] ldltr sw320dp w320dp h616dp 160dpi nrml long port finger -keyb/v/h tball/v appBounds=Rect(0, 0 - 320, 640) s.13} for displayId=0
+12-05 13:33:01.141  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:33:01.144  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.149  1768  1768 D StatusBar: disable<e i a s b h r c s q >
+12-05 13:33:01.158  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:33:01.168  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.176  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:33:01.183  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.185  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:33:01.191  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.198  1394  1394 I chatty  : uid=1000(system) allocator@2.0-s identical 1 line
+12-05 13:33:01.205  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.206  2799  2815 I SessionTest: sensor turn: landscape and back by the accelerometer, the picture going on
+12-05 13:33:01.238  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:01.258  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:33:01.263  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:33:01.274  1768  2048 D EGL_emulation: eglMakeCurrent: 0x7fdc0163f160: ver 3 0 (tinfo 0x7fdc0160dee0)
+12-05 13:33:01.279  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:33:01.291  1599  1692 I WindowManager: Screen frozen for +216ms due to Window{a5eb2f3 u0 StatusBar}
+12-05 13:33:01.303  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 32768
+12-05 13:33:01.396  3213  3213 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-05 13:33:01.434  3213  3213 W app_process: Unexpected CPU variant for X86 using defaults: x86_64
+12-05 13:33:01.437  3213  3213 I app_process: The ClassLoaderContext is a special shared library.
+12-05 13:33:01.448  3213  3213 D AndroidRuntime: Calling main entry com.android.commands.pm.Pm
+12-05 13:33:01.450  3213  3213 I app_process: System.exit called, status: 0
+12-05 13:33:01.450  3213  3213 I AndroidRuntime: VM exiting with result code 0.
+12-05 13:33:01.528  2799  2804 I zygote64: Compiler allocated 10MB to compile void com.queqiao.app.FilesScreenKt.FilesScreen(com.queqiao.app.Engine, com.queqiao.app.Device, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:33:01.545  2799  2804 I zygote64: Compiler allocated 10MB to compile void com.queqiao.app.FilesScreenKt.PcPane(com.queqiao.app.RemoteListing, java.util.Set, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, androidx.compose.ui.Modifier, androidx.compose.runtime.Composer, int)
+12-05 13:33:01.569  2799  2804 I zygote64: Compiler allocated 4MB to compile void com.queqiao.app.FilesScreenKt.EntryRow(com.queqiao.app.RemoteEntry, boolean, boolean, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function0, androidx.compose.runtime.Composer, int)
+12-05 13:33:02.092  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:02.809  2799  2804 I zygote64: Do full code cache collection, code=2MB, data=2MB
+12-05 13:33:02.811  2799  2804 I zygote64: After code cache collection, code=2MB, data=1725KB
+12-05 13:33:03.346  1599  1646 I zygote64: Explicit concurrent copying GC freed 5474(463KB) AllocSpace objects, 0(0B) LOS objects, 42% free, 5MB/10MB, paused 475us total 43.614ms
+12-05 13:33:03.983  2448  2697 I Dialer  : OmtpVvmCarrierCfgHlpr - OmtpEvent:CONFIG_STATUS_SMS_TIME_OUT
+12-05 13:33:03.984  2448  2448 I Dialer  : RetryPolicy - discarding deferred status: configuration_state=4
+12-05 13:33:03.985  2448  2448 I Dialer  : VvmTaskExecutor - no more tasks, stopping service if no task are added in 5000 millis
+12-05 13:33:03.987  2448  2448 I Dialer  : VvmTaskReceiver - task received
+12-05 13:33:03.987  2448  2448 I Dialer  : VvmTaskReceiver - TaskExecutor already running
+12-05 13:33:03.987  2448  2448 I Dialer  : Task.createTask - create task:com.android.voicemail.impl.ActivationTask
+12-05 13:33:03.987  2448  2448 I Dialer  : RetryPolicy - retry #2 for com.android.voicemail.impl.ActivationTask@4516222 queued, executing in 5000
+12-05 13:33:03.987  2448  2448 I Dialer  : VvmTaskExecutor - com.android.voicemail.impl.ActivationTask@4516222 added
+12-05 13:33:03.987  2448  2448 I Dialer  : VvmTaskExecutor - minimal wait time:5000
+12-05 13:33:03.987  2448  2448 I Dialer  : VvmTaskExecutor - sleep for 5000 millis
+12-05 13:33:05.225  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:05.254  2799  2815 I SessionTest: files: /etc/hostname fetched to /storage/emulated/0/Download/Queqiao/hostname (14 bytes)
+12-05 13:33:05.409  2799  2883 D EGL_emulation: eglMakeCurrent: 0x7fdc0163e940: ver 3 0 (tinfo 0x7fdc016d9f60)
+12-05 13:33:05.411  1407  2005 E SurfaceFlinger: Failed to find layer (SurfaceView - com.queqiao.app/com.queqiao.app.MainActivity#0) in layer parent (no-parent).
+12-05 13:33:05.411  1407  1651 E SurfaceFlinger: Failed to find layer (Background for - SurfaceView - com.queqiao.app/com.queqiao.app.MainActivity#0) in layer parent (no-parent).
+12-05 13:33:05.425  2799  2890 D SurfaceUtils: disconnecting from surface 0x7fdc01663010, reason disconnectFromSurface
+12-05 13:33:05.430  2799  2799 D         : HostConnection::get() New Host Connection established 0x7fdbf59546a0, tid 2799
+12-05 13:33:05.437  1599  3185 I WifiService: releaseWifiLock uid=10059
+12-05 13:33:05.491  2799  2804 I zygote64: Do partial code cache collection, code=2MB, data=1904KB
+12-05 13:33:05.492  2799  2804 I zygote64: After code cache collection, code=2MB, data=1904KB
+12-05 13:33:05.492  2799  2804 I zygote64: Increasing code cache capacity to 6MB
+12-05 13:33:05.493  2799  2804 I zygote64: Compiler allocated 7MB to compile void androidx.compose.foundation.text.CoreTextFieldKt.CoreTextField(androidx.compose.ui.text.input.TextFieldValue, kotlin.jvm.functions.Function1, androidx.compose.ui.Modifier, androidx.compose.ui.text.TextStyle, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function1, androidx.compose.foundation.interaction.MutableInteractionSource, androidx.compose.ui.graphics.Brush, boolean, int, int, androidx.compose.ui.text.input.ImeOptions, androidx.compose.foundation.text.KeyboardActions, boolean, boolean, kotlin.jvm.functions.Function3, androidx.compose.runtime.Composer, int, int, int)
+12-05 13:33:05.511  2799  2804 I zygote64: Compiler allocated 8MB to compile void androidx.compose.material3.internal.TextFieldImplKt.CommonDecorationBox(androidx.compose.material3.internal.TextFieldType, java.lang.String, kotlin.jvm.functions.Function2, androidx.compose.ui.text.input.VisualTransformation, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, boolean, boolean, boolean, androidx.compose.foundation.interaction.InteractionSource, androidx.compose.foundation.layout.PaddingValues, androidx.compose.material3.TextFieldColors, kotlin.jvm.functions.Function2, androidx.compose.runtime.Composer, int, int, int)
+12-05 13:33:05.525  2799  2804 I zygote64: Compiler allocated 6MB to compile void androidx.compose.material3.OutlinedTextFieldKt.OutlinedTextFieldLayout(androidx.compose.ui.Modifier, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function3, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, boolean, float, kotlin.jvm.functions.Function1, kotlin.jvm.functions.Function2, kotlin.jvm.functions.Function2, androidx.compose.foundation.layout.PaddingValues, androidx.compose.runtime.Composer, int, int)
+12-05 13:33:06.022  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.139  1599  3169 I ActivityManager: START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.queqiao.app.test/androidx.test.core.app.InstrumentationActivityInvoker$EmptyActivity} from uid 10059
+12-05 13:33:06.145  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: PAUSED
+12-05 13:33:06.145  2799  2799 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=com.queqiao.app.MainActivity@c95702
+12-05 13:33:06.169  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.179  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.180  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.181  1394  1439 I chatty  : uid=1000(system) HwBinder:1394_2 identical 1 line
+12-05 13:33:06.188  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.192  2799  2819 D EGL_emulation: eglMakeCurrent: 0x7fdc0163d220: ver 3 0 (tinfo 0x7fdc0160d680)
+12-05 13:33:06.200  2821  2837 D EGL_emulation: eglMakeCurrent: 0x7fdc0163c640: ver 3 0 (tinfo 0x7fdc0160d3c0)
+12-05 13:33:06.201  1768  2049 D         : HostConnection::get() New Host Connection established 0x7fdc016634e0, tid 2049
+12-05 13:33:06.226  1599  2838 I zygote64: android::hardware::configstore::V1_0::ISurfaceFlingerConfigs::hasWideColorDisplay retrieved: 0
+12-05 13:33:06.226  1599  2838 I OpenGLRenderer: Initialized EGL, version 1.4
+12-05 13:33:06.226  1599  2838 D OpenGLRenderer: Swap behavior 1
+12-05 13:33:06.228  1599  2838 D EGL_emulation: eglCreateContext: 0x7fdbec682860: maj 3 min 0 rcv 3
+12-05 13:33:06.231  1599  2838 D EGL_emulation: eglMakeCurrent: 0x7fdbec682860: ver 3 0 (tinfo 0x7fdbea3d0820)
+12-05 13:33:06.243  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.244  1394  1439 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.245  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.260  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.347  2184  2251 D EGL_emulation: eglMakeCurrent: 0x7fdbf583c0c0: ver 3 0 (tinfo 0x7fdbfebbc300)
+12-05 13:33:06.354  1394  1394 D gralloc_ranchu: gralloc_alloc: Creating ashmem region of size 823296
+12-05 13:33:06.364  2821  2837 D EGL_emulation: eglMakeCurrent: 0x7fdc0163c640: ver 3 0 (tinfo 0x7fdc0160d3c0)
+12-05 13:33:06.373  1407  1407 W SurfaceFlinger: couldn't log to binary event log: overflow.
+12-05 13:33:06.377  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: STOPPED
+12-05 13:33:06.377  2799  2799 V ActivityScenario: Update currentActivityStage to STOPPED, currentActivity=com.queqiao.app.MainActivity@c95702
+12-05 13:33:06.383  2799  2799 D LifecycleMonitor: Lifecycle status change: com.queqiao.app.MainActivity@c95702 in: DESTROYED
+12-05 13:33:06.383  2799  2799 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
+12-05 13:33:06.385  2799  2815 D IdlingRegistry: Unregistering idling resources: [androidx.compose.ui.test.EspressoLink@9cfd2d9]
+12-05 13:33:06.393  2799  2815 I TestRunner: finished: logInConnectControlDisconnect(com.queqiao.app.SessionTest)
+12-05 13:33:06.397  2799  2815 I TestRunner: run finished: 3 tests, 0 failed, 0 ignored
+12-05 13:33:06.401  1599  2981 W WindowManager: removeWindowToken: Attempted to remove non-existing token: android.os.Binder@6f10e3e
+12-05 13:33:06.414  1599  3116 I ActivityManager: Force stopping com.queqiao.app appid=10059 user=0: finished inst
+12-05 13:33:06.414  1599  3116 I ActivityManager: Killing 2799:com.queqiao.app/u0a59 (adj 0): stop com.queqiao.app
+12-05 13:33:06.415  1599  1641 W zygote64: kill(-2799, 9) failed: No such process
+12-05 13:33:06.420  1599  3249 W Binder  : Outgoing transactions from this process must be FLAG_ONEWAY
+12-05 13:33:06.420  1599  3249 W Binder  : java.lang.Throwable
+12-05 13:33:06.420  1599  3249 W Binder  : 	at android.os.BinderProxy.transact(Binder.java:752)
+12-05 13:33:06.420  1599  3249 W Binder  : 	at android.app.IInstrumentationWatcher$Stub$Proxy.instrumentationFinished(IInstrumentationWatcher.java:160)
+12-05 13:33:06.420  1599  3249 W Binder  : 	at com.android.server.am.InstrumentationReporter$MyThread.run(InstrumentationReporter.java:86)
+12-05 13:33:06.420  2785  2785 D AndroidRuntime: Shutting down VM
+12-05 13:33:06.454  1599  2981 D ConnectivityService: ConnectivityService NetworkRequestInfo binderDied(NetworkRequest [ LISTEN id=8, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED] ], android.os.BinderProxy@4fc3376)
+12-05 13:33:06.454  1599  3116 D ConnectivityService: ConnectivityService NetworkRequestInfo binderDied(NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ], android.os.BinderProxy@a540d77)
+12-05 13:33:06.454  1599  1727 D ConnectivityService: releasing NetworkRequest [ TRACK_DEFAULT id=9, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN] ] (release request)
+12-05 13:33:06.454  1599  1646 W ActivityManager: setHasOverlayUi called on unknown pid: 2799
+12-05 13:33:06.457  1599  1641 W zygote64: kill(-2799, 9) failed: No such process
+12-05 13:33:06.457  1599  1641 I zygote64: Successfully killed process cgroup uid 10059 pid 2799 in 42ms

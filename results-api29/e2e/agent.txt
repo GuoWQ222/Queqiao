@@ -1,0 +1,2 @@
+Queqiao: New device on your account A new device, Google Android SDK built for x86_64, logged in to your account. If that was not you, change your password and take it out of the account.
+[OpenH264] this = 0x0x5e9eb9a6cda0, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.

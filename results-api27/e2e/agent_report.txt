@@ -1,0 +1,139 @@
+queqiao-agent 0.3.0 (protocol 1)
+tray icon not shown (no StatusNotifierItem tray on this desktop: the main window is open instead); this account's devices may control this PC: yes; ask first: no
+clipboard shared, files accepted, command lines allowed
+logged in as tester at 127.0.0.1:47761 (route: not a public address: as the routes say; as the routes say: from 127.0.0.1); this device: runnervm5g69j (5bd96312a85454b976e71a8d385702f2); 1 devices on the account
+notification: a new device, unknown Android SDK built for x86_64
+session 1: viewer unknown Android SDK built for x86_64 (d2fb1fcbc7ddd68cccb332c05edc5316)
+screen 1280x720 at 60 Hz on X11
+encoder: OpenH264 (software, 4 threads) (software) at 1280x720, 30 fps, 2.8 Mbit/s; convert: CPU (BT.709, bilinear, 4 threads)
+input through XTEST
+viewer: unknown Android SDK built for x86_64
+candidate host 127.0.0.1:59033
+gathered in 0 ms
+candidate host 10.1.0.247:38365
+files: over QUIC (both sides offer it)
+video parity (FEC): on, the viewer rebuilds lost packets from it
+the encoder keeps 2.8 Mbit/s: OpenH264 refused the bitrate (4)
+65 ms: ICE Checking
+65 ms: sound: not captured (no PulseAudio library (libpulse-simple.so.0)); trying again every 2 s
+pointer: shown at 0.1 s
+124 ms: DTLS in 201 bytes [hs1], 10.1.0.247:45889 -> 10.1.0.247:38365
+125 ms: ICE Connected
+125 ms: DTLS out 718 bytes [hs2 hs11 hs12 hs13 hs14], 10.1.0.247:38365 -> 10.1.0.247:45889
+141 ms: DTLS in 623 bytes [hs11 hs16 hs15 ccs enc22], 10.1.0.247:45889 -> 10.1.0.247:38365
+142 ms: DTLS out 634 bytes [hs4 ccs enc22], 10.1.0.247:38365 -> 10.1.0.247:45889
+path after 153 ms: direct to 10.1.0.247:45889 (from 10.1.0.247:38365)
+touch not taken here; game controllers: game controllers need /dev/uinput writable to this account: Permission denied (os error 13)
+command from the viewer: picture: H.264 (OpenH264 (software, 4 threads))
+196 ms: files: QUIC connected
+1061 ms: path round trip (STUN), shortest so far: 1.1 ms
+2064 ms: path round trip (STUN), shortest so far: 1.0 ms
+2116 ms: control channel: data again after 1003 ms
+3064 ms: video out: 25 packets, 0 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 1 for 23 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+3115 ms: control channel: data again after 1001 ms
+4120 ms: control channel: data again after 1001 ms
+5116 ms: control channel: data again after 1000 ms
+6961 ms: ICE restarted: the other side offers 2 candidates
+6961 ms: ICE Checking
+path after 6966 ms: direct to 10.1.0.247:45889 (from 10.1.0.247:38365)
+6966 ms: the path changed: the estimate starts again from 3.3 Mbit/s (its delay trend made anew)
+7012 ms: ICE Connected again after 55 ms
+path after 7068 ms: direct to 10.1.0.247:57755 (from 10.1.0.247:38365)
+7068 ms: the path changed: the estimate starts again from 3.3 Mbit/s (its delay trend made anew)
+7224 ms: control channel: 26 bytes this side sent are unacknowledged for 1000 ms
+7472 ms: control channel: data again after 2353 ms
+8067 ms: path round trip (STUN), shortest so far: 0.9 ms
+8067 ms: video out: 36 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 1 for 34 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+10122 ms: control channel: data again after 1000 ms
+11069 ms: path round trip (STUN), shortest so far: 0.9 ms
+12124 ms: control channel: data again after 1002 ms
+13070 ms: video out: 46 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 2 for 44 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+13126 ms: control channel: data again after 1002 ms
+14128 ms: control channel: data again after 1001 ms
+15129 ms: control channel: data again after 1002 ms
+17130 ms: control channel: data again after 1001 ms
+20076 ms: path round trip (STUN), shortest so far: 0.6 ms
+20137 ms: control channel: data again after 1000 ms
+20592 ms: the estimate fell to 0.3 Mbit/s while little was sent: started again from 2.4
+21076 ms: video out: 62 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 3 for 60 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+21139 ms: control channel: data again after 1004 ms
+23141 ms: control channel: data again after 1003 ms
+31081 ms: video out: 82 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 4 for 80 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+35711 ms: the estimate fell to 1.0 Mbit/s while little was sent: started again from 2.8
+41091 ms: video out: 102 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 5 for 100 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+42164 ms: control channel: data again after 1002 ms
+44169 ms: control channel: data again after 1004 ms
+47179 ms: control channel: data again after 1008 ms
+49920 ms: the estimate fell to 0.3 Mbit/s while little was sent: started again from 3.0
+51098 ms: video out: 122 packets, 1 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 6 for 120 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+52200 ms: control channel: 26 bytes this side sent are unacknowledged for 1004 ms
+52924 ms: the estimate fell to 0.2 Mbit/s while little was sent: started again from 0.8
+53185 ms: control channel: data again after 1000 ms
+54191 ms: control channel: data again after 1005 ms
+56100 ms: video out: 133 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 6 for 130 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+57196 ms: control channel: data again after 1001 ms
+61103 ms: video out: 143 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 7 for 140 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+64217 ms: control channel: data again after 1002 ms
+65223 ms: control channel: data again after 1001 ms
+67221 ms: control channel: data again after 1000 ms
+68224 ms: control channel: data again after 1006 ms
+70220 ms: control channel: data again after 1001 ms
+71112 ms: video out: 163 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 8 for 160 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+71218 ms: control channel: data again after 1002 ms
+Super Screen not changed: Super Screen is not available on X11: a virtual screen there needs the X server's dummy driver or a kernel module.
+76221 ms: control channel: data again after 1001 ms
+78222 ms: control channel: data again after 1002 ms
+79222 ms: control channel: data again after 1002 ms
+80229 ms: control channel: data again after 1005 ms
+81122 ms: video out: 183 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 9 for 180 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+82228 ms: control channel: data again after 1001 ms
+83233 ms: control channel: data again after 1000 ms
+84232 ms: control channel: data again after 1001 ms
+86231 ms: control channel: data again after 1001 ms
+87232 ms: control channel: data again after 1000 ms
+88034 ms: the estimate fell to 0.8 Mbit/s while little was sent: started again from 2.1
+88233 ms: control channel: data again after 1001 ms
+89238 ms: control channel: data again after 1001 ms
+90241 ms: control channel: data again after 1003 ms
+91129 ms: video out: 203 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 10 for 200 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+92242 ms: control channel: data again after 1002 ms
+93248 ms: control channel: data again after 1006 ms
+95248 ms: control channel: data again after 1001 ms
+96223 ms: the estimate fell to 0.3 Mbit/s while little was sent: started again from 3.2
+96254 ms: control channel: data again after 1004 ms
+98253 ms: control channel: data again after 1001 ms
+99252 ms: control channel: data again after 1001 ms
+100253 ms: control channel: data again after 1001 ms
+101139 ms: video out: 223 packets, 2 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 11 for 220 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+101258 ms: control channel: data again after 1000 ms
+102255 ms: control channel: data again after 1000 ms
+103259 ms: control channel: data again after 1002 ms
+104261 ms: control channel: data again after 1000 ms
+105260 ms: control channel: data again after 1001 ms
+107262 ms: control channel: data again after 1001 ms
+108644 ms: the estimate fell to 1.1 Mbit/s while little was sent: started again from 1.9
+file data sent: MB each second: 0.0; pauses of 150 ms or more: 0 (longest 0 ms, 0.0 s in all); kB each 100 ms (first 30 s): 0
+file sent: hostname (14 bytes, checked by the viewer) after 108.8 s
+109263 ms: control channel: data again after 1004 ms
+connected after 142 ms
+109.5 s: 127 screen changes, 230 frames sent (1 keyframes, 0.09 MB, 0.0 Mbit/s), 0 keyframe requests
+screen change -> sent, ms: median 13.61, p95 19.15, max 36.33 (n=124)
+a frame's time, ms: waiting for the screen to change median 2.95, p95 5.33, max 6.91 (n=127); encoding (conversion, encoder, output) median 12.25, p95 18.47, max 35.20 (n=230); between frames median 421.14, p95 587.23, max 643.97 (n=229)
+screen changes in each captured frame (more than 1: the others were not captured on their own): 1: 127, 2: 0, 3 or more: 0
+encoder at the end: OpenH264 (software, 4 threads) at 1280x720; convert: CPU (BT.709, bilinear, 4 threads)
+clipboard: 0 received, 0 sent; test text from the other side received: no
+clipboard images: 0 received, 0 sent; test image from the other side received: no
+sound: from no device: 0 packets (0 kB) sent, 0 silent frames left out
+pointer: 1 shapes sent
+bitrate course, every second (estimate/encoder/sent Mbit/s@frames, K a keyframe): 2.0/0.6/0.1@5K 2.0/0.6/0.0@6 1.8/0.6/0.0@6 1.5/0.6/0.0@2 1.5/1.3/0.0@2 3.3/2.8/0.0@2 3.3/0.9/0.0@2 3.3/0.9/0.0@2 3.3/2.8/0.0@2 3.5/0.9/0.0@2 3.5/0.9/0.0@2 3.5/2.8/0.0@2 4.1/0.9/0.0@2 4.1/2.8/0.0@2 4.1/0.9/0.0@2 4.1/0.9/0.0@2 4.1/2.8/0.0@2 2.8/2.4/0.0@2 2.8/2.4/0.0@2 2.8/0.8/0.0@2 1.3/2.0/0.0@2 1.3/1.1/0.0@2 1.3/0.4/0.0@2 2.4/2.0/0.0@2 2.4/0.7/0.0@2 3.1/0.7/0.0@2 3.1/0.9/0.0@2 3.1/0.9/0.0@2 3.1/2.6/0.0@2 3.1/0.9/0.0@2 3.3/2.8/0.0@2 3.3/2.8/0.0@2 3.3/0.9/0.0@2 3.3/2.8/0.0@2 3.3/0.9/0.0@2 1.5/2.4/0.0@2 1.5/0.8/0.0@2 1.5/1.3/0.0@2 1.6/0.4/0.0@2 1.6/0.4/0.0@2 4.1/2.8/0.0@2 4.1/0.9/0.0@2 4.1/2.8/0.0@2 4.1/0.9/0.0@2 4.1/2.8/0.0@2 3.5/0.9/0.0@2 3.5/0.9/0.0@2 3.5/2.8/0.0@2 3.5/0.9/0.0@2 1.6/2.5/0.0@2 1.6/0.5/0.0@2 0.9/0.8/0.0@2 0.8/0.7/0.0@2 q22 0.8/0.7/0.0@2 1.1/0.9/0.0@2 2.6/0.3/0.0@2 2.6/2.2/0.0@2 3.5/0.7/0.0@2 3.5/2.8/0.0@3 3.5/0.9/0.0@2 3.5/2.8/0.0@2 3.5/0.9/0.0@2 3.2/2.8/0.0@2 3.2/2.8/0.0@2 3.2/2.8/0.0@2 3.2/0.9/0.0@2 3.2/2.8/0.0@2 4.2/2.8/0.0@2 4.2/2.8/0.0@2 4.2/0.9/0.0@2 4.2/0.9/0.0@2 4.2/2.8/0.0@2 3.5/0.9/0.0@2 3.5/0.9/0.0@2 3.5/2.8/0.0@2 3.5/0.9/0.0@2 3.5/2.8/0.0@2 4.4/2.8/0.0@2 4.4/2.8/0.0@2 4.4/2.8/0.0@2 4.4/2.8/0.0@2 4.4/0.9/0.0@2 2.4/0.9/0.0@2 2.4/0.9/0.0@2 2.4/2.1/0.0@2 2.4/0.7/0.0@2 2.4/2.1/0.0@2 2.4/1.8/0.0@2 2.4/2.0/0.0@2 2.4/0.7/0.0@2 3.2/2.7/0.0@2 3.2/0.9/0.0@2 3.7/2.7/0.0@2 3.7/0.9/0.0@2 3.7/2.7/0.0@2 2.4/1.5/0.0@2 2.4/0.5/0.0@2 2.4/0.5/0.0@2 3.5/0.5/0.0@2 3.5/2.8/0.0@2 2.7/0.9/0.0@2 2.7/2.3/0.0@2 2.7/2.3/0.0@2 2.7/2.3/0.0@2 2.7/2.3/0.0@2 3.3/0.8/0.0@2 3.3/0.8/0.0@2 2.2/0.8/0.0@2 0.6/0.7/0.0@2
+frame size, kB: median 0.01, p95 0.89, max 8.18 (n=230); keyframes, kB: 8
+bitrate: started at 2.1, lowest 0.6, last 0.7, highest allowed 2.8 Mbit/s; 33 changes
+frame-rate fit: the encoder (made for 30 fps) given up to 3.00 times its share, for the frames it really made
+estimate: started again 7 times after falling while little was sent, 0 times after falling while sending with the round trip steady, and 2 times at a change of path (0 undone: the link had narrowed); str0m's probes toward 2.8 Mbit/s at the end
+sharp pictures: the estimate started again from what the link carried 0 times (held nothing at the end); 0 keyframes of the still screen after motion (each only once the link carried it within 250 ms); 106 frames of the still picture again to sharpen it
+narrow link: 0 frames held back while the send queue was full (one made then would have waited over 60 ms); 0 keyframe requests answered by the keyframe still on its way, 0 waited for 600 ms after the last keyframe; 0 keyframes made at a lower bitrate to go within 250 ms
+first picture: sent 99 ms after connecting (the viewer's codec choice came); bandwidth estimates in the first 5 s (ms: Mbit/s): 147: 2.4, 207: 2.2, 263: 2.0, 3064: 1.8, 3217: 1.5
+input: 390 events, 0 refused; 2 pointer moves left out (a later one waiting)
+ended: the viewer left
+1 sessions
+RESULT PASS
