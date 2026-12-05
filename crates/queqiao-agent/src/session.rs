@@ -717,6 +717,44 @@ fn encoder_for(
 /// A still-screen refresh keyframe goes only when the link carries the last keyframe within this long.
 const REFRESH_KEYFRAME_TIME: Duration = Duration::from_millis(250);
 
+/// How long a picture size the viewer chose is on trial: an encode error in that time goes back to the size before.
+const SIZE_TRIAL: Duration = Duration::from_secs(10);
+
+/// A picture size the viewer chose, on trial for SIZE_TRIAL after its encoder was made: the limit it replaced (the last
+/// one that encoded) and when. An encode error meanwhile goes back to that limit instead of ending the session (a
+/// user's report, 2026-12-05: 1080p chosen on a tablet, the session ended at once and at every connect after it).
+#[derive(Default)]
+struct SizeTrial(Option<(Option<(u32, u32)>, Instant)>);
+
+impl SizeTrial {
+    /// A new size's encoder made at `now`, replacing `before` (kept instead if that one is itself still on trial).
+    fn start(&mut self, before: Option<(u32, u32)>, now: Instant) {
+        let proven = self.0.map_or(before, |(back, _)| back);
+        self.0 = Some((proven, now));
+    }
+
+    /// A frame encoded at `now`: the trial is over once it has lasted SIZE_TRIAL.
+    fn encoded(&mut self, now: Instant) {
+        if self
+            .0
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= SIZE_TRIAL)
+        {
+            self.0 = None;
+        }
+    }
+
+    /// An encode error: the limit to go back to (once), or None when no size is on trial.
+    fn failed(&mut self) -> Option<Option<(u32, u32)>> {
+        self.0.take().map(|(back, _)| back)
+    }
+}
+
+/// What the viewer is told when a picture size it chose failed to encode here and `width` x `height` is shown again
+/// (the Android app reads these words to say it in the phone's language).
+fn size_failed_notice(width: u32, height: u32) -> String {
+    format!("that picture size failed on this PC: {width}x{height} again")
+}
+
 /// A screen whose resolution this session changed (its index, and its own size): put back when dropped, however the
 /// session ends.
 struct ChangedMode(Option<(usize, (u32, u32))>);
@@ -1658,6 +1696,7 @@ fn session_with(
         .and_then(|list| list.iter().position(|s| s.primary))
         .unwrap_or(0);
     let mut resolution_limit: Option<(u32, u32)> = None;
+    let mut size_trial = SizeTrial::default();
 
     lines.push(format!("viewer: {viewer}"));
     let started = Instant::now();
@@ -3354,6 +3393,7 @@ fn session_with(
                         // A new encoder for the new size (the screen is still captured whole and scaled).
                         let limit =
                             (short > 0).then(|| (u32::from(short) * 16 / 9, u32::from(short)));
+                        let resolution_limit_before = resolution_limit;
                         resolution_limit = limit;
                         // In the picture's format (4:4:4, 10-bit as the viewer asked), as open_screen keeps it; else
                         // the codec's plain one (2026-12-04: a picture size chosen brought 4:2:0 back).
@@ -3385,6 +3425,7 @@ fn session_with(
                         });
                         let notice = match made {
                             Ok(new) => {
+                                size_trial.start(resolution_limit_before, Instant::now());
                                 encoder = new;
                                 force_keyframe = true;
                                 size_bitrate = encoder.config().bitrate;
@@ -4766,7 +4807,7 @@ fn session_with(
             // A keyframe that would take longer than KEYFRAME_TIME to go is made at a lower bitrate, that frame alone
             // (narrow.rs); not the first picture's.
             let bitrate = encoder.bitrate();
-            let lighter = if force_keyframe
+            let mut lighter = if force_keyframe
                 && stats.sent > 0
                 && !crate::narrow::bitrate_change_restarts(encoder.encoder().name())
             {
@@ -4775,9 +4816,54 @@ fn session_with(
             } else {
                 None
             };
-            let frames = encoder
-                .encode(&latest, force_keyframe)
-                .map_err(|e| format!("encode: {}", describe(e)))?;
+            let frames = match encoder.encode(&latest, force_keyframe) {
+                Ok(frames) => {
+                    size_trial.encoded(encode_started);
+                    frames
+                }
+                Err(error) => {
+                    let why = describe(error);
+                    // A picture size chosen by the viewer that does not encode on this PC (its driver, the size): the
+                    // size before it again, and the viewer told, rather than the session's end (SizeTrial).
+                    let Some(back) = size_trial.failed() else {
+                        return Err(format!("encode: {why}"));
+                    };
+                    let failed = (encoder.config().width, encoder.config().height);
+                    encoder = ScreenEncoder::with_format(
+                        &device,
+                        &context,
+                        screen,
+                        fps,
+                        options.fps.is_some(),
+                        back,
+                        encoder.codec(),
+                        encoder.format(),
+                    )
+                    .map_err(|_| format!("encode: {why}"))?;
+                    resolution_limit = back;
+                    size_bitrate = encoder.config().bitrate;
+                    max_bitrate = custom_bitrate.unwrap_or(
+                        ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
+                    );
+                    set_range!();
+                    let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
+                    // The lighter keyframe was the failed encoder's.
+                    lighter = None;
+                    let notice =
+                        size_failed_notice(encoder.config().width, encoder.config().height);
+                    lines.push(format!(
+                        "{} ms: the picture size {}x{} failed to encode ({why}): {notice} ({})",
+                        started.elapsed().as_millis(),
+                        failed.0,
+                        failed.1,
+                        encoder.encoder().name()
+                    ));
+                    peer.send_data(Message::Notice(notice).encode());
+                    encoder
+                        .encode(&latest, true)
+                        .map_err(|e| format!("encode: {}", describe(e)))?
+                }
+            };
             let encode_ms = encode_started.elapsed().as_secs_f64() * 1e3;
             force_keyframe = false;
             if lighter.is_some() {
@@ -5420,6 +5506,40 @@ fn tell_afterwards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_size_on_trial_goes_back_to_the_last_one_that_encoded() {
+        let t0 = Instant::now();
+        let mut trial = SizeTrial::default();
+        // Nothing on trial: an encode error ends the session.
+        assert_eq!(trial.failed(), None);
+        // The PC's own size, then 1080: back to the own size, once.
+        trial.start(None, t0);
+        assert_eq!(trial.failed(), Some(None));
+        assert_eq!(trial.failed(), None);
+        // 1080, then 720 before 1080 had its time: back to the own size, the last one proven.
+        trial.start(None, t0);
+        trial.encoded(t0 + Duration::from_secs(3));
+        trial.start(Some((1920, 1080)), t0 + Duration::from_secs(4));
+        assert_eq!(trial.failed(), Some(None));
+        // 1080 after its time: the trial over, an error later is not the size's.
+        trial.start(Some((1280, 720)), t0);
+        trial.encoded(t0 + SIZE_TRIAL - Duration::from_millis(1));
+        trial.encoded(t0 + SIZE_TRIAL);
+        assert_eq!(trial.failed(), None);
+        // The next size's trial goes back to 1080, proven by then.
+        trial.start(Some((1920, 1080)), t0 + SIZE_TRIAL);
+        assert_eq!(trial.failed(), Some(Some((1920, 1080))));
+    }
+
+    #[test]
+    fn a_failed_picture_size_is_told_in_the_words_the_android_app_reads() {
+        // Engine.kt's SIZE_FAILED.
+        assert_eq!(
+            size_failed_notice(2240, 1400),
+            "that picture size failed on this PC: 2240x1400 again"
+        );
+    }
 
     #[test]
     fn the_picture_follows_the_screen_shown_up_to_the_rate_asked() {

@@ -195,6 +195,12 @@
     <string name="caption_sharp">画面最清晰，流量更多</string>
     <string name="resolution_label">分辨率</string>
     <string name="res_own">电脑原始</string>
+    <string name="size_trial_failed">上次将画面设为 %1$dp 后不久会话就中断了，本次改用电脑原始分辨率。可在“画质”中重新选择。</string>
+    <string name="size_trial_how">当时鹊桥%1$s。</string>
+    <string name="exit_crash">出错退出</string>
+    <string name="exit_crash_native">在原生代码中出错退出</string>
+    <string name="exit_anr">无响应</string>
+    <string name="exit_memory">因内存不足被系统关闭</string>
     <string name="data_now">当前流量：约每分钟 %1$d MB</string>
     <string name="screens_label">屏幕</string>
     <string name="caption_privacy">电脑本地显示器变黑，你仍能看到画面</string>
@@ -340,6 +346,7 @@
     <string name="caption_screens">手机上显示的那块屏幕。轻点后标记立即移动；如果那台电脑无法显示它，会回到之前的屏幕，并说明原因。</string>
     <string name="screen_not_now">要等那台电脑重新显示自己的桌面后才能切换屏幕（登录、锁屏或管理员确认界面显示时不行）。</string>
     <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>
+    <string name="size_failed">那台电脑无法使用该画面尺寸：已恢复为 %1$d × %2$d。</string>
     <string name="keyboard_service">鹊桥键盘</string>
     <string name="keyboard_service_description">在鹊桥会话中，把连接到这部手机的键盘上的每个按键都发送给电脑，包括 Android 自己的快捷键占用的按键（单独按 Windows 键、Alt+Tab、Win+字母、Ctrl+空格）。它只在会话画面位于前台时接收按键，并且只接收实体键盘的按键和鼠标侧键：音量键和电源键照常工作。它不读取屏幕上的任何内容，也不保存任何内容。</string>
     <string name="mouse_middle">中键</string>

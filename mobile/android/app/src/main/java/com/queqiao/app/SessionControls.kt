@@ -152,6 +152,26 @@ class SessionChoices(context: Context) {
     /** The highest bitrate, kbit/s, instead of the quality's (a custom bitrate); 0: the quality's. */
     var maxBitrate by mutableStateOf(prefs.getInt(MAX_BITRATE, 0))
 
+    /**
+     * A picture size asked for and not yet seen working (its short side; 0: none) and when (wall clock), written at
+     * once (commit, not apply: the app may die right after). A session that ends, or an app that dies, before the
+     * pictures went on for a while at that size leaves it here, and the next session starts at the PC's own size
+     * instead of asking for it again (a user's report, 2026-12-05: 1080p chosen on a tablet, the app closed, and closed
+     * again at every Connect until the size was set back). Read from the preferences each time: a session's choices
+     * made again (the activity made again) see the same trial.
+     */
+    val sizeTrial: Int get() = prefs.getInt(SIZE_TRIAL, 0)
+    val sizeTrialAt: Long get() = prefs.getLong(SIZE_TRIAL_AT, 0L)
+
+    // commit: on the disk before the size is asked for (apply writes later, and the app may die first).
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun sizeTrial(shortSide: Int) {
+        prefs.edit()
+            .putInt(SIZE_TRIAL, shortSide)
+            .putLong(SIZE_TRIAL_AT, if (shortSide == 0) 0L else System.currentTimeMillis())
+            .commit()
+    }
+
     /** The kept choices written as they are now. */
     fun keep() {
         prefs.edit()
@@ -261,7 +281,9 @@ class SessionChoices(context: Context) {
         private const val PC_MUTED = "pc_muted"
         private const val QUALITY = "quality"
         private const val FPS = "fps"
-        private const val RESOLUTION = "resolution"
+        const val RESOLUTION = "resolution"
+        const val SIZE_TRIAL = "size_trial"
+        const val SIZE_TRIAL_AT = "size_trial_at"
         private const val MAX_BITRATE = "max_bitrate"
         private const val KEYBOARD_TAB = "keyboard_tab"
         private const val COMBINE_KEYS = "combine_keys"
@@ -275,6 +297,14 @@ class SessionChoices(context: Context) {
         const val TAB_LANDSCAPE = "rail_tab_landscape"
     }
 }
+
+/** How long a session must go on after a picture size is asked for before the size counts as working. */
+private const val SIZE_TRIAL_MS = 8_000L
+/** Pictures shown since a size was asked for, at least, for it to count as working (about half a second's). */
+private const val TRIAL_PICTURES = 30L
+/** The trial's timer and the pictures shown when it began, one for the app (the session's actions may be made again). */
+private val TRIAL_TIMER = Any()
+private var trialFrames = 0L
 
 /** What the controls do: the core's commands, the picture view's keys and keyboard, the phone's sound. */
 class SessionActions(
@@ -291,6 +321,15 @@ class SessionActions(
     val viewOnly: Boolean get() = choices.viewOnly
 
     fun disconnect() = engine.disconnect()
+
+    /**
+     * The session's screen gone, however it was left (Disconnect, back, the notification, the app swiped away, the PC
+     * ending it): a size on trial that had its pictures counts as working; one without them stays on trial.
+     */
+    fun left() {
+        if (choices.sizeTrial != 0 && trialPictures()) endTrial()
+        main.removeCallbacksAndMessages(TRIAL_TIMER)
+    }
 
     fun keys(vararg codes: Int) {
         view()?.combo(*codes)
@@ -345,12 +384,28 @@ class SessionActions(
 
     /**
      * The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
-     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on).
+     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on). A picture size
+     * whose last trial failed ([SessionChoices.sizeTrial]) is not asked for again: the PC's own size, and the person is
+     * told why (with how the app ended, when Android says).
      */
     fun sendKept() {
         audio.muted = !choices.phoneSound
         if (choices.fps != 60 || choices.quality != "balanced") engine.picture(choices.fps, choices.quality)
-        if (choices.resolution != 0) engine.resolution(choices.resolution)
+        val failed = choices.sizeTrial
+        if (failed != 0) {
+            val how = AppExits.since(context, choices.sizeTrialAt)
+            choices.sizeTrial(0)
+            choices.resolution = 0
+            choices.keep()
+            engine.say(
+                context.getString(R.string.size_trial_failed, failed) +
+                    how?.let { context.getString(R.string.size_trial_how, context.getString(it)) }.orEmpty(),
+            )
+        } else if (choices.resolution != 0) {
+            // On trial first: written before the app may die of it.
+            startTrial(choices.resolution)
+            engine.resolution(choices.resolution)
+        }
         if (choices.maxBitrate != 0) engine.command(org.json.JSONObject().put("max_bitrate", choices.maxBitrate))
         if (choices.pcMuted) engine.muteSpeakers(true)
     }
@@ -402,7 +457,41 @@ class SessionActions(
     fun resolution(shortSide: Int) {
         choices.resolution = shortSide
         choices.keep()
+        // On trial first: written before the app may die of it.
+        if (shortSide == 0) endTrial() else startTrial(shortSide)
         engine.resolution(shortSide)
+    }
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val trialOver = object : Runnable {
+        override fun run() {
+            // Still in the session a while after the size was asked for, pictures shown: it works on this phone and
+            // that PC. Without pictures yet (connecting again, the app out of sight) it waits; a session that ended
+            // keeps the size on trial.
+            val stage = engine.session.value.stage
+            when {
+                stage == "picture" && trialPictures() -> endTrial()
+                stage == "picture" || stage == "connecting" || stage == "connected" -> later(this)
+            }
+        }
+    }
+
+    private fun trialPictures() = VideoDecoder.shownTotal - trialFrames >= TRIAL_PICTURES
+
+    private fun later(check: Runnable) =
+        main.postAtTime(check, TRIAL_TIMER, android.os.SystemClock.uptimeMillis() + SIZE_TRIAL_MS)
+
+    /** [shortSide] on trial ([SessionChoices.sizeTrial]) until the session has gone on for [SIZE_TRIAL_MS] with it. */
+    private fun startTrial(shortSide: Int) {
+        main.removeCallbacksAndMessages(TRIAL_TIMER)
+        trialFrames = VideoDecoder.shownTotal
+        choices.sizeTrial(shortSide)
+        later(trialOver)
+    }
+
+    private fun endTrial() {
+        main.removeCallbacksAndMessages(TRIAL_TIMER)
+        if (choices.sizeTrial != 0) choices.sizeTrial(0)
     }
 
     fun screen(n: Int) = engine.showScreen(n)

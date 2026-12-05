@@ -209,9 +209,16 @@ class SessionTest {
         // A saved login from an earlier run: log out first.
         // The gesture guide of a first session never covers what the test checks.
         // The rail's tab starts where it sits until moved (a run before may have moved it).
-        rule.activity.getSharedPreferences("session", android.content.Context.MODE_PRIVATE).edit()
+        // A picture size left on trial by a session that ended soon after it was chosen (SessionChoices.sizeTrial):
+        // this session starts at the PC's own size and says why (checked once the picture is here).
+        val prefs = rule.activity.getSharedPreferences("session", android.content.Context.MODE_PRIVATE)
+        prefs.edit()
             .putBoolean(SessionChoices.GUIDE_SEEN, true)
-            .remove(SessionChoices.TAB_PORTRAIT).remove(SessionChoices.TAB_LANDSCAPE).commit()
+            .remove(SessionChoices.TAB_PORTRAIT).remove(SessionChoices.TAB_LANDSCAPE)
+            .putInt(SessionChoices.RESOLUTION, 720)
+            .putInt(SessionChoices.SIZE_TRIAL, 720)
+            .putLong(SessionChoices.SIZE_TRIAL_AT, System.currentTimeMillis())
+            .commit()
         rule.waitUntil(20_000) { rule.exists("user") || rule.exists("menu") }
         if (rule.exists("menu")) {
             rule.onNodeWithTag("menu").performClick()
@@ -248,6 +255,18 @@ class SessionTest {
         rule.onNodeWithTag("connect:$device").performScrollTo().performClick()
         rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
         picture("session")
+        // The size left on trial: not asked for again, the choice back on the PC's own size, the person told.
+        val told = rule.activity.getString(R.string.size_trial_failed, 720)
+        rule.waitUntil(10_000) { Engine.get(rule.activity).pcNotice.value?.text?.startsWith(told) == true }
+        assertTrue(
+            "the size's trial over and the PC's own size kept",
+            prefs.getInt(SessionChoices.SIZE_TRIAL, -1) == 0 && prefs.getInt(SessionChoices.RESOLUTION, -1) == 0,
+        )
+        // Tapped away: the card would take the gestures' touches below.
+        rule.waitUntil(5_000) { rule.exists("pc_notice") }
+        picture("size_trial_told")
+        rule.onNodeWithTag("pc_notice").performClick()
+        rule.waitUntil(5_000) { !rule.exists("pc_notice") }
         // Wi-Fi out of power save while the session is in front (WifiLatency): Android lists the app's lock.
         assertTrue("the session's Wi-Fi lock held", wifiLockHeld())
         // The session's foreground service (SessionService), so that it goes on out of the app.

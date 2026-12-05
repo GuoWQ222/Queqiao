@@ -173,7 +173,7 @@ class DecodersTest {
         assertTrue(Decoders.VENDOR_KEYS.values.flatten().all { it.name.startsWith("vendor.") && it.value == 1 })
     }
 
-    private val landscape = Configured(codec = 2, width = 1920, height = 1080, maxWidth = 1920, maxHeight = 1080, adaptive = true)
+    private val landscape = Configured(codec = 2, width = 1920, height = 1080)
 
     @Test
     fun cutoverAtAKeyframe() {
@@ -181,13 +181,13 @@ class DecodersTest {
         assertEquals(Cutover.Rebuild, Decoders.cutover(landscape, 0, 1920, 1080))
         assertEquals(Cutover.Keep, Decoders.cutover(landscape, 2, 1920, 1080))
         assertEquals(Cutover.Keep, Decoders.cutover(landscape, 2, 0, 0))
-        assertEquals(Cutover.Flush, Decoders.cutover(landscape, 2, 1280, 720))
+        // Any other size, smaller or larger (a picture size chosen, another screen, the PC turned to portrait): a
+        // new decoder, never the same one flushed (Decoders.cutover: a tablet closing the app, 2026-12-05).
+        assertEquals(Cutover.Rebuild, Decoders.cutover(landscape, 2, 1280, 720))
+        assertEquals(Cutover.Rebuild, Decoders.cutover(landscape, 2, 1728, 1080))
         assertEquals(Cutover.Rebuild, Decoders.cutover(landscape, 2, 2560, 1440))
-        // Turned to portrait on the PC: taller than it was set up for.
         assertEquals(Cutover.Rebuild, Decoders.cutover(landscape, 2, 1080, 1920))
-        assertEquals(Cutover.Rebuild, Decoders.cutover(landscape.copy(adaptive = false), 2, 1280, 720))
-        // Back up to the size it was set up for after a smaller stream: in place again.
-        assertEquals(Cutover.Flush, Decoders.cutover(landscape.copy(width = 1280, height = 720), 2, 1920, 1080))
+        assertEquals(Cutover.Rebuild, Decoders.cutover(landscape.copy(width = 1280, height = 720), 2, 1920, 1080))
     }
 
     @Test

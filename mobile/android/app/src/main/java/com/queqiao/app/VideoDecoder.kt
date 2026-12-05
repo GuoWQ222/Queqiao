@@ -30,9 +30,9 @@ import kotlin.math.min
  *   "low-latency" where the decoder has it, "priority" 0, and the chip maker's own keys the decoder lists, see
  *   [Decoders.VENDOR_KEYS]). Behind it the system's software decoder: after repeated failures ([DecoderChain]) the
  *   next decoder is made and a keyframe asked for.
- * - A new stream (another codec, or a keyframe of another size) switches the decoder at that keyframe: a flush where
- *   the decoder takes the new size in place, a new decoder otherwise ([Decoders.cutover]). Each start and flush is
- *   numbered (its epoch) and whatever the output thread saw of an earlier one is dropped.
+ * - A new stream (another codec, or a keyframe of another size) gets a new decoder at that keyframe
+ *   ([Decoders.cutover]). Each start is numbered (its epoch) and whatever the output thread saw of an earlier one is
+ *   dropped.
  * - Two threads: one feeds frames as they come; one takes pictures out as soon as they are decoded and, when several
  *   are ready at once, shows only the newest.
  *
@@ -162,7 +162,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         queue(current, buffer, length, time90khz, keyframe)
     }
 
-    /** At a keyframe: the decoder for it ready (the same, flushed, or a new one); false if none could start. */
+    /** At a keyframe: the decoder for it ready (the same or a new one); false if none could start. */
     private fun prepare(buffer: ByteBuffer, length: Int, number: Int): Boolean {
         val n = min(length, probe.size)
         for (i in 0 until n) probe[i] = buffer.get(i)
@@ -170,7 +170,6 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         val current = active
         return when (Decoders.cutover(current?.config, number, shape?.width ?: 0, shape?.height ?: 0)) {
             Cutover.Keep -> true
-            Cutover.Flush -> (current != null && shape != null && flush(current, shape)) || start(number, shape)
             Cutover.Rebuild -> start(number, shape)
         }
     }
@@ -189,7 +188,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         // Each decoder of the chain once, from the one it is at.
         for (attempt in 0 until chain.size) {
             val name = chain.current ?: break
-            val codec = open(name, mime, width, height, shape != null)
+            val codec = open(name, mime, width, height)
             if (codec != null) {
                 install(codec, name, number, width, height, shape != null)
                 return true
@@ -201,7 +200,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         return false
     }
 
-    private class Opened(val codec: MediaCodec, val adaptive: Boolean, val operatingRate: Boolean = false)
+    private class Opened(val codec: MediaCodec, val operatingRate: Boolean = false)
 
     /** Decoders given the highest operating rate that then failed: not given it again this session. */
     private val noOperatingRate = HashSet<String>()
@@ -213,7 +212,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
      * One that refuses that format is made again with less ([Setup]: Android's own low-latency keys only, then codec
      * and size only); null if it does not start at all.
      */
-    private fun open(name: String, mime: String, width: Int, height: Int, sized: Boolean): Opened? {
+    private fun open(name: String, mime: String, width: Int, height: Int): Opened? {
         for (setup in Setup.values()) {
             val plain = setup == Setup.Plain
             val codec = try {
@@ -224,14 +223,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
             }
             try {
                 val caps = codec.codecInfo.getCapabilitiesForType(mime)
-                // A decoder that changes size in place: set up with its largest size, so a smaller stream is a flush.
-                val adaptive = !plain && sized &&
-                    caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
                 val format = MediaFormat.createVideoFormat(mime, width, height)
-                if (adaptive) {
-                    format.setInteger(MediaFormat.KEY_MAX_WIDTH, width)
-                    format.setInteger(MediaFormat.KEY_MAX_HEIGHT, height)
-                }
                 if (!plain) {
                     format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, inputSize(width, height))
                     val lowLatency = Build.VERSION.SDK_INT >= 30 &&
@@ -246,7 +238,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
                 }
                 codec.configure(format, output, null, 0)
                 codec.start()
-                return Opened(codec, adaptive, setup == Setup.Full && format.containsKey("operating-rate"))
+                return Opened(codec, setup == Setup.Full && format.containsKey("operating-rate"))
             } catch (e: Exception) {
                 Log.w(TAG, "decoder $name did not start with the $setup format: $e")
                 try {
@@ -278,14 +270,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         max(width * height, largestFrame + largestFrame / 2).coerceIn(MIN_INPUT, MAX_INPUT)
 
     private fun install(opened: Opened, name: String, number: Int, width: Int, height: Int, sized: Boolean) {
-        val config = Configured(
-            codec = number,
-            width = if (sized) width else 0,
-            height = if (sized) height else 0,
-            maxWidth = if (sized) width else 0,
-            maxHeight = if (sized) height else 0,
-            adaptive = opened.adaptive,
-        )
+        val config = Configured(codec = number, width = if (sized) width else 0, height = if (sized) height else 0)
         lock.withLock { active = Active(opened.codec, name, ++epochs, config) }
         activeOperatingRate = opened.operatingRate
         fedSinceOutput.set(0)
@@ -293,24 +278,6 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
         Log.i(TAG, "decoding ${mimeOf(number)} ${width}x$height with ${name.ifEmpty { "the default decoder" }}")
         val software = name.isNotEmpty() && Decoders.softwareByName(name)
         decoding = Decoding(codecName(number), width, height, name.ifEmpty { "default" }, software)
-    }
-
-    /** The same decoder for a new stream of [shape]: flushed, a new epoch. False if it failed (then a new one). */
-    private fun flush(current: Active, shape: StreamShape): Boolean = try {
-        lock.withLock {
-            current.codec.flush()
-            active = Active(
-                current.codec, current.name, ++epochs,
-                current.config.copy(width = shape.width, height = shape.height),
-            )
-        }
-        fedSinceOutput.set(0)
-        lastOutputAt.set(SystemClock.elapsedRealtime())
-        Log.i(TAG, "decoder ${current.name} flushed for ${shape.width}x${shape.height}")
-        true
-    } catch (e: Exception) {
-        Log.w(TAG, "decoder ${current.name} could not be flushed: $e")
-        false
     }
 
     private fun release() {

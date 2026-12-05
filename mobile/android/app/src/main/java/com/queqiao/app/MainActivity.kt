@@ -646,6 +646,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose {
             audio.stop()
+            actions.left()
             onLeave()
         }
     }

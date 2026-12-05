@@ -190,6 +190,12 @@ class Engine private constructor(context: Context) {
      * come (security software there refusing Queqiao the recording), its speakers muted and the like.
      */
     val pcNotice: StateFlow<Note?> = _pcNotice
+
+    /** [text] said once: over the picture during a session, a short message elsewhere. */
+    fun say(text: String) {
+        if (_screen.value is Screen.Session) _pcNotice.value = Note(text) else _note.value = Note(text)
+    }
+
     private val _relayChoice = MutableStateFlow(
         RelayChoice(prefs.getBoolean(RELAY_ALWAYS, false), prefs.getString(RELAY_SERVER, "") ?: ""),
     )
@@ -812,6 +818,7 @@ class Engine private constructor(context: Context) {
             event.has("notice") -> {
                 val said = event.optString("notice")
                 val failed = SCREEN_FAILED.matchEntire(said)
+                val sizeFailed = SIZE_FAILED.matchEntire(said)
                 val text = when {
                     // The core's protocol.rs NO_SCREEN_STAND_IN, in the phone's language.
                     said == "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): " +
@@ -822,11 +829,13 @@ class Engine private constructor(context: Context) {
                     failed != null -> app.getString(
                         R.string.screen_failed, failed.groupValues[1].toInt(), failed.groupValues[2].toInt(),
                     )
+                    // A picture size chosen here that the PC could not encode: its size before, again (session.rs).
+                    sizeFailed != null -> app.getString(
+                        R.string.size_failed, sizeFailed.groupValues[1].toInt(), sizeFailed.groupValues[2].toInt(),
+                    )
                     else -> said
                 }
-                if (text.isNotEmpty()) {
-                    if (_screen.value is Screen.Session) _pcNotice.value = Note(text) else _note.value = Note(text)
-                }
+                if (text.isNotEmpty()) say(text)
             }
             event.has("relays") -> {
                 val list = event.getJSONArray("relays")
@@ -856,6 +865,7 @@ class Engine private constructor(context: Context) {
         /** The agent's words when another screen cannot be shown now, and when the one asked for failed. */
         private const val SCREEN_NOT_NOW = "the screen can be changed once this PC's own desktop takes input again"
         private val SCREEN_FAILED = Regex("screen (\\d{1,3}) cannot be shown; screen (\\d{1,3}) again")
+        private val SIZE_FAILED = Regex("that picture size failed on this PC: (\\d{1,5})x(\\d{1,5}) again")
         private const val RELAY_ALWAYS = "relay_always"
         private const val RELAY_SERVER = "relay_server"
         /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13+), by its value so older SDK levels compile the same. */

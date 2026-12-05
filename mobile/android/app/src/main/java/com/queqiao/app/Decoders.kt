@@ -40,19 +40,11 @@ enum class Fault {
     Reclaimed,
 }
 
-/** What the decoder does at a keyframe: go on, flush the decoder it has, or make a new one. */
-enum class Cutover { Keep, Flush, Rebuild }
+/** What the decoder does at a keyframe: go on, or make a new one. */
+enum class Cutover { Keep, Rebuild }
 
-/** What a decoder was set up for: its codec (as the core numbers them), the stream's size now, its largest size. */
-data class Configured(
-    val codec: Int,
-    val width: Int,
-    val height: Int,
-    val maxWidth: Int,
-    val maxHeight: Int,
-    /** It changes size in place (FEATURE_AdaptivePlayback, set up with a largest size). */
-    val adaptive: Boolean,
-)
+/** What a decoder was set up for: its codec (as the core numbers them) and the stream's size. */
+data class Configured(val codec: Int, val width: Int, val height: Int)
 
 /** A low-latency setting a decoder may list among its vendor parameters (Android 12+), with the value given. */
 data class VendorKey(val name: String, val value: Int)
@@ -222,14 +214,15 @@ object Decoders {
 
     /**
      * At a keyframe of [codec] and [width] x [height] (0 when its parameter set was not read): what to do with the
-     * decoder set up as [now]. Another codec, or a size it cannot take in place: a new decoder. A size it can take
-     * (an adaptive decoder, no larger than it was set up for): a flush, the same decoder going on with the new
-     * stream. The same stream: nothing.
+     * decoder set up as [now]. The same stream: nothing. Another codec or another size: a new decoder, set up for it
+     * as at a session's start. (Until 2026-12-05 a decoder that changes size in place, FEATURE_AdaptivePlayback, was
+     * flushed and went on at a smaller size instead. A user's tablet closed the app whenever 1080p was chosen, and
+     * of what changes then on the phone, that path is the least used of a chip maker's decoder: the likeliest cause.
+     * A new decoder costs a fraction of a second, once per size.)
      */
     fun cutover(now: Configured?, codec: Int, width: Int, height: Int): Cutover = when {
         now == null || now.codec != codec -> Cutover.Rebuild
         width <= 0 || height <= 0 || (width == now.width && height == now.height) -> Cutover.Keep
-        now.adaptive && width <= now.maxWidth && height <= now.maxHeight -> Cutover.Flush
         else -> Cutover.Rebuild
     }
 }

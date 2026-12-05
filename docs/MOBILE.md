@@ -381,6 +381,23 @@ Status (this file records what is done as it lands):
   shown (it was under the game mouse's switch while that was on), with a line saying it is the game mouse's. The rows
   left below the input modes: Security and More; More keeps the phone's clipboard and the small window on leaving the
   app (the gesture guide is the link beside the input modes). Every page goes back to the main page.
+- 2026-12-05: a picture size chosen that closes the session no longer closes every session after it (a user's report:
+  1080p chosen on a tablet, the session closed at once, and again at every Connect until the size was set back to the
+  PC's own). Tried first on the PCs' side: the agent's encoder made again at 1080 and 720, as the size command makes
+  it, encoded on NVIDIA (RTX 5080), AMD and Intel (Iris Xe) graphics, H.264 and H.265, nine laptop screen sizes
+  (16:10, 3:2, 16:9 and others): every one went on. On the phone, what changes at that moment is the decoder going
+  to another size in place (a flush of a decoder set up for adaptive playback), the least used path of a chip maker's
+  decoder: the likeliest cause, not seen ourselves. Three changes:
+  - Android: a stream of another size gets a new decoder, set up as at a session's start (`Decoders.cutover`);
+    decoders are no longer set up for adaptive playback.
+  - Android: a size chosen is on trial (written to storage before it is asked for) until pictures came after it (30)
+    and the session is still on 8 s later, or its screen is left after them (any way: Disconnect, back, the
+    notification). A session that ends or freezes, or an app that dies, before that leaves it on trial: the next
+    session starts at the PC's own size and says so, with how the app ended when Android 11 or later kept it (a
+    crash, in native code, not responding, closed for memory: `AppExits.kt`).
+  - Agent: an encode error within 10 s of a size change goes back to the last size that encoded and tells the viewer
+    (the Android app says it in the phone's language) instead of ending the session (`SizeTrial` in session.rs).
+  The emulator test starts with a size left on trial and checks the session starts at the PC's own size and says so.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 
