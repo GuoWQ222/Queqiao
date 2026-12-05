@@ -133,6 +133,12 @@ level, which reach the lock screen's password field. Someone helping from anothe
 at the Mac (the gate, `PasswordReason::OnlyTheOwner`). Queqiao no longer types or fills in a Mac's password for the
 viewer (the user, 2026-12-06: the person types it at the lock screen they see).
 
+Tried on a real Mac (2026-12-06, macOS 27 on Apple silicon, ScreenCaptureKit) with `LOCK_TEST=1
+scripts/run_macos_e2e.sh` started from Terminal (which had Screen Recording and Accessibility): after "lock now" the
+pictures went on (621 frames in 13 s; the lock screen's moving wallpaper), they showed the lock screen with its
+password field, three letters typed by the viewer showed as three dots there and three Backspaces took them back. Not
+yet tried: macOS 13 and earlier (CGDisplayStream while locked), the login window.
+
 ## Packaging
 
 `scripts/package_macos.sh` (on a Mac; CI runs it): one release build per architecture (macOS 11 as the deployment
@@ -197,9 +203,9 @@ Macs (the x86_64 build is only built), real sound devices, macOS before 15.
   (`com.apple.developer.hid.virtual.device`, for IOHIDUserDevice) or a DriverKit extension approved as a system
   extension; neither can be made with an ad hoc or self-made signature. Until then the agent says it plays no
   controllers (`Message::InputKinds`) and viewers send none.
-- The lock screen (above): that its picture comes on each macOS version (ScreenCaptureKit from 14, CGDisplayStream
-  before) and that clicks and keys reach its password field; neither can be tried on the CI runners (their account
-  never locks).
+- The lock screen (above): shown and typed into on macOS 27 (2026-12-06); macOS 13 and earlier (CGDisplayStream while
+  locked) not yet. The CI runners cannot try it (their account never locks): `LOCK_TEST=1` is for a Mac someone
+  unlocks afterwards.
 - ScreenCaptureKit is used from macOS 12.3; on 12.3 to 13 it may be worth capturing with CGDisplayStream at all times
   (IOSurface frames; no windows left out of the picture then), keeping ScreenCaptureKit for 14 and later, should those
   versions show stalls.

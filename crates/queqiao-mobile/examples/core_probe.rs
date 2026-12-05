@@ -10,7 +10,10 @@
 //! page does (2026-12-02: on phones the picture froze and the path stayed direct): the path must become relayed and
 //! pictures go on through it. With QQ_PROBE_TOUCH, where that PC takes touch (its input kinds say so), the input is
 //! followed by fingers as a phone's "Screen touch" sends them: two moved down together (a scroll), two spread (a
-//! pinch), two turned (a rotation), each around the screen's middle. The events it got are printed as they come.
+//! pinch), two turned (a rotation), each around the screen's middle. The events it got are printed as they come. With
+//! QQ_PROBE_LOCK non-empty (never on CI: nobody there unlocks it), that PC is locked after the pause ("lock now"), then
+//! three letters are typed at its lock screen and taken back with Backspace, never Return: the frame each step came
+//! at is printed, for a test to look at the pictures after it (the lock screen, then its password field's dots).
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -153,6 +156,11 @@ fn main() {
     let touch_test = std::env::var_os("QQ_PROBE_TOUCH").is_some() && help.is_none();
     let (mut touch_taken, mut touch_from, mut touch_step) = (false, None::<Instant>, 0usize);
     let touch_steps = touch_plan();
+    // QQ_PROBE_LOCK: when "lock now" was sent (3 s after the pause ended), its steps done, the frames after it.
+    const TYPE_AT_LOCK: Duration = Duration::from_secs(5);
+    const CLEAR_AT_LOCK: Duration = Duration::from_secs(9);
+    let lock_test = std::env::var("QQ_PROBE_LOCK").is_ok_and(|v| !v.is_empty()) && help.is_none();
+    let (mut lock_at, mut lock_step, mut frames_after_lock) = (None::<Instant>, 0u8, 0u64);
     while started.elapsed() < Duration::from_secs(seconds) {
         if files_test && sent_input && !files_started {
             files_started = true;
@@ -171,6 +179,36 @@ fn main() {
         {
             core.command(&json!({"pause": {"paused": false, "sound": true}}).to_string());
             resumed_at = Some(Instant::now());
+        }
+        if lock_test
+            && lock_at.is_none()
+            && resumed_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+        {
+            core.command(&json!({"command": "lock"}).to_string());
+            println!("probe: lock now sent at frame {frames}");
+            lock_at = Some(Instant::now());
+        }
+        if let Some(at) = lock_at {
+            // A, B and C (scancodes), then three Backspaces: what the password field shows, then takes back.
+            let step = match lock_step {
+                0 if at.elapsed() >= TYPE_AT_LOCK => Some(([0x1e, 0x30, 0x2e], "typed A, B and C")),
+                1 if at.elapsed() >= CLEAR_AT_LOCK => {
+                    Some(([0x0e, 0x0e, 0x0e], "took them back with Backspace"))
+                }
+                _ => None,
+            };
+            if let Some((scancodes, what)) = step {
+                for scancode in scancodes {
+                    for down in [true, false] {
+                        core.command(
+                            &json!({"key": {"scancode": scancode, "extended": false, "down": down}})
+                                .to_string(),
+                        );
+                    }
+                }
+                println!("probe: at the lock screen: {what} at frame {frames}");
+                lock_step += 1;
+            }
         }
         if relay_test && sent_input && relay_at.is_none() && frames > 20 {
             println!("probe: always through a relay server: on");
@@ -238,6 +276,9 @@ fn main() {
         }
         if let Some(frame) = core.next_frame(Duration::from_millis(20)) {
             frames += 1;
+            if lock_at.is_some() {
+                frames_after_lock += 1;
+            }
             if relayed_after.is_some() {
                 frames_relayed += 1;
             }
@@ -306,6 +347,14 @@ fn main() {
         return;
     }
     println!("{figures} seconds of figures with a round trip");
+    if lock_test {
+        match lock_at {
+            Some(_) => println!(
+                "probe: lock test: {frames_after_lock} frames after lock now, {lock_step} of 2 steps at the lock screen"
+            ),
+            None => println!("probe: lock test: lock now was not sent (no pause came)"),
+        }
+    }
     if files_test {
         if !files_done {
             println!("CORE_PROBE_FAIL files: not both done: {last_transfers}");

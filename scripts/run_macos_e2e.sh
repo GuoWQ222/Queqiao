@@ -13,6 +13,9 @@
 # Protection off and the system database writable: this script also grants them to the agent's and the viewer's own
 # paths (as the image grants its tools), for a run where the responsible process is the program itself.
 #
+# LOCK_TEST=1 (a Mac someone unlocks afterwards; never on CI): the probe also locks the Mac after its pause, types three
+# letters at the lock screen and takes them back (QQ_PROBE_LOCK in core_probe), 36 s by default; the frames each step
+# came at are printed (look at those pictures in received.h264), the viewer's part is skipped, the Mac stays locked.
 # Output in $OUT (default /tmp/queqiao_macos_e2e). Prints MACOS_E2E_PASS, or MACOS_E2E_FAIL <why>, last; the viewer's
 # part before it (MACOS_VIEWER_PASS, MACOS_VIEWER_FAIL <why> or MACOS_VIEWER_SKIP <why>), which does not decide.
 set -u
@@ -99,8 +102,9 @@ agent_pid=$!
 pids+=($agent_pid)
 sleep 4
 QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_PROBE_RECEIVED=$out/probe_received \
-    QQ_PROBE_VIDEO=$out/received.h264 QQ_PROBE_TOUCH=1 HOME=$home \
-    "$bin/examples/core_probe" "$out/probe" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-16}" \
+    QQ_PROBE_VIDEO=$out/received.h264 QQ_PROBE_TOUCH=1 QQ_PROBE_LOCK=${LOCK_TEST:-} HOME=$home \
+    "$bin/examples/core_probe" "$out/probe" "127.0.0.1:$port" "$pin" tester "$password" "$device" \
+    "${SECONDS_RUN:-$([ "${LOCK_TEST:-}" = 1 ] && echo 36 || echo 16)}" \
     > "$out/probe.txt" 2>&1
 # The agent ends after its one session, or after its 45 s without one: its report says why either way.
 for _ in $(seq 100); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
@@ -144,12 +148,20 @@ if grep -q "touch taken" "$out/agent_report.txt" 2> /dev/null; then
 else
     echo "MACOS_TOUCH_SKIP the agent does not say it takes touch"
 fi
+# The lock screen (LOCK_TEST): what the probe did there and what the agent said; the pictures are to be looked at.
+if [ "${LOCK_TEST:-}" = 1 ]; then
+    grep -E '^probe: (lock|at the lock screen)' "$out/probe.txt"
+    grep -i -E 'lock|capture' "$out/agent_report.txt" 2> /dev/null | head -20
+    echo "MACOS_LOCK_DONE (the Mac stays locked; pictures in received.h264)"
+fi
 # Sound: counted, not required (a runner has no sound device of its own).
 grep -o '[0-9]* sound packets' "$out/probe.txt" | head -1 | sed 's/^/sound: /'
 kill "$agent_pid" 2> /dev/null
 
 echo "--- viewer by address"
-if [ "$viewer_built" = 1 ]; then
+if [ "${LOCK_TEST:-}" = 1 ]; then
+    echo "MACOS_VIEWER_SKIP the Mac is locked (LOCK_TEST)"
+elif [ "$viewer_built" = 1 ]; then
     vport=$(( 48000 + RANDOM % 300 ))
     HOME=$home "$bin/queqiao-viewer" --listen "127.0.0.1:$vport" --seconds 20 --report "$out/viewer.txt" --input-test \
         --width 960 --clipboard-test --codec h264 --ui-pictures "$out/viewer_pictures" > "$out/viewer.out" 2>&1 &
