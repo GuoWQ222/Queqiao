@@ -279,7 +279,19 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     } else {
         ui::Ui::start(&shown, options.ui_pictures.clone())?
     };
-    if options.show && !options.logon {
+    // The first start of this version for the person (an update or installation finished): the main window opens, so
+    // they see it is done. Not at the sign-in screen, not in tests (--seconds).
+    let first_start = !options.logon
+        && handed.is_none()
+        && options.seconds.is_none()
+        && ui::first_start_of_this_version();
+    if first_start {
+        lines.push(format!(
+            "the first start of {} for this person: the main window opens",
+            queqiao_core::VERSION
+        ));
+    }
+    if (options.show || first_start) && !options.logon {
         ui.show_main(None);
     }
     lines.push(format!(

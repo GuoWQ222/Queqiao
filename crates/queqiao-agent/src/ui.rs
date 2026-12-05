@@ -631,6 +631,20 @@ impl Default for Settings {
     }
 }
 
+/// Whether this version starts for the first time for this person (an update, a new installation, another version
+/// put in): the main window then opens by itself, so the person sees that it finished (the user, 2026-12-05: "after
+/// the finish, can the software main window automatically appear? So I know the update is finished"). Notes this
+/// version (`version_run.txt`) for the next start; true only once that note is written (a folder that cannot keep it
+/// would open the window at every start).
+pub fn first_start_of_this_version() -> bool {
+    let Ok(folder) = queqiao_account::data_folder() else {
+        return false;
+    };
+    let note = folder.join("version_run.txt");
+    let before = std::fs::read_to_string(&note).unwrap_or_default();
+    before.trim() != queqiao_core::VERSION && std::fs::write(&note, queqiao_core::VERSION).is_ok()
+}
+
 impl Settings {
     pub fn load() -> Settings {
         queqiao_account::data_folder()
