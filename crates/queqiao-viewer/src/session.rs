@@ -890,6 +890,13 @@ pub(crate) fn run_session(
     let mut clipboard_test_at: Option<Instant> = None;
     let mut picture_size = (0u32, 0u32);
     let mut held_keys: HashSet<(u16, bool)> = HashSet::new();
+    // This PC's Caps Lock told to that PC (caps_lock.rs): what was told (shared with the screens' own windows), the
+    // state here at each of the session window's events, and a window of this viewer coming to the front. Not for files
+    // or a command line only, nor the input test: their keys do not go.
+    let tells_caps_lock = !side_only && !options.input_test;
+    let caps_told = crate::caps_lock::CapsLockTold::default();
+    let mut caps_here = crate::caps_lock::CapsLockHere::default();
+    let mut caps_front = crate::caps_lock::FrontWatch::new();
     let mut next_ping = Instant::now();
     let mut ping_id = 0u32;
     let mut test_step = 0usize;
@@ -1456,6 +1463,7 @@ pub(crate) fn run_session(
                         peer.track_sender(),
                         window.raw_handle(),
                         options.screen_tabs_test.clone(),
+                        caps_told.clone(),
                     ));
                     pointer_to_windows!();
                     // The control center to it at once (to all of them again).
@@ -2099,9 +2107,21 @@ pub(crate) fn run_session(
                 lines,
             ));
         }
-        for event in window.take_events().into_iter().chain(test_events) {
+        // A window of this viewer came to the front: this PC's Caps Lock told afresh (caps_lock.rs).
+        if tells_caps_lock
+            && caps_front.came(Instant::now(), crate::caps_lock::in_front)
+            && channel_open
+            && let Some(message) = caps_told.again(queqiao_input::caps_lock_state())
+        {
+            peer.send_data(message.encode());
+        }
+        let events = window.take_events();
+        // Caps Lock here at each of them, read only when a key goes down among them.
+        caps_here.batch(&events, queqiao_input::caps_lock_state);
+        for event in events.into_iter().chain(test_events) {
             let (step, detail) = window_step(&event);
             watchdog.step(step, detail);
+            let caps_lock_here = caps_here.at(&event);
             // The title bar's tabs (Windows): a tab is that screen's menu item, "+" the control center's "Add a
             // virtual screen"; a tab's close button takes that added screen away.
             let event = match event {
@@ -2685,6 +2705,12 @@ pub(crate) fn run_session(
                 }
                 other => other,
             };
+            // This PC's Caps Lock first, where that PC was told otherwise (caps_lock.rs).
+            if tells_caps_lock
+                && let Some(message) = caps_told.before(&event, caps_lock_here, &held_keys)
+            {
+                peer.send_data(message.encode());
+            }
             for message in translate(event, &window.placement(picture_size), &mut held_keys) {
                 for message in move_gate.send(message, Instant::now()) {
                     peer.send_data(message.encode());
@@ -3360,6 +3386,21 @@ pub(crate) fn run_session(
                 PeerEvent::ChannelOpen => {
                     channel_open = true;
                     terminals.connected(&peer);
+                    // This PC's Caps Lock, for that PC to follow (caps_lock.rs).
+                    if tells_caps_lock {
+                        let here = queqiao_input::caps_lock_state();
+                        if let Some(message) = caps_told.again(here) {
+                            peer.send_data(message.encode());
+                        }
+                        lines.push(format!(
+                            "Caps Lock here: {}",
+                            match here {
+                                Some(true) => "on (told to that PC)",
+                                Some(false) => "off (told to that PC)",
+                                None => "not known on this system",
+                            }
+                        ));
+                    }
                     if !sound_on {
                         peer.send_data(Message::Command(Command::SoundOff).encode());
                     }

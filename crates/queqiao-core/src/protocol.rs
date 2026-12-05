@@ -230,6 +230,15 @@ pub enum Message {
         good_90khz: u64,
         at_90khz: u64,
     },
+    /// Viewer -> agent: the viewer's Caps Lock is on (true) or off, and that PC's is to be the same (the user,
+    /// 2026-12-06: with Caps Lock on at a Windows PC, M typed on the Mac it controlled came as a lowercase m: only the
+    /// Caps Lock key itself went, so one already on before the session, or turned over while no window of the viewer
+    /// was in front, never reached that PC). Said once the channel is open, when a window of the viewer comes to the
+    /// front, and before a key goes down whenever it differs from what was said last; the Caps Lock key still goes as
+    /// a key and turns it over on both sides. The agent changes its own only where it differs (never turned over when
+    /// it already is). An agent before it drops it (an unknown tag) and goes on as before; later viewers may say more
+    /// after its byte.
+    CapsLock(bool),
 }
 
 /// One finger of `Message::Touch`: its number (the same while it stays down) and where it is on the shown screen
@@ -699,6 +708,7 @@ const TRACK_DISPLAY_MODES: u8 = 83;
 const RECOVER: u8 = 84;
 const RECOVERY: u8 = 85;
 const RECOVERED: u8 = 86;
+const CAPS_LOCK: u8 = 87;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -975,6 +985,7 @@ impl Message {
                 out.extend_from_slice(&good_90khz.to_le_bytes());
             }
             Message::Recovery(on) => out.extend([RECOVERY, u8::from(on)]),
+            Message::CapsLock(on) => out.extend([CAPS_LOCK, u8::from(on)]),
             Message::Recovered {
                 good_90khz,
                 at_90khz,
@@ -1358,6 +1369,11 @@ impl Message {
             },
             RECOVERY => match rest {
                 [on @ (0 | 1)] => Message::Recovery(*on == 1),
+                _ => return None,
+            },
+            // Later viewers may say more after this byte (another lock key, say).
+            CAPS_LOCK => match rest {
+                [on @ (0 | 1), ..] => Message::CapsLock(*on == 1),
                 _ => return None,
             },
             RECOVERED if rest.len() == 16 => {
@@ -2009,6 +2025,68 @@ mod tests {
     }
 
     #[test]
+    fn caps_lock_round_trips_and_agents_before_it_drop_it() {
+        for on in [true, false] {
+            assert_eq!(
+                Message::decode(&Message::CapsLock(on).encode()),
+                Some(Message::CapsLock(on))
+            );
+        }
+        assert_eq!(Message::CapsLock(true).encode(), [87, 1]);
+        assert_eq!(Message::CapsLock(false).encode(), [87, 0]);
+        // No message before it had its tag: an agent before it decodes nothing there (as for any unknown tag) and its
+        // session drops what it cannot decode.
+        let earlier = [
+            INPUT_MOVE,
+            INPUT_BUTTON,
+            INPUT_WHEEL,
+            INPUT_KEY,
+            INPUT_DELTA,
+            PING,
+            PONG,
+            FRAME_INFO,
+            LEAVE,
+            CLIPBOARD_TEXT,
+            TYPE_TEXT,
+            COMMAND,
+            NOTICE,
+            SCREENS,
+            POINTER_SHAPE,
+            POINTER_VISIBLE,
+            PASSWORD_NEEDED,
+            PASSWORD,
+            PASSWORD_RESULT,
+            ENCODER,
+            DISPLAY_MODES,
+            ANNOTATE,
+            ANNOTATE_STATE,
+            SUPER_SCREEN_STATE,
+            POINTER_SHAPE_AGAIN,
+            SCREEN_KINDS,
+            SCREEN_STREAMS,
+            TRACK_INPUT,
+            STREAM_ENDED,
+            TRACK_SCREEN,
+            TOUCH,
+            INPUT_KINDS,
+            GAMEPAD,
+            GAMEPAD_GONE,
+            TRACK_DISPLAY_MODES,
+            RECOVER,
+            RECOVERY,
+            RECOVERED,
+        ];
+        assert!(!earlier.contains(&CAPS_LOCK));
+        // A later viewer's longer one is read for what this one knows; a cut one, or a flag that is not one, is not.
+        assert_eq!(
+            Message::decode(&[CAPS_LOCK, 1, 1]),
+            Some(Message::CapsLock(true))
+        );
+        assert_eq!(Message::decode(&[CAPS_LOCK]), None);
+        assert_eq!(Message::decode(&[CAPS_LOCK, 2]), None);
+    }
+
+    #[test]
     fn frame_delays_must_be_numbers() {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
             let mut bytes = vec![FRAME_INFO];
@@ -2162,6 +2240,7 @@ mod robustness {
                 quality: Quality::Balanced,
             }),
             Message::Notice("notice".into()),
+            Message::CapsLock(true),
             Message::Annotate(Annotation::Begin {
                 colour: 0xFF_00FF,
                 width: 5,

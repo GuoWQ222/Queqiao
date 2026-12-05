@@ -180,6 +180,33 @@ impl Injector {
         state.connection.flush().map_err(|e| format!("XTEST: {e}"))
     }
 
+    /// Caps Lock made `on` (the viewer's, `Message::CapsLock`): its key pressed and let go where the X display has it
+    /// the other way (its Lock modifier), nothing where it agrees; whether it was turned over. Not in a Wayland
+    /// session: neither the compositor's virtual keyboard nor the portal tells this PC's state.
+    pub fn set_caps_lock(&self, on: bool) -> Result<bool, String> {
+        if self.wayland.is_some() {
+            return Err(
+                "Caps Lock does not follow the viewer's in a Wayland session (its state is not told here)".into(),
+            );
+        }
+        let now = {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| "the injector broke".to_string())?;
+            let state = guard
+                .as_ref()
+                .ok_or("no X display with XTEST to inject into")?;
+            lock_modifier(&state.connection, state.root)
+                .ok_or("Caps Lock: the X display did not tell its state")?
+        };
+        let keys = crate::caps_lock_keys(now, on);
+        for key in &keys {
+            self.inject(key)?;
+        }
+        Ok(!keys.is_empty())
+    }
+
     /// Types `text` as characters whatever the keyboard layout. X11: each character's keysym is put on a key that has
     /// none (as xdotool does), pressed and let go, and the key is emptied again at the end; Wayland: the portal's
     /// keysyms. A line break as Return, a tab as Tab.
@@ -323,6 +350,33 @@ pub fn set_cursor_position(x: i32, y: i32) {
         let _ = connection.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, x as i16, y as i16);
         let _ = connection.flush();
     }
+}
+
+/// Whether the X display's Lock modifier is on (Caps Lock): the modifiers the pointer's query reports, the keyboard's
+/// locked ones among them.
+fn lock_modifier(connection: &RustConnection, root: u32) -> Option<bool> {
+    let reply = connection.query_pointer(root).ok()?.reply().ok()?;
+    Some(u16::from(reply.mask) & u16::from(xproto::KeyButMask::LOCK) != 0)
+}
+
+/// Whether Caps Lock is on at this PC now (the X display's, $DISPLAY), for a viewer to tell that PC
+/// (`Message::CapsLock`); None without a display. The connection is kept for the next time (a viewer asks as keys go
+/// down) and made again after it failed.
+pub fn caps_lock_state() -> Option<bool> {
+    static DISPLAY: Mutex<Option<(RustConnection, u32)>> = Mutex::new(None);
+    let mut display = DISPLAY.lock().ok()?;
+    if display.is_none() {
+        let (connection, number) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(number)?.root;
+        *display = Some((connection, root));
+    }
+    let on = display
+        .as_ref()
+        .and_then(|(connection, root)| lock_modifier(connection, *root));
+    if on.is_none() {
+        *display = None;
+    }
+    on
 }
 
 /// True while the key with this Windows virtual-key code is down (injected keys count), as on Windows: the

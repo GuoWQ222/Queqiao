@@ -452,10 +452,12 @@ pub(crate) fn run_account(
                         if password.is_some() { "set" } else { "removed" }
                     ));
                 }
-                PresenceEvent::Connect(device) => platform::open_viewer(&["--open", &device], lines),
-                // The person said Take Control: the device controlling it now is disconnected.
-                PresenceEvent::TakeOver(device) => {
-                    platform::open_viewer(&["--open", &device, "--take-over"], lines)
+                event @ (PresenceEvent::Connect(_)
+                | PresenceEvent::TakeOver(_)
+                | PresenceEvent::SendFiles(_)
+                | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::HelpSomeone { .. }) => {
+                    open_viewer_for(&event, lines);
                 }
                 PresenceEvent::EndControl(device) => match account.as_ref() {
                     Some(online) => match online.end_control(&device) {
@@ -467,16 +469,6 @@ pub(crate) fn run_account(
                     },
                     None => lines.push("main window: end control: not online".into()),
                 },
-                PresenceEvent::SendFiles(device) => {
-                    platform::open_viewer(&["--open", &device, "--then", "files"], lines)
-                }
-                PresenceEvent::OpenCommandLine(device) => {
-                    platform::open_viewer(&["--open", &device, "--then", "terminal"], lines)
-                }
-                PresenceEvent::HelpSomeone { help_id, code } => {
-                    let link = queqiao_core::invitation::link(&help_id, &code);
-                    platform::open_viewer(&["--help-connect", &link], lines);
-                }
                 PresenceEvent::Wake(device) => match account.as_ref() {
                     Some(online) => {
                         online.send(ClientMessage::Wake { device_id: device.clone() });
@@ -935,6 +927,8 @@ pub(crate) fn run_account(
                     ),
                     None => from_name.clone(),
                 };
+                // The main window's Rename during the session goes through this (the session holds the account).
+                let server = (online.messenger(), online.device_id.clone());
                 let mut signal = online.session(&from, AccountRole::Viewer, &id);
                 let hello = match check_hello(&body, "agent") {
                     Ok(hello) => hello,
@@ -1056,6 +1050,7 @@ pub(crate) fn run_account(
                             Some(user) => format!("{from_name} ({user})"),
                             None => from_name.clone(),
                         },
+                        server: Some(server),
                     },
                     links,
                     &mut deferred,
@@ -1356,9 +1351,13 @@ fn went_online(
         account.trust_new_key(device).map_err(|e| e.to_string())?;
         lines.push(format!("the key of device {device} will be pinned anew"));
     }
-    // The main window's account line and device list.
+    // The main window's account line and device list; during a session too (renamed, gone online: the list the
+    // server sends then).
     ui.set_user(&account.user);
     ui.set_devices(main_devices(&account.devices, &account.device_id));
+    let set_devices = ui.devices_setter();
+    let this = account.device_id.clone();
+    account.on_devices_during_session(move |devices| set_devices(main_devices(devices, &this)));
     lines.push(format!(
         "logged in as {} at {} (route: {}); this device: {} ({}); {} devices on the account",
         account.user,
@@ -1601,6 +1600,31 @@ fn logon_identity(
         owner_sid: String::new(),
         owner_account: String::new(),
     })
+}
+
+/// The main window's actions that only start the viewer (Connect, Take control, Send files, Command line, Help
+/// someone): the person's own viewer, so also while a device of this account controls this PC. Whether `event` was
+/// one of them.
+pub(crate) fn open_viewer_for(event: &PresenceEvent, lines: &mut Vec<String>) -> bool {
+    match event {
+        PresenceEvent::Connect(device) => platform::open_viewer(&["--open", device], lines),
+        // The person said Take Control: the device controlling it now is disconnected.
+        PresenceEvent::TakeOver(device) => {
+            platform::open_viewer(&["--open", device, "--take-over"], lines)
+        }
+        PresenceEvent::SendFiles(device) => {
+            platform::open_viewer(&["--open", device, "--then", "files"], lines)
+        }
+        PresenceEvent::OpenCommandLine(device) => {
+            platform::open_viewer(&["--open", device, "--then", "terminal"], lines)
+        }
+        PresenceEvent::HelpSomeone { help_id, code } => {
+            let link = queqiao_core::invitation::link(help_id, code);
+            platform::open_viewer(&["--help-connect", &link], lines);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// The account's devices as the main window lists them: this PC first, then those online, by name. Phones are left out:

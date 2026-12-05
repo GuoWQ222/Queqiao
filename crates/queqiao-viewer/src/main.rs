@@ -22,6 +22,8 @@
 mod account;
 /// Drawing on that PC's screen: the session window's drawing mode (help sessions).
 mod annotate;
+/// This PC's Caps Lock told to that PC (`Message::CapsLock`).
+mod caps_lock;
 mod control;
 #[cfg(any(windows, target_os = "linux"))]
 mod detached;

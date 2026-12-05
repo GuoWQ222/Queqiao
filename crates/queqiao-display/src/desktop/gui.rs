@@ -435,30 +435,48 @@ fn font_files(patterns: &[&str]) -> Vec<(String, u32)> {
 }
 
 /// The system's fonts for Chinese and Japanese, after egui's own; and a bold family (theme::BOLD: the system's bold
-/// sans and bold Chinese, then the regular faces), for titles as Windows draws them in Segoe UI Semibold.
+/// sans and bold Chinese, then the regular faces), for titles as Windows draws them in Segoe UI Semibold. Each added
+/// face is moved to sit on its family's first face's baseline (`baseline_shift`).
 fn add_system_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let add = |fonts: &mut egui::FontDefinitions, name: String, path: &str, index: u32| -> bool {
-        let Ok(bytes) = std::fs::read(path) else {
-            return false;
-        };
+    // `first`: the family's first face's metrics, whose baseline this face's glyphs are moved to.
+    let add = |fonts: &mut egui::FontDefinitions,
+               name: String,
+               path: &str,
+               index: u32,
+               first: Option<(f32, f32)>|
+     -> Option<(f32, f32)> {
+        let bytes = std::fs::read(path).ok()?;
+        let metrics = vertical_metrics(&bytes, index);
         let mut data = egui::FontData::from_owned(bytes);
         data.index = index;
+        if let (Some(first), Some(own)) = (first, metrics) {
+            data.tweak.y_offset_factor = baseline_shift(first, own);
+        }
         fonts.font_data.insert(name, std::sync::Arc::new(data));
-        true
+        Some(metrics.unwrap_or_default())
     };
+    // egui's own first face (Ubuntu Light): the Latin letters and digits the system's faces are put beside.
+    let latin = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .and_then(|names| names.first())
+        .and_then(|name| fonts.font_data.get(name))
+        .and_then(|data| vertical_metrics(&data.font, data.index));
     for (index, (path, face)) in system_font_files().into_iter().enumerate() {
         let name = format!("system-{index}");
-        if add(&mut fonts, name.clone(), &path, face) {
+        if add(&mut fonts, name.clone(), &path, face, latin).is_some() {
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                 fonts.families.entry(family).or_default().push(name.clone());
             }
         }
     }
     let mut bold = Vec::new();
+    let mut first_bold = None;
     for (index, (path, face)) in bold_font_files().into_iter().enumerate() {
         let name = format!("bold-{index}");
-        if add(&mut fonts, name.clone(), &path, face) {
+        if let Some(metrics) = add(&mut fonts, name.clone(), &path, face, first_bold) {
+            first_bold.get_or_insert(metrics);
             bold.push(name);
         }
     }
@@ -472,6 +490,56 @@ fn add_system_fonts(ctx: &egui::Context) {
         .families
         .insert(egui::FontFamily::Name(super::theme::BOLD.into()), bold);
     ctx.set_fonts(fonts);
+}
+
+/// A face's ascender and line gap as egui lays rows out with them, in parts of its height (ascender minus descender:
+/// what ab_glyph scales to the font size): OS/2's typographic metrics where the face asks for them (USE_TYPO_METRICS,
+/// version 4 on), else hhea's, as ttf-parser reads them. `index`: the face in a collection (.ttc). None: unreadable.
+fn vertical_metrics(font: &[u8], index: u32) -> Option<(f32, f32)> {
+    let u16_at = |at: usize| {
+        font.get(at..at + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+    };
+    let i16_at = |at: usize| u16_at(at).map(|value| value as i16);
+    let u32_at = |at: usize| {
+        font.get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
+    let face = if font.get(..4) == Some(b"ttcf") {
+        u32_at(12 + 4 * index as usize)?
+    } else {
+        0
+    };
+    let tables = usize::from(u16_at(face + 4)?);
+    let table = |tag: &[u8; 4]| {
+        (0..tables).find_map(|i| {
+            let record = face + 12 + 16 * i;
+            (font.get(record..record + 4)? == tag)
+                .then(|| u32_at(record + 8))
+                .flatten()
+        })
+    };
+    let hhea = table(b"hhea")?;
+    let mut metrics = (i16_at(hhea + 4)?, i16_at(hhea + 6)?, i16_at(hhea + 8)?);
+    if let Some(os2) = table(b"OS/2")
+        && u16_at(os2).is_some_and(|version| version >= 4)
+        && u16_at(os2 + 62).is_some_and(|selection| selection & 0x80 != 0)
+    {
+        metrics = (i16_at(os2 + 68)?, i16_at(os2 + 70)?, i16_at(os2 + 72)?);
+    }
+    let (ascender, descender, gap) = metrics;
+    let height = f32::from(ascender) - f32::from(descender);
+    (height > 0.0).then(|| (f32::from(ascender) / height, f32::from(gap) / height))
+}
+
+/// How far a face's glyphs move down, in parts of the font size, to sit on the baseline of the family's first face
+/// (`first`) when both are in one row. epaint puts a glyph at its own face's ascent plus half the difference between
+/// the first face's row height and its own (text_layout.rs), so faces whose ascent and line gap differ sit on different
+/// lines: the user, 2026-12-06, on a Mac: "今天" higher than "09:44" in Recent connections (Hiragino Sans GB, with its
+/// line gap of half its height, came out 0.19 of the size above egui's Ubuntu Light).
+fn baseline_shift(first: (f32, f32), face: (f32, f32)) -> f32 {
+    let ((first_ascent, first_gap), (ascent, gap)) = (first, face);
+    first_ascent - ascent - 0.5 * (first_gap - gap)
 }
 
 /// A bitmap file (32-bit, bottom-up) of `width` x `height` pixels given top row first, 4 bytes each: blue, green,
@@ -501,4 +569,25 @@ pub(crate) fn bitmap_file(width: usize, height: usize, bgrx: &[u8]) -> Vec<u8> {
         }
     }
     file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_added_face_is_moved_onto_the_first_ones_baseline() {
+        // egui's Ubuntu Light, read as ab_glyph reads it.
+        let fonts = egui::FontDefinitions::default();
+        let ubuntu = &fonts.font_data["Ubuntu-Light"];
+        let (ascent, gap) = vertical_metrics(&ubuntu.font, ubuntu.index).unwrap();
+        assert!((ascent - 0.8314).abs() < 0.001, "{ascent}");
+        assert!((gap - 0.025).abs() < 0.001, "{gap}");
+        // Hiragino Sans GB's (macOS 27's Chinese face), measured there: 0.88 and 0.5, so 0.189 of the size down.
+        let shift = baseline_shift((ascent, gap), (0.88, 0.5));
+        assert!((shift - 0.1889).abs() < 0.001, "{shift}");
+        assert!(baseline_shift((ascent, gap), (ascent, gap)).abs() < f32::EPSILON);
+        assert_eq!(vertical_metrics(b"not a font", 0), None);
+        assert_eq!(vertical_metrics(b"ttcf\0\0\0\0", 3), None);
+    }
 }

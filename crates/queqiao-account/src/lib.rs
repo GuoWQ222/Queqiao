@@ -254,6 +254,23 @@ pub struct Account {
     relays: Vec<NamedRelay>,
     /// The first relay measurement since the login, until the first session waited for it (`ice_servers`).
     first_rtts: Option<relay_rtt::First>,
+    /// Told each device list that comes during a session (`on_devices_during_session`).
+    devices_hook: Option<DevicesHook>,
+}
+
+/// What is told a device list that comes during a session.
+type DevicesHook = Box<dyn Fn(&[Device]) + Send>;
+
+/// Sends to the server while a session holds the account (`Account::messenger`).
+#[derive(Clone)]
+pub struct Messenger(Sender<ClientMessage>);
+
+impl Messenger {
+    /// Whether it went to the connection's thread: false once that connection is gone (the account moved to another
+    /// network since, or the connection ended), when the caller sends it later through the account.
+    pub fn send(&self, message: ClientMessage) -> bool {
+        self.0.send(message).is_ok()
+    }
 }
 
 /// How long a session goes on without the server connection while it is made again (a network change: the old one
@@ -268,6 +285,8 @@ const WATCH_EVERY: Duration = Duration::from_secs(1);
 const MOVE_AFTER: Duration = Duration::from_secs(3);
 /// The least time between two moves (a Wi-Fi coming and going does not toss the connection back and forth).
 const MOVE_GAP: Duration = Duration::from_secs(30);
+/// Pushes to the account passed over at most while waiting for the welcome (`Account::open`).
+const MAX_PUSHES_BEFORE_WELCOME: usize = 32;
 
 /// What [`Account::watch_network`] keeps: when it last looked, the better network seen and since when, a move to it
 /// under way (a new connection made there), and when the last move began.
@@ -468,11 +487,22 @@ impl Account {
                 serde_json::to_string(&first).map_err(tls::err)?,
             ))
             .map_err(tls::err)?;
+        // The welcome, or the refusal. What the server pushes to the account's programs can come first: a server
+        // before 2026-12-06 lists the new connection among them before its welcome goes, and a login replacing this
+        // device's earlier one pushes the device list as that one leaves (the user, 2026-12-06: a second viewer started
+        // on a Mac, for Send files while a session ran, failed with "unexpected answer: Devices { ... }"). The welcome
+        // carries the list anyway: those are passed over, a few only (a server sending nothing else is not waited on).
+        let mut passed_over = 0;
         let welcome = loop {
             match socket.read().map_err(tls::err)? {
-                Message::Text(text) => {
-                    break serde_json::from_str::<ServerMessage>(&text).map_err(tls::err)?;
-                }
+                Message::Text(text) => match serde_json::from_str::<ServerMessage>(&text) {
+                    Ok(answer @ (ServerMessage::Welcome { .. } | ServerMessage::Error { .. })) => {
+                        break answer;
+                    }
+                    Ok(_) | Err(_) if passed_over < MAX_PUSHES_BEFORE_WELCOME => passed_over += 1,
+                    Ok(other) => break other,
+                    Err(error) => return Err(tls::err(error).into()),
+                },
                 Message::Close(_) => {
                     return Err(Error("the server closed the connection".into()).into());
                 }
@@ -547,6 +577,7 @@ impl Account {
             commands: command_sender,
             events: event_receiver,
             pending: VecDeque::new(),
+            devices_hook: None,
             local_ip,
             route,
             user,
@@ -822,6 +853,19 @@ impl Account {
         let _ = self.commands.send(message);
     }
 
+    /// Sends to the server while a session holds the account (the main window's Rename, Wake, chosen meanwhile), for
+    /// this connection: see `Messenger::send`.
+    pub fn messenger(&self) -> Messenger {
+        Messenger(self.commands.clone())
+    }
+
+    /// `hook` is told each device list that comes while a session takes the events in (`still_trusted`). The program's
+    /// own loop reads none then, so a window listing the devices showed the old list until the session ended (the
+    /// user, 2026-12-06, renaming a Mac while controlling it: the old name stayed).
+    pub fn on_devices_during_session(&mut self, hook: impl Fn(&[Device]) + Send + 'static) {
+        self.devices_hook = Some(Box::new(hook));
+    }
+
     /// The next event, waiting at most `timeout`. Device list updates are also kept in `devices`.
     /// During a session (while the main loop does not read events): what arrived is taken in and stays queued for
     /// `next_event`. Whether `device` may go on: still on the account, or a helper let in, and this login still on
@@ -832,7 +876,12 @@ impl Account {
             match self.events.try_recv() {
                 Ok(event) => {
                     match &event {
-                        AccountEvent::Devices(devices) => self.devices = devices.clone(),
+                        AccountEvent::Devices(devices) => {
+                            self.devices = devices.clone();
+                            if let Some(hook) = &self.devices_hook {
+                                hook(devices);
+                            }
+                        }
                         AccountEvent::Closed(_) => self.closed = true,
                         _ => {}
                     }
@@ -1020,6 +1069,7 @@ impl Account {
         pending.retain(|event| !matches!(event, AccountEvent::Closed(_)));
         let helpers = std::mem::take(&mut self.helpers);
         let relays = std::mem::take(&mut self.relays);
+        let devices_hook = self.devices_hook.take();
         let reconnections = self.reconnections + 1;
         let old_moved_at = self.network.moved_at;
         // The old one goes; its thread is not waited for (after a lost connection it has ended; after the test switch
@@ -1029,6 +1079,7 @@ impl Account {
         drop(old);
         self.pending = pending;
         self.helpers = helpers;
+        self.devices_hook = devices_hook;
         // The new connection's list of relays; without one (a server before the list), the names sessions were given.
         if self.relays.is_empty() {
             self.relays = relays;

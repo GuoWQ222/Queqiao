@@ -256,6 +256,14 @@ impl Ui {
         self.send(Command::Devices(devices));
     }
 
+    /// `set_devices` for another thread: the account's hook for device lists that come during a session.
+    pub fn devices_setter(&self) -> impl Fn(Vec<MainDevice>) + Send + 'static {
+        let commands = self.commands.clone();
+        move |devices| {
+            let _ = commands.send(Command::Devices(devices));
+        }
+    }
+
     pub fn set_user(&self, user: &str) {
         self.send(Command::User(user.to_string()));
     }

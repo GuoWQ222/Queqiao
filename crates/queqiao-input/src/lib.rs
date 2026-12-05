@@ -16,6 +16,8 @@
 mod block;
 #[cfg(target_os = "macos")]
 mod block_mac;
+/// Caps Lock made the viewer's (`Message::CapsLock`).
+mod caps_lock;
 mod clip;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod clip_convert;
@@ -63,6 +65,7 @@ mod xinput;
 pub use block::LocalInputBlock;
 #[cfg(target_os = "macos")]
 pub use block_mac::LocalInputBlock;
+pub use caps_lock::{CAPS_LOCK_SCANCODE, caps_lock_keys, turns_caps_lock_over};
 pub use clip::ClipContent;
 #[cfg(windows)]
 pub use clipboard::{Clipboard, read_files as clipboard_files, read_text as clipboard_text};

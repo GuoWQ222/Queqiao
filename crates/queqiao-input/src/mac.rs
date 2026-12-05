@@ -6,8 +6,9 @@
 //!   1440x900 points). [`ScreenRect`] is in points here; a rect given in pixels is recognised by its screen and turned
 //!   into points. [`cursor_position`] is in points too.
 //! - Keys: scancodes become virtual key codes (`scancode.rs`). Each event carries the modifier flags of what the
-//!   viewer holds down; Caps Lock is toggled through the HID system (a posted Caps Lock key would not change its
-//!   state); media and sound keys go as system-defined events, as the keyboard's own do.
+//!   viewer holds down; Caps Lock is set through the HID system (a posted Caps Lock key would not change its state),
+//!   to the viewer's state where it tells it (caps_lock.rs), and the events carry that state; media and sound keys go
+//!   as system-defined events, as the keyboard's own do.
 //! - A press carries its click count (double and triple clicks); a move with a button held is a drag; the wheel goes
 //!   in lines for whole notches and in pixels for finer steps; a relative move (game mouse) carries its deltas.
 //! - Every event carries [`INJECTED_MARK`] as its source's user data, so the local input block (block_mac.rs) lets
@@ -33,7 +34,10 @@ use objc2_core_graphics::{
 use queqiao_core::protocol::{InputEvent, MouseButton};
 
 use crate::ScreenRect;
-use crate::mac_event::{ClickCounter, Scroll, flags, held_flags, key_flags, modifier_flags};
+use crate::caps_lock::CAPS_LOCK_SCANCODE;
+use crate::mac_event::{
+    ClickCounter, Scroll, caps_lock_flag, flags, held_flags, key_flags, modifier_flags,
+};
 use crate::scancode::{mac_keycode_from_scancode, mac_system_key, scancode_of_virtual_key};
 use crate::touch_gestures::Phase;
 
@@ -51,7 +55,6 @@ const NOT_TRUSTED: &str = "macOS does not let Queqiao control this Mac: allow it
 /// keyboard sends, which no program reacts to and whose state can still be read back.
 const TEST_SCANCODE: u16 = 0x76;
 const TEST_KEY: u16 = 0x6C;
-const CAPS_LOCK_SCANCODE: u16 = 0x3A;
 const RETURN: u16 = 0x24;
 const TAB: u16 = 0x30;
 
@@ -120,6 +123,11 @@ struct State {
     trusted: Option<(bool, Instant)>,
     /// The HID system's connection, for Caps Lock (opened when first needed).
     hid: Option<u32>,
+    /// The viewer's Caps Lock, where it told it (`Message::CapsLock`), turned over by its Caps Lock presses since: the
+    /// events posted carry it (mac_event.rs: `caps_lock_flag`).
+    viewer_caps_lock: Option<bool>,
+    /// Whether the viewer holds Caps Lock's key down (a Windows viewer repeats its press while held).
+    caps_held: bool,
     /// Where this injector last put the pointer, and when (see [`pointer`]).
     posted: Option<(CGPoint, Instant)>,
     /// A trackpad scroll's fractions of a pixel not sent yet (sideways, down).
@@ -152,6 +160,8 @@ impl Injector {
             wheel: (0.0, 0.0),
             trusted: None,
             hid: None,
+            viewer_caps_lock: None,
+            caps_held: false,
             posted: None,
             trackpad: (0.0, 0.0),
         });
@@ -247,7 +257,7 @@ impl Injector {
         CGEvent::set_location(Some(&event), pointer(state));
         CGEvent::set_flags(
             Some(&event),
-            CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
+            CGEventFlags(held_flags(&state.modifiers, caps(state))),
         );
         post(&event);
         Ok(())
@@ -273,7 +283,7 @@ impl Injector {
             TrackpadGesture::Rotate => (HID_ROTATION, GESTURE_ROTATION_VALUE),
         };
         let at = pointer(state);
-        let flags = CGEventFlags(held_flags(&state.modifiers, caps_lock_on()));
+        let flags = CGEventFlags(held_flags(&state.modifiers, caps(state)));
         let gesture_event = |hid_type: i64| -> Result<CFRetained<CGEvent>, String> {
             let event = CGEvent::new(Some(&state.source.0)).ok_or("no gesture event")?;
             CGEvent::set_type(Some(&event), GESTURE_EVENT);
@@ -299,6 +309,20 @@ impl Injector {
             series(HID_SERIES_ENDED)?;
         }
         Ok(())
+    }
+
+    /// Caps Lock made `on` (the viewer's, `Message::CapsLock`): the HID system's state set where it is the other way,
+    /// nothing where it agrees; whether it changed. The events posted from now on carry the viewer's state, also where
+    /// the HID system refused to change (letters come out as at the viewer).
+    pub fn set_caps_lock(&self, on: bool) -> Result<bool, String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "the injector broke".to_string())?;
+        let state = guard.as_mut().ok_or("no event source to inject with")?;
+        check_trusted(state)?;
+        state.viewer_caps_lock = Some(on);
+        set_caps_lock(state, on)
     }
 
     /// Types `text` as characters whatever the keyboard layout: each character as a key event carrying it
@@ -367,6 +391,7 @@ impl Injector {
                 let _ = post_modifier(state, code, &[]);
             }
         }
+        state.caps_held = false;
         for number in 0..state.buttons.len() {
             let button = CGMouseButton(number as u32);
             if state.buttons[number]
@@ -405,7 +430,7 @@ impl Injector {
             .ok_or("no mouse event")?;
         CGEvent::set_flags(
             Some(&event),
-            CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
+            CGEventFlags(held_flags(&state.modifiers, caps(state))),
         );
         if let Some((dx, dy)) = delta {
             // Games read the movement, not the position (which macOS keeps still while a game holds the pointer).
@@ -503,7 +528,7 @@ fn post_mouse(
     );
     CGEvent::set_flags(
         Some(&event),
-        CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
+        CGEventFlags(held_flags(&state.modifiers, caps(state))),
     );
     post(&event);
     Ok(())
@@ -535,7 +560,7 @@ fn wheel(state: &mut State, delta: i16, horizontal: bool) -> Result<(), String> 
     CGEvent::set_location(Some(&event), pointer(state));
     CGEvent::set_flags(
         Some(&event),
-        CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
+        CGEventFlags(held_flags(&state.modifiers, caps(state))),
     );
     post(&event);
     Ok(())
@@ -546,11 +571,18 @@ fn key(state: &mut State, scancode: u16, extended: bool, down: bool) -> Result<(
         return post_system_key(kind, down);
     }
     if scancode == CAPS_LOCK_SCANCODE && !extended {
-        return if down {
-            toggle_caps_lock(state)
-        } else {
-            Ok(())
+        if !crate::turns_caps_lock_over(scancode, extended, down, &mut state.caps_held) {
+            return Ok(());
+        }
+        // The viewer's state turned over where it told it (this Mac's may have been out of step), else this Mac's.
+        let on = match state.viewer_caps_lock {
+            Some(viewer) => !viewer,
+            None => !hid_caps_lock(hid_connection(state)?)?,
         };
+        if let Some(viewer) = state.viewer_caps_lock.as_mut() {
+            *viewer = on;
+        }
+        return set_caps_lock(state, on).map(|_| ());
     }
     let code = match mac_keycode_from_scancode(scancode, extended) {
         Some(code) => code,
@@ -580,7 +612,7 @@ fn key(state: &mut State, scancode: u16, extended: bool, down: bool) -> Result<(
     } else {
         state.keys.retain(|&held| held != code);
     }
-    let flags = held_flags(&state.modifiers, caps_lock_on()) | key_flags(code);
+    let flags = held_flags(&state.modifiers, caps(state)) | key_flags(code);
     post_key(state, code, down, flags)
 }
 
@@ -598,7 +630,7 @@ fn post_modifier(state: &State, code: u16, held: &[u16]) -> Result<(), String> {
     let event =
         CGEvent::new_keyboard_event(Some(&state.source.0), code, down).ok_or("no key event")?;
     CGEvent::set_type(Some(&event), CGEventType::FlagsChanged);
-    CGEvent::set_flags(Some(&event), CGEventFlags(held_flags(held, caps_lock_on())));
+    CGEvent::set_flags(Some(&event), CGEventFlags(held_flags(held, caps(state))));
     post(&event);
     Ok(())
 }
@@ -625,25 +657,37 @@ fn post_system_key(kind: u8, down: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Caps Lock's state through the HID system, as the key itself toggles it.
-fn toggle_caps_lock(state: &mut State) -> Result<(), String> {
-    use objc2_io_kit::{IOHIDGetModifierLockState, IOHIDSetModifierLockState, kIOHIDCapsLockState};
-    let connect = match state.hid {
-        Some(connect) => connect,
-        None => {
-            let connect = open_hid_system().ok_or("Caps Lock: no connection to the HID system")?;
-            state.hid = Some(connect);
-            connect
-        }
-    };
-    let selector = kIOHIDCapsLockState as c_int;
+/// The HID system's connection, for Caps Lock (opened the first time).
+fn hid_connection(state: &mut State) -> Result<u32, String> {
+    if let Some(connect) = state.hid {
+        return Ok(connect);
+    }
+    let connect = open_hid_system().ok_or("Caps Lock: no connection to the HID system")?;
+    state.hid = Some(connect);
+    Ok(connect)
+}
+
+/// Caps Lock's state as the HID system has it.
+fn hid_caps_lock(connect: u32) -> Result<bool, String> {
+    use objc2_io_kit::{IOHIDGetModifierLockState, kIOHIDCapsLockState};
     let mut on = false;
-    let read = unsafe { IOHIDGetModifierLockState(connect, selector, &mut on) };
+    let read = unsafe { IOHIDGetModifierLockState(connect, kIOHIDCapsLockState as c_int, &mut on) };
     if read != 0 {
         return Err(format!("Caps Lock: its state unreadable ({read:#x})"));
     }
-    match IOHIDSetModifierLockState(connect, selector, !on) {
-        0 => Ok(()),
+    Ok(on)
+}
+
+/// Caps Lock's state through the HID system made `on` where it is the other way (never turned over when it already
+/// is); whether it changed.
+fn set_caps_lock(state: &mut State, on: bool) -> Result<bool, String> {
+    use objc2_io_kit::{IOHIDSetModifierLockState, kIOHIDCapsLockState};
+    let connect = hid_connection(state)?;
+    if hid_caps_lock(connect)? == on {
+        return Ok(false);
+    }
+    match IOHIDSetModifierLockState(connect, kIOHIDCapsLockState as c_int, on) {
+        0 => Ok(true),
         error => Err(format!("Caps Lock: not changed ({error:#x})")),
     }
 }
@@ -679,6 +723,16 @@ fn open_hid_system() -> Option<u32> {
 /// Whether Caps Lock is on now (the HID system's state, the Mac's own keyboard included).
 fn caps_lock_on() -> bool {
     CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0 & flags::CAPS_LOCK != 0
+}
+
+/// Whether the events posted carry Caps Lock's flag: the viewer's state where it told it, else this Mac's.
+fn caps(state: &State) -> bool {
+    caps_lock_flag(state.viewer_caps_lock, caps_lock_on)
+}
+
+/// Whether Caps Lock is on at this Mac now, for a viewer to tell that PC (`Message::CapsLock`).
+pub fn caps_lock_state() -> Option<bool> {
+    Some(caps_lock_on())
 }
 
 /// Refuses while the Accessibility permission is missing (asked again every few seconds, as it can be granted or

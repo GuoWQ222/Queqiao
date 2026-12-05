@@ -32,6 +32,7 @@ use queqiao_display::{
 };
 use queqiao_transport::TrackSender;
 
+use crate::caps_lock::{CapsLockHere, CapsLockTold};
 use crate::control::ThatResolution;
 use crate::platform::describe;
 use crate::session::{
@@ -102,6 +103,8 @@ pub(crate) struct Detached {
 impl Detached {
     /// The window for `tab` (on video track `track`), as large as `size` (its picture), following the pointer from
     /// where the tab was dragged off; its bar's commands go to the session window `session` (`Window::raw_handle`).
+    /// `caps_told`: the session's Caps Lock told to that PC (caps_lock.rs), which this window's keys tell too.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         agent: &str,
         tab: ScreenTab,
@@ -110,6 +113,7 @@ impl Detached {
         sender: TrackSender,
         session: usize,
         test: Option<PathBuf>,
+        caps_told: CapsLockTold,
     ) -> Detached {
         let (to, inbox) = mpsc::channel();
         let (outbox, from) = mpsc::channel();
@@ -120,7 +124,7 @@ impl Detached {
             .name(format!("queqiao-screen{}", u32::from(screen) + 1))
             .spawn(move || {
                 run(
-                    agent, tab, size, track, sender, session, test, inbox, outbox,
+                    agent, tab, size, track, sender, session, test, caps_told, inbox, outbox,
                 )
             })
             .map_err(|error| {
@@ -296,6 +300,7 @@ fn run(
     sender: TrackSender,
     session: usize,
     test: Option<PathBuf>,
+    caps_told: CapsLockTold,
     inbox: Receiver<ToWindow>,
     outbox: Sender<FromWindow>,
 ) -> Vec<String> {
@@ -308,6 +313,7 @@ fn run(
         &sender,
         session,
         test.as_deref(),
+        &caps_told,
         &inbox,
         &outbox,
         &mut lines,
@@ -327,6 +333,7 @@ fn show(
     sender: &TrackSender,
     session: usize,
     test: Option<&Path>,
+    caps_told: &CapsLockTold,
     inbox: &Receiver<ToWindow>,
     outbox: &Sender<FromWindow>,
     lines: &mut Vec<String>,
@@ -389,6 +396,8 @@ fn show(
     let mut picture_size = (0u32, 0u32);
     let mut held_after_loss = false;
     let mut held_keys = HashSet::new();
+    // Caps Lock here at each of this window's events (caps_lock.rs).
+    let mut caps_here = CapsLockHere::default();
     let mut pending_move: Option<Message> = None;
     let mut last_move = Instant::now();
     let (mut shown, mut lost, mut held_back) = (0u32, 0u32, 0u32);
@@ -440,7 +449,10 @@ fn show(
             }
             None => {}
         }
-        for event in window.take_events() {
+        let events = window.take_events();
+        caps_here.batch(&events, queqiao_input::caps_lock_state);
+        for event in events {
+            let caps_lock_here = caps_here.at(&event);
             if let WindowEvent::Screen(ScreenAction::Merge) = event {
                 let _ = outbox.send(FromWindow::Merge);
                 continue;
@@ -540,6 +552,10 @@ fn show(
                     | WindowEvent::MouseDelta { .. }
             );
             let moving = matches!(event, WindowEvent::MouseMove { .. });
+            // This PC's Caps Lock first, where that PC was told otherwise.
+            if let Some(message) = caps_told.before(&event, caps_lock_here, &held_keys) {
+                sender.send_data(message.encode());
+            }
             for message in
                 crate::session::translate(event, &window.placement(picture_size), &mut held_keys)
             {

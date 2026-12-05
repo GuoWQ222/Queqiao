@@ -106,6 +106,16 @@ impl Injector {
         }
     }
 
+    /// Caps Lock made `on` (the viewer's, `Message::CapsLock`): its key pressed and let go where Windows has it the
+    /// other way, nothing where it agrees; whether it was turned over.
+    pub fn set_caps_lock(&self, on: bool) -> Result<bool, String> {
+        let keys = crate::caps_lock_keys(caps_lock_toggled(), on);
+        for key in &keys {
+            self.inject(key)?;
+        }
+        Ok(!keys.is_empty())
+    }
+
     /// `text` as the key presses that type it on this PC's keyboard layout ([`crate::scancode::text_as_keys`]), for
     /// the screens that take keys only (sign-in, lock, UAC: the desktop helper injects there); also the number of
     /// characters no key of the layout types (Chinese, say), left out. The layout is this thread's (the person's, as
@@ -244,4 +254,15 @@ pub fn set_cursor_position(x: i32, y: i32) {
 /// True while the key with this virtual-key code is down (injected keys count).
 pub fn key_is_down(virtual_key: u16) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(virtual_key)) } as u16 & 0x8000) != 0
+}
+
+/// Whether Caps Lock is on here, as Windows tells this thread (a window's thread: as of the key messages it has taken
+/// from its queue; a thread taking none is brought up to date when it asks).
+fn caps_lock_toggled() -> bool {
+    (unsafe { GetKeyState(i32::from(VK_CAPITAL.0)) } & 1) != 0
+}
+
+/// Whether Caps Lock is on at this PC now, for a viewer to tell that PC (`Message::CapsLock`).
+pub fn caps_lock_state() -> Option<bool> {
+    Some(caps_lock_toggled())
 }

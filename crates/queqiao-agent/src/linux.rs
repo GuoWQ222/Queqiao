@@ -338,6 +338,7 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             codec_first: hello.codec,
             shapes_again: hello.shapes,
             controller: viewer.to_string(),
+            server: None,
         },
         &mut links,
         &mut deferred,

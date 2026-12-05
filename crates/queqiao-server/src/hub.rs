@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::link::{FromRelay, ToRelay, nonce_valid, proof_valid};
 use crate::relays::Relays;
 use crate::replica::{BATCH, Batch, Change};
-use crate::store::{Store, random_hex, valid_relay_name};
+use crate::store::{Store, StoredDevice, random_hex, valid_relay_name};
 
 type Sink = futures_util::stream::SplitSink<
     tokio_tungstenite::WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
@@ -701,35 +701,50 @@ impl Hub {
         let overflow = sender.overflow.clone();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let key = (identity.device_id.clone(), identity.role);
-        let replaced = self.online.lock().map_err(|e| e.to_string())?.insert(
-            key.clone(),
-            Connection {
-                id,
-                user_id: identity.user_id,
-                device_name: identity.device_name.clone(),
-                sender: sender.clone(),
-                controlled_by: String::new(),
-                rtts: HashMap::new(),
-                tcp: false,
-                report_credits: 0,
-                update_asked: None,
-            },
+        // Online and welcomed under one lock: what is pushed to the account's programs meanwhile (another device's
+        // list, the leaving of the connection this one replaces) is queued after the welcome. Before, it could come
+        // first, and a client waiting for its welcome took it for the answer (the user, 2026-12-06: a second viewer on
+        // a Mac failed with "unexpected answer: Devices { ... }"). What else the welcome says is gathered before.
+        let stored = self.stored_devices(identity.user_id);
+        let features = features(self.signup);
+        let (relays, named_relays, standbys) = (
+            self.relays.addresses(),
+            self.relays.named(),
+            self.standbys(),
         );
+        let replaced = {
+            let mut online = self.online.lock().map_err(|e| e.to_string())?;
+            let replaced = online.insert(
+                key.clone(),
+                Connection {
+                    id,
+                    user_id: identity.user_id,
+                    device_name: identity.device_name.clone(),
+                    sender: sender.clone(),
+                    controlled_by: String::new(),
+                    rtts: HashMap::new(),
+                    tcp: false,
+                    report_credits: 0,
+                    update_asked: None,
+                },
+            );
+            let welcome = ServerMessage::Welcome {
+                user: identity.user.clone(),
+                device_id: identity.device_id.clone(),
+                refresh_token: new_token,
+                devices: listed_devices(stored, &online, identity.user_id),
+                features,
+                created,
+                relays,
+                named_relays,
+                standbys,
+            };
+            let _ = sender.send(Outgoing::Message(welcome));
+            replaced
+        };
         if let Some(old) = replaced {
             let _ = old.sender.send(Outgoing::Kick);
         }
-        let welcome = ServerMessage::Welcome {
-            user: identity.user.clone(),
-            device_id: identity.device_id.clone(),
-            refresh_token: new_token,
-            devices: self.device_list(identity.user_id),
-            features: features(self.signup),
-            created,
-            relays: self.relays.addresses(),
-            named_relays: self.relays.named(),
-            standbys: self.standbys(),
-        };
-        let _ = sender.send(Outgoing::Message(welcome));
         self.push_devices(identity.user_id);
         // The account's other devices are told of a new device, or of a known one with a new key.
         let name = identity.device_name.clone();
@@ -2307,37 +2322,20 @@ impl Hub {
     }
 
     fn device_list(&self, user_id: i64) -> Vec<Device> {
-        let rows = self
-            .store
+        let stored = self.stored_devices(user_id);
+        match self.online.lock() {
+            Ok(online) => listed_devices(stored, &online, user_id),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// The account's devices as the store keeps them (`device_list` adds who is online).
+    fn stored_devices(&self, user_id: i64) -> Vec<StoredDevice> {
+        self.store
             .lock()
             .ok()
             .and_then(|store| store.devices(user_id).ok())
-            .unwrap_or_default();
-        let online = match self.online.lock() {
-            Ok(online) => online,
-            Err(_) => return Vec::new(),
-        };
-        rows.into_iter()
-            .map(|(id, name, public_key, platform)| {
-                let agent = online
-                    .get(&(id.clone(), Role::Agent))
-                    .filter(|c| c.user_id == user_id);
-                let viewer = online
-                    .get(&(id.clone(), Role::Viewer))
-                    .filter(|c| c.user_id == user_id);
-                let name = agent.or(viewer).map_or(name, |c| c.device_name.clone());
-                let platform = listed_platform(platform);
-                Device {
-                    controllable: agent.is_some(),
-                    online: agent.is_some() || viewer.is_some(),
-                    controlled_by: agent.map(|c| c.controlled_by.clone()).unwrap_or_default(),
-                    id,
-                    name,
-                    public_key,
-                    platform,
-                }
-            })
-            .collect()
+            .unwrap_or_default()
     }
 
     /// Sends the account's device list to all its connected programs.
@@ -2352,6 +2350,37 @@ impl Hub {
             }
         }
     }
+}
+
+/// The account's stored devices as its programs see them: online (as agent or viewer), controllable, by whom
+/// controlled, and the name the online connection gives (renamed: the account's).
+fn listed_devices(
+    stored: Vec<StoredDevice>,
+    online: &HashMap<(String, Role), Connection>,
+    user_id: i64,
+) -> Vec<Device> {
+    stored
+        .into_iter()
+        .map(|(id, name, public_key, platform)| {
+            let agent = online
+                .get(&(id.clone(), Role::Agent))
+                .filter(|c| c.user_id == user_id);
+            let viewer = online
+                .get(&(id.clone(), Role::Viewer))
+                .filter(|c| c.user_id == user_id);
+            let name = agent.or(viewer).map_or(name, |c| c.device_name.clone());
+            let platform = listed_platform(platform);
+            Device {
+                controllable: agent.is_some(),
+                online: agent.is_some() || viewer.is_some(),
+                controlled_by: agent.map(|c| c.controlled_by.clone()).unwrap_or_default(),
+                id,
+                name,
+                public_key,
+                platform,
+            }
+        })
+        .collect()
 }
 
 /// A device's platform as device lists name it. A HarmonyOS device goes out as "android": programs from before the

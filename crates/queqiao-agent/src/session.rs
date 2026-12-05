@@ -140,6 +140,64 @@ impl RateFit {
 /// A session that is not connected after this long is given up.
 pub(crate) const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 
+/// The viewer's Caps Lock followed here (`Message::CapsLock`; queqiao_input's caps_lock.rs): what it told while input
+/// waited for the password (made so before the first key after), and the last failure, told once in the report. A
+/// failure is not one of the input's (Wayland cannot follow at all, and the session still passes).
+#[derive(Default)]
+struct CapsLockFollow {
+    later: Option<bool>,
+    failed: Option<String>,
+}
+
+impl CapsLockFollow {
+    /// This PC's Caps Lock made `on`, turned over only where it differs (the viewer's Caps Lock key comes as a key
+    /// too): through the desktop helper while another desktop takes input (`desktop`; Windows' sign-in, lock and UAC
+    /// screens, where passwords are typed; not for someone helping from another account, who cannot operate those),
+    /// else the injector. A line when it changed.
+    fn follow(
+        &mut self,
+        on: bool,
+        injector: &Injector,
+        desktop: Option<&mut service_link::DesktopLink>,
+        helper: bool,
+        lines: &mut Vec<String>,
+    ) {
+        let followed = match desktop {
+            Some(_) if helper => Ok(false),
+            // The helper presses the key there; Windows' state is the whole session's, which this thread reads too.
+            #[cfg(windows)]
+            Some(link) => {
+                let now = queqiao_input::caps_lock_state().unwrap_or(on);
+                let keys = queqiao_input::caps_lock_keys(now, on);
+                for key in &keys {
+                    link.input(*key, injector.screen());
+                }
+                Ok(!keys.is_empty())
+            }
+            // Linux: the helper's keyboard is the kernel's (uinput), whose Caps Lock is not read here.
+            #[cfg(target_os = "linux")]
+            Some(_) => Err(
+                "Caps Lock does not follow the viewer's on the sign-in or lock screen here"
+                    .to_string(),
+            ),
+            // macOS: the HID system's state is the whole Mac's, whichever screen takes input.
+            _ => injector.set_caps_lock(on),
+        };
+        match followed {
+            Ok(true) => lines.push(format!(
+                "Caps Lock turned {} as the viewer has it",
+                if on { "on" } else { "off" }
+            )),
+            Ok(false) => {}
+            Err(error) if self.failed.as_ref() != Some(&error) => {
+                lines.push(format!("Caps Lock does not follow the viewer's: {error}"));
+                self.failed = Some(error);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Stats {
     pub(crate) captured: u32,
@@ -852,6 +910,9 @@ pub(crate) struct Permissions {
     /// The controlling device's name as the account's other devices see it (one controller at a time: they are shown
     /// it, and a device asking for a session meanwhile is told it is busy with it).
     pub(crate) controller: String,
+    /// The account's connection for the main window's Rename chosen during the session, and this device's id (the
+    /// session holds the account itself).
+    pub(crate) server: Option<(queqiao_account::Messenger, String)>,
 }
 
 /// Files copied to the clipboard go over at once up to this many bytes in all.
@@ -1521,6 +1582,7 @@ fn session_with(
         codec_first,
         shapes_again,
         controller,
+        server,
     } = permissions;
     // Told once per secure desktop that someone helping cannot operate it.
     let mut secure_refused_told = false;
@@ -1688,6 +1750,8 @@ fn session_with(
     let mut gamepads = queqiao_input::Gamepads::new();
     let mut gamepad_errors: u32 = 0;
     let gamepads_here = queqiao_input::Gamepads::available();
+    // The viewer's Caps Lock, followed here (Message::CapsLock).
+    let mut caps_lock = CapsLockFollow::default();
     // The screen shown (counted as queqiao_capture::screens does) and the picture size the viewer chose.
     // A resolution this session changes: put back when it ends (see ChangedMode).
     let mut changed_mode = ChangedMode(None);
@@ -2309,6 +2373,41 @@ fn session_with(
                 PresenceEvent::SettingsLocked => lines.push(
                     "a setting was chosen while someone of another account controls this PC: refused".into(),
                 ),
+                // The main window's actions that only start the person's own viewer (Connect, Send files, Command
+                // line, ...), chosen while a device of this account controls this PC: at once. Held until the session
+                // ended, they did nothing while the person worked on this PC through it, then all came at once, an
+                // error box each (the user, 2026-12-06, on a Mac used only that way: "clicking Command Line or Send
+                // File does nothing").
+                event @ (PresenceEvent::Connect(_)
+                | PresenceEvent::TakeOver(_)
+                | PresenceEvent::SendFiles(_)
+                | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::HelpSomeone { .. })
+                    if !helper =>
+                {
+                    crate::account::open_viewer_for(&event, lines);
+                }
+                // Rename only sends a word to the server: at once too (the user, the same day: "I changed the Mac's
+                // device name under Settings → Account, but Queqiao still shows the old name"), the list the server
+                // sends then shown meanwhile (Account::on_devices_during_session). Held as before where the account's
+                // connection changed under the session.
+                PresenceEvent::RenameDevice { device_id, name } if !helper && server.is_some() => {
+                    let (messenger, this) = server.as_ref().expect("checked above");
+                    let device = if device_id.is_empty() {
+                        this.clone()
+                    } else {
+                        device_id.clone()
+                    };
+                    let message = queqiao_core::account::ClientMessage::RenameDevice {
+                        device_id: device.clone(),
+                        name: name.clone(),
+                    };
+                    if messenger.send(message) {
+                        lines.push(format!("main window: {device} renamed (during the session)"));
+                    } else {
+                        deferred.push(PresenceEvent::RenameDevice { device_id, name });
+                    }
+                }
                 // The main window's account and device actions, chosen while someone of another account controls the
                 // mouse (the security check of 2026-12-02: queued, they ran once the session ended, as the owner:
                 // connecting to the account's other PCs, taking devices out, renaming them). The settings are
@@ -2440,6 +2539,13 @@ fn session_with(
                         let Some(event) = moves.take(event, next) else {
                             break 'input;
                         };
+                        // Caps Lock told while input waited for the password: the viewer's before its first key after.
+                        if let InputEvent::Key { down: true, .. } = event
+                            && let Some(on) = caps_lock.later.take()
+                        {
+                            let desktop = links.desktop.as_mut().filter(|_| duplicator.is_none());
+                            caps_lock.follow(on, &injector, desktop, helper, lines);
+                        }
                         // On another desktop (sign-in, lock, Ctrl+Alt+Del, UAC) the desktop helper injects; never for
                         // someone helping from another account: the person at this PC answers those screens.
                         if duplicator.is_none()
@@ -2474,6 +2580,15 @@ fn session_with(
                                 stats.last_inject_error = error;
                             }
                         }
+                    }
+                    // The viewer's Caps Lock (the user, 2026-12-06: with Caps Lock on at a Windows PC, M typed on the
+                    // Mac it controlled came as a lowercase m): this PC's made the same where it is not. While input
+                    // waits for the password, kept for its first key after.
+                    Some(Message::CapsLock(on)) if gate.closed() => caps_lock.later = Some(on),
+                    Some(Message::CapsLock(on)) => {
+                        caps_lock.later = None;
+                        let desktop = links.desktop.as_mut().filter(|_| duplicator.is_none());
+                        caps_lock.follow(on, &injector, desktop, helper, lines);
                     }
                     Some(Message::TypeText(_)) if gate.closed() => {}
                     // Text typed on a phone, as characters (any language, whatever this PC's layout). On another

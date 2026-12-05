@@ -75,6 +75,13 @@ pub(crate) fn held_flags(held: &[u16], caps_lock: bool) -> u64 {
     modifiers | if caps_lock { flags::CAPS_LOCK } else { 0 } | flags::NON_COALESCED
 }
 
+/// Whether the events posted carry Caps Lock's flag: the viewer's state where it told it (`Message::CapsLock`, turned
+/// over by its Caps Lock presses since), so letters come out as at the viewer even where the HID system's state could
+/// not be set; else this Mac's own (`here`, read only then).
+pub(crate) fn caps_lock_flag(viewer: Option<bool>, here: impl FnOnce() -> bool) -> bool {
+    viewer.unwrap_or_else(here)
+}
+
 /// Counts clicks for the click state that a Mac's programs read double and triple clicks from: posted events must
 /// carry it themselves.
 #[derive(Debug, Default)]
@@ -183,6 +190,15 @@ mod tests {
         assert_eq!(key_flags(0x52), flags::NUMERIC_PAD); // keypad 0
         assert_eq!(key_flags(0x7A), flags::FUNCTION); // F1
         assert_eq!(key_flags(0x00), 0); // A
+    }
+
+    #[test]
+    fn caps_lock_flag_is_the_viewers_where_told() {
+        let not_asked = || -> bool { panic!("this Mac's state is not needed") };
+        assert!(caps_lock_flag(Some(true), not_asked));
+        assert!(!caps_lock_flag(Some(false), not_asked));
+        assert!(caps_lock_flag(None, || true));
+        assert!(!caps_lock_flag(None, || false));
     }
 
     #[test]

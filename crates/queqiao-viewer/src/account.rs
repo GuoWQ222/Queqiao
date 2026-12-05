@@ -45,6 +45,8 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             .and_then(|report| report.parent())
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     });
+    // Opened by the main window (Connect, Send files, Command line): this PC's other viewers' setups first.
+    let mut turn = (options.opened && options.test_device.is_none()).then(|| setup_turn(lines));
     let Some(mut account) = log_in(
         options,
         &mut login,
@@ -199,6 +201,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &device,
             &context,
             Addresses::All,
+            turn.take(),
             lines,
         );
     }
@@ -227,6 +230,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &device,
             &context,
             Addresses::RouteOnly,
+            None,
             lines,
         );
     }
@@ -245,6 +249,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &device,
             &context,
             Addresses::RouteOnly,
+            None,
             lines,
         );
     }
@@ -503,6 +508,7 @@ fn device_list(
                         device,
                         context,
                         Addresses::RouteOnly,
+                        None,
                         lines,
                     ) {
                         Ok(ok) => {
@@ -937,6 +943,7 @@ fn busy_text(target: &str, controller: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn connect_to(
     account: &mut Account,
     target: &Device,
@@ -944,11 +951,14 @@ fn connect_to(
     device: &Gpu,
     context: &Context,
     addresses: Addresses,
+    turn: Option<SetupTurn>,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
     let Some(id) = hello_to(account, target, options, lines)? else {
         return Ok(true);
     };
+    // Answered: the next viewer of this PC may log in.
+    drop(turn);
     let mut signal = account.session(&target.id, AccountRole::Agent, &id);
     let (began, since) = (queqiao_account::connections::local_now(), Instant::now());
     let result = session(
@@ -964,6 +974,72 @@ fn connect_to(
         remember(&target.id, &target.name, began, since);
     }
     result
+}
+
+/// A viewer's turn to set up a session (`setup_turn`), until it is dropped or the program ends.
+pub(crate) struct SetupTurn(#[allow(dead_code)] Option<std::fs::File>);
+
+/// How long a viewer waits for another one's setup at most.
+const SETUP_WAIT: Duration = Duration::from_secs(15);
+
+/// One viewer of this PC at a time from its login to its hello's answer. All of them log in as this device's viewer
+/// and the server keeps one such connection, so a second login cuts off the first one's (the user, 2026-12-06, on a Mac:
+/// Send files and Command line while a session was being set up, then error after error, "the server closed the
+/// connection"). A file lock in the person's Queqiao folder, which the system lets go when the program ends; waited
+/// for SETUP_WAIT at most, so that a viewer stuck at a question (the other PC's person asked) holds up no other for
+/// long.
+fn setup_turn(lines: &mut Vec<String>) -> SetupTurn {
+    match queqiao_core::config_folder() {
+        Ok(folder) => setup_turn_in(&folder, SETUP_WAIT, lines),
+        Err(error) => {
+            lines.push(format!("setup turn: no Queqiao folder ({error})"));
+            SetupTurn(None)
+        }
+    }
+}
+
+/// `setup_turn` with the lock in `folder`, waiting `wait` at most.
+fn setup_turn_in(folder: &Path, wait: Duration, lines: &mut Vec<String>) -> SetupTurn {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join("viewer_setup.lock"));
+    let file = match file {
+        Ok(file) => file,
+        Err(error) => {
+            lines.push(format!("setup turn: no lock file ({error})"));
+            return SetupTurn(None);
+        }
+    };
+    let asked = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                if asked.elapsed() >= Duration::from_millis(100) {
+                    lines.push(format!(
+                        "setup turn: after another viewer of this PC, {} ms",
+                        asked.elapsed().as_millis()
+                    ));
+                }
+                return SetupTurn(Some(file));
+            }
+            Err(std::fs::TryLockError::WouldBlock) if asked.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                lines.push(format!(
+                    "setup turn: another viewer of this PC still setting up after {} ms: going on",
+                    wait.as_millis()
+                ));
+                return SetupTurn(None);
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                lines.push(format!("setup turn: the lock failed ({error})"));
+                return SetupTurn(None);
+            }
+        }
+    }
 }
 
 /// Notes a session this PC started, once it ended (the main window lists them as "Recent connections").
@@ -1040,6 +1116,30 @@ fn session_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewers_of_one_pc_set_up_one_after_the_other() {
+        let folder = std::env::temp_dir().join(format!("qq_setup_turn_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut lines = Vec::new();
+        let first = setup_turn_in(&folder, Duration::from_secs(1), &mut lines);
+        assert!(first.0.is_some(), "{lines:?}");
+        // A second viewer waits its turn, and goes on without it after the wait.
+        let asked = Instant::now();
+        let second = setup_turn_in(&folder, Duration::from_millis(300), &mut lines);
+        assert!(second.0.is_none());
+        assert!(asked.elapsed() >= Duration::from_millis(300));
+        assert!(
+            lines.last().unwrap().contains("still setting up"),
+            "{lines:?}"
+        );
+        // The first one answered: the next one's turn at once.
+        drop(first);
+        let third = setup_turn_in(&folder, Duration::from_millis(300), &mut lines);
+        assert!(third.0.is_some(), "{lines:?}");
+        drop(third);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_device_list_leaves_phones_out() {
