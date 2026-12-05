@@ -210,8 +210,11 @@ pub fn console_user() -> Option<(u32, String)> {
         unsafe { CFStringGetCString(name, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) } != 0;
     // SAFETY: the name returned above, owned here.
     unsafe { CFRelease(name) };
-    let account = copied
-        .then(|| unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned())?;
+    let account = copied.then(|| {
+        unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    })?;
     // The login window: "loginwindow" (as root), or no name.
     (uid != 0 && !account.is_empty() && account != "loginwindow").then_some((uid, account))
 }
