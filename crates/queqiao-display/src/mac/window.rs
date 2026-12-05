@@ -47,7 +47,7 @@ use queqiao_input::scancode::scancode_from_mac_keycode;
 use super::cursor::{RemoteCursor, ns_cursor};
 use super::main_loop::{on_main, on_main_sync, session_window};
 use super::{Hwnd, Rect, Result};
-use crate::mac_keys::{KeyMapper, Wheel, modifier_change};
+use crate::mac_keys::{KeyMapper, Pinch, Wheel, modifier_change};
 use crate::model::WindowEvent;
 use crate::panel::PanelItem;
 use crate::view::{
@@ -73,6 +73,8 @@ struct State {
     repaint: bool,
     keys: KeyMapper,
     wheel: Wheel,
+    /// A trackpad's pinch going on, sent as Ctrl and the wheel.
+    pinch: Pinch,
     /// The game mouse's movement under a whole pixel, kept for the next event.
     delta_rest: (f64, f64),
     game_mouse: bool,
@@ -547,6 +549,36 @@ define_class!(
         }
     }
 
+    impl SessionView {
+        /// A trackpad's pinch: Ctrl and the wheel on the other PC (mac_keys.rs' `Pinch`), as Windows' touchpads send
+        /// it; its programs zoom.
+        #[unsafe(method(magnifyWithEvent:))]
+        fn magnify_with_event(&self, event: &NSEvent) {
+            let mut state = self.ivars().shared.lock();
+            let phase = event.phase();
+            if phase.contains(NSEventPhase::Began) {
+                let held = event
+                    .modifierFlags()
+                    .contains(NSEventModifierFlags::Control);
+                if state.pinch.begin(held) {
+                    state.events.push(ctrl(true));
+                }
+            }
+            let delta = state.pinch.change(event.magnification());
+            if delta != 0 {
+                state.events.push(WindowEvent::Wheel {
+                    delta,
+                    horizontal: false,
+                });
+            }
+            if (phase.contains(NSEventPhase::Ended) || phase.contains(NSEventPhase::Cancelled))
+                && state.pinch.end()
+            {
+                state.events.push(ctrl(false));
+            }
+        }
+    }
+
     unsafe impl NSObjectProtocol for SessionView {}
 
     unsafe impl NSWindowDelegate for SessionView {
@@ -572,6 +604,9 @@ define_class!(
                 let mut state = self.ivars().shared.lock();
                 state.focused = false;
                 state.keys.reset();
+                if state.pinch.end() {
+                    state.events.push(ctrl(false));
+                }
                 state.events.push(WindowEvent::FocusLost);
             }
             self.hold_pointer(false);
@@ -651,6 +686,16 @@ define_class!(
 );
 
 /// Tests: a mouse event of `kind` at `at` (the window's points) in the window `number`, as AppKit makes them.
+/// The other PC's left Ctrl key going down or up: a pinch's, sent as it is (not through the key mapper, which may
+/// swap Control and Command).
+fn ctrl(down: bool) -> WindowEvent {
+    WindowEvent::Key {
+        scancode: 0x1D,
+        extended: false,
+        down,
+    }
+}
+
 fn mouse_event(kind: NSEventType, at: NSPoint, number: isize) -> Option<Retained<NSEvent>> {
     // SAFETY: NSEvent's class method, each argument of the type it takes (the graphics context unused: nil).
     unsafe {
@@ -915,6 +960,7 @@ impl Window {
                 repaint: false,
                 keys: KeyMapper::new(keyboard),
                 wheel: Wheel::default(),
+                pinch: Pinch::default(),
                 delta_rest: (0.0, 0.0),
                 game_mouse: false,
                 send_shortcuts: false,

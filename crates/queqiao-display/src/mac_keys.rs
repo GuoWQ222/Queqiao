@@ -205,6 +205,44 @@ impl Wheel {
     }
 }
 
+/// How much a pinch grows the picture for one notch of the wheel with Ctrl: 15 %, about one of a browser's zoom
+/// steps.
+const PINCH_NOTCH: f64 = 1.15;
+
+/// A trackpad's pinch as Windows' touchpads send theirs to the programs there: Ctrl held while it goes on, and the
+/// wheel turned a notch (120) for each [`PINCH_NOTCH`] the picture would grow (away from the person) or shrink; the
+/// other PC's programs zoom on Ctrl and the wheel. Not Ctrl where the person holds Control already.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pinch {
+    /// Of a notch, the scale's change not sent yet (in notches: the logarithm to [`PINCH_NOTCH`]'s base).
+    rest: f64,
+    /// Ctrl went down for this pinch.
+    ctrl: bool,
+}
+
+impl Pinch {
+    /// A pinch began (`control_held`: the person holds Control): whether Ctrl goes down for it.
+    pub(crate) fn begin(&mut self, control_held: bool) -> bool {
+        self.rest = 0.0;
+        self.ctrl = !control_held;
+        self.ctrl
+    }
+
+    /// The picture grew by the fraction `magnification` (AppKit's; negative: it shrank): the wheel's delta for it.
+    pub(crate) fn change(&mut self, magnification: f64) -> i16 {
+        self.rest += (1.0 + magnification).max(0.01).ln() / PINCH_NOTCH.ln();
+        let notches = self.rest.trunc().clamp(-200.0, 200.0);
+        self.rest -= notches;
+        notches as i16 * 120
+    }
+
+    /// The pinch ended (or the window lost the keys): whether Ctrl goes up for it.
+    pub(crate) fn end(&mut self) -> bool {
+        self.rest = 0.0;
+        std::mem::take(&mut self.ctrl)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,6 +406,28 @@ mod tests {
         wheel.begin();
         assert_eq!(wheel.scroll(0.0, -0.3, true), (0, 0));
         assert_eq!(wheel.scroll(0.0, -0.3, true), (-1, 0));
+    }
+
+    #[test]
+    fn a_pinch_is_ctrl_and_a_notch_for_each_fifteen_percent() {
+        let mut pinch = Pinch::default();
+        assert!(pinch.begin(false));
+        // Spread to twice the size in steps of 10 %: about five notches up, none at the first step.
+        let mut deltas = Vec::new();
+        let mut scale = 1.0;
+        while scale < 2.0 {
+            deltas.push(pinch.change(0.1));
+            scale *= 1.1;
+        }
+        assert_eq!(deltas[0], 0);
+        assert_eq!(deltas.iter().map(|&d| i32::from(d)).sum::<i32>(), 5 * 120);
+        // Pinched back: notches down.
+        assert_eq!(pinch.change(-0.5), -4 * 120);
+        assert!(pinch.end());
+        // Nothing to let go twice, and none of the person's own Control.
+        assert!(!pinch.end());
+        assert!(!pinch.begin(true));
+        assert!(!pinch.end());
     }
 
     #[test]

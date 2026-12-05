@@ -59,6 +59,10 @@ The Mac viewer sends the Mac's own game controllers as the Windows viewer sends 
 framework's extended gamepads (up to 4, each keeping its slot while connected) read about 250 times a second while the viewer is
 the active app; another app in front lets go of everything on the remote PC.
 
+A trackpad's pinch in the Mac viewer goes to the remote PC as Windows' touchpads send theirs to the programs there:
+Ctrl held while it goes on and a wheel notch for each 15 % of growth or shrinking (mac_keys.rs `Pinch`); browsers,
+Office and the like zoom. Ctrl is not pressed again where the person holds Control already.
+
 A phone's "Screen touch" works on a Mac as its mouse and trackpad would (a Mac has no touch screen):
 `queqiao-input` touch_gestures.rs turns the fingers into actions and touch_mac.rs posts them through the injector. One
 finger is the pointer (a tap clicks, a move drags, held still 0.7 s the right button); two fingers moved together are a
@@ -185,6 +189,22 @@ sees (`--permission-probe`).
 
 Not tested there: the login window (the runner's account signs in by itself), the lock screen and auto unlock, Intel
 Macs (the x86_64 build is only built), real sound devices, macOS before 15.
+
+## What only a real Mac or Apple can settle
+
+- A virtual game controller on a controlled Mac needs an Apple-granted entitlement
+  (`com.apple.developer.hid.virtual.device`, for IOHIDUserDevice) or a DriverKit extension approved as a system
+  extension; neither can be made with an ad hoc or self-made signature. Until then the agent says it plays no
+  controllers (`Message::InputKinds`) and viewers send none.
+- The lock screen's picture: the design above assumes a locked Mac's screen cannot be shown, so the viewer gives the
+  password first. The lock screen is a window of the person's own session, and ScreenCaptureKit / CGDisplayStream in
+  their agent may well show it and take input there as at any time. If a real Mac shows it, macOS can do as Windows and
+  Linux do (the person sees the lock screen and types the password there; no Queqiao check), which is the user's call.
+- Typing the password at the lock screen as key events depends on the keyboard layout and input source there. Setting
+  the password field's value through Accessibility instead (the login window's focused element, its value written and
+  read back before Return is posted) does not; both need a real Mac to be tried.
+- ScreenCaptureKit is used from macOS 12.3; on 12.3 to 13 it may be worth capturing with CGDisplayStream instead
+  (IOSurface frames), keeping ScreenCaptureKit for 14 and later, should those versions show stalls.
 
 ## Order of the work
 
