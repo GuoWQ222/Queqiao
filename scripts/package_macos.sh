@@ -264,7 +264,10 @@ codesign -d --entitlements - "$app" 2> /dev/null | grep -q audio-input || fail "
 # the distribution that names both architectures.
 component_plist=$stage/component.plist
 pkgbuild --analyze --root "$root" "$component_plist" > /dev/null || fail "pkgbuild --analyze"
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$component_plist" || fail "component plist"
+# macOS 27's pkgbuild leaves the key out of its analysis (found on a Mac with macOS 27, 2026-12-06): added there.
+/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$component_plist" 2> /dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$component_plist" \
+    || fail "component plist"
 pkgbuild --root "$root" --component-plist "$component_plist" --identifier com.queqiao.mac.pkg --version "$version" \
     --scripts "$ws/packaging/macos/scripts" --install-location / --ownership recommended \
     "$stage/queqiao-component.pkg" > /dev/null || fail pkgbuild
