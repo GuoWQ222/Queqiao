@@ -99,7 +99,7 @@ agent_pid=$!
 pids+=($agent_pid)
 sleep 4
 QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_PROBE_RECEIVED=$out/probe_received \
-    QQ_PROBE_VIDEO=$out/received.h264 HOME=$home \
+    QQ_PROBE_VIDEO=$out/received.h264 QQ_PROBE_TOUCH=1 HOME=$home \
     "$bin/examples/core_probe" "$out/probe" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-16}" \
     > "$out/probe.txt" 2>&1
 # The agent ends after its one session, or after its 45 s without one: its report says why either way.
@@ -133,6 +133,17 @@ grep -qF "$expected" "$out/window.log" || why="$why typing"
 # Files both ways.
 cmp -s "$out/phone_upload.bin" "$home/Downloads/Queqiao/phone_upload.bin" || why="$why file-to-mac"
 cmp -s "$out/pc_share/report.bin" "$out/probe_received/report.bin" || why="$why file-from-mac"
+# Touch (a phone's "Screen touch" as a trackpad, touch_mac.rs): the probe's two-finger scroll, pinch and turn reach the
+# test window as a continuous scroll with phases, a magnification and a rotation. Reported, not deciding yet.
+if grep -q "touch taken" "$out/agent_report.txt" 2> /dev/null; then
+    touch_why=''
+    grep -q '^wheel .* precise true phase [1-9]' "$out/window.log" || touch_why="$touch_why scroll"
+    grep -q '^magnify [0-9]' "$out/window.log" || touch_why="$touch_why magnify"
+    grep -q '^rotate [0-9]' "$out/window.log" || touch_why="$touch_why rotate"
+    [ -z "$touch_why" ] && echo "MACOS_TOUCH_PASS" || echo "MACOS_TOUCH_FAIL$touch_why"
+else
+    echo "MACOS_TOUCH_SKIP the agent does not say it takes touch"
+fi
 # Sound: counted, not required (a runner has no sound device of its own).
 grep -o '[0-9]* sound packets' "$out/probe.txt" | head -1 | sed 's/^/sound: /'
 kill "$agent_pid" 2> /dev/null

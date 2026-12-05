@@ -97,6 +97,16 @@ impl TouchAsMouse {
         events
     }
 
+    /// The number of the finger that is the pointer, if one is.
+    pub fn finger(&self) -> Option<u8> {
+        self.finger.map(|finger| finger.id)
+    }
+
+    /// Whether the pointer's finger drags (holds the left button down).
+    pub fn dragging(&self) -> bool {
+        self.pressed
+    }
+
     /// The left button let go if a finger holds it down, clicking nothing (the screen changed, the touch was taken
     /// back).
     pub fn release(&mut self) -> Vec<InputEvent> {

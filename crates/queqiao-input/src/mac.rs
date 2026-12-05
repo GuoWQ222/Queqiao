@@ -12,6 +12,8 @@
 //!   in lines for whole notches and in pixels for finer steps; a relative move (game mouse) carries its deltas.
 //! - Every event carries [`INJECTED_MARK`] as its source's user data, so the local input block (block_mac.rs) lets
 //!   ours through.
+//! - A viewer's fingers (touch_mac.rs) also go as a trackpad's: a continuous scroll in pixels with its phases, and the
+//!   magnify and rotate gestures (Quartz gesture events, which AppKit gives to the view under the pointer).
 //! - Posting needs the Accessibility permission: without it macOS drops the events without a word, so it is checked
 //!   and the events refused with a clear error. Keys and buttons still held when the injector goes are let go.
 
@@ -33,6 +35,7 @@ use queqiao_core::protocol::{InputEvent, MouseButton};
 use crate::ScreenRect;
 use crate::mac_event::{ClickCounter, Scroll, flags, held_flags, key_flags, modifier_flags};
 use crate::scancode::{mac_keycode_from_scancode, mac_system_key, scancode_of_virtual_key};
+use crate::touch_gestures::Phase;
 
 /// The user data of every event Queqiao posts (its source's, set on the event too): "QQIN".
 pub const INJECTED_MARK: i64 = 0x5151_494E;
@@ -51,6 +54,40 @@ const TEST_KEY: u16 = 0x6C;
 const CAPS_LOCK_SCANCODE: u16 = 0x3A;
 const RETURN: u16 = 0x24;
 const TAB: u16 = 0x30;
+
+/// Quartz's gesture events, which a trackpad's pinch and turn arrive as (not in the public headers; WebKit's test tools
+/// name them): the event type, and its fields: the HID event type, the zoom and rotation values, the type of the series
+/// a start or end event opens or closes, the phase (`CGGesturePhase`'s values).
+const GESTURE_EVENT: CGEventType = CGEventType(29);
+const GESTURE_HID_TYPE: CGEventField = CGEventField(110);
+const GESTURE_ZOOM_VALUE: CGEventField = CGEventField(113);
+const GESTURE_ROTATION_VALUE: CGEventField = CGEventField(114);
+const GESTURE_SERIES_TYPE: CGEventField = CGEventField(117);
+const GESTURE_PHASE: CGEventField = CGEventField(132);
+/// The HID system's event types for them: a rotation, a zoom, a gesture series' start and end.
+const HID_ROTATION: i64 = 5;
+const HID_ZOOM: i64 = 8;
+const HID_SERIES_STARTED: i64 = 61;
+const HID_SERIES_ENDED: i64 = 62;
+
+/// A trackpad's two-finger gestures besides the scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackpadGesture {
+    /// The value: the fraction the content's scale grows by (AppKit's magnification).
+    Magnify,
+    /// The value: degrees, counterclockwise positive (AppKit's rotation).
+    Rotate,
+}
+
+/// A phase as Quartz's scroll and gesture phases have it (the same numbers for both).
+fn quartz_phase(phase: Phase) -> i64 {
+    match phase {
+        Phase::Began => 1,
+        Phase::Changed => 2,
+        Phase::Ended => 4,
+        Phase::Cancelled => 8,
+    }
+}
 
 /// Whether macOS trusts this process to control the Mac (Accessibility). With `prompt`, macOS shows its own dialog
 /// pointing to the setting when it does not (once per launch).
@@ -85,6 +122,8 @@ struct State {
     hid: Option<u32>,
     /// Where this injector last put the pointer, and when (see [`pointer`]).
     posted: Option<(CGPoint, Instant)>,
+    /// A trackpad scroll's fractions of a pixel not sent yet (sideways, down).
+    trackpad: (f64, f64),
 }
 
 /// Injects input into the session this process runs in.
@@ -114,6 +153,7 @@ impl Injector {
             trusted: None,
             hid: None,
             posted: None,
+            trackpad: (0.0, 0.0),
         });
         Injector {
             screen: in_points(screen),
@@ -167,6 +207,98 @@ impl Injector {
                 down,
             } => key(state, scancode, extended, down),
         }
+    }
+
+    /// Two fingers moved together `dx`, `dy` points (right and down positive), as a trackpad's scroll in `phase`:
+    /// continuous, in pixels, under the pointer. The content follows the fingers, as on a touch screen: wheel 1's
+    /// positive moves it down, wheel 2's right (posted events are not turned around by the scroll direction setting).
+    pub fn trackpad_scroll(&self, dx: f64, dy: f64, phase: Phase) -> Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "the injector broke".to_string())?;
+        let state = guard.as_mut().ok_or("no event source to inject with")?;
+        check_trusted(state)?;
+        // Whole pixels now, the fractions with the next; none kept past the gesture's end.
+        let (x, y) = (state.trackpad.0 + dx, state.trackpad.1 + dy);
+        let (sideways, down) = (x.trunc(), y.trunc());
+        state.trackpad = match phase {
+            Phase::Ended | Phase::Cancelled => (0.0, 0.0),
+            Phase::Began | Phase::Changed => (x - sideways, y - down),
+        };
+        let event = CGEvent::new_scroll_wheel_event2(
+            Some(&state.source.0),
+            CGScrollEventUnit::Pixel,
+            2,
+            down as i32,
+            sideways as i32,
+            0,
+        )
+        .ok_or("no scroll event")?;
+        let set = |field: CGEventField, value: i64| {
+            CGEvent::set_integer_value_field(Some(&event), field, value)
+        };
+        set(CGEventField::ScrollWheelEventIsContinuous, 1);
+        set(
+            CGEventField::ScrollWheelEventScrollPhase,
+            quartz_phase(phase),
+        );
+        set(CGEventField::ScrollWheelEventMomentumPhase, 0);
+        CGEvent::set_location(Some(&event), pointer(state));
+        CGEvent::set_flags(
+            Some(&event),
+            CGEventFlags(held_flags(&state.modifiers, caps_lock_on())),
+        );
+        post(&event);
+        Ok(())
+    }
+
+    /// A trackpad's magnify or rotate gesture (`value` as [`TrackpadGesture`] says) in `phase`, where the pointer is.
+    /// Its beginning opens a gesture series and its end closes it, as a trackpad's (AppKit's beginGesture and
+    /// endGesture).
+    pub fn trackpad_gesture(
+        &self,
+        gesture: TrackpadGesture,
+        value: f64,
+        phase: Phase,
+    ) -> Result<(), String> {
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "the injector broke".to_string())?;
+        let state = guard.as_mut().ok_or("no event source to inject with")?;
+        check_trusted(state)?;
+        let (kind, field) = match gesture {
+            TrackpadGesture::Magnify => (HID_ZOOM, GESTURE_ZOOM_VALUE),
+            TrackpadGesture::Rotate => (HID_ROTATION, GESTURE_ROTATION_VALUE),
+        };
+        let at = pointer(state);
+        let flags = CGEventFlags(held_flags(&state.modifiers, caps_lock_on()));
+        let gesture_event = |hid_type: i64| -> Result<CFRetained<CGEvent>, String> {
+            let event = CGEvent::new(Some(&state.source.0)).ok_or("no gesture event")?;
+            CGEvent::set_type(Some(&event), GESTURE_EVENT);
+            CGEvent::set_integer_value_field(Some(&event), GESTURE_HID_TYPE, hid_type);
+            CGEvent::set_location(Some(&event), at);
+            CGEvent::set_flags(Some(&event), flags);
+            Ok(event)
+        };
+        let series = |hid_type: i64| -> Result<(), String> {
+            let event = gesture_event(hid_type)?;
+            CGEvent::set_integer_value_field(Some(&event), GESTURE_SERIES_TYPE, kind);
+            post(&event);
+            Ok(())
+        };
+        if phase == Phase::Began {
+            series(HID_SERIES_STARTED)?;
+        }
+        let event = gesture_event(kind)?;
+        CGEvent::set_double_value_field(Some(&event), field, value);
+        CGEvent::set_integer_value_field(Some(&event), GESTURE_PHASE, quartz_phase(phase));
+        post(&event);
+        if matches!(phase, Phase::Ended | Phase::Cancelled) {
+            series(HID_SERIES_ENDED)?;
+        }
+        Ok(())
     }
 
     /// Types `text` as characters whatever the keyboard layout: each character as a key event carrying it

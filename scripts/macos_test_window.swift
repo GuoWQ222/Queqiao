@@ -1,6 +1,8 @@
 // The test window of scripts/run_macos_e2e.sh (docs/MACOS.md): a window in the middle of the Mac's main screen with a
 // text field filling it, so the viewer's click at the screen's middle lands in it and what is typed arrives there. It
-// writes what it gets to the log named on its command line, one line each: "ready", "click <x> <y>", "wheel <dy>",
+// writes what it gets to the log named on its command line, one line each: "ready", "click <x> <y>",
+// "wheel <dy> precise <true|false> phase <phase>", "magnify <amount> phase <phase>", "rotate <degrees> phase <phase>"
+// (a trackpad's gestures; phases as NSEvent.Phase's raw values: 1 began, 4 changed, 8 ended, 16 cancelled),
 // "key <virtual key code>", "text <everything typed so far>". Every mouse press, release and wheel turn the Mac sees
 // is logged too, also those that go to another window ("mouse ... for another app"), with where the pointer was in
 // both coordinate systems, and the first pointer moves: a click that misses the text view says where it went. A clock
@@ -25,8 +27,16 @@ final class TypedView: NSTextView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        log("wheel \(event.scrollingDeltaY)")
+        log("wheel \(event.scrollingDeltaY) precise \(event.hasPreciseScrollingDeltas) phase \(event.phase.rawValue)")
         super.scrollWheel(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        log("magnify \(event.magnification) phase \(event.phase.rawValue)")
+    }
+
+    override func rotate(with event: NSEvent) {
+        log("rotate \(event.rotation) phase \(event.phase.rawValue)")
     }
 
     override func keyDown(with event: NSEvent) {

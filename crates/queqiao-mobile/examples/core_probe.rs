@@ -8,7 +8,9 @@
 //! the background): the core must log in again by itself and list the device again, then the session goes on as
 //! always. With QQ_PROBE_RELAY, once pictures come it turns "always through a relay server" on as the app's Network
 //! page does (2026-12-02: on phones the picture froze and the path stayed direct): the path must become relayed and
-//! pictures go on through it. The events it got are printed as they come.
+//! pictures go on through it. With QQ_PROBE_TOUCH, where that PC takes touch (its input kinds say so), the input is
+//! followed by fingers as a phone's "Screen touch" sends them: two moved down together (a scroll), two spread (a
+//! pinch), two turned (a rotation), each around the screen's middle. The events it got are printed as they come.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -145,6 +147,12 @@ fn main() {
     let (mut relay_at, mut relayed_after, mut relay_now) =
         (None::<Instant>, None::<Duration>, None::<bool>);
     let mut frames_relayed = 0u64;
+    // QQ_PROBE_TOUCH: the fingers' steps (when after the start, the fingers then), sent from TOUCH_AFTER after the
+    // input where that PC takes touch.
+    const TOUCH_AFTER: Duration = Duration::from_millis(1500);
+    let touch_test = std::env::var_os("QQ_PROBE_TOUCH").is_some() && help.is_none();
+    let (mut touch_taken, mut touch_from, mut touch_step) = (false, None::<Instant>, 0usize);
+    let touch_steps = touch_plan();
     while started.elapsed() < Duration::from_secs(seconds) {
         if files_test && sent_input && !files_started {
             files_started = true;
@@ -186,6 +194,9 @@ fn main() {
                 return;
             }
             let value: Value = serde_json::from_str(&event).unwrap_or(Value::Null);
+            if value["input_kinds"]["touch"] == true {
+                touch_taken = true;
+            }
             if let Some(choice) = value.get("relay_choice") {
                 relay_now = Some(choice["now"] == true);
             }
@@ -263,6 +274,20 @@ fn main() {
                 json!({"text": "typed 中文 é\n"}),
             ] {
                 core.command(&command.to_string());
+            }
+            if touch_test {
+                touch_from = Some(Instant::now() + TOUCH_AFTER);
+            }
+        }
+        if touch_taken && let Some(from) = touch_from {
+            while let Some((after, fingers)) = touch_steps.get(touch_step)
+                && Instant::now() >= from + *after
+            {
+                if touch_step == 0 {
+                    println!("probe: fingers on that PC's screen");
+                }
+                core.command(&json!({"touch": {"points": fingers}}).to_string());
+                touch_step += 1;
             }
         }
     }
@@ -368,6 +393,37 @@ fn start_files(core: &Core, send: Option<&str>, fetch: Option<&str>) {
 }
 
 /// Whether an Annex B frame holds an IDR slice (H.264 type 5, H.265 types 16-21) or parameter sets.
+/// QQ_PROBE_TOUCH's fingers, each step when (after the first) and the fingers then ([id, x, y], 0..1 across the
+/// screen): two moved down together, two spread, two turned by 40 degrees (on a 16:9 screen), lifted between them.
+fn touch_plan() -> Vec<(Duration, Value)> {
+    let mut steps = Vec::new();
+    let mut step = |ms: u64, fingers: Value| steps.push((Duration::from_millis(ms), fingers));
+    for i in 0..=10u32 {
+        let y = 0.40 + 0.02 * f64::from(i);
+        step(30 * u64::from(i), json!([[0, 0.45, y], [1, 0.55, y]]));
+    }
+    step(360, json!([]));
+    for i in 0..=10u32 {
+        let half = 0.05 + 0.01 * f64::from(i);
+        step(
+            600 + 30 * u64::from(i),
+            json!([[2, 0.5 - half, 0.5], [3, 0.5 + half, 0.5]]),
+        );
+    }
+    step(960, json!([]));
+    for i in 0..=10u32 {
+        let (sin, cos) = (4.0 * f64::from(i)).to_radians().sin_cos();
+        // The second finger up and the first down: counterclockwise as seen.
+        let (dx, dy) = (0.1 * cos, 0.1 * sin * 16.0 / 9.0);
+        step(
+            1200 + 30 * u64::from(i),
+            json!([[4, 0.5 - dx, 0.5 + dy], [5, 0.5 + dx, 0.5 - dy]]),
+        );
+    }
+    step(1560, json!([]));
+    steps
+}
+
 fn keyframe(codec: VideoCodec, data: &[u8]) -> bool {
     // By the frame's own codec: an H.264 slice's header byte (0x41, VideoToolbox's ordinary frames) reads as an H.265
     // parameter set (type 32), so one test for both counted every frame of a Mac's stream as a keyframe.

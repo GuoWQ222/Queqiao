@@ -36,6 +36,11 @@ pub mod mac_keymap;
 #[cfg(any(target_os = "macos", test))]
 mod pasteboard;
 pub mod scancode;
+/// What a viewer's fingers do on a Mac (tested everywhere).
+#[cfg(any(target_os = "macos", test))]
+mod touch_gestures;
+#[cfg(target_os = "macos")]
+mod touch_mac;
 mod touch_mouse;
 #[cfg(windows)]
 mod touch_win;
@@ -71,6 +76,8 @@ pub use clipboard_x11::{
 pub use gamecontroller::{GameControllers, foreground_is_ours};
 #[cfg(target_os = "macos")]
 pub use mac::*;
+#[cfg(target_os = "macos")]
+pub use touch_mac::Touch;
 pub use touch_mouse::TouchAsMouse;
 #[cfg(windows)]
 pub use touch_win::Touch;
@@ -85,13 +92,14 @@ pub use x11::*;
 #[cfg(windows)]
 pub use xinput::{XInputPads, foreground_is_ours};
 
-/// A viewer's fingers on this PC (`Message::Touch`): Windows only so far (touch_win.rs). Elsewhere none is taken: the
-/// agent says so (`Message::InputKinds`) and the viewer sends none.
-#[cfg(not(windows))]
+/// A viewer's fingers on this PC (`Message::Touch`): Windows (touch_win.rs, the system's own touch) and macOS
+/// (touch_mac.rs, as a mouse and a trackpad) so far. On Linux none is taken: the agent says so
+/// (`Message::InputKinds`) and the viewer sends none.
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Default)]
 pub struct Touch;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Touch {
     pub fn new() -> Touch {
         Touch
@@ -107,7 +115,7 @@ impl Touch {
         _points: &[queqiao_core::protocol::TouchPoint],
         _cancel: bool,
     ) -> Result<(), String> {
-        Err("touch input is taken on Windows only".into())
+        Err("touch input is not taken on this system".into())
     }
 
     pub fn lift_all(&mut self, _cancel: bool) {}

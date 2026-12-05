@@ -2527,6 +2527,9 @@ fn session_with(
                     Some(Message::Touch { points, cancel }) => {
                         stats.inputs += 1;
                         if duplicator.is_none() {
+                            #[cfg(target_os = "macos")]
+                            touch.lift_all(&injector, true);
+                            #[cfg(not(target_os = "macos"))]
                             touch.lift_all(true);
                             if let Some(link) = links.desktop.as_mut() {
                                 if helper {
@@ -2549,7 +2552,12 @@ fn session_with(
                             for event in touch_mouse.release() {
                                 let _ = injector.inject(&event);
                             }
-                            if let Err(error) = touch.touch(injector.screen(), &points, cancel) {
+                            // A Mac's fingers go through the injector (touch_mac.rs: a mouse and a trackpad).
+                            #[cfg(target_os = "macos")]
+                            let touched = touch.touch(&injector, &points, cancel);
+                            #[cfg(not(target_os = "macos"))]
+                            let touched = touch.touch(injector.screen(), &points, cancel);
+                            if let Err(error) = touched {
                                 stats.inject_failures += 1;
                                 stats.last_inject_error = error;
                             }

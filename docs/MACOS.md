@@ -59,6 +59,16 @@ The Mac viewer sends the Mac's own game controllers as the Windows viewer sends 
 framework's extended gamepads (up to 4, each keeping its slot while connected) read about 250 times a second while the viewer is
 the active app; another app in front lets go of everything on the remote PC.
 
+A phone's "Screen touch" works on a Mac as its mouse and trackpad would (a Mac has no touch screen):
+`queqiao-input` touch_gestures.rs turns the fingers into actions and touch_mac.rs posts them through the injector. One
+finger is the pointer (a tap clicks, a move drags, held still 0.7 s the right button); two fingers moved together are a
+trackpad's continuous scroll (pixels, with its began/changed/ended phases, the content following the fingers), spread
+or pinched the magnify gesture, turned the rotate gesture (Quartz gesture events: type 29 with the HID type, value and
+phase fields, which are not in the public headers; WebKit's test tools name them), each with the pointer moved between
+the fingers first; a quick two-finger tap clicks the right button. `scripts/run_macos_e2e.sh` has the phone core send a
+scroll, a pinch and a turn and checks the test window's log for them (MACOS_TOUCH_PASS; not deciding the run until it
+has passed on GitHub's runner).
+
 ## Permissions (TCC)
 
 macOS asks the person before a program may record the screen, control the mouse and keyboard, use the microphone or
