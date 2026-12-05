@@ -332,7 +332,13 @@ fn show(
     lines: &mut Vec<String>,
 ) -> Result<(), String> {
     let made = Instant::now();
-    let (device, context, gpu) = crate::platform::create_device()?;
+    // Made again on another GPU when the window comes to a screen it shows (Windows: gpu_follow.rs).
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let (mut device, mut context, gpu) = crate::platform::create_device()?;
+    #[cfg(windows)]
+    let mut gpu_follow = crate::gpu_follow::GpuFollow::new();
+    // Drawn on another GPU now: its decoder starts from a keyframe.
+    let mut gpu_waits_keyframe = false;
     let mut decoder_codec = VideoCodec::H264;
     let mut decoder = H264Decoder::new(&device, &context, DecoderChoice::from_env())
         .map_err(|error| format!("decoder: {}", describe(error)))?;
@@ -407,6 +413,32 @@ fn show(
             // Gone without being asked (it never is: closing it asks to go back): back into the session window.
             let _ = outbox.send(FromWindow::Merge);
             break;
+        }
+        // On a screen another GPU shows: drawn there from now on.
+        #[cfg(windows)]
+        match gpu_follow.step(&window, &mut presenter, &device, &context, decoder_codec)? {
+            Some(crate::gpu_follow::Change::Moved {
+                device: new_device,
+                context: new_context,
+                decoder: new_decoder,
+                line,
+            }) => {
+                // What the device before made goes with it; the next picture is decoded there from a keyframe.
+                last = None;
+                decoded.clear();
+                decoder = new_decoder;
+                device = new_device;
+                context = new_context;
+                gpu_waits_keyframe = true;
+                shown_placement = None;
+                sender.request_keyframe(track);
+                lines.push(format!("{}: {line}", screen_name(&tab)));
+            }
+            Some(crate::gpu_follow::Change::Stayed(line)) => {
+                shown_placement = None;
+                lines.push(format!("{}: {line}", screen_name(&tab)));
+            }
+            None => {}
         }
         for event in window.take_events() {
             if let WindowEvent::Screen(ScreenAction::Merge) = event {
@@ -826,7 +858,10 @@ fn show(
                     if held_after_loss && keyframe {
                         held_after_loss = false;
                     }
-                    if held_after_loss || (shown == 0 && !keyframe) {
+                    if gpu_waits_keyframe && keyframe {
+                        gpu_waits_keyframe = false;
+                    }
+                    if held_after_loss || (shown == 0 && !keyframe) || gpu_waits_keyframe {
                         held_back += 1;
                         sender.request_keyframe(track);
                         continue;

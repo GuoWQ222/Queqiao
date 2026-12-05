@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Direct3D::{
 
 use windows::Win32::Graphics::Direct3D11::*;
 
-use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIAdapter1, IDXGIDevice};
 
 use windows::core::Interface;
 
@@ -141,36 +141,20 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
 
 /// The GPU's D3D11 device with video support: the GPU showing the primary screen first (the window opens there; no
 /// picture crosses between GPUs), then the others discrete first (the user's choice, 2026-11-23); Microsoft's
-/// software adapter (WARP) without a usable GPU or when forced (QUEQIAO_FORCE=adapter:warp).
+/// software adapter (WARP) without a usable GPU or when forced (QUEQIAO_FORCE=adapter:warp). A window that comes to a
+/// screen another GPU shows takes a device there (gpu_follow.rs).
 pub(crate) fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, String), String> {
     let forced_warp = queqiao_core::forced("adapter").as_deref() == Some("warp");
     let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     let mut failures = Vec::new();
     if !forced_warp {
         for (adapter, name) in queqiao_capture::gpus_screen_first() {
-            let mut device = None;
-            let mut context = None;
-            let created = unsafe {
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    HMODULE::default(),
-                    video,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut context),
-                )
-            };
-            match (created, device, context) {
-                (Ok(()), Some(device), Some(context)) => return Ok((device, context, name)),
-                (Err(error), _, _) => failures.push(format!("{name}: {}", describe(error))),
-                _ => failures.push(format!("{name}: nothing returned")),
+            match create_device_on(&adapter, name) {
+                Ok(made) => return Ok(made),
+                Err(error) => failures.push(error),
             }
         }
     }
-    let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     let attempts: &[(D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG)] = if forced_warp {
         &[(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)]
     } else {
@@ -205,6 +189,34 @@ pub(crate) fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, Stri
         }
     }
     Err(format!("no D3D11 device: {}", failures.join("; ")))
+}
+
+/// A device (with video and BGRA support) on `adapter`, called `name`; the error names it.
+pub(crate) fn create_device_on(
+    adapter: &IDXGIAdapter1,
+    name: String,
+) -> Result<(ID3D11Device, ID3D11DeviceContext, String), String> {
+    let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let mut device = None;
+    let mut context = None;
+    let created = unsafe {
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            video,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+    };
+    match (created, device, context) {
+        (Ok(()), Some(device), Some(context)) => Ok((device, context, name)),
+        (Err(error), _, _) => Err(format!("{name}: {}", describe(error))),
+        _ => Err(format!("{name}: nothing returned")),
+    }
 }
 
 fn adapter_name(device: &ID3D11Device) -> String {

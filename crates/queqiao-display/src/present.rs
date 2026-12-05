@@ -21,7 +21,8 @@ use crate::yuv::{Layout, picture_to_bgra_placed};
 pub struct Presenter {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    swap_chain: IDXGISwapChain1,
+    /// None only while [`Presenter::rebuild`] makes the next one, and after it failed.
+    swap_chain: Option<IDXGISwapChain1>,
     window_size: (u32, u32),
     flip_model: bool,
     method: Option<Method>,
@@ -40,47 +41,59 @@ impl Presenter {
         window: &Window,
     ) -> Result<Self> {
         let size = window.client_size();
-        let factory: IDXGIFactory2 =
-            unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent() }?;
-        let mut desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: size.0,
-            Height: size.1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-            ..Default::default()
-        };
-        // The picture's own window, below the title bar.
-        let hwnd = window.picture_hwnd();
-        let none = None::<&IDXGIOutput>;
-        let (swap_chain, flip_model) =
-            match unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, none) } {
-                Ok(chain) => (chain, true),
-                Err(_) => {
-                    // Before Windows 10 or on drivers without flip-model support.
-                    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-                    desc.BufferCount = 1;
-                    let chain =
-                        unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, none) }?;
-                    (chain, false)
-                }
-            };
+        let (swap_chain, flip_model) = swap_chain(device, window, size, true)?;
         Ok(Self {
             device: device.clone(),
             context: context.clone(),
-            swap_chain,
+            swap_chain: Some(swap_chain),
             window_size: size,
             flip_model,
             method: None,
             gpu_refused: None,
         })
+    }
+
+    /// Draws with `device` from now on (another GPU's, or the same), through a new swap chain: the flip model where
+    /// `flip` and the system has it, else the blit model. The window takes one flip-model swap chain at a time, so
+    /// the one before goes first (D3D11 destroys it once its device's work is flushed). Failed, the presenter shows
+    /// nothing (each show fails).
+    pub fn rebuild(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        window: &Window,
+        flip: bool,
+    ) -> Result<()> {
+        self.method = None;
+        self.swap_chain = None;
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+        let size = window.client_size();
+        let (swap_chain, flip_model) = swap_chain(device, window, size, flip)?;
+        self.device = device.clone();
+        self.context = context.clone();
+        // Black until the next picture (a swap chain never presented leaves the window's own empty surface shown).
+        if let Ok(back) = unsafe { swap_chain.GetBuffer::<ID3D11Texture2D>(0) } {
+            let mut target = None;
+            if unsafe { device.CreateRenderTargetView(&back, None, Some(&mut target)) }.is_ok()
+                && let Some(target) = target
+            {
+                unsafe { context.ClearRenderTargetView(&target, &[0.0, 0.0, 0.0, 1.0]) };
+                let _ = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+            }
+        }
+        self.swap_chain = Some(swap_chain);
+        self.window_size = size;
+        self.flip_model = flip_model;
+        self.gpu_refused = None;
+        Ok(())
+    }
+
+    /// Whether the swap chain is the flip model's (else the blit model's).
+    pub fn flip_model(&self) -> bool {
+        self.flip_model
     }
 
     /// For reports: swap-chain model and conversion path.
@@ -108,19 +121,17 @@ impl Presenter {
         window: &Window,
     ) -> Result<()> {
         let placement = window.placement(size);
+        let swap_chain = self.swap_chain.clone().ok_or(Error::from(E_UNEXPECTED))?;
         // The picture's own window (below the title bar, beside the scroll bars when there are any).
         let window_size = placement.area;
         if window_size != self.window_size {
             self.method = None;
             let format = DXGI_FORMAT_UNKNOWN;
             let flags = DXGI_SWAP_CHAIN_FLAG(0);
-            unsafe {
-                self.swap_chain
-                    .ResizeBuffers(0, window_size.0, window_size.1, format, flags)
-            }?;
+            unsafe { swap_chain.ResizeBuffers(0, window_size.0, window_size.1, format, flags) }?;
             self.window_size = window_size;
         }
-        let back: ID3D11Texture2D = unsafe { self.swap_chain.GetBuffer(0) }?;
+        let back: ID3D11Texture2D = unsafe { swap_chain.GetBuffer(0) }?;
         let stale = match &self.method {
             Some(Method::Gpu(blit)) => blit.input != size,
             Some(Method::Cpu(blit)) => blit.input != size,
@@ -145,7 +156,7 @@ impl Presenter {
             drawn?;
         }
         drop(back);
-        unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)) }.ok()
+        unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) }.ok()
     }
 
     fn choose(&mut self, input: (u32, u32)) -> Result<Method> {
@@ -161,6 +172,46 @@ impl Presenter {
         let cpu = CpuBlit::new(&self.device, &self.context, input, self.window_size);
         Ok(Method::Cpu(Box::new(cpu)))
     }
+}
+
+/// A swap chain for the picture's own window (below the title bar), `size` large: the flip model where `flip` and the
+/// system has it (Windows 10; lowest latency), else the blit model; and which it is.
+fn swap_chain(
+    device: &ID3D11Device,
+    window: &Window,
+    size: (u32, u32),
+    flip: bool,
+) -> Result<(IDXGISwapChain1, bool)> {
+    let factory: IDXGIFactory2 =
+        unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent() }?;
+    let mut desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: size.0,
+        Height: size.1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        ..Default::default()
+    };
+    let hwnd = window.picture_hwnd();
+    let none = None::<&IDXGIOutput>;
+    if flip
+        && let Ok(chain) =
+            unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, none) }
+    {
+        return Ok((chain, true));
+    }
+    // The blit model: before Windows 10, on drivers without the flip model, or asked for.
+    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    desc.BufferCount = 1;
+    let chain = unsafe { factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, none) }?;
+    Ok((chain, false))
 }
 
 /// The aspect-preserving area of `output` that an `input`-sized picture fills, centred.

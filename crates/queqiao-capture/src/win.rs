@@ -547,6 +547,20 @@ pub fn gpus_screen_first() -> Vec<(IDXGIAdapter1, String)> {
     list
 }
 
+/// The GPU that shows `monitor` (one of this PC's screens), and its name: a window on that screen draws on it (the
+/// viewer's gpu_follow.rs). None where no GPU lists that screen as its own, or only a software adapter does.
+pub fn screen_gpu(
+    monitor: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> Option<(IDXGIAdapter1, String)> {
+    let (adapter, _, _) = attached_outputs()
+        .ok()?
+        .into_iter()
+        .find(|(_, _, desc)| desc.Monitor == monitor)?;
+    let desc = unsafe { adapter.GetDesc1() }.ok()?;
+    (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+        .then(|| (adapter, wide_to_string(&desc.Description)))
+}
+
 /// The GPU that comes first by [`gpus_by_preference`] when it is not `adapter` (the screen's): the agent then says
 /// so (encoding on another GPU than the screen's is not built).
 pub fn preferred_gpu_besides(adapter: &str) -> Option<String> {

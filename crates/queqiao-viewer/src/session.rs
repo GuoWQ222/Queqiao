@@ -819,6 +819,14 @@ pub(crate) fn run_session(
         ));
         peer.send_data(tell.encode());
     }
+    // The window's own device once it came to a screen another GPU shows (gpu_follow.rs; else the one given), and
+    // whether the pictures wait for a keyframe there.
+    #[cfg(windows)]
+    let mut own_gpu: Option<(Device, Context)> = None;
+    #[cfg(windows)]
+    let mut gpu_follow = crate::gpu_follow::GpuFollow::new();
+    #[cfg(windows)]
+    let mut gpu_waits_keyframe = false;
     let mut replay: std::collections::VecDeque<PeerEvent> = std::collections::VecDeque::new();
     // Of the events next: frames going through again (the next ones taken are replay's).
     let mut replaying = 0usize;
@@ -1980,6 +1988,51 @@ pub(crate) fn run_session(
         let pump_start = Instant::now();
         let open = window.pump();
         stats.pump_ms.push(pump_start.elapsed().as_secs_f64() * 1e3);
+        // On a screen another GPU shows: drawn there from now on (gpu_follow.rs).
+        #[cfg(windows)]
+        {
+            let (device_now, context_now) = own_gpu
+                .as_ref()
+                .map_or((device, context), |(device, context)| (device, context));
+            match gpu_follow.step(
+                &window,
+                &mut presenter,
+                device_now,
+                context_now,
+                decoder_codec,
+            )? {
+                Some(crate::gpu_follow::Change::Moved {
+                    device: new_device,
+                    context: new_context,
+                    decoder: new_decoder,
+                    line,
+                }) => {
+                    // What the device before made goes with it; the next picture is decoded there from a keyframe.
+                    last_shown = None;
+                    decoded.clear();
+                    spare_decoders.clear();
+                    decoder = new_decoder;
+                    own_gpu = Some((new_device, new_context));
+                    gpu_waits_keyframe = true;
+                    shown_placement = None;
+                    peer.request_keyframe();
+                    lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+                    if let Some(tell) = recovery.decoder_takes(
+                        decoder_codec,
+                        !recovery_off
+                            && queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
+                    ) {
+                        peer.send_data(tell.encode());
+                    }
+                    peer.picture_recovers(recovery.on());
+                }
+                Some(crate::gpu_follow::Change::Stayed(line)) => {
+                    shown_placement = None;
+                    lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
+                }
+                None => {}
+            }
+        }
         // The last picture again where the window lost it (Linux and macOS), or where it is to be placed otherwise now
         // (scrolled, resized, fitted or at its own size): the remote screen may send no new one.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3458,15 +3511,23 @@ pub(crate) fn run_session(
                             .map(|at| spare_decoders.swap_remove(at));
                         let next = match ready {
                             Some((_, made)) => made,
-                            None => H264Decoder::with_codec(
-                                codec,
-                                device,
-                                context,
-                                DecoderChoice::from_env(),
-                            )
-                            .map_err(|e| {
-                                format!("decoder for {}: {}", codec.name(), describe(e))
-                            })?,
+                            None => {
+                                #[cfg(windows)]
+                                let (device, context) = own_gpu
+                                    .as_ref()
+                                    .map_or((device, context), |(device, context)| {
+                                        (device, context)
+                                    });
+                                H264Decoder::with_codec(
+                                    codec,
+                                    device,
+                                    context,
+                                    DecoderChoice::from_env(),
+                                )
+                                .map_err(|e| {
+                                    format!("decoder for {}: {}", codec.name(), describe(e))
+                                })?
+                            }
                         };
                         // The one in use stays ready, for a switch back.
                         let previous = std::mem::replace(&mut decoder, next);
@@ -3570,6 +3631,16 @@ pub(crate) fn run_session(
                                 crate::recover::Held::Keyframe => peer.request_keyframe(),
                             }
                             break 'frame;
+                        }
+                        // Drawn on another GPU now: its decoder starts from a keyframe.
+                        #[cfg(windows)]
+                        if gpu_waits_keyframe {
+                            if !keyframe {
+                                stats.held_back += 1;
+                                peer.request_keyframe();
+                                break 'frame;
+                            }
+                            gpu_waits_keyframe = false;
                         }
                         let decode_start = Instant::now();
                         watchdog.step("decode", data.len() as u32);

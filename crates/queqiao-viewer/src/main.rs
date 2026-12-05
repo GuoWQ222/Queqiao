@@ -26,6 +26,9 @@ mod control;
 #[cfg(any(windows, target_os = "linux"))]
 mod detached;
 mod files_ui;
+/// A window draws on the GPU of the screen it is on (Windows).
+#[cfg(windows)]
+mod gpu_follow;
 /// A session thread's signaling through the device list's account (ICE restarts during the session).
 mod link;
 use queqiao_core::hotkeys;
