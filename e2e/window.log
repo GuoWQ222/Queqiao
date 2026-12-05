@@ -1,0 +1,34 @@
+ready 512 384
+mouse left down for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) clicks 1 window "Queqiao test window"
+click 511 384
+mouse move for another app at 511 383 from the top left (pointer now 511 384 from the bottom left)
+mouse wheel for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) window "Queqiao test window"
+wheel -3.0
+key 12
+text q
+key 0
+text qt
+key 0
+text qty
+key 0
+text qtyp
+key 0
+text qtype
+key 0
+text qtyped
+key 0
+text qtyped 
+key 0
+text qtyped 中
+key 0
+text qtyped 中文
+key 0
+text qtyped 中文 
+key 0
+text qtyped 中文 é
+key 36
+text qtyped 中文 é\n
+mouse move for this app at 255 191 from the top left (pointer now 255 576 from the bottom left)
+mouse move for another app at 767 191 from the top left (pointer now 767 576 from the bottom left)
+mouse move for this app at 767 191 from the top left (pointer now 767 576 from the bottom left)
+mouse move for another app at 767 575 from the top left (pointer now 767 192 from the bottom left)

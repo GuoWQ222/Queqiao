@@ -1,0 +1,678 @@
+   Compiling queqiao-core v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-core)
+   Compiling sctp-proto v0.10.8 (/Users/runner/work/Queqiao/Queqiao/third_party/sctp-proto)
+   Compiling queqiao-capture v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-capture)
+   Compiling str0m v0.25.0 (/Users/runner/work/Queqiao/Queqiao/third_party/str0m)
+   Compiling queqiao-input v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-input)
+   Compiling queqiao-codec v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-codec)
+   Compiling queqiao-files v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-files)
+   Compiling queqiao-update v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-update)
+   Compiling queqiao-svtav1 v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-svtav1)
+   Compiling queqiao-audio v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-audio)
+   Compiling queqiao-display v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-display)
+   Compiling queqiao-local v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-local)
+   Compiling queqiao-terminal v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-terminal)
+   Compiling queqiao-agent v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-agent)
+   Compiling queqiao-setup v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-setup)
+   Compiling queqiao-service v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-service)
+   Compiling queqiao-viewer v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-viewer)
+   Compiling queqiao-tunnel v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-tunnel)
+   Compiling queqiao-vdisplay v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-vdisplay)
+   Compiling queqiao-server v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-server)
+   Compiling queqiao-transport v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-transport)
+   Compiling queqiao-account v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-account)
+   Compiling queqiao-mobile v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-mobile)
+   Compiling queqiao-portal v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-portal)
+warning: unused dependency `sha2`
+  --> crates/queqiao-setup/Cargo.toml:14:1
+   |
+14 | sha2.workspace = true
+   | ^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `sha2`
+warning: `queqiao-setup` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 53.09s
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-account/b5d3d94adb63576e/out/queqiao_account-b5d3d94adb63576e)
+
+running 14 tests
+test belongs_elsewhere_tests::both_of_the_servers_answers_are_known ... ok
+test belongs_elsewhere_tests::typed_user_names_lose_spaces_and_full_width_forms ... ok
+test belongs_elsewhere_tests::this_build_names_a_platform_the_server_keeps ... ok
+test belongs_elsewhere_tests::the_servers_login_refusals_are_told_in_the_persons_words ... ok
+test connections::tests::lines_round_trip_and_names_cannot_break_them ... ok
+test config::tests::dpapi_round_trip_and_hex ... ok
+test keys::tests::signatures_and_pins ... ok
+test config::tests::the_machine_tag_is_steady_and_hides_the_id ... ok
+test notes::tests::remarks_and_favourites_show_in_the_label ... ok
+test keys::tests::two_programs_keep_each_others_pins ... ok
+test relay_rtt::tests::a_relay_that_answers_is_measured_and_one_that_does_not_is_left_out ... ok
+test tls::tests::a_refused_certificate_is_said_plainly_without_the_whole_fingerprint ... ok
+test relay_rtt::tests::a_relay_that_wants_tcp_is_measured_over_tcp ... ok
+test local_password::tests::the_right_password_only ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.11s
+
+     Running unittests src/main.rs (target/aarch64-apple-darwin/debug/build/queqiao-agent/550208eb4650b387/out/queqiao_agent-550208eb4650b387)
+
+running 57 tests
+test account::tests::the_main_window_lists_no_phones ... ok
+test autostart::tests::the_own_launch_agent_names_this_program_safely ... ok
+test estimate::tests::a_change_of_path_starts_the_estimate_again_from_before_it ... ok
+test estimate::tests::a_collapse_while_little_is_sent_starts_again_from_most_of_the_estimate ... ok
+test estimate::tests::a_fall_while_sending_with_a_steady_round_trip_starts_again_from_what_went_out ... ok
+test estimate::tests::a_fall_while_the_link_is_full_is_left_to_the_estimate ... ok
+test estimate::tests::a_keyframe_in_the_send_queue_does_not_undo_a_start_again ... ok
+test estimate::tests::a_fall_with_a_queue_on_the_path_or_much_loss_stays_str0ms ... ok
+test estimate::tests::a_narrower_new_path_undoes_its_start_again ... ok
+test estimate::tests::a_start_again_from_what_went_out_is_undone_when_the_loss_grows ... ok
+test estimate::tests::a_wrong_start_again_is_undone_and_the_guard_rests ... ok
+test estimate::tests::the_desired_bitrate_follows_the_encoder ... ok
+test hold::tests::a_busy_second_sets_what_the_link_carries_and_a_still_one_does_not ... ok
+test hold::tests::a_link_that_carries_less_lowers_what_is_held ... ok
+test hold::tests::a_still_picture_is_refined_a_few_times_after_a_change ... ok
+test hold::tests::a_still_screen_after_motion_gets_one_keyframe ... ok
+test hold::tests::motion_after_a_pause_starts_again_from_what_was_carried_once ... ok
+test hold::tests::motion_uses_most_of_the_bitrate_and_an_animated_wallpaper_does_not ... ok
+test hold::tests::nothing_is_carried_before_a_busy_second_measured_it ... ok
+test hold::tests::refining_stops_once_a_frame_is_small_and_starts_again_with_a_change ... ok
+test lock_gate::tests::the_gate_opens_with_the_right_password_and_counts_wrong_ones ... ok
+test lock_gate::tests::the_sign_in_screen_needs_a_known_owner ... ok
+test mac::permissions::tests::each_reason_is_its_own ... ok
+test mac::permissions::tests::the_probe_answer_is_read_strictly ... ok
+test narrow::tests::a_held_frame_counts_once_for_each_new_change_and_frame_interval ... ok
+test narrow::tests::a_keyframe_is_not_taken_for_gone_before_the_network_thread_had_it ... ok
+test narrow::tests::a_keyframe_on_its_way_answers_requests_until_it_can_have_arrived ... ok
+test narrow::tests::a_keyframe_that_would_go_slowly_is_made_at_a_lower_bitrate ... ok
+test narrow::tests::keyframe_requests_within_the_gap_wait_for_it ... ok
+test narrow::tests::the_first_picture_waits_for_the_codec_and_a_measured_estimate_each_a_while_at_most ... ok
+test options::option_tests::a_test_build_reads_the_test_options ... ok
+test options::option_tests::names_in_prompts_are_cleaned ... ok
+test options::option_tests::the_service_options_are_read ... ok
+test pointer::tests::every_move_goes_when_turned_off ... ok
+test pointer::tests::only_the_last_of_moves_waiting_is_injected_and_clicks_keep_their_place ... ok
+test pointer::tests::relative_moves_are_added_up ... ok
+test preset::tests::a_preset_too_slow_twice_gives_way_to_a_faster_one ... ok
+test preset::tests::other_encoders_and_quiet_screens_are_left_alone ... ok
+test preset::tests::the_95th_percentile_is_the_value_under_which_95_in_100_lie ... ok
+test preset::tests::room_for_a_sharper_preset_takes_it_after_a_while_and_not_often ... ok
+test recover::tests::a_frame_before_the_last_keyframe_or_a_keyframe_made_meanwhile_needs_no_telling ... ok
+test recover::tests::a_lost_frame_is_answered_by_a_frame_made_from_the_last_good_one ... ok
+test recover::tests::only_nvidia_encoders_are_made_again_for_recovery_frames ... ok
+test security_software::tests::security_products_are_named_by_their_processes ... ok
+test session::tests::a_failed_picture_size_is_told_in_the_words_the_android_app_reads ... ok
+test session::tests::a_picture_size_on_trial_goes_back_to_the_last_one_that_encoded ... ok
+test session::tests::automatic_takes_the_best_codec_both_gpus_do ... ok
+test session::tests::h265_falls_back_to_what_the_viewer_decodes ... ok
+test session::tests::the_encoder_target_follows_the_frames_really_made ... ok
+test session::tests::the_picture_follows_the_screen_shown_up_to_the_rate_asked ... ok
+test update_copy::tests::the_server_hands_out_the_manifests_the_programs_read ... ok
+test update_progress::tests::a_look_goes_from_checking_through_the_download_to_its_check ... ok
+test wake::tests::the_magic_packet_reaches_a_listener ... ok
+test wake::tests::this_pc_has_its_cards_listed ... ok
+test annotate::tests::drawing_is_refused_where_it_cannot_show ... ok
+test wol_check::tests::the_wake_setting_and_the_cards_are_read ... ok
+test update_copy::tests::the_update_thread_gets_the_account_loops_answer ... ok
+
+test result: ok. 57 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-audio/e34fa46ccddf5a5c/out/queqiao_audio-e34fa46ccddf5a5c)
+
+running 10 tests
+test mute_measurement::loopback_while_muted ... ignored
+test coreaudio::tests::statuses_read_as_their_letters ... ok
+test ring::tests::a_full_capture_ring_drops_its_oldest ... ok
+test microphone_tests::virtual_cables_are_paired_by_their_names ... ok
+test ring::tests::channel_layouts_become_interleaved_stereo ... ok
+test ring::tests::the_ring_keeps_order_across_its_end ... ok
+test tests::a_refused_recording_is_told_apart ... ok
+test tests::the_tone_check_tells_a_tone_from_noise ... ok
+test ring::tests::resampling_keeps_the_length_and_the_shape ... ok
+test tests::opus_round_trip_keeps_the_tone ... ok
+
+test result: ok. 9 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-capture/b5b047db1819a43a/out/queqiao_capture-b5b047db1819a43a)
+
+running 9 tests
+test display_mode::tests::sizes_are_offered_once_and_largest_first ... ok
+test display_mode::tests::a_mode_of_the_size_asked_keeps_the_screens_density_and_refresh_rate ... ok
+test display_mode::tests::a_size_the_screen_lacks_gives_the_largest_inside_it_else_the_smallest ... ok
+test display_mode::tests::the_scale_picks_the_density_with_the_same_pixels ... ok
+test mac::shared::tests::changed_areas_add_up_until_they_are_the_whole_frame ... ok
+test nv12::tests::colours_come_back ... ok
+test nv12::tests::odd_sizes_and_short_planes_do_not_panic ... ok
+test mac::tests::the_screens_are_listed ... ok
+test mac::tests::surfaces_hold_pictures ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-codec/de4e17d8b3c0b098/out/queqiao_codec-de4e17d8b3c0b098)
+
+running 26 tests
+test annexb::tests::annex_b_becomes_one_sample_without_parameter_sets_and_delimiters ... ok
+test annexb::tests::keyframes_are_read_from_the_slices ... ok
+test annexb::tests::length_prefixed_samples_become_annex_b_with_their_parameter_sets ... ok
+test annexb::tests::other_length_sizes_and_broken_samples ... ok
+test annexb::tests::parameter_sets_come_in_a_format_descriptions_order ... ok
+test attempts::tests::a_chosen_limit_and_rate_hold_for_software_too ... ok
+test attempts::tests::a_limit_below_every_size_is_said ... ok
+test attempts::tests::hardware_gets_every_size_before_software ... ok
+test attempts::tests::hevc_and_444_are_hardware_only ... ok
+test attempts::tests::portrait_and_small_screens ... ok
+test format::tests::every_name_reads_back ... ok
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+test mac_screen::tests::h265_round_trip_where_the_hardware_makes_it ... ok
+test mac_screen::tests::a_smaller_picture_is_scaled_on_the_gpu ... ok
+test nvenc_preset::tests::a_threads_slowness_is_its_own ... ok
+test nvenc_preset::tests::the_preset_is_read_from_an_nvenc_encoders_name ... ok
+test nvenc_preset::tests::the_sharpest_preset_that_fits_is_taken_and_never_p1 ... ok
+test recovery::tests::only_the_decoders_tested_take_recovery_frames ... ok
+test sps::tests::an_h264_sps_gives_the_cropped_size ... ok
+test sps::tests::an_h265_sps_gives_size_chroma_and_depth ... ok
+test sps::tests::emulation_prevention_bytes_are_taken_out ... ok
+test tests::av1_keyframes_carry_a_sequence_header ... ok
+test tests::candidate_sizes_cover_common_screens ... ok
+test tests::finds_nal_types_after_3_and_4_byte_start_codes ... ok
+test tests::hevc_nal_types_read_the_six_bit_type ... ok
+test mac_screen::tests::h264_round_trip ... ok
+test mac_screen::tests::keyframes_only_where_asked ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.21s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-core/38486101c9b76070/out/queqiao_core-38486101c9b76070)
+
+running 47 tests
+test account::tests::only_phone_platforms_are_phones ... ok
+test account::tests::new_fields_stay_out_of_the_way_of_earlier_programs ... ok
+test account::tests::messages_round_trip_as_tagged_json ... ok
+test account::tests::relays_are_added_without_changing_what_earlier_programs_send_and_read ... ok
+test account::tests::platforms_go_with_logins_and_device_lists_and_stay_out_of_earlier_ones ... ok
+test hotkeys::tests::names_read_back ... ok
+test hotkeys::tests::matches_with_exactly_its_modifiers ... ok
+test hotkeys::tests::missing_or_broken_settings_fall_back ... ok
+test hotkeys::tests::plain_or_unknown_keys_are_refused ... ok
+test hotkeys::tests::the_old_full_screen_default_becomes_ctrl_alt_f ... ok
+test hotkeys::tests::the_screen_keys_are_the_arrows ... ok
+test invitation::tests::other_text_is_not_taken ... ok
+test moves::tests::one_move_goes_each_gap_the_latest_and_a_click_sends_it_first ... ok
+test moves::tests::relative_moves_are_added_up ... ok
+test invitation::tests::links_and_text_read_back ... ok
+test platform::tests::the_places_are_the_persons_own ... ok
+test protocol::tests::a_pointer_shape_becomes_straight_argb_pixels ... ok
+test protocol::tests::a_pointer_shape_fingerprint_names_its_kind_size_hot_spot_and_pixels ... ok
+test protocol::tests::annotations_round_trip_and_bad_ones_are_refused ... ok
+test protocol::tests::every_message_round_trips ... ok
+test protocol::tests::frame_delays_must_be_numbers ... ok
+test protocol::tests::password_messages_round_trip_and_long_ones_are_refused ... ok
+test protocol::tests::pointer_moves_are_told_by_their_bytes ... ok
+test protocol::tests::pointer_shapes_round_trip_and_bad_ones_are_refused ... ok
+test protocol::tests::touch_and_controllers_round_trip_and_bad_ones_are_refused ... ok
+test protocol::tests::unknown_and_truncated_messages_are_ignored ... ok
+test protocol::tests::track_input_holds_only_an_input_event ... ok
+test stun::tests::own_messages_round_trip_with_long_term_key ... ok
+test stun::tests::rfc5769_sample_ipv4_response ... ok
+test stun::tests::rfc5769_sample_request ... ok
+test stun::tests::tcp_streams_are_cut_into_their_frames ... ok
+test tests::banner_names_program_and_versions ... ok
+test tests::forced_reads_stage_choices ... ok
+test tests::local_time_has_the_list_form ... ok
+test text::tests::a_relays_place_reads_as_words_and_in_chinese_where_known ... ok
+test text::tests::texts_are_translated_and_filled ... ok
+test text::tests::the_language_choice_is_kept_as_a_word ... ok
+test text::tests::translations_are_unique_and_keep_their_placeholders ... ok
+test viewer_settings::tests::choices_are_kept_by_device ... ok
+test viewer_settings::tests::each_part_keeps_the_others ... ok
+test viewer_settings::tests::every_choice_is_kept ... ok
+test viewer_settings::tests::only_choices_made_are_kept ... ok
+test viewer_settings::tests::session_choices_are_kept_beside_the_rest ... ok
+test viewer_settings::tests::super_screen_fit_is_kept ... ok
+test viewer_settings::tests::super_screen_is_kept_by_device ... ok
+test protocol::robustness::random_and_mutated_messages_never_panic ... ok
+test stun::robustness::random_messages_never_panic ... ok
+
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.74s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-display/026538ccda8f3f0a/out/queqiao_display-026538ccda8f3f0a)
+
+running 46 tests
+test annotation::tests::a_line_over_another_colour_mostly_covers_it_and_is_no_more_opaque ... ok
+test annotation::tests::a_line_is_three_quarters_opaque_inside_smooth_at_its_edges_and_transparent_elsewhere ... ok
+test annotation::tests::a_viewer_cannot_make_this_pc_keep_more_ink_than_the_most ... ok
+test annotation::tests::positions_map_as_the_pointers_do ... ok
+test annotation::tests::a_viewer_cannot_make_this_pc_keep_more_than_the_most ... ok
+test annotation::tests::strokes_draw_dots_then_lines_and_clear ... ok
+test annotation::tests::steps_are_taken_as_fast_as_a_person_draws_at_most ... ok
+test mac_keys::tests::command_c_is_ctrl_c ... ok
+test mac_keys::tests::command_shift_z_is_ctrl_shift_z ... ok
+test mac_keys::tests::command_with_other_keys_or_alone_is_the_windows_key ... ok
+test mac_keys::tests::focus_lost_forgets_the_held_command ... ok
+test mac_keys::tests::modifiers_and_caps_lock ... ok
+test mac_keys::tests::options_off_or_command_as_ctrl ... ok
+test mac_keys::tests::wheel_units_add_up ... ok
+test desktop::icon::tests::the_magpie_comes_in_each_size ... ok
+test model::sign_up_tests::the_sign_up_page_checks_what_the_server_would_refuse ... ok
+test panel::tests::items_are_found_inside_groups ... ok
+test remote_cursor::tests::every_kind_becomes_premultiplied_argb ... ok
+test annotation::tests::a_line_near_its_pixels_paints_what_its_whole_rectangle_does ... ok
+test session_bar::tests::a_narrow_window_drops_the_labels_then_the_name ... ok
+test session_bar::tests::the_bar_shows_centred_and_its_buttons_send ... ok
+test session_bar::tests::only_the_tab_brings_the_bar_out ... ok
+test settings::tests::every_tab_has_cards_and_every_control_an_id ... ok
+test settings::tests::mac_cards_have_their_ids ... ok
+test settings::tests::the_keys_show_as_their_parts ... ok
+test tray::tests::a_fixed_code_is_long_enough_and_normalized ... ok
+test tray::tests::renaming_this_pc_starts_from_its_name ... ok
+test tray::tests::settings_toggle_and_lock ... ok
+test tray::tests::the_current_password_goes_first_then_the_new_one_twice ... ok
+test session_bar::tests::the_card_stays_inside_and_closes_with_its_button ... ok
+test tray::tests::the_password_guards_the_settings ... ok
+test update_art::tests::each_stage_has_its_words_and_buttons ... ok
+test update_art::tests::the_layout_places_the_figures_and_buttons ... ok
+test view::tests::a_thumb_dragged_and_the_track_clicked ... ok
+test view::tests::at_its_own_size_centred_where_smaller ... ok
+test view::tests::at_its_own_size_cropped_and_scrolled ... ok
+test view::tests::bars_only_where_the_picture_at_its_own_size_is_larger ... ok
+test view::tests::fitted_as_before ... ok
+test view::tests::thumbs_show_how_much_is_shown_and_where ... ok
+test yuv::tests::a_part_at_its_own_size ... ok
+test yuv::tests::every_layout_shows_the_same_red ... ok
+test yuv::tests::fits_with_black_bars ... ok
+test yuv::tests::planes_of_a_taller_texture ... ok
+test yuv::tests::white_black_red_round_trip ... ok
+test main_art::tests::the_painting_fills_any_room ... ok
+test update_art::tests::the_picture_is_drawn_at_its_scale ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.55s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-files/d60a41e14b4d9380/out/queqiao_files-d60a41e14b4d9380)
+
+running 31 tests
+test browse::tests::mount_points_read_as_written ... ok
+test browse::tests::names_a_change_may_give ... ok
+test browse::tests::names_join_as_that_side_writes_paths ... ok
+test browse::tests::the_places_are_folders_and_drives_that_exist ... ok
+test browse::tests::a_folder_lists_folders_first_and_its_parent ... ok
+test browse::tests::changes_never_overwrite_and_a_count_goes_all_the_way_down ... ok
+test browse::tests::the_worker_answers ... ok
+test browsing::a_listing_survives_the_wire_in_parts ... ok
+test browsing::change_messages_survive_the_wire ... ok
+test browsing::a_file_opened_by_the_program_goes_under_its_own_name ... ok
+test browsing::nothing_is_browsed_without_leave_and_the_controller_is_never_browsed ... ok
+test browsing::nothing_is_browsed_changed_or_received_while_held ... ok
+test browsing::a_folder_of_many_files_arrives_whole_and_a_job_can_be_cancelled ... ok
+test browsing::someone_helping_changes_nothing_and_sends_only_into_downloads ... ok
+test clip::tests::a_changed_piece_or_a_huge_size_is_refused ... ok
+test clip::tests::an_image_arrives_whole_and_smaller_on_the_way ... ok
+test clip::tests::random_messages_never_panic ... ok
+test history::tests::lines_round_trip_and_names_cannot_break_them ... ok
+test robustness::a_folder_arrives_with_its_inside ... ok
+test robustness::a_number_on_its_way_and_a_file_too_big_are_refused ... ok
+test robustness::a_paused_file_waits_and_a_cancelled_one_leaves_nothing ... ok
+test robustness::paths_from_the_other_side_stay_inside ... ok
+test browsing::the_controller_lists_fetches_and_sends_into_a_folder_there ... ok
+test browsing::the_controller_changes_and_counts_folders_there_only_with_leave ... ok
+test tests::a_changed_chunk_leaves_nothing_behind ... ok
+test robustness::random_streams_stay_in_the_folder ... ok
+test tests::download_folder_as_the_desktop_names_it ... ok
+test tests::names_are_made_safe ... ok
+test tests::refused_when_receiving_is_off ... ok
+test tests::a_file_arrives_whole_under_a_safe_unique_name ... ok
+test robustness::random_and_mutated_messages_never_panic ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.86s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-input/d76a5f2550367550/out/queqiao_input-d76a5f2550367550)
+
+running 27 tests
+test block_mac::tests::only_marked_input_goes_through ... ok
+test mac_event::tests::clicks_count_up_when_quick_and_close ... ok
+test clip_convert::tests::uri_lists_give_local_paths_only ... ok
+test mac_event::tests::notches_scroll_lines_and_finer_steps_pixels ... ok
+test mac_keymap::tests::command_as_control_swaps_the_two ... ok
+test mac_keymap::tests::command_c_copies_as_ctrl_c ... ok
+test mac_keymap::tests::command_with_other_keys_is_the_windows_key ... ok
+test mac_keymap::tests::mac_keys_by_their_meaning ... ok
+test mac_keymap::tests::modifiers_wait_with_command ... ok
+test mac_keymap::tests::without_mac_shortcuts_command_is_plainly_windows ... ok
+test pasteboard::tests::files_before_pictures_before_text ... ok
+test mac_event::tests::modifiers_set_their_flags ... ok
+test pasteboard::tests::private_content_is_left_alone ... ok
+test clip_convert::tests::images_go_from_png_to_a_bitmap_and_back ... ok
+test scancode::tests::common_keys_map_to_themselves ... ok
+test scancode::tests::both_ways_agree ... ok
+test scancode::tests::extended_keys_differ_from_their_keypad_twins ... ok
+test scancode::tests::mac_keys_by_their_place ... ok
+test scancode::tests::every_key_linux_has_a_mac_has_too_but_the_listed_ones ... ok
+test scancode::tests::media_keys_are_system_keys ... ok
+test scancode::tests::text_becomes_keys ... ok
+test tests::protocol_positions_map_onto_the_screen ... ok
+test touch_mouse::tests::a_cancelled_touch_clicks_nothing ... ok
+test touch_mouse::tests::a_moving_finger_drags ... ok
+test touch_mouse::tests::a_tap_clicks_where_the_finger_is ... ok
+test touch_mouse::tests::only_the_first_finger_is_the_pointer ... ok
+test scancode::tests::mac_table_both_ways_agree ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-local/d2a04320a12f4b4d/out/queqiao_local-d2a04320a12f4b4d)
+
+running 10 tests
+test messages::tests::a_super_screen_change_out_of_range_is_not_read ... ok
+test messages::tests::round_trip ... ok
+test messages::tests::identity_round_trip_and_refusals ... ok
+test messages::tests::wrong_sizes_are_refused ... ok
+test socket::tests::both_sides_learn_who_the_other_is_and_talk ... ok
+test messages::tests::update_round_trip_and_refusals ... ok
+test tests::parse_wants_two_pipes ... ok
+test tests::too_long_is_refused_both_ways ... ok
+test tests::messages_cross_a_channel_both_ways_at_once ... ok
+test messages::tests::robustness ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-mobile/5113f276e163599b/out/queqiao_mobile-5113f276e163599b)
+
+running 35 tests
+test files::tests::descriptors_are_taken_only_when_they_can_be_the_apps ... ok
+test jitter::tests::a_delay_spike_is_waited_for ... ok
+test jitter::tests::a_restarted_stream_starts_a_new_timeline ... ok
+test jitter::tests::a_faster_pc_clock_is_followed ... ok
+test jitter::tests::a_stalled_app_is_cut_back_to_the_target ... ok
+test jitter::tests::a_slower_pc_clock_is_followed ... ok
+test jitter::tests::bursts_are_absorbed ... ok
+test files::tests::the_phone_lists_fetches_and_sends_and_takes_only_what_it_fetched ... ok
+test jitter::tests::reordered_packets_play_in_order ... ok
+test jitter::tests::losses_are_concealed_without_delay ... ok
+test jitter::tests::silence_from_the_pc_is_jumped ... ok
+test jitter::tests::the_shared_buffer_gives_silence_before_any_sound ... ok
+test pcm::tests::a_lost_packet_is_made_up ... ok
+test pcm::tests::a_tone_comes_back ... ok
+test tests::each_problem_has_the_code_the_apps_know ... ok
+test tests::keyframes_are_told_from_other_frames ... ok
+test tests::logging_in_again_waits_longer_after_each_failure ... ok
+test tests::pause_network_and_relative_moves_are_read ... ok
+test tests::pixels_go_as_standard_base64 ... ok
+test tests::screen_switches_are_read_from_the_pcs_words ... ok
+test tests::super_screen_asks_for_an_even_size_within_bounds ... ok
+test tests::take_over_and_end_control_are_read_and_earlier_apps_still_connect ... ok
+test tests::the_decoders_limits_are_read_and_cap_the_picture_asked_for ... ok
+test tests::the_device_list_leaves_phones_out ... ok
+test tests::the_file_requests_are_read ... ok
+test tests::the_login_and_sign_up_pages_are_two_requests ... ok
+test tests::the_login_page_needs_every_field ... ok
+test tests::the_relay_requests_are_read ... ok
+test tests::the_sign_up_page_checks_what_the_server_would_refuse ... ok
+test tests::touches_and_controllers_from_the_app ... ok
+test update::tests::a_later_version_is_offered ... ok
+test update::tests::refused_manifests_say_why ... ok
+test jitter::tests::jitter_raises_the_target_and_little_is_lost ... ok
+test update::tests::the_same_or_a_later_app_is_up_to_date ... ok
+test jitter::tests::steady_arrivals_keep_the_floor ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-portal/a76c0a02fd6864ac/out/queqiao_portal-a76c0a02fd6864ac)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/aarch64-apple-darwin/debug/build/queqiao-server/8a3370a627007045/out/queqiao_server-8a3370a627007045)
+
+running 43 tests
+test hub::failure_tests::ipv6_counts_by_its_network ... ok
+test hub::failure_tests::one_address_does_not_lock_an_account_for_the_others ... ok
+test hub::failure_tests::tries_at_once_count_as_many ... ok
+test hub::outbox_tests::connections_waiting_to_log_in_are_limited ... ok
+test hub::platform_tests::only_known_platform_words_are_kept ... ok
+test hub::update_tests::only_the_update_manifests_are_handed_out ... ok
+test link::tests::a_relay_key_line_is_read_back_as_add_relay_wrote_it ... ok
+test link::tests::link_messages_are_tagged_json ... ok
+test link::tests::only_the_right_key_proves_a_relay_for_this_exchange ... ok
+test relays::tests::a_relay_that_wants_tcp_goes_only_to_pairs_that_can_and_to_both_ends ... ok
+test relays::tests::a_test_may_ask_for_one_relay_first ... ok
+test relays::tests::an_end_that_measured_nothing_yet_lets_the_other_ends_numbers_decide ... ok
+test relays::tests::back_to_the_automatic_choice_ranks_again_for_both_ends ... ok
+test relays::tests::both_ends_of_a_session_get_the_same_relays_nearest_to_both ... ok
+test relays::tests::programs_that_measure_nothing_stay_on_the_account_servers_relay ... ok
+test relays::tests::relay_servers_are_listed_china_then_hong_kong_then_overseas ... ok
+test relays::tests::revocations_reach_relays_that_join_later ... ok
+test relays::tests::sessions_given_to_a_relay_count_until_it_reports_them ... ok
+test relays::tests::the_nearest_relay_with_room_comes_first ... ok
+test replica::tests::a_change_for_anything_but_the_copied_tables_is_refused ... ok
+test hub::outbox_tests::a_connection_that_does_not_read_is_closed_not_fed ... ok
+test store::tests::a_database_from_before_platforms_gets_the_column_and_keeps_what_logins_say ... ok
+test store::tests::a_device_without_a_key_gets_one_only_with_the_password ... ok
+test replica::tests::a_standby_gets_a_full_copy_then_every_change_and_ends_up_the_same ... ok
+test store::tests::a_renamed_device_keeps_the_accounts_name_through_its_logins ... ok
+test hub::platform_tests::logins_and_resumes_keep_the_platform_and_the_device_list_carries_it ... ok
+test store::tests::punch_settings_and_anonymous_path_counts ... ok
+test store::tests::relays_are_added_given_a_new_key_and_removed ... ok
+test store::tests::an_account_has_at_most_max_devices_and_hashes_outside_the_lock ... ok
+test store::tests::passwords_and_tokens ... ok
+test stun_only::tests::a_binding_request_is_answered_with_the_address_it_came_from ... ok
+test stun_only::tests::anything_else_is_left_unanswered ... ok
+test store::tests::user_names_are_one_whatever_their_case ... ok
+test turn::tcp_tests::no_token_from_a_relay_that_does_not_want_tcp ... ok
+test store::tests::removing_devices_and_changing_passwords ... ok
+test turn::tests::a_full_relay_is_shared_fairly_and_an_empty_one_not_at_all ... ok
+test turn::tests::a_relay_server_takes_the_credentials_made_with_its_own_key_only ... ok
+test turn::tests::credentials_and_nonces ... ok
+test turn::tests::quotas_permissions_and_rate_are_bounded ... ok
+test turn::tests::relays_only_where_it_may ... ok
+test turn::tests::revoked_credentials_stop_working ... ok
+test turn::tcp_tests::a_tcp_client_sends_over_udp_with_its_token ... ok
+test turn::tcp_tests::two_clients_over_tcp_relay_to_each_other_inside_the_server ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.63s
+
+     Running unittests src/main.rs (target/aarch64-apple-darwin/debug/build/queqiao-service/240ef0461c2ebb92/out/queqiao_service-240ef0461c2ebb92)
+
+running 4 tests
+test mac::logon::tests::only_the_owner_hands_over_again ... ok
+test mac::system::tests::the_sleep_timers_are_read_per_power_source ... ok
+test mac::update::tests::packages_are_known_by_their_first_bytes ... ok
+test mac::system::tests::folders_are_the_same_only_with_the_same_files ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/aarch64-apple-darwin/debug/build/queqiao-setup/602a9652db07a812/out/queqiao_setup-602a9652db07a812)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-svtav1/ab92fa22ff0fa140/out/queqiao_svtav1-ab92fa22ff0fa140)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-terminal/6a7b53a922b4a70d/out/queqiao_terminal-6a7b53a922b4a70d)
+
+running 6 tests
+test tests::messages_round_trip ... ok
+test tests::terminals_can_be_refused ... ok
+test tests::terminals_wait_while_held ... ok
+test window::tests::words_are_quoted_for_the_shell_whatever_they_hold ... ok
+test robustness::random_messages_never_panic ... ok
+test tests::a_command_line_runs_and_ends ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-transport/45ca4a561780984d/out/queqiao_transport-45ca4a561780984d)
+
+running 66 tests
+test fec::tests::frames_of_a_packet_or_two_get_the_rate_of_parity_not_a_datagram_each ... ok
+test fec::tests::malformed_parity_is_left_out ... ok
+test fec::tests::packets_before_their_parity_are_rebuilt_when_it_comes ... ok
+test fec::tests::rtcp_and_other_datagrams_are_not_rtp ... ok
+test fec::tests::the_field_has_inverses ... ok
+test fec::tests::the_rate_follows_the_loss ... ok
+test fec::tests::too_few_shards_rebuild_nothing ... ok
+test flow::tests::a_shortest_round_trip_below_the_usual_one_keeps_the_smallest_cap ... ok
+test flow::tests::busy_streams_share_the_cap ... ok
+test flow::tests::the_path_stays_busy_and_control_messages_wait_about_the_target ... ok
+test flow::tests::the_shortest_round_trip_is_kept ... ok
+test flow::tests::without_a_measured_round_trip_it_still_fills_the_path ... ok
+test fec::tests::lost_video_packets_come_back_byte_for_byte ... ok
+test interfaces::tests::a_tunnel_is_an_address_that_is_no_uplink ... ok
+test interfaces::tests::ipv6_uplinks_are_public_or_asked_for ... ok
+test interfaces::tests::named_networks_give_the_uplinks ... ok
+test interfaces::tests::someone_of_another_account_is_offered_one_uplink_only_past_a_tunnel ... ok
+test interfaces::tests::the_server_goes_direct_only_at_a_public_address ... ok
+test interfaces::tests::uplinks_are_real_addresses ... ok
+test lines::tests::a_network_with_one_line_is_not_probed_again_for_a_while ... ok
+test lines::tests::one_socket_for_each_other_line ... ok
+test interfaces::tests::a_direct_connection_to_this_pc_still_connects ... ok
+test path_tests::an_icmp_report_is_not_a_failure ... ok
+test path_tests::the_transport_is_read_from_the_path ... ok
+test path_tests::the_relays_name_is_read_back_from_the_path ... ok
+test path_tests::this_sides_address_is_read_from_the_path ... ok
+test peer::tests::a_selected_path_that_carries_nothing_is_told_once ... ok
+test peer::tests::always_through_a_relay_offers_nothing_direct_even_without_one ... ok
+test peer::tests::learned_candidates_are_never_offered_and_relay_only_offers_the_relay ... ok
+test peer::tests::the_cut_of_the_direct_paths_is_read_from_its_switch ... ok
+test peer::tests::the_other_sides_relays_are_read_from_its_sdp ... ok
+test portmap::tests::a_router_behind_another_nat_is_not_asked_again ... ok
+test portmap::tests::chunked_answers_are_joined_and_a_huge_chunk_size_takes_what_is_there ... ok
+test portmap::tests::live_router ... ignored
+test portmap::tests::nothing_for_a_public_or_loopback_socket ... ok
+test portmap::tests::pcp_and_nat_pmp_messages ... ok
+test portmap::tests::descriptions_and_answers ... ok
+test portmap::tests::route_table ... ok
+test portmap::tests::pcp_mapping_lives_with_its_holder ... ok
+test portmap::tests::urls_and_tags ... ok
+test portmap::tests::upnp_mapping_lives_with_its_holder ... ok
+test punch::tests::a_short_list_sends_ten_a_second ... ok
+test punch::tests::each_pair_of_nats_gets_its_plan ... ok
+test punch::tests::nats_are_told_apart ... ok
+test punch::tests::only_the_two_ends_make_and_check_packets ... ok
+test punch::tests::rounds_go_on_until_the_session_is_direct ... ok
+test punch::tests::the_sdp_carries_each_sockets_nat ... ok
+test punch::tests::the_servers_round_limit_ends_punching ... ok
+test punch::tests::a_punch_on_a_new_socket_finds_the_path ... ok
+test fec::tests::any_k_shards_give_the_data_back ... ok
+test quic::tests::the_fingerprint_travels_in_the_sdp ... ok
+test resolve::tests::a_question_is_written_and_its_answer_read ... ok
+test resolve::tests::addresses_given_as_such_are_taken_as_they_are ... ok
+test restart::tests::an_address_that_is_gone_is_not_gathered_on ... ok
+test quic::tests::a_certificate_other_than_the_named_one_is_refused ... ok
+test shape::tests::a_delay_holds_every_datagram_back_by_as_much ... ok
+test shape::tests::the_bottleneck_holds_its_rate_and_drops_what_waits_too_long ... ok
+test shape::tests::the_link_narrows_when_told ... ok
+test signal::hello_tests::hellos_say_what_the_other_side_can_do ... ok
+test turn::tests::allocates_with_credentials_binds_a_channel_and_relays ... ok
+test turn::tests::the_chosen_relay_comes_first ... ok
+test quic::tests::files_go_both_ways_between_pinned_sides ... ok
+test shape::tests::random_loss_takes_about_its_share ... ok
+test turn_tcp::tests::a_relay_that_cannot_be_reached_is_a_failure ... ok
+test turn_tcp::tests::datagrams_go_over_tcp_framed_and_come_back_as_datagrams ... ok
+test turn_tcp::tests::data_goes_up_over_udp_while_the_relay_answers ... ok
+
+test result: ok. 65 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.46s
+
+     Running tests/h265_slices.rs (target/aarch64-apple-darwin/debug/build/queqiao-transport/147d4966c58bd9ce/out/h265_slices-147d4966c58bd9ce)
+
+running 1 test
+test a_picture_of_several_slices_arrives_whole ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests/loss_recovery.rs (target/aarch64-apple-darwin/debug/build/queqiao-transport/dd30c2233959b209/out/loss_recovery-dd30c2233959b209)
+
+running 1 test
+test tuned_settings_survive_keyframe_bursts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.90s
+
+     Running tests/relay_ice.rs (target/aarch64-apple-darwin/debug/build/queqiao-transport/7b3b2587701e8c84/out/relay_ice-7b3b2587701e8c84)
+
+running 2 tests
+test relayed_only_candidates_connect ... ok
+test relayed_only_candidates_connect_on_own_timers_with_permissions ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-tunnel/1a81d683213ecdc5/out/queqiao_tunnel-1a81d683213ecdc5)
+
+running 8 tests
+test tests::link_local_and_cloud_metadata_addresses_are_never_reached ... ok
+test tests::data_for_a_connection_never_opened_is_dropped ... ok
+test tests::messages_survive_the_wire_and_others_are_not_theirs ... ok
+test tests::places_reached_are_told ... ok
+test tests::no_connection_is_made_while_held ... ok
+test tests::targets_read_as_typed ... ok
+test tests::a_connection_carries_both_ways_with_half_close_and_more_than_the_window ... ok
+test tests::someone_helping_gets_no_connection_and_a_closed_port_fails_cleanly ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-update/3c5c9a4d0a271b0a/out/queqiao_update-3c5c9a4d0a271b0a)
+
+running 12 tests
+test release::tests::a_signed_release_verifies_with_its_key_only ... ok
+test tests::a_build_trusts_one_key ... ok
+test tests::a_version_tried_is_tried_again_after_a_while ... ok
+test tests::an_older_manifest_than_one_seen_is_refused ... ok
+test tests::feeds_are_https_or_this_pc ... ok
+test tests::only_manifests_signed_by_the_key ... ok
+test tests::signed_but_malformed_manifests_are_refused ... ok
+test tests::the_cloud_drives_addresses_are_taken ... ok
+test fetch::tests::only_web_addresses_are_fetched ... ok
+test tests::versions ... ok
+test release::tests::a_sealed_key_opens_with_its_passphrase_only ... ok
+test tests::the_installer_comes_from_the_address_the_manifest_names ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running unittests src/lib.rs (target/aarch64-apple-darwin/debug/build/queqiao-vdisplay/db781236a45c7aaf/out/queqiao_vdisplay-db781236a45c7aaf)
+
+running 11 tests
+test inf_tests::inf_needs_nothing_only_newer_windows_has ... ok
+test layout::tests::a_number_taken_by_another_screen_is_not_reused ... ok
+test layout::tests::a_layout_reads_back_as_written ... ok
+test layout::tests::screens_are_found_again_by_number_then_by_identity ... ok
+test layout::tests::the_layout_holds_only_when_places_and_mirrors_match ... ok
+test settle::tests::a_screen_that_keeps_coming_back_fails_after_the_most ... ok
+test spec::tests::a_damaged_spec_is_refused ... ok
+test spec::tests::a_spec_reads_back_as_written ... ok
+test spec::tests::the_helpers_lines_read_back ... ok
+test settle::tests::quiet_from_the_start_ends_soon_and_a_failure_to_rearrange_is_told ... ok
+test settle::tests::a_screen_that_comes_back_once_is_put_off_again ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/main.rs (target/aarch64-apple-darwin/debug/build/queqiao-viewer/a00c21f557338b2b/out/queqiao_viewer-a00c21f557338b2b)
+
+running 27 tests
+test annotate::tests::choosing_a_pen_starts_drawing_in_its_colour ... ok
+test annotate::tests::drawing_ends_when_that_pc_cannot_show_it ... ok
+test annotate::tests::the_mouse_draws_a_stroke_and_esc_ends_drawing ... ok
+test annotate::tests::the_pen_pointer_is_a_valid_shape_in_the_pens_colour ... ok
+test account::tests::the_device_list_leaves_phones_out ... ok
+test control::tests::every_choice_has_a_menu_id_of_its_own ... ok
+test control::tests::super_screen_scale_makes_things_as_large_as_here ... ok
+test control::tests::the_relay_servers_are_the_accounts_or_none ... ok
+test options::option_tests::a_link_cannot_add_options ... ok
+test pads::tests::a_controller_found_with_a_button_held_waits_and_slots_past_the_limit_are_left_out ... ok
+test options::option_tests::a_test_build_reads_the_test_options ... ok
+test control::tests::a_screens_own_window_has_its_screen_and_the_sessions_groups ... ok
+test pads::tests::another_window_in_front_lets_go_and_coming_back_waits_for_rest ... ok
+test pads::tests::changes_go_while_in_front_and_a_controller_unplugged_goes ... ok
+test pads::tests::rest_is_within_xinputs_dead_zones ... ok
+test recover::tests::a_lost_recovery_frame_is_asked_for_again ... ok
+test pointer::tests::a_drag_test_presses_moves_each_millisecond_and_releases ... ok
+test recover::tests::the_agent_is_told_when_a_decoder_made_takes_less_than_it_was_told ... ok
+test recover::tests::the_answer_before_the_recovery_frame_waits_for_it ... ok
+test recover::tests::the_recovery_frame_kept_before_the_answer_goes_on_with_those_after_it ... ok
+test recover::tests::without_recovery_or_an_answer_a_keyframe_is_asked_for ... ok
+test session::tests::slow_game_mouse_loses_no_counts ... ok
+test session::tests::screens_step_round_the_end ... ok
+test session::tests::super_screen_refreshes_at_the_frame_rate_chosen ... ok
+test watchdog::tests::a_step_that_blocks_is_written_down_and_how_long_it_took ... ok
+test session::tests::system_menu_ids_survive_windows_masking ... ok
+test watchdog::tests::whole_sessions_are_dropped_from_the_front ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

@@ -1,0 +1,55 @@
+queqiao-viewer 0.3.0 (protocol 1)
+logged in as tester at 127.0.0.1:48028 (route: not a public address: as the routes say; as the routes say: from 127.0.0.1); this device: sjc22-bm208-38f7d4e2-cf15-4b8d-ae4b-b82bac480ee5-AAA75949FA74 (f4a8cc075083d737b32a24507f9d7a9c)
+device: Metal or the CPU (macOS)
+agent: mac-test-cpu
+H.265 this PC decodes: Main, Main 10; recovery frames its decoders take: none
+decoder: VideoToolbox H.264
+decoder for H.265 ready: VideoToolbox H.265 (made in 0 ms)
+candidate host 127.0.0.1:52047
+gathered in 0 ms
+files: over QUIC (both sides offer it)
+this PC's monitor: 60 Hz
+relay choice: always through a relay off, relay server automatic; relay servers the account offers: none
+this PC's input method in the session window: off
+485 ms: ICE Checking
+485 ms: ICE Completed
+485 ms: DTLS out 1150 bytes [hs1], 127.0.0.1:52047 -> 127.0.0.1:65022
+485 ms: DTLS out 409 bytes [hs1], 127.0.0.1:52047 -> 127.0.0.1:65022
+485 ms: DTLS in 1149 bytes [hs2], 127.0.0.1:65022 -> 127.0.0.1:52047
+485 ms: DTLS in 823 bytes [hs2 enc46], 127.0.0.1:65022 -> 127.0.0.1:52047
+path after 485 ms: direct to 127.0.0.1:65022 (from 127.0.0.1:52047)
+485 ms: files: QUIC connected
+670 ms: picture /tmp/macos_results/viewer/cpu/after_keyframe_1.bmp
+1067 ms: path round trip (STUN), shortest so far: 0.5 ms
+1067 ms: video in: 36 packets, 0 NACKs and 1 PLIs sent, loss 0.0 %
+2067 ms: path round trip (STUN), shortest so far: 0.4 ms
+session picture: /tmp/macos_results/viewer/cpu/viewer_session.bmp
+bar: no Control center button to click
+session picture: /tmp/macos_results/viewer/cpu/viewer_session_tucked.bmp
+present: CPU (BT.709, bilinear) into a Core Animation layer (aspect kept)
+connected after 485 ms, first picture after 599 ms
+15.2 s: 454 frames received (0 after a loss, 0.09 MB), 454 decoded, 437 shown
+before the first picture: 13 frames without a keyframe (a keyframe asked for)
+arrival course, every second (Mbit/s@frames shown, L after a loss): 0.1@29 0.0@30 0.0@31 0.0@30 0.0@30 0.0@31 0.0@30 0.0@31 0.0@30 0.0@31 0.0@30 0.0@30 0.0@31 0.0@29
+after a loss: the last good picture kept 0 times, 0 frames held back until a keyframe or a recovery frame; 0 recovered from without a keyframe (0 asked for again, the recovery frame lost; 0 given up for a keyframe)
+pictures decoded but not shown, newer frames waiting already: 17
+decode, ms: median 2.26, p95 8.78, max 64.00 (n=454)
+network round trips, first minute, ms: 2 5 4 3 10 6 1 7 3 3 9 10 4 5 11 2 1 5 2 5 6 10 2 4 2 15 11 11 14
+network round trip, ms: median 4.96, p95 13.90, max 14.75 (n=29)
+arrival -> shown, ms: median 4.60, p95 14.17, max 113.23 (n=437)
+agent: screen change -> sent, ms: median NaN, p95 NaN, max NaN (n=0)
+screen change -> shown (agent + half round trip + viewer), ms: median NaN, p95 NaN, max NaN (n=0)
+input events sent: 0 (0 pointer moves left out, a later one sent in their place)
+frames by codec: H.264 454, AV1 0, H.265 0 (this PC decodes AV1: false, on its GPU: false)
+pointer: 0 shapes from that PC, 0 again by their fingerprint
+window title: Queqiao - mac-test-cpu | 11 ms | 29 fps | 47 kbit/s | direct
+last picture size: 640x360
+sound to: the default output
+sound: to the default output: 0 packets (0 kB) received, 0 frames played, 0 concealed, 0 dropped
+clipboard: 0 received, 0 sent; test text from the other side received: no
+clipboard images: 0 received, 0 sent; test image from the other side received: no
+loop, window messages, ms: median 0.00, p95 0.00, max 0.13 (n=1793) (0 over 50 ms)
+loop, frame arrival -> picked up, ms: median 0.03, p95 0.62, max 456.98 (n=454) (16 over 50 ms)
+loop, present, ms: median 2.30, p95 4.40, max 20.96 (n=437) (0 over 50 ms)
+ended: time is up
+RESULT PASS

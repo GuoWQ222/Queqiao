@@ -1,0 +1,4 @@
+Identifier=com.queqiao.mac
+CodeDirectory v=20500 size=160784 flags=0x10002(adhoc,runtime) hashes=5014+7 location=embedded
+Signature=adhoc
+TeamIdentifier=not set

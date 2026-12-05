@@ -1,0 +1,33 @@
+    Checking str0m v0.25.0 (/Users/runner/work/Queqiao/Queqiao/third_party/str0m)
+    Checking queqiao-files v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-files)
+    Checking queqiao-update v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-update)
+   Compiling queqiao-svtav1 v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-svtav1)
+   Compiling queqiao-agent v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-agent)
+   Compiling queqiao-service v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-service)
+   Compiling queqiao-viewer v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-viewer)
+   Compiling queqiao-setup v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-setup)
+    Checking queqiao-server v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-server)
+    Checking queqiao-audio v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-audio)
+    Checking queqiao-display v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-display)
+    Checking queqiao-capture v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-capture)
+    Checking queqiao-codec v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-codec)
+    Checking queqiao-transport v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-transport)
+    Checking queqiao-input v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-input)
+    Checking queqiao-account v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-account)
+    Checking queqiao-mobile v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-mobile)
+    Checking queqiao-vdisplay v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-vdisplay)
+    Checking queqiao-terminal v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-terminal)
+    Checking queqiao-local v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-local)
+    Checking queqiao-core v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-core)
+    Checking queqiao-portal v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-portal)
+    Checking queqiao-tunnel v0.3.0 (/Users/runner/work/Queqiao/Queqiao/crates/queqiao-tunnel)
+warning: unused dependency `sha2`
+  --> crates/queqiao-setup/Cargo.toml:14:1
+   |
+14 | sha2.workspace = true
+   | ^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `sha2`
+warning: `queqiao-setup` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.66s

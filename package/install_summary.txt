@@ -1,0 +1,34 @@
+--- the package
+Package "Queqiao-0.3.0.pkg":
+   Status: no signature
+installer: Package name is Queqiao
+installer: Installing at base path /
+installer: The install was successful.
+--- installed
+queqiao-agent: x86_64 arm64
+queqiao-viewer: x86_64 arm64
+queqiao-service: x86_64 arm64
+Identifier=com.queqiao.mac
+CodeDirectory v=20500 size=160784 flags=0x10002(adhoc,runtime) hashes=5014+7 location=embedded
+Signature=adhoc
+TeamIdentifier=not set
+root:wheel -rwxr-xr-x /Applications/Queqiao.app/Contents/MacOS/queqiao-service
+root:wheel -rw-r--r-- /Library/LaunchDaemons/com.queqiao.service.plist
+virtual microphone: in the app
+--- the service
+version=0.3.0
+pid=58910
+total 16
+-rw-r--r--  1 root  daemon   5 Dec  5 13:28 service.pid
+srw-rw-rw-  1 root  daemon   0 Dec  5 13:28 service.sock
+-rw-r--r--  1 root  daemon  24 Dec  5 13:28 status
+--- the agent for runner (console: runner)
+	state = running
+	pid = 58916
+	last exit code = (never exited)
+	job state = running
+[2026-12-05 13:28 58910] service started (queqiao-service 0.3.0 (protocol 1))
+[2026-12-05 13:28 58910] agent 58916 connected: Person { uid: 501, account: "runner", at_screen: true }
+--- uninstall
+Queqiao is removed.
+MACOS_PKG_PASS

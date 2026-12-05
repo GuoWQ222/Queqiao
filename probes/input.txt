@@ -1,0 +1,21 @@
+listening tap: set
+input through Quartz events; screen ScreenRect { left: 0, top: 0, width: 1024, height: 768 }
+ok   pointer at (256, 192), expected (255, 191)
+ok   relative move to (276, 202)
+ok   double click states [1, 2]
+ok   wheel event seen
+ok   every event marked as Queqiao's
+ok   a click right after its move: Some(((767.26171875, 575.2587890625), 1)) (place, click state), expected (767, 575)
+ok   test key down
+ok   test key up
+ok   A down with Shift's flag
+ok   Shift as a flags change
+ok   typed text arrived ("A\u{10}é中😀\r")
+ok   pointer moves with the local input blocked
+local events swallowed: 0
+ok   text from one clipboard to another (came: text "Queqiao clipboard 中文")
+ok   its own text not reported back
+ok   image from one clipboard to another (came: an image of 56 bytes)
+ok   files from one clipboard to another (came: files ["/private/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/queqiao probe.txt"])
+ok   files read once
+MAC_INPUT_PASS

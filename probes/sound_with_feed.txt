@@ -1,0 +1,12 @@
+outputs: ["Apple Virtual Sound Device", "Null Audio Device"]
+default output muted (it was muted before: false); put back: Ok(true)
+default output: Apple Virtual Sound Device (running somewhere: Some(0), rate Some(48000.0) Hz)
+  capture: 4 pictures, 152 sound buffers, 145920 frames taken (137721 not silent), format Some("48000 Hz, 2 channels, 32 bits, flags 0x29"), read through Some("its buffer list"), last not taken: None, stopped: None, own sound in it: true
+this process's tone into the default output: the output asked for 150016 frames; the tone heard
+  capture: 4 pictures, 150 sound buffers, 144000 frames taken (134235 not silent), format Some("48000 Hz, 2 channels, 32 bits, flags 0x29"), read through Some("its buffer list"), last not taken: None, stopped: None, own sound in it: false
+afplay's tone into the default output: the output asked for 0 frames; the tone heard
+  capture: 4 pictures, 152 sound buffers, 145920 frames taken (141723 not silent), format Some("48000 Hz, 2 channels, 32 bits, flags 0x29"), read through Some("its buffer list"), last not taken: None, stopped: None, own sound in it: true
+this process's tone into QueqiaoMicrophoneFeed: the output asked for 149504 frames; the tone heard
+sound from: the Mac's sound
+session capture from "the Mac's sound" (tone from this process into the default output): 396 packets, 2 silent frames
+MAC_SOUND_PASS

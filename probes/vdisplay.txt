@@ -1,0 +1,19 @@
+INFO the steps run on a worker thread while the main thread runs AppKit's event loop
+INFO macOS 15.8.2 on aarch64; screens online [1], main 1
+PASS classes: CGVirtualDisplay and its descriptor, mode and settings classes answer
+PASS make: display 2 online after 340 ms, 2 modes given, held by helper process Some(3080)
+PASS listed: online here at 1920,0 size 1920x1080 points; a fresh process sees online Some([1, 2])
+PASS modes: 12 modes; 1920x1080 at 1x: true, as HiDPI: true; now Some(ScreenMode { pixels: (1920, 1080), points: (1920, 1080), refresh: 60.0 })
+PASS scale 200 %: took 200 %, mode now Some(ScreenMode { pixels: (1920, 1080), points: (960, 540), refresh: 60.0 })
+PASS scale 100 %: took 100 %, mode now Some(ScreenMode { pixels: (1920, 1080), points: (1920, 1080), refresh: 60.0 })
+PASS picture: 1920x1080 pixels
+PASS only: Ok(0); main 2 (was 1), capture index Some(0)
+PASS saved layout: the layout before is in its file
+PASS dark: Ok(())
+PASS restore: Ok(()); main 1 (was 1)
+PASS second screen: display 3 online beside the first; online [1, 2, 3]
+PASS second removed: display 3 here offline after 102 ms; a fresh process sees online Some([1, 2]); remove_monitor: Ok(())
+PASS helper killed: helper 3215 killed: true; display 4 here offline after 168 ms; a fresh process sees online Some([1, 2]); noticed as ended: true
+PASS killed removed: remove_monitor afterwards: Ok(())
+PASS remove: display 2 here offline after 165 ms; a fresh process sees online Some([1]); remove_monitor: Ok(())
+PASS layout after: Ok(()); main 1, online [1]

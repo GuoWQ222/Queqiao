@@ -1,0 +1,17 @@
+server built in: none (typed in the login form)
+building OpenSSL 300.6.1+3.6.3 for aarch64-apple-darwin
+building for aarch64-apple-darwin
+building OpenSSL 300.6.1+3.6.3 for x86_64-apple-darwin
+building for x86_64-apple-darwin
+Architectures in the fat file: /tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/MacOS/queqiao-agent are: x86_64 arm64 
+Architectures in the fat file: /tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/MacOS/queqiao-viewer are: x86_64 arm64 
+Architectures in the fat file: /tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/MacOS/queqiao-service are: x86_64 arm64 
+ScreenCaptureKit linked weakly (the programs start on macOS 11)
+no build machine folders in the programs
+release key: 816a700b5eb3be71... (not the test key)
+/tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/Resources/QueqiaoMicrophone.driver: replacing existing signature
+/tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/MacOS/queqiao-viewer: replacing existing signature
+/tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app/Contents/MacOS/queqiao-service: replacing existing signature
+/tmp/macos_package/macos-stage-0.3.0/root/Applications/Queqiao.app: replacing existing signature
+PACKAGE_PKG /tmp/macos_package/Queqiao-0.3.0.pkg (38224 KB)
+PACKAGE_DONE

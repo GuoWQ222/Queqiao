@@ -1,0 +1,2 @@
+[2026-12-05 13:28 58910] service started (queqiao-service 0.3.0 (protocol 1))
+[2026-12-05 13:28 58910] agent 58916 connected: Person { uid: 501, account: "runner", at_screen: true }

@@ -1,0 +1,10 @@
+queqiao-server 0.3.0 (protocol 1)
+listening on 127.0.0.1:48028, data in /tmp/macos_results/viewer/server
+certificate fingerprint (clients: --pin): c2378254eac0e01216bb52e47fabb1694a0b6bc7ea5293a7752faec6678e4689
+STUN/TURN off
+new accounts from the login form: no (queqiao-server add-user)
+127.0.0.1:49181: TLS: tls handshake eof
+relays for a agent session: 
+relays for a viewer session: ; one asked for first; TCP both
+relays for a agent session: 
+relays for a viewer session: ; one asked for first; TCP both

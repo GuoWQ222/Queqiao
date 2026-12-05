@@ -1,0 +1,95 @@
+--- build
+--- this Mac
+ProductName:		macOS ProductVersion:		15.8.2 BuildVersion:		24H232 
+System Integrity Protection status: disabled.
+--- permissions
+agent's own check: screen=1 accessibility=1
+--- the test window
+--- server
+--- agent and probe
+142 frames (0.12 MB), 2 keyframes, 0 sound packets
+13 seconds of figures with a round trip
+files: sent "phone_upload.bin" (3000000 bytes), fetched "report.bin" (2000000 bytes)
+paused 2500 ms: 0 frames meanwhile, a keyframe 19 ms after coming back
+CORE_PROBE_PASS frames=142 keyframes=2 audio=0
+queqiao-agent 0.3.0 (protocol 1)
+without the Queqiao service: the Queqiao service is not installed or does not run
+permissions: Screen Recording granted, Accessibility granted, displays 1
+menu bar icon shown; this account's devices may control this Mac: yes; ask first: no
+clipboard shared, files accepted, command lines allowed
+logged in as tester at 127.0.0.1:47797 (route: not a public address: as the routes say; as the routes say: from 127.0.0.1); this device: iad20-fj920-14023102-d07c-46b4-8b8d-7dc5e43d44b8-0ED89158423C (019d5a790713ab57b20588708398170b); 1 devices on the account
+notification: a new device, core probe
+session 1: viewer core probe (ee7977bd2d86c716c1b3879665d52f84)
+keep awake: the Mac does not sleep during the session
+screen 1024x768 at 60 Hz on macOS
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) at 1024x768, 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface)
+input through Quartz events
+viewer: core probe
+candidate host 127.0.0.1:54459
+gathered in 0 ms
+files: over QUIC (both sides offer it)
+video parity (FEC): on, the viewer rebuilds lost packets from it
+55 ms: ICE Checking
+pointer: shown at 0.1 s
+211 ms: sound from: the Mac's sound
+299 ms: ICE Completed
+299 ms: DTLS in 1150 bytes [hs1], 127.0.0.1:58720 -> 127.0.0.1:54459
+300 ms: DTLS in 409 bytes [hs1], 127.0.0.1:58720 -> 127.0.0.1:54459
+301 ms: DTLS out 718 bytes [hs2 hs11 hs12 hs13 hs14], 127.0.0.1:54459 -> 127.0.0.1:58720
+303 ms: DTLS in 622 bytes [hs11 hs16 hs15 ccs enc22], 127.0.0.1:58720 -> 127.0.0.1:54459
+path after 319 ms: direct to 127.0.0.1:58720 (from 127.0.0.1:54459)
+touch not taken here; game controllers: game controllers are not played on this system yet
+319 ms: files: QUIC connected
+command from the viewer: picture: H.264 (VideoToolbox H.264 4:2:0 (hardware, low-latency))
+1057 ms: path round trip (STUN), shortest so far: 0.2 ms
+2075 ms: video out: 49 packets, 0 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 3 for 46 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+file data received: MB each second: 3.0; pauses of 150 ms or more: 0 (longest 0 ms, 0.0 s in all); kB each 100 ms (first 30 s): 3000
+file received: /tmp/macos_results/e2e/home/Downloads/Queqiao/phone_upload.bin (3000000 bytes, SHA-256 checked) after 2.1 s
+file data sent: MB each second: 2.0; pauses of 150 ms or more: 0 (longest 0 ms, 0.0 s in all); kB each 100 ms (first 30 s): 2000
+file sent: report.bin (2000000 bytes, checked by the viewer) after 2.2 s
+3333 ms: control channel: data again after 1007 ms
+4327 ms: control channel: data again after 1007 ms
+5340 ms: control channel: data again after 1000 ms
+6341 ms: control channel: data again after 1002 ms
+6839 ms: the viewer's app left its screen: no pictures until it is back
+--- the test window's log
+ready 512 384
+mouse left down for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) clicks 1 window "Queqiao test window"
+click 511 384
+mouse move for another app at 511 383 from the top left (pointer now 511 384 from the bottom left)
+mouse wheel for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) window "Queqiao test window"
+wheel -3.0
+key 12
+text q
+key 0
+text qt
+key 0
+text qty
+key 0
+text qtyp
+key 0
+text qtype
+key 0
+text qtyped
+key 0
+text qtyped 
+key 0
+text qtyped 中
+key 0
+text qtyped 中文
+key 0
+text qtyped 中文 
+key 0
+text qtyped 中文 é
+key 36
+text qtyped 中文 é\n
+received picture: received.png
+sound: 0 sound packets
+--- viewer by address
+loop, window messages, ms: median 0.00, p95 0.00, max 0.04 (n=2287) (0 over 50 ms)
+loop, frame arrival -> picked up, ms: median 0.08, p95 996.40, max 1135.22 (n=175) (39 over 50 ms)
+loop, present, ms: median 0.16, p95 1.23, max 6.69 (n=137) (0 over 50 ms)
+ended: the agent ended the session
+RESULT PASS
+MACOS_VIEWER_PASS
+MACOS_E2E_PASS

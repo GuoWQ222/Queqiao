@@ -1,0 +1,2 @@
+/tmp/macos_driver/QueqiaoMicrophone.driver: replacing existing signature
+/tmp/macos_driver/QueqiaoMicrophone.driver

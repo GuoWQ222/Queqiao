@@ -1,0 +1,5 @@
+queqiao-agent 0.3.0 (protocol 1)
+queqiao-server 0.3.0 (protocol 1)
+queqiao-service 0.3.0 (protocol 1)
+queqiao-setup 0.3.0 (protocol 1)
+queqiao-viewer 0.3.0 (protocol 1)

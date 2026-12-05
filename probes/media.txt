@@ -1,0 +1,69 @@
+=== VideoToolbox encode, VideoToolbox decode
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 299 ms; windows can be left out: true)
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) 1024x768 at 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: ["no frame delay", "speed over quality"]; tried before: []
+first frame: 9275 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 6207 bytes, keyframe true
+captured 55 pictures (11.0/s); encoded 198 (39.5 fps, 6.86 ms each, 0.09 Mbit/s); decoded 198 with VideoToolbox H.264 (hardware; 3.14 ms each); luma PSNR 54.4 dB over 14 pictures
+keyframes at frames [0, 90] of 198 (0 not asked for; frames held back: none)
+PROBE_PASS
+=== VideoToolbox encode, OpenH264 decode
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 99 ms; windows can be left out: true)
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) 1024x768 at 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: ["no frame delay", "speed over quality"]; tried before: []
+first frame: 9264 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 6207 bytes, keyframe true
+captured 82 pictures (16.4/s); encoded 228 (45.5 fps, 6.42 ms each, 0.10 Mbit/s); decoded 228 with OpenH264 decoder (software) (software; 1.39 ms each); luma PSNR 48.3 dB over 16 pictures
+keyframes at frames [0, 113] of 228 (0 not asked for; frames held back: none)
+PROBE_PASS
+=== OpenH264 encode, VideoToolbox decode
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 83 ms; windows can be left out: true)
+encoder: OpenH264 (software, 3 threads) (software) 1024x768 at 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: []; tried before: []
+[OpenH264] this = 0x0x60000089a730, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.
+first frame: 9685 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 11925 bytes, keyframe true
+captured 89 pictures (17.7/s); encoded 216 (43.0 fps, 7.73 ms each, 0.04 Mbit/s); decoded 216 with VideoToolbox H.264 (hardware; 2.36 ms each); luma PSNR 48.3 dB over 15 pictures
+keyframes at frames [0, 107] of 216 (0 not asked for; frames held back: none)
+software encoder: 216 frames, copy 0.26 ms, encode 7.46 ms each
+PROBE_PASS
+=== OpenH264 encode and decode
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 76 ms; windows can be left out: true)
+encoder: OpenH264 (software, 3 threads) (software) 1024x768 at 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: []; tried before: []
+[OpenH264] this = 0x0x600002a1f120, Warning:bEnableFrameSkip = 0,bitrate can't be controlled for RC_QUALITY_MODE,RC_BITRATE_MODE and RC_TIMESTAMP_MODE without enabling skip frame.
+first frame: 9688 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 11925 bytes, keyframe true
+captured 78 pictures (15.5/s); encoded 221 (43.9 fps, 7.34 ms each, 0.04 Mbit/s); decoded 221 with OpenH264 decoder (software) (software; 0.90 ms each); luma PSNR 48.3 dB over 15 pictures
+keyframes at frames [0, 111] of 221 (0 not asked for; frames held back: none)
+software encoder: 221 frames, copy 0.23 ms, encode 7.09 ms each
+PROBE_PASS
+=== scaled to 1280x720 on the GPU
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 96 ms; windows can be left out: true)
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) 960x720 at 60 fps, 4.1 Mbit/s; convert: VideoToolbox's pixel transfer (GPU: scaling, BT.709); refused settings: ["no frame delay", "speed over quality"]; tried before: []
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+first frame: 8505 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 5630 bytes, keyframe true
+captured 64 pictures (12.8/s); encoded 195 (38.9 fps, 9.67 ms each, 0.08 Mbit/s); decoded 195 with VideoToolbox H.264 (hardware; 2.56 ms each); luma PSNR -0.0 dB over 0 pictures
+keyframes at frames [0, 89] of 195 (0 not asked for; frames held back: none)
+PROBE_PASS
+=== H.265
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+capture: display 1 1024x768 at 60 Hz through ScreenCaptureKit (opened in 92 ms; windows can be left out: true)
+encoder: VideoToolbox H.265 4:2:0 (hardware) (hardware) 1024x768 at 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: ["no frame delay"]; tried before: ["software: H.264 4:2:0 only (H.265 4:2:0 asked)"]
+first frame: 6989 bytes, NAL types [32, 33, 34, 39, 20]
+asked-for keyframe: 9515 bytes, keyframe true
+captured 85 pictures (17.0/s); encoded 240 (48.0 fps, 3.64 ms each, 0.10 Mbit/s); decoded 240 with VideoToolbox H.265 (hardware; 2.48 ms each); luma PSNR 48.1 dB over 16 pictures
+keyframes at frames [0, 121] of 240 (0 not asked for; frames held back: none)
+PROBE_PASS
+=== test picture (no capture)
+screens: ["display 1 1024x768 px (1024x768 pt, scale 1, 60 Hz) main"]; Screen Recording allowed: true
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) 1920x1080 at 60 fps, 12.4 Mbit/s; convert: none (the encoder takes the captured surface); refused settings: ["no frame delay", "speed over quality"]; tried before: []
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+first frame: 435639 bytes, NAL types [7, 8, 5]
+asked-for keyframe: 282621 bytes, keyframe true
+captured 0 pictures (0.0/s); encoded 168 (33.4 fps, 15.22 ms each, 3.74 Mbit/s); decoded 168 with VideoToolbox H.264 (hardware; 4.23 ms each); luma PSNR 38.6 dB over 12 pictures
+keyframes at frames [0, 84] of 168 (0 not asked for; frames held back: none)
+PROBE_PASS
+MEDIA_PROBES_PASS

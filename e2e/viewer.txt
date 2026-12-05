@@ -1,0 +1,63 @@
+queqiao-viewer 0.3.0 (protocol 1)
+device: Metal or the CPU (macOS)
+agent: 127.0.0.1:49220
+H.265 this PC decodes: Main, Main 10; recovery frames its decoders take: none
+decoder: VideoToolbox H.264
+candidate host 127.0.0.1:64540
+gathered in 1 ms
+files: over QUIC (both sides offer it)
+this PC's monitor: 60 Hz
+relay choice: always through a relay off, relay server automatic; relay servers the account offers: none
+this PC's input method in the session window: off
+1886 ms: ICE Checking
+1887 ms: ICE Completed
+1887 ms: DTLS out 1150 bytes [hs1], 127.0.0.1:64540 -> 127.0.0.1:56715
+1887 ms: DTLS out 409 bytes [hs1], 127.0.0.1:64540 -> 127.0.0.1:56715
+1887 ms: DTLS in 717 bytes [hs2 hs11 hs12 hs13 hs14], 127.0.0.1:56715 -> 127.0.0.1:64540
+1887 ms: DTLS out 620 bytes [hs11 hs16 hs15 ccs enc22], 127.0.0.1:64540 -> 127.0.0.1:56715
+1887 ms: DTLS in 634 bytes [hs4 ccs enc22], 127.0.0.1:56715 -> 127.0.0.1:64540
+1887 ms: DTLS out 77 bytes [enc23], 127.0.0.1:64540 -> 127.0.0.1:56715
+path after 1887 ms: direct to 127.0.0.1:56715 (from 127.0.0.1:64540)
+screens of that PC: Screen 1 (1024x768)
+that PC's resolution: 1024x768 (its own 1024x768), 9 sizes offered
+encoder of that PC: H.264 on its GPU
+1887 ms: files: QUIC connected
+notice from that PC: picture: H.264 (VideoToolbox H.264 4:2:0 (hardware, low-latency))
+2211 ms: path round trip (STUN), shortest so far: 8.4 ms
+2211 ms: video in: 93 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 5 came, 0 packets rebuilt, 0 groups not completed from it
+2594 ms: path round trip (STUN), shortest so far: 0.7 ms
+session picture: No such file or directory (os error 2)
+bar: no Control center button to click
+7594 ms: path round trip (STUN), shortest so far: 0.6 ms
+7594 ms: video in: 640 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 11 came, 0 packets rebuilt, 0 groups not completed from it
+session picture: No such file or directory (os error 2)
+12598 ms: video in: 1160 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 12 came, 0 packets rebuilt, 0 groups not completed from it
+13599 ms: path round trip (STUN), shortest so far: 0.5 ms
+16600 ms: path round trip (STUN), shortest so far: 0.3 ms
+17599 ms: video in: 1724 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 13 came, 0 packets rebuilt, 0 groups not completed from it
+present: Metal on Apple Paravirtual device (BT.709 shader, display sync)
+connected after 1887 ms, first picture after 1997 ms
+19.7 s: 175 frames received (0 after a loss, 0.15 MB), 175 decoded, 137 shown
+arrival course, every second (Mbit/s@frames shown, L after a loss): 0.8@29 0.1@44 0.1@16 0.0@3 0.0@3 0.0@4 0.0@4 0.0@3 0.0@3 0.0@4 0.0@4 0.0@3 0.0@3 0.0@3 0.0@3 0.0@3 0.0@3
+after a loss: the last good picture kept 0 times, 0 frames held back until a keyframe or a recovery frame; 0 recovered from without a keyframe (0 asked for again, the recovery frame lost; 0 given up for a keyframe)
+pictures decoded but not shown, newer frames waiting already: 38
+decode, ms: median 2.69, p95 14.10, max 103.24 (n=175)
+network round trips, first minute, ms: 6 13 52 12 114 3 10 11 8 26 15 6 6 2 8 1 22 14 3 12 18 19 15 19 10 3 8 11 18 7 6 3 12 4 19
+network round trip, ms: median 11.23, p95 25.55, max 113.61 (n=35)
+arrival -> shown, ms: median 2.93, p95 15.49, max 1102.23 (n=137)
+agent: screen change -> sent, ms: median 9.01, p95 381.61, max 475.68 (n=175)
+screen change -> shown (agent + half round trip + viewer), ms: median 19.31, p95 429.45, max 1231.15 (n=137)
+input events sent: 7 (0 pointer moves left out, a later one sent in their place)
+frames by codec: H.264 175, AV1 0, H.265 0 (this PC decodes AV1: false, on its GPU: false)
+pointer: 128 shapes from that PC, 0 again by their fingerprint (the last 17x23, Color)
+window title: Queqiao - 127.0.0.1:49220 | 4 ms | 3 fps | 10 kbit/s | direct
+last picture size: 1024x768
+sound to: the default output
+sound: to the default output: 0 packets (0 kB) received, 0 frames played, 0 concealed, 0 dropped
+clipboard: 1 received, 2 sent; test text from the other side received: yes
+clipboard images: 3 received, 3 sent; test image from the other side received: yes
+loop, window messages, ms: median 0.00, p95 0.00, max 0.04 (n=2287) (0 over 50 ms)
+loop, frame arrival -> picked up, ms: median 0.08, p95 996.40, max 1135.22 (n=175) (39 over 50 ms)
+loop, present, ms: median 0.16, p95 1.23, max 6.69 (n=137) (0 over 50 ms)
+ended: the agent ended the session
+RESULT PASS
