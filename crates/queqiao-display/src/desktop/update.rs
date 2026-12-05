@@ -25,6 +25,8 @@ pub(super) struct UpdateWindowView {
     texture: Option<egui::TextureHandle>,
     /// What the texture shows: the view, the moment, the lit button and the pixels to a unit.
     painted: Option<(UpdateView, u32, Option<Hot>, u32)>,
+    /// The window was made taller once, by what its frame took (see `draw`).
+    grown: bool,
 }
 
 impl UpdateWindowView {
@@ -34,6 +36,7 @@ impl UpdateWindowView {
             sender,
             texture: None,
             painted: None,
+            grown: false,
         }
     }
 }
@@ -74,9 +77,21 @@ impl View for UpdateWindowView {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let area = ui.max_rect();
-                let scale = area.width() / WIDTH as f32;
-                let at =
-                    |x: f32, y: f32| Pos2::new(area.left() + x * scale, area.top() + y * scale);
+                // GNOME on Wayland (the frame drawn by the window itself) takes the title bar out of the size asked
+                // for: the picture's bottom, its buttons among it, was cut off (found 2026-12-05). The window grows
+                // once by what is missing; meanwhile, or if it may not grow, the picture is made smaller to fit,
+                // in the middle.
+                let missing = HEIGHT as f32 * area.width() / WIDTH as f32 - area.height();
+                if missing > 1.0 && !self.grown {
+                    self.grown = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        WIDTH as f32,
+                        HEIGHT as f32 + missing,
+                    )));
+                }
+                let scale = (area.width() / WIDTH as f32).min(area.height() / HEIGHT as f32);
+                let left = area.left() + (area.width() - WIDTH as f32 * scale) / 2.0;
+                let at = |x: f32, y: f32| Pos2::new(left + x * scale, area.top() + y * scale);
                 let layout = {
                     let painter = ui.painter();
                     update_art::layout(&view, &|words: &str, size: f32, bold: bool| {
@@ -138,7 +153,7 @@ impl View for UpdateWindowView {
                     painter.image(
                         texture.id(),
                         Rect::from_min_size(
-                            area.min,
+                            Pos2::new(left, area.top()),
                             Vec2::new(WIDTH as f32, HEIGHT as f32) * scale,
                         ),
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),

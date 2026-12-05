@@ -344,19 +344,58 @@ fn speed_and_time(view: &UpdateView) -> (String, String) {
 
 /// The notes' block: its title and lines (what the later version says changed; else a word on updates, or on what
 /// to do when it failed).
-pub fn notes(view: &UpdateView) -> (&'static str, Vec<String>) {
-    let lines: Vec<String> = view
-        .notes
-        .lines()
+/// The notes' lines the window shows, three at most. Notes may hold one block per language, an empty line between
+/// them (the releases' notes: Chinese, then English): the block in the window's language is shown, else the first
+/// (found 2026-12-05: an English desktop showed the Chinese lines, and without a Chinese font only boxes); notes in
+/// one language are shown whole. A first
+/// line that only names the version ("鹊桥 0.3.0", "Queqiao 0.3.0") is left out, the window shows the version; so is
+/// each line's own list mark ("·", "-"...), the window draws its own.
+fn note_lines(notes: &str, version: &str, chinese: bool) -> Vec<String> {
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in notes.lines().map(str::trim) {
+        if !line.is_empty() {
+            blocks.last_mut().expect("a block").push(line);
+        } else if blocks.last().is_some_and(|block| !block.is_empty()) {
+            blocks.push(Vec::new());
+        }
+    }
+    blocks.retain(|block| !block.is_empty());
+    let has_chinese = |block: &&Vec<&str>| {
+        block
+            .iter()
+            .any(|line| line.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)))
+    };
+    let in_language = blocks.iter().any(|block| has_chinese(&block) == chinese);
+    let shown: Vec<&str> = blocks
+        .iter()
+        .filter(|block| !in_language || has_chinese(block) == chinese)
+        .flatten()
+        .copied()
+        .collect();
+    let heading = |line: &str| {
+        !version.is_empty()
+            && line.contains(version)
+            && line.chars().count() <= version.chars().count() + 16
+    };
+    let lines = match shown.as_slice() {
+        [first, rest @ ..] if !rest.is_empty() && heading(first) => rest,
+        all => all,
+    };
+    lines
+        .iter()
         .map(|line| {
-            line.trim()
-                .trim_start_matches(['-', '*', '•'])
+            line.trim_start_matches(['-', '*', '•', '·', '・'])
                 .trim()
                 .to_string()
         })
         .filter(|line| !line.is_empty())
         .take(3)
-        .collect();
+        .collect()
+}
+
+pub fn notes(view: &UpdateView) -> (&'static str, Vec<String>) {
+    let chinese = queqiao_core::text::language() == queqiao_core::text::Language::Chinese;
+    let lines = note_lines(&view.notes, &view.version, chinese);
     match view.stage {
         UpdateStage::Failed => (
             tr("What you can do"),
@@ -1302,6 +1341,28 @@ mod tests {
         assert_eq!(centre(&offered), "0.2.0");
         assert_eq!(versions(&offered), "0.1.0 → 0.2.0");
         assert_eq!(notes(&offered).1, vec!["Faster pictures".to_string()]);
+        // The releases' notes: Chinese, then English, each with a heading and "·" marks.
+        let both = "鹊桥 0.3.0\n· 更新前先询问\n· 更清晰\n\nQueqiao 0.3.0\n· Asks before updating\n· Sharper\n";
+        assert_eq!(
+            note_lines(both, "0.3.0", false),
+            vec!["Asks before updating".to_string(), "Sharper".to_string()]
+        );
+        assert_eq!(
+            note_lines(both, "0.3.0", true),
+            vec!["更新前先询问".to_string(), "更清晰".to_string()]
+        );
+        // One language only: shown in either window, a line naming more than the version kept.
+        assert_eq!(
+            note_lines(
+                "Queqiao 0.3.0 is faster on Wi-Fi\n· Smaller buttons",
+                "0.3.0",
+                true
+            ),
+            vec![
+                "Queqiao 0.3.0 is faster on Wi-Fi".to_string(),
+                "Smaller buttons".to_string()
+            ]
+        );
         let going = UpdateView {
             speed: 1024.0 * 1024.0,
             notes: "- Faster pictures\n\n  • Android updates itself\n".into(),
