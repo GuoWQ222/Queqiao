@@ -4,7 +4,10 @@
 //!   the video encoder takes without a copy;
 //! - the screens and their changes from Quartz Display Services (displays.rs);
 //! - the pointer apart from the pictures (pointer.rs);
-//! - windows left out of the picture by number ([`exclude_windows`]: the privacy screen's covers, the agent's banner).
+//! - windows left out of the picture by number ([`exclude_windows`]: the privacy screen's covers, the agent's banner);
+//! - the lock screen ([`set_screen_locked`]): captured as any picture of the screen, through CGDisplayStream on
+//!   macOS 13 and earlier while it lasts (ScreenCaptureKit before macOS 14 may not show it), ScreenCaptureKit again
+//!   once the Mac is unlocked.
 //!
 //! Permission: capturing needs "Screen & System Audio Recording" (System Settings > Privacy & Security) for the
 //! program. Without it [`Duplicator::new`] fails with a message saying so (checked with
@@ -27,8 +30,8 @@ mod shared;
 mod surface;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
@@ -223,6 +226,35 @@ fn excluded_now() -> (u64, BTreeSet<u32>) {
     (generation, windows)
 }
 
+/// The Mac's screen is locked, as the agent last said ([`set_screen_locked`]).
+static SCREEN_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Tells capture whether this Mac's screen is locked now (the agent, from the window server's session). The lock
+/// screen is a picture of the screen as any other, and the person at the other end unlocks it there; on macOS 13 and
+/// earlier it is captured through CGDisplayStream while it lasts: a capture through ScreenCaptureKit asks to be
+/// opened again when the Mac locks (`needs_restart`), and one through CGDisplayStream when it is unlocked.
+pub fn set_screen_locked(locked: bool) {
+    SCREEN_LOCKED.store(locked, Ordering::Relaxed);
+}
+
+/// Whether a capture opened now goes through ScreenCaptureKit: where it is there, except at the lock screen of macOS
+/// 13 and earlier.
+fn screen_capture_kit_now() -> bool {
+    sck::available() && !(SCREEN_LOCKED.load(Ordering::Relaxed) && !macos_14_or_later())
+}
+
+fn macos_14_or_later() -> bool {
+    static LATER: OnceLock<bool> = OnceLock::new();
+    *LATER.get_or_init(|| {
+        let wanted = objc2_foundation::NSOperatingSystemVersion {
+            majorVersion: 14,
+            minorVersion: 0,
+            patchVersion: 0,
+        };
+        objc2_foundation::NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(wanted)
+    })
+}
+
 enum Stream {
     ScreenCaptureKit(sck::SckStream),
     /// Held for its pictures; it has nothing to change while it runs.
@@ -282,7 +314,7 @@ impl Duplicator {
         };
         let (excluded_generation, excluded) = excluded_now();
         let shared = Shared::new();
-        let (stream, method) = if sck::available() {
+        let (stream, method) = if screen_capture_kit_now() {
             let stream = sck::SckStream::start(settings, &excluded, shared.clone())?;
             (Stream::ScreenCaptureKit(stream), "ScreenCaptureKit")
         } else {
@@ -356,6 +388,7 @@ impl Duplicator {
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<Option<Frame>> {
         self.check_screen()?;
         self.apply_exclusions()?;
+        self.check_lock()?;
         let taken = self
             .shared
             .take(Duration::from_millis(u64::from(timeout_ms)))
@@ -452,6 +485,22 @@ impl Duplicator {
                 self.display.name()
             ))),
         }
+    }
+
+    /// A capture to be opened again through the other way (the Mac locked or was unlocked: [`set_screen_locked`]).
+    fn check_lock(&self) -> Result<()> {
+        let through_kit = matches!(self.stream, Stream::ScreenCaptureKit(_));
+        if through_kit == screen_capture_kit_now() {
+            return Ok(());
+        }
+        Err(Error::restart(
+            if through_kit {
+                "the Mac locked: its lock screen is captured through CGDisplayStream (macOS 13 and earlier)"
+            } else {
+                "the Mac was unlocked: captured through ScreenCaptureKit again"
+            }
+            .into(),
+        ))
     }
 
     /// Applies a changed [`exclude_windows`] list (ScreenCaptureKit only).

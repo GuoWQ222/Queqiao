@@ -15,7 +15,6 @@ pub(crate) mod daemon;
 pub(crate) mod keep_awake;
 pub(crate) mod permissions;
 pub(crate) mod session_state;
-pub(crate) mod unlock;
 
 use std::ffi::{CString, c_void};
 use std::path::PathBuf;

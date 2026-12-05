@@ -6,8 +6,8 @@
 //! laptop's lock screen showed Queqiao's own password prompt, and its owner did not know which password it wanted, and a
 //! Windows Hello PIN was refused): the gate is open for them ([`LockGate::open_for_account`]), they see the lock and
 //! sign-in screens as they are (through the service's desktop helper) and unlock them there with the PIN or password
-//! Windows (or the Linux greeter) asks for. A Mac's lock screen cannot be pictured, so there the password is still given
-//! to Queqiao, which types it (mac/unlock.rs). Tests that check the gate (test_locked) keep it.
+//! Windows (or the Linux greeter) asks for. On macOS too (the user, 2026-12-06): the agent captures the lock screen of
+//! its own session and the viewer types the password there. Tests that check the gate (test_locked) keep it.
 //!
 //! The password is checked by Windows itself (LogonUserW, for the account signed in here); a few tries per session and
 //! per PC, so that guessing never reaches Windows' own lockout of the account.
@@ -15,8 +15,7 @@
 //! On Linux (docs/LINUX.md) the gate is the same; the session counts as locked when logind says so (LockedHint), and
 //! the password is checked by PAM: by the Queqiao service where it started this agent (it decides whose password it
 //! is), else by this agent for its own account. On macOS (docs/MACOS.md) the window server says whether the screen is
-//! locked, Open Directory checks the password (the service's check first, as on Linux), and a right one is then typed
-//! at the lock screen (mac/unlock.rs).
+//! locked, and Open Directory checks the password (the service's check first, as on Linux).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

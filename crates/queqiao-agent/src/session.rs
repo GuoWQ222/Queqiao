@@ -2097,9 +2097,10 @@ fn session_with(
     } else {
         lock_gate::LockGate::new(options.test_locked)
     };
-    // A device of the account unlocks this PC at its own lock or sign-in screen (lock_gate.rs: no Queqiao password);
-    // someone helping from another account waits for the person here, and a Mac's lock screen cannot be pictured.
-    if !helper && !options.test_locked && !cfg!(target_os = "macos") {
+    // A device of the account unlocks this PC at its own lock or sign-in screen (lock_gate.rs: no Queqiao password),
+    // a Mac's too (the user, 2026-12-06: its lock screen is captured and worked as any screen); someone helping from
+    // another account waits for the person here.
+    if !helper && !options.test_locked {
         gate.open_for_account();
         if gate.locked() || lock_gate::locked_now() {
             lines.push(
@@ -2168,6 +2169,9 @@ fn session_with(
                 "lock: this PC is locked: its picture and input wait for its account's password ({tries_left} tries)"
             ));
         }
+        // macOS 13 and earlier capture the lock screen through CGDisplayStream while it lasts (queqiao-capture).
+        #[cfg(target_os = "macos")]
+        queqiao_capture::set_screen_locked(gate.locked() && !options.test_locked && !options.logon);
         // While the gate is closed, nothing else acts on this PC or leaves it either (the security check of
         // 2026-11-28, H-2): no command line, file, change or port mapping; the clipboard and sound wait. Those
         // already going go on (asked for while it was open).
@@ -2679,17 +2683,6 @@ fn session_with(
                                 "lock: the viewer gave this PC's account password ({} frames sent before)",
                                 stats.sent
                             ));
-                            // macOS: the password is typed at the lock screen (docs/MACOS.md, auto unlock).
-                            #[cfg(target_os = "macos")]
-                            if !gate.signed_out_mode() && !options.test_locked {
-                                let note = match crate::mac::unlock::start(password.clone()) {
-                                    Ok(()) => "the password is typed at that Mac's lock screen"
-                                        .to_string(),
-                                    Err(error) => format!("that Mac stays locked: {error}"),
-                                };
-                                lines.push(format!("lock: {note}"));
-                                peer.send_data(Message::Notice(note).encode());
-                            }
                             force_keyframe = true;
                             waiting.get_or_insert((0, qpc_now()));
                         } else {

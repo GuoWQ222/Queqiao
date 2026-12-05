@@ -37,7 +37,7 @@ event loop (queqiao-display's main loop) and run the program on a thread of thei
 | Command lines | ConPTY | a PTY with the login shell | a PTY with the account's login shell (zsh by default), started as a login shell as Terminal.app starts it (launchd's PATH lacks the person's). A Mac viewer shows each in Terminal.app, through a one-time `.command` file in the private runtime folder (no permission to control Terminal needed) |
 | Lock now | LockWorkStation | logind | the system's own lock (`SACLockScreenImmediate` in the private login framework, looked up when needed) |
 | Lock state | WTS session flags | logind's LockedHint | the window server's session (`CGSessionCopyCurrentDictionary`, `CGSSessionScreenIsLocked`); changes heard from the `com.apple.screenIsLocked` / `screenIsUnlocked` distributed notifications |
-| The lock screen's gate | Windows' password (LogonUserW) | PAM | Open Directory (`ODRecordVerifyPassword`, the authentication node): by the service where it runs (it counts wrong ones for all agents), else by the agent for its own account. A right password is then typed at the lock screen ("auto unlock", below) |
+| The lock screen's gate | Windows' password (LogonUserW) | PAM | Open Directory (`ODRecordVerifyPassword`, the authentication node): by the service where it runs (it counts wrong ones for all agents), else by the agent for its own account; the account's own devices are not asked: they see the lock screen and type the password there ("The lock screen", below) |
 | Restart | InitiateSystemShutdownEx | systemd | the service (root): `shutdown -r` after the same 10 s; shutting down the same way (the protocol has no command for it yet) |
 | Keep awake | Super Screen keeps the display on | | during a session a power assertion (no idle sleep); at its start the display is woken as by a person (`IOPMAssertionDeclareUserActivity`). The setting "keep this Mac awake: never / always / on the power adapter" is the system's sleep timer, set by the service with pmset (and put back) |
 | Start at sign-in | Run key | XDG autostart | the package's LaunchAgent (every account, and the login window); the person's choice is a mark in their Queqiao folder that launchd's start obeys. Without the package: a LaunchAgent of their own |
@@ -121,16 +121,17 @@ or root at the login window. Restart, shutdown and the sleep setting are for the
 the login window is handed over or taken back by the person who set it up only (as on Windows and Linux); a password
 is checked for the peer's own account, or at the login window for the one who set it up. No setuid helpers.
 
-## Auto unlock
+## The lock screen
 
-The protocol already has the lock screen's password prompt (`PasswordNeeded`, `Password`, `PasswordResult`, shared with
-Windows and Linux): a viewer gives the locked computer's password before it sees or operates it. On macOS a right
-password is then also typed at the lock screen (the display woken, the password and Return posted as key events;
-Accessibility), which unlocks the Mac: having shown it knows the password, the viewer could type it itself at that
-point, so nothing more is allowed than before. Someone helping from another account is never asked (the person at the
-Mac unlocks it). The viewer may keep a Mac's password (in its keychain, behind Touch ID where the Mac has it) and answer
-the prompt by itself *(to come: viewer)*. Not yet: signing a person in at the login window by typing (choosing the
-account first).
+As on Windows and Linux (2026-12-06, the user: "keep capturing a locked Mac and let the viewer click there"), a device
+of the account sees a locked Mac's lock screen and the login window as any screen and works them with its mouse and
+keyboard: no Queqiao password first. The agent runs in the person's own session, where the lock screen is drawn, so its
+capture goes on; on macOS 13 and earlier it captures through CGDisplayStream while the Mac is locked (ScreenCaptureKit
+before macOS 14 may not show the lock screen) and through ScreenCaptureKit again once it is unlocked (queqiao-capture's
+`set_screen_locked`, from the window server's lock state). Input goes as at any time: Quartz events posted at the HID
+level, which reach the lock screen's password field. Someone helping from another account still waits for the person
+at the Mac (the gate, `PasswordReason::OnlyTheOwner`). Queqiao no longer types or fills in a Mac's password for the
+viewer (the user, 2026-12-06: the person types it at the lock screen they see).
 
 ## Packaging
 
@@ -187,7 +188,7 @@ Protection off with the system TCC database writable; the test adds rows for the
 the same way, for when the program is its own responsible process (a launchd job), and prints what the agent itself
 sees (`--permission-probe`).
 
-Not tested there: the login window (the runner's account signs in by itself), the lock screen and auto unlock, Intel
+Not tested there: the login window (the runner's account signs in by itself), the lock screen, Intel
 Macs (the x86_64 build is only built), real sound devices, macOS before 15.
 
 ## What only a real Mac or Apple can settle
@@ -196,21 +197,18 @@ Macs (the x86_64 build is only built), real sound devices, macOS before 15.
   (`com.apple.developer.hid.virtual.device`, for IOHIDUserDevice) or a DriverKit extension approved as a system
   extension; neither can be made with an ad hoc or self-made signature. Until then the agent says it plays no
   controllers (`Message::InputKinds`) and viewers send none.
-- The lock screen's picture: the design above assumes a locked Mac's screen cannot be shown, so the viewer gives the
-  password first. The lock screen is a window of the person's own session, and ScreenCaptureKit / CGDisplayStream in
-  their agent may well show it and take input there as at any time. If a real Mac shows it, macOS can do as Windows and
-  Linux do (the person sees the lock screen and types the password there; no Queqiao check), which is the user's call.
-- Typing the password at the lock screen as key events depends on the keyboard layout and input source there. Setting
-  the password field's value through Accessibility instead (the login window's focused element, its value written and
-  read back before Return is posted) does not; both need a real Mac to be tried.
-- ScreenCaptureKit is used from macOS 12.3; on 12.3 to 13 it may be worth capturing with CGDisplayStream instead
-  (IOSurface frames), keeping ScreenCaptureKit for 14 and later, should those versions show stalls.
+- The lock screen (above): that its picture comes on each macOS version (ScreenCaptureKit from 14, CGDisplayStream
+  before) and that clicks and keys reach its password field; neither can be tried on the CI runners (their account
+  never locks).
+- ScreenCaptureKit is used from macOS 12.3; on 12.3 to 13 it may be worth capturing with CGDisplayStream at all times
+  (IOSurface frames; no windows left out of the picture then), keeping ScreenCaptureKit for 14 and later, should those
+  versions show stalls.
 
 ## Order of the work
 
 1. The platform layers compile on macOS behind the Linux API; the agent and service (this part), media, input and
    sound, the viewer and main loop, displays, each in its area; CI as above.
 2. The e2e test passes on the runners: pictures, input, files, clipboard, sound.
-3. On a real Mac: the permissions flow, the lock screen and auto unlock, the login window, updates, the virtual
+3. On a real Mac: the permissions flow, the lock screen, the login window, updates, the virtual
    microphone, Super Screen.
 4. A Developer ID signature and notarization (permissions kept across updates, no Gatekeeper warning on first open).
