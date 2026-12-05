@@ -569,8 +569,16 @@ class SessionTest {
         val mouse = Mouse(rule.activity)
         press("rail_controls")
         rule.waitUntil(5_000) { rule.exists("mode_touch") }
-        val segment = rule.onNodeWithTag("mode_touch").fetchSemanticsNode().boundsInWindow.center
         val panel = rule.onNodeWithTag("tools").fetchSemanticsNode().boundsInWindow
+        // Below the panel's fold in landscape since the third row of tiles and the sensitivity above it (2026-12-05):
+        // scrolled to first, only then (scrolling the tools hung two slow real phones, see press).
+        val shown = rule.onNodeWithTag("mode_touch").fetchSemanticsNode().boundsInWindow
+        if (shown.height < 1f || shown.top < panel.top || shown.bottom > panel.bottom) {
+            rule.onNodeWithTag("mode_touch").performScrollTo()
+            rule.waitForIdle()
+        }
+        val segment = rule.onNodeWithTag("mode_touch").fetchSemanticsNode().boundsInWindow.center
+        assertTrue("Screen touch within the control center", panel.contains(segment))
         mouse.click(PointF(segment.x, segment.y), MotionEvent.BUTTON_PRIMARY)
         Thread.sleep(300)
         assertTrue("the control center stays open after a mouse click on it", rule.exists("tools"))
