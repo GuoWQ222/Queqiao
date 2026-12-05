@@ -256,11 +256,11 @@ class SessionTest {
         val before = VideoDecoder.shownTotal
         val drawnBefore = Renderer.drawnTotal
         rule.onNodeWithTag("connect:$device").performScrollTo().performClick()
-        rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
-        picture("session")
-        // The size left on trial: not asked for again, the choice back on the PC's own size, the person told.
+        // The size left on trial: not asked for again, the choice back on the PC's own size, the person told with the
+        // first picture. Checked then: the card goes by itself after 10 s, and 30 pictures of the test PC's still
+        // screen can take longer than that (CI run 113: the card was gone on four of five emulators).
         val told = rule.activity.getString(R.string.size_trial_failed, 720)
-        rule.waitUntil(10_000) { Engine.get(rule.activity).pcNotice.value?.text?.startsWith(told) == true }
+        rule.waitUntil(60_000) { Engine.get(rule.activity).pcNotice.value?.text?.startsWith(told) == true }
         assertTrue(
             "the size's trial over and the PC's own size kept",
             prefs.getInt(SessionChoices.SIZE_TRIAL, -1) == 0 && prefs.getInt(SessionChoices.RESOLUTION, -1) == 0,
@@ -270,6 +270,8 @@ class SessionTest {
         picture("size_trial_told")
         rule.onNodeWithTag("pc_notice").performClick()
         rule.waitUntil(5_000) { !rule.exists("pc_notice") }
+        rule.waitUntil(60_000) { VideoDecoder.shownTotal - before >= 30 && Renderer.drawnTotal - drawnBefore >= 30 }
+        picture("session")
         // Wi-Fi out of power save while the session is in front (WifiLatency): Android lists the app's lock.
         assertTrue("the session's Wi-Fi lock held", wifiLockHeld())
         // The session's foreground service (SessionService), so that it goes on out of the app.
