@@ -1,5 +1,5 @@
-//! A virtual screen kept the only one while the system settles (macOS' Super Screen; Windows' agent has the same
-//! loop in its session code). Plain code over two calls, so tested on every system.
+//! A virtual screen kept the only one while the system settles (Super Screen on macOS and Windows). Plain code over
+//! two calls, so tested on every system.
 //!
 //! Learnt on Windows (2026-11-30): a moment after the virtual screen was made the only one, the system may turn the
 //! PC's own screens on again as it finishes setting the new one up. So the arrangement is looked at for a while and
@@ -54,9 +54,15 @@ pub fn keep_only(
         std::thread::sleep(settle.step);
     }
     if others_on().unwrap_or(false) {
-        return Err(format!(
-            "this Mac's own screens stayed on beside the virtual screen ({times} times made the only one again)"
-        ));
+        return Err(if cfg!(windows) {
+            format!(
+                "Windows kept this PC's own screens on beside the virtual screen ({times} times made the only one again)"
+            )
+        } else {
+            format!(
+                "this Mac's own screens stayed on beside the virtual screen ({times} times made the only one again)"
+            )
+        });
     }
     Ok(times)
 }

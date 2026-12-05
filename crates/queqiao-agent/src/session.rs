@@ -668,16 +668,9 @@ pub(crate) fn open_screen(
     let snapshot = duplicator.snapshot_image().map_err(describe)?;
     let latest = upload(&device, &snapshot)?;
     let screen = (snapshot.width, snapshot.height);
-    let encoder = match ScreenEncoder::with_format(
+    let encoder = encoder_for(
         &device, &context, screen, fps, fixed_fps, limit, codec, format,
-    ) {
-        Ok(encoder) => encoder,
-        Err(_) if format.chroma444 || format.ten_bit => {
-            ScreenEncoder::with_codec(&device, &context, screen, fps, fixed_fps, limit, codec)
-                .map_err(|e| format!("encoder: {}", describe(e)))?
-        }
-        Err(e) => return Err(format!("encoder: {}", describe(e))),
-    };
+    )?;
     let injector = Injector::new(ScreenRect {
         left: info.left,
         top: info.top,
@@ -694,6 +687,31 @@ pub(crate) fn open_screen(
         encoder,
         injector,
     })
+}
+
+/// An encoder for a screen of `screen`'s size (within `limit`): `codec` in `format`, else the codec's plain format where
+/// this encoder cannot make that format at this size.
+#[allow(clippy::too_many_arguments)]
+fn encoder_for(
+    device: &Device,
+    context: &Context,
+    screen: (u32, u32),
+    fps: u32,
+    fixed_fps: bool,
+    limit: Option<(u32, u32)>,
+    codec: queqiao_core::protocol::VideoCodec,
+    format: queqiao_codec::EncodeFormat,
+) -> Result<ScreenEncoder, String> {
+    match ScreenEncoder::with_format(
+        device, context, screen, fps, fixed_fps, limit, codec, format,
+    ) {
+        Ok(encoder) => Ok(encoder),
+        Err(_) if format.chroma444 || format.ten_bit => {
+            ScreenEncoder::with_codec(device, context, screen, fps, fixed_fps, limit, codec)
+                .map_err(|e| format!("encoder: {}", describe(e)))
+        }
+        Err(e) => Err(format!("encoder: {}", describe(e))),
+    }
 }
 
 /// A still-screen refresh keyframe goes only when the link carries the last keyframe within this long.
@@ -952,6 +970,12 @@ static OWN_DRIVER: std::sync::Mutex<Option<queqiao_vdisplay::VirtualDisplay>> =
 static SUPER_MONITOR: std::sync::Mutex<Option<queqiao_vdisplay::MonitorInfo>> =
     std::sync::Mutex::new(None);
 
+/// Super Screen's scale as the desktop helper set it on the sign-in, lock or UAC screen: Windows keeps a scale per
+/// user, and the helper's is SYSTEM's (the one those screens use), so the person's own is set to it once their desktop
+/// takes input again.
+#[cfg(windows)]
+static SCALE_OWED: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
+
 /// The refresh rates a Super Screen is made at (the user, 2026-12-04: "implement higher fps for superscreen, up to
 /// 240Hz"; Queqiao's display driver, GNOME's virtual monitors and macOS' all take 24 to 240 Hz).
 const SUPER_REFRESH_LEAST: u32 = 24;
@@ -1004,41 +1028,100 @@ fn set_monitor_scale(
     scale: u16,
     what: &str,
 ) -> Result<String, String> {
-    use queqiao_vdisplay::topology;
-    let started = Instant::now();
-    loop {
-        let set = topology::set_scale_percent(info, u32::from(scale)).map_err(|e| e.message());
-        let now = topology::scale(info).map_err(|e| e.message());
-        match (&set, &now) {
-            (Ok(set), Ok((current, recommended, _, most))) if current == set => {
-                return Ok(format!(
-                    "{what}: scale {current} % (asked {scale} %; Windows recommends {recommended} %, allows up to {most} %)"
-                ));
-            }
-            _ if started.elapsed() < Duration::from_secs(3) => {
-                std::thread::sleep(Duration::from_millis(200))
-            }
-            _ => {
-                return Err(format!(
-                    "the scale of {scale} % was not taken ({})",
-                    set.err()
-                        .or(now.err())
-                        .unwrap_or_else(|| "it reads back different".into())
-                ));
-            }
-        }
-    }
+    queqiao_vdisplay::topology::set_scale_settled(info, u32::from(scale), what)
 }
 
-/// Only the scale of the Super Screen that is on changes.
+/// Only the scale of the Super Screen that is on changes (by the desktop helper while another desktop takes input).
 #[cfg(windows)]
-fn rescale_super_screen(scale: u16) -> Result<String, String> {
+fn rescale_super_screen(
+    scale: u16,
+    desktop: Option<&mut service_link::DesktopLink>,
+) -> Result<String, String> {
     let info = SUPER_MONITOR
         .lock()
         .ok()
         .and_then(|monitor| *monitor)
         .ok_or("Super Screen is not on")?;
-    set_super_scale(&info, scale)
+    match off_own_desktop(desktop) {
+        Some(link) => {
+            let mut lines = Vec::new();
+            super_screen_by_helper(link, &info, scale, false, &mut lines)?;
+            Ok(lines.join("; "))
+        }
+        None => set_super_scale(&info, scale),
+    }
+}
+
+/// The desktop helper's link while it says another desktop than the person's own takes input (the sign-in, lock or
+/// UAC screen).
+#[cfg(windows)]
+fn off_own_desktop(
+    desktop: Option<&mut service_link::DesktopLink>,
+) -> Option<&mut service_link::DesktopLink> {
+    desktop.filter(|link| !link.closed && !link.on_own_desktop())
+}
+
+/// Super Screen's change of the screens made by the desktop helper (`only`: the monitor made the only screen, else
+/// only its scale set): Windows changes the screens only for a thread on the desktop that takes input, and this agent's
+/// is the person's own (access denied on the sign-in, lock and UAC screens). The virtual screen's index among the
+/// screens the capture counts; the helper's pictures meanwhile are left out (the screens change under them).
+#[cfg(windows)]
+fn super_screen_by_helper(
+    link: &mut service_link::DesktopLink,
+    info: &queqiao_vdisplay::MonitorInfo,
+    scale: u16,
+    only: bool,
+    lines: &mut Vec<String>,
+) -> Result<usize, String> {
+    let monitor = queqiao_local::VirtualMonitor {
+        id: info.monitor_id,
+        adapter_low: info.adapter_luid_low,
+        adapter_high: info.adapter_luid_high,
+        target: info.target_id,
+        width: info.preferred.width,
+        height: info.preferred.height,
+        refresh: info.preferred.refresh_hz,
+    };
+    if !monitor.takes(scale) {
+        return Err(format!(
+            "the desktop helper makes no Super Screen of {}x{} at {} Hz and {scale} %",
+            monitor.width, monitor.height, monitor.refresh
+        ));
+    }
+    link.change_screens(monitor, scale, only);
+    // The helper tries each step for a while as Windows sets the monitor up (at most about 33 s).
+    let until = Instant::now() + Duration::from_secs(40);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match link.next(left) {
+            Some(FromHelper::SuperScreen(outcome)) => {
+                let (index, report) = outcome?;
+                lines.extend(report.lines().map(str::to_string));
+                if let Ok(mut owed) = SCALE_OWED.lock() {
+                    *owed = Some(scale);
+                }
+                return Ok(usize::from(index));
+            }
+            None if link.closed => break,
+            _ => {}
+        }
+    }
+    Err(if link.closed {
+        "the desktop helper is gone".into()
+    } else {
+        "the desktop helper did not answer within 40 s".into()
+    })
+}
+
+/// Super Screen's scale for the person once their desktop takes input again, when the desktop helper set it meanwhile
+/// (SYSTEM's, see [`SCALE_OWED`]): a line for the report.
+#[cfg(windows)]
+fn owed_super_scale() -> Option<String> {
+    let scale = SCALE_OWED.lock().ok()?.take()?;
+    let info = (*SUPER_MONITOR.lock().ok()?)?;
+    Some(match set_super_scale(&info, scale) {
+        Ok(line) => format!("{line} (for the person, as the desktop helper had set it)"),
+        Err(error) => format!("Super Screen, for the person: {error}"),
+    })
 }
 
 /// Super Screen's monitors go: through the service, or this agent's own driver handle.
@@ -1052,6 +1135,9 @@ fn leave_super_screen(links: &mut Links) {
     }
     if let Ok(mut monitor) = SUPER_MONITOR.lock() {
         monitor.take();
+    }
+    if let Ok(mut owed) = SCALE_OWED.lock() {
+        owed.take();
     }
     keep_display_on(false);
 }
@@ -1109,7 +1195,7 @@ fn enter_super_screen(
     };
     // Not left on beside the PC's own screens when it cannot be the only one: the viewer would see an empty second
     // screen while every window stays on the PC's.
-    let on = only_screen(&info, scale, lines);
+    let on = only_screen(&info, scale, links.desktop.as_mut(), lines);
     if on.is_err() {
         leave_super_screen(links);
     }
@@ -1296,110 +1382,40 @@ fn screen_kinds(added: &[(u32, queqiao_vdisplay::MonitorInfo)]) -> Vec<u8> {
         .collect()
 }
 
-/// The virtual monitor (just added) made the only screen and kept so, its scale set; its index among the screens the
-/// capture counts.
+/// The virtual monitor (just added) made the only screen and kept so, at the scale asked for: by this agent, or by
+/// the desktop helper while another desktop takes input (the user, 2026-12-05: Super Screen at the lock screen). Its
+/// index among the screens the capture counts.
 #[cfg(windows)]
 fn only_screen(
     info: &queqiao_vdisplay::MonitorInfo,
     scale: u16,
+    desktop: Option<&mut service_link::DesktopLink>,
     lines: &mut Vec<String>,
 ) -> Result<usize, String> {
-    use queqiao_vdisplay::topology;
-    let info = *info;
-    // Windows sets a new monitor up in a moment.
-    let wait_for = |what: &str, mut found: Box<dyn FnMut() -> Option<String>>| {
-        let started = Instant::now();
-        loop {
-            if let Some(name) = found() {
-                return Ok(name);
+    let index = match off_own_desktop(desktop) {
+        Some(link) => super_screen_by_helper(link, info, scale, true, lines)?,
+        None => {
+            let name = queqiao_vdisplay::topology::make_only(info, u32::from(scale), lines)?;
+            // Windows lists it among the screens to capture a moment after it has its name.
+            let named = Instant::now();
+            loop {
+                if let Some(index) = queqiao_capture::screen_index_named(&name) {
+                    break index;
+                }
+                if named.elapsed() > Duration::from_secs(8) {
+                    return Err(
+                        "Windows did not set the virtual screen up (not among the screens)".into(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(200));
             }
-            if started.elapsed() > Duration::from_secs(8) {
-                return Err(format!(
-                    "Windows did not set the virtual screen up ({what})"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(200));
         }
     };
-    // The new monitor made the only screen as soon as Windows has it among its paths (a laptop keeps a new monitor
-    // inactive until told, so its name comes only after this).
-    let started = Instant::now();
-    loop {
-        match topology::only(&info) {
-            Ok(()) => break,
-            Err(_) if started.elapsed() < Duration::from_secs(8) => {
-                std::thread::sleep(Duration::from_millis(200))
-            }
-            Err(e) => {
-                return Err(format!(
-                    "the virtual screen could not be made the only one: {}",
-                    e.message()
-                ));
-            }
-        }
-    }
-    kept_only(&info, lines)?;
-    // The scale asked for (Windows' own choice goes by the physical size above, which matches it).
-    lines.push(match set_super_scale(&info, scale) {
-        Ok(line) => line,
-        Err(error) => format!("Super Screen: {error}"),
-    });
     if let Ok(mut monitor) = SUPER_MONITOR.lock() {
-        *monitor = Some(info);
+        *monitor = Some(*info);
     }
-    let name = wait_for(
-        "no name after the change",
-        Box::new(|| topology::gdi_name(&info).ok().flatten()),
-    )?;
-    let index = wait_for(
-        "not among the screens",
-        Box::new(|| queqiao_capture::screen_index_named(&name).map(|index| index.to_string())),
-    )?;
     keep_display_on(true);
-    index.parse().map_err(|_| "no screen index".to_string())
-}
-
-/// The virtual screen kept the only one while Windows settles: a moment after it was made so, Windows may turn the PC's
-/// own screens on again, applying the layout it has stored for these monitors once it has set the new one up (seen on
-/// a desktop with a graphics card, 2026-11-30: about 0.2 s later, every time). Each time it is made the only one
-/// again, until no other screen has come on for 1.5 s (at most 6 s); still beside the PC's own screens then, Super
-/// Screen fails rather than show the viewer an empty second screen.
-#[cfg(windows)]
-fn kept_only(info: &queqiao_vdisplay::MonitorInfo, lines: &mut Vec<String>) -> Result<(), String> {
-    use queqiao_vdisplay::topology;
-    let started = Instant::now();
-    let mut quiet_since = Instant::now();
-    let mut again = 0u32;
-    while started.elapsed() < Duration::from_secs(6) {
-        match topology::others_active(info) {
-            Ok(true) if again < 5 => {
-                again += 1;
-                topology::only(info).map_err(|e| {
-                    format!(
-                        "the virtual screen could not be made the only one again: {}",
-                        e.message()
-                    )
-                })?;
-                quiet_since = Instant::now();
-            }
-            Ok(true) => break,
-            Ok(false) if quiet_since.elapsed() >= Duration::from_millis(1500) => break,
-            // Not on now, or the configuration changing in between: looked at again.
-            _ => {}
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if topology::others_active(info).unwrap_or(false) {
-        return Err(format!(
-            "Windows kept this PC's own screens on beside the virtual screen ({again} times made the only one again)"
-        ));
-    }
-    if again > 0 {
-        lines.push(format!(
-            "Super Screen: Windows turned this PC's own screens on again {again} time(s) as it set the virtual one up; it was made the only screen again"
-        ));
-    }
-    Ok(())
+    Ok(index)
 }
 
 /// During Super Screen, the display having changed: when Windows turned the PC's own screens on again (one woke, or
@@ -1856,7 +1872,8 @@ fn session_with(
     let mut end_pressed = false;
     let mut ended_here = false;
     let mut last_own_try = Instant::now();
-    let mut size_noted = false;
+    // A size of the desktop helper's pictures no encoder could be made for (tried once a size).
+    let mut no_encoder_for: Option<(u32, u32)> = None;
     // Another screen shown (or the same one opened again at another refresh rate): the picture's frame rate follows
     // it, up to what the viewer asked for.
     macro_rules! follow_screen_rate {
@@ -1873,17 +1890,11 @@ fn session_with(
             }
         }};
     }
-    // A newly opened screen of this PC (after a desktop or display change) replaces the old one.
-    macro_rules! adopt {
-        ($opened:expr) => {{
-            let opened = $opened;
-            duplicator = Some(opened.duplicator);
-            info = opened.info;
-            (device, context) = (opened.device, opened.context);
-            latest = opened.latest;
-            screen = opened.screen;
+    // An encoder for a screen of another size (`screen` already that size) replaces the old one.
+    macro_rules! take_encoder {
+        ($encoder:expr) => {{
             let before = picture_name(encoder.codec(), encoder.format());
-            encoder = opened.encoder;
+            encoder = $encoder;
             let now = picture_name(encoder.codec(), encoder.format());
             if now != before {
                 // The encoder for the new screen cannot make the picture as it was (4:4:4, 10-bit at this size): the
@@ -1897,7 +1908,6 @@ fn session_with(
                 lines.push(format!("the screen opened again: {notice}"));
                 peer.send_data(Message::Notice(notice).encode());
             }
-            injector = opened.injector;
             size_bitrate = encoder.config().bitrate;
             max_bitrate = custom_bitrate
                 .unwrap_or(((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE));
@@ -1906,6 +1916,19 @@ fn session_with(
             force_keyframe = true;
             waiting = Some((0, qpc_now()));
             follow_screen_rate!();
+        }};
+    }
+    // A newly opened screen of this PC (after a desktop or display change) replaces the old one.
+    macro_rules! adopt {
+        ($opened:expr) => {{
+            let opened = $opened;
+            duplicator = Some(opened.duplicator);
+            info = opened.info;
+            (device, context) = (opened.device, opened.context);
+            latest = opened.latest;
+            screen = opened.screen;
+            injector = opened.injector;
+            take_encoder!(opened.encoder);
         }};
     }
     // The capture opened again at screen `index` (Super Screen on or off: the screens change under it), trying while
@@ -2764,7 +2787,7 @@ fn session_with(
                             // On at this size and refresh rate already: only the scale changes (the virtual screen
                             // stays). Another refresh rate (the viewer's frame rate changed) makes it again.
                             #[cfg(windows)]
-                            let changed = rescale_super_screen(scale);
+                            let changed = rescale_super_screen(scale, links.desktop.as_mut());
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
                             let changed = crate::super_screen::rescale(scale);
                             #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -2875,7 +2898,28 @@ fn session_with(
                                 Err("Super Screen is on Windows, Linux and macOS only".to_string())
                             }
                         };
+                        // Windows, the sign-in, lock or UAC screen taking input: the desktop helper captures.
+                        let by_helper = cfg!(windows)
+                            && duplicator.is_none()
+                            && links.desktop.as_ref().is_some_and(|link| !link.closed);
                         let note = match outcome {
+                            Ok(Some((index, why))) if by_helper => {
+                                // The screen now shown, captured by the helper: its pictures come at the new size and
+                                // are encoded at it as they come; the virtual screen's size is told meanwhile.
+                                if let Some(link) = links.desktop.as_mut() {
+                                    link.capture(index);
+                                }
+                                screen_index = index;
+                                if super_screen.is_some() {
+                                    (info.width, info.height) = (mode.0, mode.1);
+                                }
+                                lines.push(format!(
+                                    "{} ms: {why}: screen {} captured by the desktop helper",
+                                    started.elapsed().as_millis(),
+                                    index + 1
+                                ));
+                                String::new()
+                            }
                             Ok(Some((index, why))) => match reopen!(index, why) {
                                 Ok(()) => {
                                     screen_index = index;
@@ -4401,6 +4445,10 @@ fn session_with(
                             "{} ms: this PC's own desktop takes input again: captured here",
                             started.elapsed().as_millis()
                         ));
+                        #[cfg(windows)]
+                        if let Some(line) = owed_super_scale() {
+                            lines.push(line);
+                        }
                         tell_afterwards(&mut unseen, viewer, options.logon, ui, links, lines);
                     }
                 }
@@ -4417,6 +4465,53 @@ fn session_with(
                             height,
                             pixels,
                         }) => {
+                            if (width, height) != screen && no_encoder_for != Some((width, height))
+                            {
+                                // The screen the helper captures changed its size (Super Screen on or off, or another
+                                // resolution, while the sign-in, lock or UAC screen takes input): encoded at its new
+                                // size, input mapped to its place.
+                                match encoder_for(
+                                    &device,
+                                    &context,
+                                    (width, height),
+                                    fps,
+                                    fixed,
+                                    resolution_limit,
+                                    encoder.codec(),
+                                    encoder.format(),
+                                ) {
+                                    Ok(new) => {
+                                        let place = link
+                                            .screen
+                                            .filter(|place| {
+                                                (place.width, place.height) == (width, height)
+                                            })
+                                            .unwrap_or(ScreenRect {
+                                                left: info.left,
+                                                top: info.top,
+                                                width,
+                                                height,
+                                            });
+                                        (info.left, info.top) = (place.left, place.top);
+                                        (info.width, info.height) = (width, height);
+                                        injector = Injector::new(place);
+                                        screen = (width, height);
+                                        take_encoder!(new);
+                                        no_encoder_for = None;
+                                        lines.push(format!(
+                                            "{} ms: the screen the desktop helper captures is {width}x{height} now: encoded at that size",
+                                            started.elapsed().as_millis()
+                                        ));
+                                    }
+                                    Err(error) => {
+                                        no_encoder_for = Some((width, height));
+                                        lines.push(format!(
+                                            "a {width}x{height} picture from the desktop helper does not fit the {}x{} screen, and no encoder is made for it ({error}): left out",
+                                            screen.0, screen.1
+                                        ));
+                                    }
+                                }
+                            }
                             if (width, height) == screen {
                                 latest = upload(
                                     &device,
@@ -4435,12 +4530,6 @@ fn session_with(
                                     ));
                                 }
                                 waiting = Some((0, qpc_now()));
-                            } else if !size_noted {
-                                size_noted = true;
-                                lines.push(format!(
-                                    "a {width}x{height} picture from the desktop helper does not fit the {}x{} screen: left out",
-                                    screen.0, screen.1
-                                ));
                             }
                         }
                         Some(FromHelper::Failed(error)) => lines.push(format!(
@@ -4451,10 +4540,26 @@ fn session_with(
                             "{} ms: input desktop: {name}",
                             started.elapsed().as_millis()
                         )),
+                        // The captured screen moved (another screen captured, of the same size): input follows it.
+                        Some(FromHelper::Screen {
+                            left,
+                            top,
+                            width,
+                            height,
+                        }) if (width, height) == screen => {
+                            (info.left, info.top) = (left, top);
+                            injector = Injector::new(ScreenRect {
+                                left,
+                                top,
+                                width,
+                                height,
+                            });
+                        }
                         Some(
                             FromHelper::EndPressed
                             | FromHelper::NoBanner(_)
-                            | FromHelper::Screen { .. },
+                            | FromHelper::Screen { .. }
+                            | FromHelper::SuperScreen(_),
                         )
                         | None => {}
                     }
@@ -5201,7 +5306,8 @@ pub(crate) fn first_helper_picture(
                 FromHelper::Desktop(_)
                 | FromHelper::EndPressed
                 | FromHelper::NoBanner(_)
-                | FromHelper::Screen { .. },
+                | FromHelper::Screen { .. }
+                | FromHelper::SuperScreen(_),
             ) => {}
             None if link.closed => break,
             None => {}

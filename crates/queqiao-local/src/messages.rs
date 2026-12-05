@@ -33,6 +33,40 @@ pub enum ToHelper {
     /// The session banner for this viewer (None: none): the helper shows it for 3 s whenever the desktop that takes
     /// input becomes one not the person's own (the person's own banner is on their desktop, out of sight there).
     Banner(Option<String>),
+    /// Windows, during a session: Super Screen's change of the screens, made by the helper while the sign-in, lock
+    /// or UAC screen takes input (Windows changes the screens only for a thread on the desktop that takes input; the
+    /// agent's is the person's own). `only`: the monitor (just added) made the only screen at `scale` percent;
+    /// otherwise only its scale set. Answered with [`FromHelper::SuperScreen`].
+    SuperScreen {
+        monitor: VirtualMonitor,
+        scale: u16,
+        only: bool,
+    },
+}
+
+/// A monitor of Queqiao's display driver as Windows placed it: the driver's monitor id, the CCD target (adapter LUID
+/// and target id) and its mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VirtualMonitor {
+    pub id: u32,
+    pub adapter_low: u32,
+    pub adapter_high: i32,
+    pub target: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh: u32,
+}
+
+impl VirtualMonitor {
+    /// Whether the helper takes a change of this monitor at `scale` percent (it ends at a message it cannot read: the
+    /// agent asks only for one it can): sides of 1 to 16384, 1 to 1000 Hz, a scale of 100 to 500 %.
+    pub fn takes(&self, scale: u16) -> bool {
+        let fits = |side: u32| (1..=MAX_SIDE).contains(&side);
+        fits(self.width)
+            && fits(self.height)
+            && (1..=1000).contains(&self.refresh)
+            && (100..=500).contains(&scale)
+    }
 }
 
 /// From the desktop helper to the agent.
@@ -61,6 +95,9 @@ pub enum FromHelper {
         width: u32,
         height: u32,
     },
+    /// What came of [`ToHelper::SuperScreen`]: the virtual screen's index among the screens the capture counts (0
+    /// when only the scale was set) and the lines for the agent's report (one per line), or why it failed.
+    SuperScreen(Result<(u8, String), String>),
 }
 
 /// From the agent to the service.
@@ -360,6 +397,27 @@ impl ToHelper {
                 text(&mut out, viewer);
                 out
             }
+            ToHelper::SuperScreen {
+                monitor,
+                scale,
+                only,
+            } => {
+                let mut out = vec![6, u8::from(*only)];
+                for value in [monitor.id, monitor.adapter_low] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out.extend_from_slice(&monitor.adapter_high.to_le_bytes());
+                for value in [
+                    monitor.target,
+                    monitor.width,
+                    monitor.height,
+                    monitor.refresh,
+                ] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out.extend_from_slice(&scale.to_le_bytes());
+                out
+            }
         }
     }
 
@@ -391,6 +449,23 @@ impl ToHelper {
                 (1, viewer) => read_text(viewer).map(|viewer| ToHelper::Banner(Some(viewer))),
                 _ => None,
             },
+            6 if rest.len() == 31 && rest[0] <= 1 => {
+                let monitor = VirtualMonitor {
+                    id: u32_at(rest, 1)?,
+                    adapter_low: u32_at(rest, 5)?,
+                    adapter_high: i32_at(rest, 9)?,
+                    target: u32_at(rest, 13)?,
+                    width: u32_at(rest, 17)?,
+                    height: u32_at(rest, 21)?,
+                    refresh: u32_at(rest, 25)?,
+                };
+                let scale = u16::from_le_bytes(rest.get(29..31)?.try_into().ok()?);
+                monitor.takes(scale).then_some(ToHelper::SuperScreen {
+                    monitor,
+                    scale,
+                    only: rest[0] == 1,
+                })
+            }
             _ => None,
         }
     }
@@ -440,6 +515,16 @@ impl FromHelper {
                 out.extend_from_slice(&height.to_le_bytes());
                 out
             }
+            FromHelper::SuperScreen(Ok((index, lines))) => {
+                let mut out = vec![7, 1, *index];
+                text(&mut out, lines);
+                out
+            }
+            FromHelper::SuperScreen(Err(error)) => {
+                let mut out = vec![7, 0];
+                text(&mut out, error);
+                out
+            }
         }
     }
 
@@ -478,6 +563,14 @@ impl FromHelper {
                     height,
                 })
             }
+            7 => match rest.split_first()? {
+                (1, after) => {
+                    let (&index, lines) = after.split_first()?;
+                    read_text(lines).map(|lines| FromHelper::SuperScreen(Ok((index, lines))))
+                }
+                (0, error) => read_text(error).map(|error| FromHelper::SuperScreen(Err(error))),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -706,6 +799,16 @@ mod tests {
             ToHelper::Session(false),
             ToHelper::Banner(Some("DESKTOP-1 (alice)".into())),
             ToHelper::Banner(None),
+            ToHelper::SuperScreen {
+                monitor: MONITOR,
+                scale: 150,
+                only: true,
+            },
+            ToHelper::SuperScreen {
+                monitor: MONITOR,
+                scale: 500,
+                only: false,
+            },
         ];
         let from = vec![
             FromHelper::Desktop("Winlogon".into()),
@@ -724,8 +827,79 @@ mod tests {
                 width: 2560,
                 height: 1440,
             },
+            FromHelper::SuperScreen(Ok((2, "Super Screen: scale 150 %\nmore".into()))),
+            FromHelper::SuperScreen(Ok((0, String::new()))),
+            FromHelper::SuperScreen(Err("SetDisplayConfig: access denied".into())),
         ];
         (to, from)
+    }
+
+    const MONITOR: VirtualMonitor = VirtualMonitor {
+        id: 1,
+        adapter_low: 0x1234_5678,
+        adapter_high: -2,
+        target: 0x0100_0001,
+        width: 2560,
+        height: 1600,
+        refresh: 120,
+    };
+
+    /// Super Screen's change, which the helper makes as SYSTEM: a scale, size or refresh rate out of range, a wrong
+    /// length or a flag not 0 or 1 is not read.
+    #[test]
+    fn a_super_screen_change_out_of_range_is_not_read() {
+        let message = |monitor: VirtualMonitor, scale: u16| {
+            ToHelper::SuperScreen {
+                monitor,
+                scale,
+                only: true,
+            }
+            .encode()
+        };
+        for (monitor, scale) in [
+            (MONITOR, 99),
+            (MONITOR, 501),
+            (
+                VirtualMonitor {
+                    width: 0,
+                    ..MONITOR
+                },
+                100,
+            ),
+            (
+                VirtualMonitor {
+                    height: MAX_SIDE + 1,
+                    ..MONITOR
+                },
+                100,
+            ),
+            (
+                VirtualMonitor {
+                    refresh: 0,
+                    ..MONITOR
+                },
+                100,
+            ),
+            (
+                VirtualMonitor {
+                    refresh: 1001,
+                    ..MONITOR
+                },
+                100,
+            ),
+        ] {
+            assert_eq!(ToHelper::decode(&message(monitor, scale)), None);
+        }
+        let mut flag = message(MONITOR, 100);
+        flag[1] = 2;
+        assert_eq!(ToHelper::decode(&flag), None);
+        let mut long = message(MONITOR, 100);
+        long.push(0);
+        assert_eq!(ToHelper::decode(&long), None);
+        let short = &message(MONITOR, 100)[..31];
+        assert_eq!(ToHelper::decode(short), None);
+        assert_eq!(FromHelper::decode(&[7, 2, 0, 0]), None);
+        assert_eq!(FromHelper::decode(&[7, 1]), None);
     }
 
     fn identity() -> LogonIdentity {

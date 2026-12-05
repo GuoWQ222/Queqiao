@@ -24,7 +24,7 @@ pub mod socket;
 
 pub use messages::{
     AwakeMode, FromHelper, FromService, LogonIdentity, MAX_MESSAGE, MAX_TEXT, MAX_UPDATE_INSTALLER,
-    MAX_UPDATE_MANIFEST, ToHelper, ToService,
+    MAX_UPDATE_MANIFEST, ToHelper, ToService, VirtualMonitor,
 };
 pub use pipe::{Ends, channel};
 

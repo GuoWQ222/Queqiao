@@ -6,7 +6,9 @@
 //! - during a session, injects the agent's input there, but never on the person's own desktop ("Default"):
 //!   there the agent injects as the person, with the person's rights;
 //! - during a session, shows the session banner for 3 s when any other desktop comes up: the person's own banner
-//!   is on their desktop, out of sight on the sign-in, lock and UAC screens.
+//!   is on their desktop, out of sight on the sign-in, lock and UAC screens;
+//! - during a session, makes Super Screen's change of the screens when the agent asks (while the sign-in, lock or
+//!   UAC screen takes input: Windows changes the screens only for a thread on the desktop that takes input).
 //!
 //! It ends when the agent's channel closes, or at the first message it does not know.
 
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 use queqiao_capture::{Duplicator, needs_restart};
 use queqiao_display::SessionBanner;
 use queqiao_input::{Injector, ScreenRect};
-use queqiao_local::{Ends, FromHelper, ToHelper, Writer};
+use queqiao_local::{Ends, FromHelper, ToHelper, VirtualMonitor, Writer};
 use windows::Win32::Foundation::{GENERIC_ALL, HANDLE};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetUserObjectInformationW, HDESK,
@@ -175,6 +177,34 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
                 shared.banner_generation.fetch_add(1, Ordering::SeqCst);
             }
+            Some(ToHelper::SuperScreen {
+                monitor,
+                scale,
+                only,
+            }) => {
+                if shared.session.load(Ordering::SeqCst) {
+                    let shared = shared.clone();
+                    std::thread::spawn(move || {
+                        let outcome = super_screen(monitor, scale, only);
+                        log::line(&match &outcome {
+                            Ok(_) => format!(
+                                "desktop helper: Super Screen {} at {scale} %",
+                                if only {
+                                    "made the only screen"
+                                } else {
+                                    "scaled"
+                                }
+                            ),
+                            Err(error) => format!("desktop helper: Super Screen: {error}"),
+                        });
+                        shared.send(&FromHelper::SuperScreen(outcome));
+                    });
+                } else {
+                    shared.send(&FromHelper::SuperScreen(Err(
+                        "the desktop helper changes the screens only during a session".into(),
+                    )));
+                }
+            }
             None => break "a message it does not know".to_string(),
         }
     };
@@ -189,6 +219,70 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     ));
     Ok(())
+}
+
+/// Super Screen's change of the screens ([`ToHelper::SuperScreen`]), made on a new thread attached to the desktop
+/// that takes input (a thread can change desktops only while it has no windows), whose handle is closed once that
+/// thread is gone: the virtual screen's index among the screens the capture counts (0 when only the scale was set) and
+/// the lines for the agent's report.
+///
+/// The scale is Windows' per-user setting: set here, it is SYSTEM's, the one the sign-in and lock screens use; the
+/// agent sets the person's own once their desktop takes input again.
+fn super_screen(monitor: VirtualMonitor, scale: u16, only: bool) -> Result<(u8, String), String> {
+    let worker = std::thread::spawn(move || {
+        let mut attached = None;
+        let outcome = (|| {
+            let (desktop, name) = input_desktop()?;
+            unsafe { SetThreadDesktop(desktop.0) }.map_err(|e| format!("SetThreadDesktop: {e}"))?;
+            attached = Some(desktop);
+            change_screens(monitor, scale, only).map(|(index, mut lines)| {
+                lines.insert(
+                    0,
+                    format!("Super Screen: changed by the desktop helper on {name}"),
+                );
+                (index, lines.join("\n"))
+            })
+        })();
+        (attached, outcome)
+    });
+    match worker.join() {
+        Ok((_, outcome)) => outcome,
+        Err(_) => Err("the desktop helper's thread for the screens failed".into()),
+    }
+}
+
+/// The change itself, on a thread on the desktop that takes input.
+fn change_screens(
+    monitor: VirtualMonitor,
+    scale: u16,
+    only: bool,
+) -> Result<(u8, Vec<String>), String> {
+    use queqiao_vdisplay::{Mode, MonitorInfo, topology};
+    let info = MonitorInfo::located(
+        monitor.id,
+        monitor.adapter_low,
+        monitor.adapter_high,
+        monitor.target,
+        Mode::new(monitor.width, monitor.height, monitor.refresh),
+    );
+    if !only {
+        return topology::set_scale_settled(&info, u32::from(scale), "Super Screen")
+            .map(|line| (0, vec![line]));
+    }
+    let mut lines = Vec::new();
+    let name = topology::make_only(&info, u32::from(scale), &mut lines)?;
+    // Windows lists it among the screens to capture a moment after it has its name.
+    let named = Instant::now();
+    loop {
+        if let Some(index) = queqiao_capture::screen_index_named(&name) {
+            let index = u8::try_from(index).map_err(|_| "too many screens".to_string())?;
+            return Ok((index, lines));
+        }
+        if named.elapsed() > Duration::from_secs(8) {
+            return Err("Windows did not set the virtual screen up (not among the screens)".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Input on the desktop that takes input: this thread follows it.

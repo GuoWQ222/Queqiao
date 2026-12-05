@@ -299,6 +299,22 @@ impl DesktopLink {
         self.capturing = false;
     }
 
+    /// Windows: Super Screen's change of the screens, made by the helper on the desktop that takes input (answered
+    /// with `FromHelper::SuperScreen`).
+    #[cfg(windows)]
+    pub fn change_screens(
+        &mut self,
+        monitor: queqiao_local::VirtualMonitor,
+        scale: u16,
+        only: bool,
+    ) {
+        self.send(ToHelper::SuperScreen {
+            monitor,
+            scale,
+            only,
+        });
+    }
+
     pub fn input(&mut self, event: InputEvent, screen: ScreenRect) {
         self.send(ToHelper::Input {
             event,

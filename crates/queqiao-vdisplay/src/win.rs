@@ -668,6 +668,7 @@ pub mod install {
 /// agent process in the console session, on the input desktop.
 pub mod topology {
     use super::*;
+    use std::time::{Duration, Instant};
     use windows::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
         DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
@@ -970,6 +971,105 @@ pub mod topology {
         };
         win32(unsafe { DisplayConfigSetDeviceInfo(&set.header) } as u32)?;
         Ok(SCALES[(recommended + rel) as usize])
+    }
+
+    /// The monitor's scale set and read back, tried for up to 3 s (Windows takes a moment with a new monitor): a line
+    /// for the report (`what`: its name for the monitor).
+    pub fn set_scale_settled(
+        m: &MonitorInfo,
+        percent: u32,
+        what: &str,
+    ) -> std::result::Result<String, String> {
+        let started = Instant::now();
+        loop {
+            let set = set_scale_percent(m, percent).map_err(|e| e.message());
+            let now = scale(m).map_err(|e| e.message());
+            match (&set, &now) {
+                (Ok(set), Ok((current, recommended, _, most))) if current == set => {
+                    return Ok(format!(
+                        "{what}: scale {current} % (asked {percent} %; Windows recommends {recommended} %, allows up to {most} %)"
+                    ));
+                }
+                _ if started.elapsed() < Duration::from_secs(3) => {
+                    std::thread::sleep(Duration::from_millis(200))
+                }
+                _ => {
+                    return Err(format!(
+                        "the scale of {percent} % was not taken ({})",
+                        set.err()
+                            .or(now.err())
+                            .unwrap_or_else(|| "it reads back different".into())
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Super Screen's monitor, just added, made the only screen (the PC's own go dark) and kept so while Windows
+    /// settles, at `percent` scale; its GDI name ("\\.\DISPLAY3"). The report's lines go to `lines`.
+    ///
+    /// Windows changes the screens only for a thread on the desktop that takes input (access denied otherwise): on
+    /// the sign-in, lock and UAC screens the service's desktop helper calls this, on a thread attached to that desktop.
+    pub fn make_only(
+        m: &MonitorInfo,
+        percent: u32,
+        lines: &mut Vec<String>,
+    ) -> std::result::Result<String, String> {
+        // Windows sets a new monitor up in a moment: each step is tried for up to 8 s. The new monitor is made the
+        // only screen as soon as Windows has it among its paths (a laptop keeps a new monitor inactive until told, so
+        // its name comes only after this).
+        let started = Instant::now();
+        loop {
+            match only(m) {
+                Ok(()) => break,
+                Err(_) if started.elapsed() < Duration::from_secs(8) => {
+                    std::thread::sleep(Duration::from_millis(200))
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "the virtual screen could not be made the only one: {}",
+                        e.message()
+                    ));
+                }
+            }
+        }
+        // A moment after, Windows may turn the PC's own screens on again, applying the layout it has stored for these
+        // monitors once it has set the new one up (seen on a desktop with a graphics card, 2026-11-30: about 0.2 s
+        // later, every time).
+        let again = crate::settle::keep_only(
+            crate::settle::Settle::default(),
+            || others_active(m).map_err(|e| e.message()),
+            || {
+                only(m).map_err(|e| {
+                    format!(
+                        "the virtual screen could not be made the only one again: {}",
+                        e.message()
+                    )
+                })
+            },
+        )?;
+        if again > 0 {
+            lines.push(format!(
+                "Super Screen: Windows turned this PC's own screens on again {again} time(s) as it set the virtual one up; it was made the only screen again"
+            ));
+        }
+        // The scale asked for (Windows' own choice goes by the monitor's physical size, which matches it).
+        lines.push(match set_scale_settled(m, percent, "Super Screen") {
+            Ok(line) => line,
+            Err(error) => format!("Super Screen: {error}"),
+        });
+        let named = Instant::now();
+        loop {
+            if let Ok(Some(name)) = gdi_name(m) {
+                return Ok(name);
+            }
+            if named.elapsed() > Duration::from_secs(8) {
+                return Err(
+                    "Windows did not set the virtual screen up (no name after the change)".into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }
 

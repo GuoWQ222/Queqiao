@@ -212,6 +212,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
                 shared.banner_generation.fetch_add(1, Ordering::SeqCst);
             }
+            // Windows' only (the screens change there only from the desktop that takes input).
+            Some(ToHelper::SuperScreen { .. }) => {
+                shared.send(&FromHelper::SuperScreen(Err(
+                    "the desktop helper changes the screens on Windows only".into(),
+                )));
+            }
             None => break "a message it does not know".to_string(),
         }
     };
