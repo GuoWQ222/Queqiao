@@ -55,6 +55,12 @@ wheel or a trackpad over a bar move the part shown, and nothing of that goes to 
 `scripts/run_macos_viewer_smoke.sh` checks it on GitHub's runner: `queqiao-viewer --actual-size-test` with Metal and
 with the CPU; the test must pass and the saved window pictures must show the bars.
 
+The Metal presenter draws from the session's thread, which has no run loop, so it commits its changes to the layer
+by hand (`CATransaction::flush` after a new drawable size and after each picture). Without that, every picture was
+drawn and presented and the window still stayed black on a real Mac (macOS 27, 2026-12-06): the first change to the
+layer opened an implicit Core Animation transaction on that thread that nothing ever committed. The smoke test's
+"not black" check now looks at the middle of the window only, because the title bar's text alone had passed it.
+
 The Mac viewer sends the Mac's own game controllers as the Windows viewer sends XInput's: the GameController
 framework's extended gamepads (up to 4, each keeping its slot while connected) read about 250 times a second while the viewer is
 the active app; another app in front lets go of everything on the remote PC.

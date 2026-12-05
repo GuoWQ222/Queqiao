@@ -5,6 +5,12 @@
 //! one of the drawable's), the window's scroll bars then drawn over the black beside it in the same pass. The layer
 //! waits for the screen's refresh (display sync), with at most three pictures on their way.
 //!
+//! The layer is changed (its size) and drawn from the session's thread, which has no run loop: what that does to it is
+//! committed to Core Animation by hand (`CATransaction::flush`). Left to itself, the first change opened an implicit
+//! transaction there that was never committed, and every picture presented after it waited inside it: the window
+//! stayed black on a Mac with macOS 27 although each picture was drawn (found 2026-12-06; the CPU presenter's layer
+//! is changed on the main thread, whose run loop commits).
+//!
 //! Pictures in memory are written into textures of their own (three sets, so the one written is never one the GPU
 //! still reads); a decoder's CVPixelBuffer is read where it lies through a CVMetalTextureCache.
 
@@ -32,7 +38,7 @@ use objc2_metal::{
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction,
     MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
 use super::main_loop::on_main_sync;
 use super::present::Planes;
@@ -173,6 +179,8 @@ impl MetalPresenter {
         layer.setFramebufferOnly(true);
         layer.setMaximumDrawableCount(3);
         layer.setDisplaySyncEnabled(true);
+        // This thread's changes to the layer committed (see the module's documentation).
+        CATransaction::flush();
         // The layer's place: the window's view, as its own layer (layer-hosting). Core Animation's layers may be
         // handed between threads; Metal's layer is drawn from the session's.
         struct SendLayer(Retained<CAMetalLayer>);
@@ -429,6 +437,7 @@ impl MetalPresenter {
         let drawable_size = CGSize::new(f64::from(area.0), f64::from(area.1));
         if self.layer.drawableSize() != drawable_size {
             self.layer.setDrawableSize(drawable_size);
+            CATransaction::flush();
         }
         let Some(drawable) = self.layer.nextDrawable() else {
             return Ok(None);
@@ -502,6 +511,9 @@ impl MetalPresenter {
         let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         buffer.presentDrawable(drawable);
         buffer.commit();
+        // The picture to the screen: this thread has no run loop to commit Core Animation's transaction (see the
+        // module's documentation).
+        CATransaction::flush();
         Ok(Some(buffer))
     }
 }

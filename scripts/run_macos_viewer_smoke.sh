@@ -36,14 +36,21 @@ port=$(( 47900 + RANDOM % 300 ))
 pids+=($!)
 for _ in $(seq 50); do nc -z 127.0.0.1 "$port" 2> /dev/null && break; sleep 0.2; done
 
-# Whether a bitmap file (32-bit, as save_screen_picture writes) shows more than one colour: the picture, not black.
+# Whether a bitmap file (32-bit, as save_screen_picture writes) shows the picture, not black: more than a few colours
+# in the middle half of the window (its title bar left out: its text alone has many, which hid a black Metal picture
+# on a Mac with macOS 27 on 2026-12-06).
 not_flat() {
     python3 - "$1" << 'EOF'
 import struct, sys
 data = open(sys.argv[1], "rb").read()
 offset = struct.unpack_from("<I", data, 10)[0]
-pixels = data[offset:]
-seen = {pixels[i:i + 3] for i in range(0, len(pixels) - 3, 4 * 97)}
+width, height = struct.unpack_from("<ii", data, 18)
+height = abs(height)
+seen = set()
+for y in range(height // 4, height * 3 // 4, 7):
+    for x in range(width // 4, width * 3 // 4, 7):
+        i = offset + (y * width + x) * 4
+        seen.add(data[i:i + 3])
 sys.exit(0 if len(seen) > 8 else 1)
 EOF
 }
