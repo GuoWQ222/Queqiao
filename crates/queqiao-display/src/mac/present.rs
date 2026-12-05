@@ -5,6 +5,9 @@
 //!   decoder keeps in its own GPU buffers (a CVPixelBuffer) are drawn from them without a copy (`show_pixel_buffer`).
 //! - The CPU where Metal is missing or fails, or with QUEQIAO_PRESENTER=cpu: converted by yuv.rs at the picture's
 //!   size into an image that a Core Animation layer shows, scaled to the window by Core Animation (aspect kept).
+//! - At its own size (crate::view, the window's choice) both draw the part shown 1:1 where the window places it, and
+//!   the window's scroll bars over the black beside it (`Scene`): Metal in the same pass, the CPU into an image of
+//!   the drawing area's size.
 //!
 //! The session's thread draws; the window and its layer belong to the main thread, which only sets the layer once
 //! (Metal) or each picture's image (CPU).
@@ -24,9 +27,10 @@ use queqiao_codec::{Picture, PictureFormat};
 
 use super::main_loop::{on_main, on_main_sync};
 use super::metal::MetalPresenter;
-use super::window::{Native, Shared, Window};
+use super::window::{Native, Scene, Shared, Window};
 use super::{Error, Result};
-use crate::yuv::{Layout, picture_to_bgra};
+use crate::view::Span;
+use crate::yuv::{Layout, picture_to_bgra, picture_to_bgra_placed};
 
 pub struct Presenter {
     shared: Arc<Shared>,
@@ -83,18 +87,19 @@ impl Presenter {
         }
     }
 
-    /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area. Metal draws the
-    /// decoder's pixel buffer where it is; the CPU (or Metal, when that fails) draws a copy in memory.
+    /// Shows a decoded picture of `size` (width, height) in the window, where the window places it (fitted, or a part
+    /// at its own size with the scroll bars). Metal draws the decoder's pixel buffer where it is; the CPU (or Metal,
+    /// when that fails) draws a copy in memory.
     pub fn show(&mut self, picture: &Picture, size: (u32, u32), _window: &Window) -> Result<()> {
         let layout = layout_of(picture.format);
-        let area = self.shared.size();
+        let scene = self.shared.scene(size);
         if let Kind::Metal(metal) = &mut self.kind {
             // Not drawn while the window is in the Dock or hidden: a drawable would not come (each wait a second).
             if !self.shared.is_visible() {
                 return Ok(());
             }
             if metal
-                .show_pixel_buffer(picture.surface().pixel_buffer(), size, area)
+                .show_pixel_buffer(picture.surface().pixel_buffer(), size, &scene)
                 .is_ok()
             {
                 return Ok(());
@@ -108,7 +113,7 @@ impl Presenter {
                     pitch,
                     rows,
                 };
-                self.show_planes(&planes, layout, size, area)
+                self.show_planes(&planes, layout, size, &scene)
             }
             Err(error) => Err(Error::from(error.message())),
         };
@@ -122,7 +127,7 @@ impl Presenter {
         picture: &Planes,
         layout: Layout,
         size: (u32, u32),
-        area: (u32, u32),
+        scene: &Scene,
     ) -> Result<()> {
         let need = layout.bytes(picture.pitch, picture.rows);
         if picture.data.len() < need
@@ -140,17 +145,17 @@ impl Presenter {
             .into());
         }
         match &mut self.kind {
-            Kind::Metal(metal) => match metal.show(picture, layout, size, area) {
+            Kind::Metal(metal) => match metal.show(picture, layout, size, scene) {
                 Ok(()) => Ok(()),
                 // The GPU failed (a device lost): the CPU from now on, this picture included.
                 Err(error) => {
                     eprintln!("Queqiao: Metal: {}; drawing on the CPU", error.message());
                     let cpu = CpuPresenter::new(metal.native())?;
                     self.kind = Kind::Cpu(cpu);
-                    self.show_planes(picture, layout, size, area)
+                    self.show_planes(picture, layout, size, scene)
                 }
             },
-            Kind::Cpu(cpu) => cpu.show(picture, layout, size),
+            Kind::Cpu(cpu) => cpu.show(picture, layout, size, scene),
         }
     }
 
@@ -162,9 +167,9 @@ impl Presenter {
         buffer: &objc2_core_video::CVPixelBuffer,
         size: (u32, u32),
     ) -> bool {
-        let area = self.shared.size();
+        let scene = self.shared.scene(size);
         match &mut self.kind {
-            Kind::Metal(metal) => metal.show_pixel_buffer(buffer, size, area).is_ok(),
+            Kind::Metal(metal) => metal.show_pixel_buffer(buffer, size, &scene).is_ok(),
             Kind::Cpu(_) => false,
         }
     }
@@ -228,18 +233,49 @@ impl CpuPresenter {
         })
     }
 
-    fn show(&mut self, picture: &Planes, layout: Layout, size: (u32, u32)) -> Result<()> {
-        let (width, height) = (size.0 as usize, size.1 as usize);
-        self.pixels.resize(width * height * 4, 0);
-        picture_to_bgra(
-            picture.data,
-            picture.pitch,
-            picture.rows,
-            layout,
-            (width, height),
-            &mut self.pixels,
-            (width, height),
-        );
+    fn show(
+        &mut self,
+        picture: &Planes,
+        layout: Layout,
+        size: (u32, u32),
+        scene: &Scene,
+    ) -> Result<()> {
+        let picture_size = (size.0 as usize, size.1 as usize);
+        let (width, height) = if scene.fitted {
+            // The whole picture at its size: Core Animation scales it to the window (aspect kept).
+            let (width, height) = picture_size;
+            self.pixels.resize(width * height * 4, 0);
+            picture_to_bgra(
+                picture.data,
+                picture.pitch,
+                picture.rows,
+                layout,
+                picture_size,
+                &mut self.pixels,
+                (width, height),
+            );
+            (width, height)
+        } else {
+            // At its own size: the drawing area's whole picture made here (the part shown where the window places
+            // it, black around it, the scroll bars over that), shown as it is.
+            let (width, height) = (scene.area.0.max(1) as usize, scene.area.1.max(1) as usize);
+            self.pixels.resize(width * height * 4, 0);
+            picture_to_bgra_placed(
+                picture.data,
+                picture.pitch,
+                picture.rows,
+                layout,
+                picture_size,
+                &mut self.pixels,
+                (width, height),
+                scene.placement.source,
+                scene.placement.dest,
+            );
+            for (span, colour) in &scene.bars {
+                fill(&mut self.pixels, (width, height), *span, *colour);
+            }
+            (width, height)
+        };
         let image = bgra_image(&self.pixels, width, height)
             .ok_or_else(|| Error::from("CoreGraphics made no image of the picture"))?;
         let first = {
@@ -261,6 +297,24 @@ impl CpuPresenter {
             })?;
         }
         Ok(())
+    }
+}
+
+/// `span` of BGRA pixels `size` (rows from the top) filled with `colour` (0xRRGGBB), within the pixels.
+fn fill(pixels: &mut [u8], (width, height): (usize, usize), span: Span, colour: u32) {
+    let [_, red, green, blue] = colour.to_be_bytes();
+    let (left, right) = (
+        (span.left as usize).min(width),
+        (span.right() as usize).min(width),
+    );
+    for y in (span.top as usize).min(height)..(span.bottom() as usize).min(height) {
+        let row = y * width * 4;
+        for pixel in pixels[row + left * 4..row + right * 4]
+            .as_chunks_mut::<4>()
+            .0
+        {
+            *pixel = [blue, green, red, 255];
+        }
     }
 }
 

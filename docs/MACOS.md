@@ -49,6 +49,16 @@ event loop (queqiao-display's main loop) and run the program on a thread of thei
 | Security software | named when it blocks the sound | none | none |
 | Self-update | signed manifest + installer | the .deb / .rpm by the service | the .pkg (`queqiao-update-pkg.json`, the same release key): offered to the person first ("Download and install"), the person's agent downloads and checks it, the service checks it again and installs it with `installer -pkg` in a session of its own, and puts the earlier package back if the new service does not run |
 
+The session window's "Actual size (1:1)" shows the picture at its own pixels in the window as it is, with scroll bars
+drawn by the presenter (Metal, or the CPU) in the same pass as the picture; a thumb dragged, a click on a track and the
+wheel or a trackpad over a bar move the part shown, and nothing of that goes to the remote PC.
+`scripts/run_macos_viewer_smoke.sh` checks it on GitHub's runner: `queqiao-viewer --actual-size-test` with Metal and
+with the CPU; the test must pass and the saved window pictures must show the bars.
+
+The Mac viewer sends the Mac's own game controllers as the Windows viewer sends XInput's: the GameController
+framework's extended gamepads (up to 4, each keeping its slot while connected) read about 250 times a second while the viewer is
+the active app; another app in front lets go of everything on the remote PC.
+
 ## Permissions (TCC)
 
 macOS asks the person before a program may record the screen, control the mouse and keyboard, use the microphone or

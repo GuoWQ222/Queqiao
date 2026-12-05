@@ -25,6 +25,9 @@ mod clipboard;
 mod clipboard_mac;
 #[cfg(target_os = "linux")]
 mod clipboard_x11;
+/// This Mac's game controllers, for the desktop viewer to play on that PC.
+#[cfg(any(target_os = "macos", test))]
+mod gamecontroller;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(any(target_os = "macos", test))]
@@ -64,6 +67,8 @@ pub use clipboard_mac::{Clipboard, read_files as clipboard_files, read_text as c
 pub use clipboard_x11::{
     Clipboard, LocalInputBlock, read_files as clipboard_files, read_text as clipboard_text,
 };
+#[cfg(target_os = "macos")]
+pub use gamecontroller::{GameControllers, foreground_is_ours};
 #[cfg(target_os = "macos")]
 pub use mac::*;
 pub use touch_mouse::TouchAsMouse;

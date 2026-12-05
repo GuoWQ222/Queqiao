@@ -4,8 +4,13 @@
 # recording permission is needed), and the viewer connecting to it by name, twice: with Metal, then with the CPU
 # presenter (QUEQIAO_PRESENTER=cpu). Each run must show pictures, take a picture of its session window
 # (viewer_session.bmp: the test picture, not black), and end by itself after its seconds; the viewer's main thread
-# runs AppKit (run_main_loop), its session window and bar are AppKit windows. Pictures and logs go to OUT (default
-# /tmp/macos_results/viewer).
+# runs AppKit (run_main_loop), its session window and bar are AppKit windows. Then "Actual size (1:1)" twice (Metal,
+# then the CPU): the viewer's --actual-size-test makes its window smaller than the test picture, shows the picture at
+# its own size (cropped, scroll bars along the bottom and the right), drags the bottom bar's thumb and clicks its
+# track as the mouse does (the part shown moves, nothing goes to the stand-in PC), then fits the picture again; its
+# report must end that test with PASS, and its pictures of the window (viewer_actual_size.bmp, then
+# viewer_actual_size_scrolled.bmp) must show the bars in their colours along the bottom and down the right. Pictures
+# and logs go to OUT (default /tmp/macos_results/viewer).
 # Needs (release builds): queqiao-server, the test agent (cargo build --release -p queqiao-mobile --example
 # test_agent), the viewer with its test switches (cargo build --release -p queqiao-viewer --features test-switches).
 # Prints MACOS_VIEWER_SMOKE_PASS or MACOS_VIEWER_SMOKE_FAIL <why>.
@@ -43,14 +48,49 @@ sys.exit(0 if len(seen) > 8 else 1)
 EOF
 }
 
-# One run: the stand-in PC on the account for 40 s, the viewer connects to it and shows it for 15 s. Each program has a
-# home folder of its own, as two PCs would: on macOS the files (the device's identity, the saved login) are in
-# ~/Library/Application Support/Queqiao whatever the test agent's folder argument says, and the two programs seal
-# them with different keys (the viewer's test build its key file, the test agent the login keychain's key), so in one
-# folder one could not open what the other sealed ("sealed with another key").
+# Whether a picture of the session window (as above) shows the scroll bars: the track's colour along the bottom rows
+# and down the right columns, a thumb's in the bottom rows (queqiao_display::SCROLL_BAR_*; a little off allowed for
+# the window server's colour matching).
+bars_shown() {
+    python3 - "$1" << 'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+offset = struct.unpack_from("<I", data, 10)[0]
+width, height = struct.unpack_from("<ii", data, 18)
+def near(x, y, colours):
+    # y from the bottom (the rows are stored bottom up), 32-bit blue, green, red, unused.
+    at = offset + (y * width + x) * 4
+    blue, green, red = data[at], data[at + 1], data[at + 2]
+    return any(all(abs(a - b) <= 30 for a, b in zip((red, green, blue), c.to_bytes(3, "big"))) for c in colours)
+TRACK = [0x161B33]
+THUMBS = [0x70789E, 0xA9B1D6, 0xEEF0FA]
+rows = range(min(height, 64))
+middle = range(width // 4, width * 3 // 4)
+along_bottom = any(sum(near(x, y, TRACK) for x in middle) > len(middle) // 4 for y in rows)
+thumb = any(near(x, y, THUMBS) for y in rows for x in range(width // 8, width * 7 // 8, 2))
+down_right = any(
+    sum(near(x, y, TRACK) for y in range(height // 3, height * 2 // 3)) > height // 12
+    for x in range(max(0, width - 64), width)
+)
+print(f"scroll bars in {sys.argv[1].split('/')[-1]}: along the bottom {along_bottom}, a thumb {thumb}, "
+      f"down the right {down_right} ({width}x{height})")
+sys.exit(0 if along_bottom and thumb and down_right else 1)
+EOF
+}
+
+# One run: the stand-in PC on the account for 40 s, the viewer connects to it and shows it for `seconds` (15). Each
+# program has a home folder of its own, as two PCs would: on macOS the files (the device's identity, the saved login)
+# are in ~/Library/Application Support/Queqiao whatever the test agent's folder argument says, and the two programs
+# seal them with different keys (the viewer's test build its key file, the test agent the login keychain's key), so in
+# one folder one could not open what the other sealed ("sealed with another key"). With `actual_test` set, the viewer
+# runs its actual size test instead of taking its pictures of the session.
+actual_test=
+seconds=15
 run() {
     local name=$1; shift
     local dir=$out/$name
+    local test_args=(--ui-pictures "$dir")
+    [ -n "$actual_test" ] && test_args=(--actual-size-test "$dir")
     mkdir -p "$dir" "$dir/agent_home" "$dir/viewer_home"
     HOME="$dir/agent_home" "$bin/examples/test_agent" "$dir/agent" "127.0.0.1:$port" "$pin" tester "$password" \
         "mac-test-$name" 40 "$dir/agent_report.txt" > "$dir/agent.txt" 2>&1 &
@@ -59,7 +99,7 @@ run() {
     sleep 3
     env HOME="$dir/viewer_home" "$@" "$bin/queqiao-viewer" --server "127.0.0.1:$port" --pin "$pin" --user tester \
         --password "$password" \
-        --device "mac-test-$name" --seconds 15 --report "$dir/viewer_report.txt" --ui-pictures "$dir" \
+        --device "mac-test-$name" --seconds "$seconds" --report "$dir/viewer_report.txt" "${test_args[@]}" \
         > "$dir/viewer.txt" 2>&1 &
     local viewer=$!
     # The viewer ends by itself; one that hangs (its main thread, its windows) fails the run.
@@ -73,6 +113,7 @@ run() {
     tail -n 20 "$dir/viewer.txt" 2> /dev/null
     grep -q '^RESULT PASS' "$dir/viewer_report.txt" 2> /dev/null \
         || finish "MACOS_VIEWER_SMOKE_FAIL $name: the viewer's result (exit $code)"
+    [ -n "$actual_test" ] && return
     [ -s "$dir/viewer_session.bmp" ] || finish "MACOS_VIEWER_SMOKE_FAIL $name: no picture of the session window"
     not_flat "$dir/viewer_session.bmp" || finish "MACOS_VIEWER_SMOKE_FAIL $name: the session window shows no picture"
 }
@@ -82,4 +123,24 @@ grep -q '^present: Metal' "$out/metal/viewer_report.txt" \
     || echo "note: Metal was not used on this runner ($(grep '^present:' "$out/metal/viewer_report.txt"))"
 run cpu QUEQIAO_PRESENTER=cpu
 grep -q '^present: CPU' "$out/cpu/viewer_report.txt" || finish "MACOS_VIEWER_SMOKE_FAIL cpu: not the CPU presenter"
+
+# "Actual size (1:1)" as the person uses it (see the top), with each presenter.
+actual() {
+    local name=$1; shift
+    actual_test=1
+    seconds=25
+    run "$name" "$@"
+    actual_test=
+    seconds=15
+    grep -q '^actual size test: .*: PASS$' "$out/$name/viewer_report.txt" \
+        || finish "MACOS_VIEWER_SMOKE_FAIL $name: the actual size test did not pass"
+    for picture in viewer_actual_size.bmp viewer_actual_size_scrolled.bmp; do
+        [ -s "$out/$name/$picture" ] || finish "MACOS_VIEWER_SMOKE_FAIL $name: no $picture"
+        bars_shown "$out/$name/$picture" || finish "MACOS_VIEWER_SMOKE_FAIL $name: no scroll bars in $picture"
+    done
+}
+actual actual_metal QUEQIAO_PRESENTER=metal
+actual actual_cpu QUEQIAO_PRESENTER=cpu
+grep -q '^present: CPU' "$out/actual_cpu/viewer_report.txt" \
+    || finish "MACOS_VIEWER_SMOKE_FAIL actual_cpu: not the CPU presenter"
 finish MACOS_VIEWER_SMOKE_PASS

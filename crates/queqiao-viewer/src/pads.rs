@@ -1,26 +1,27 @@
 //! This PC's game controllers played on that PC (the user's request, 2026-12-05: a controller attached to one Windows PC
-//! plays on the other). Read through XInput about 250 times a second on a thread of their own, each change sent as
+//! plays on the other). Read about 250 times a second on a thread of their own (Windows: XInput; macOS: the
+//! GameController framework, queqiao_input's gamecontroller.rs, read as XInput's), each change sent as
 //! `Message::Gamepad` (the agent makes a virtual Xbox controller for each: queqiao_input's vigem.rs), a controller
 //! unplugged as `Message::GamepadGone`. Only while a window of this viewer is in front: when another is, every
 //! controller goes back to rest on that PC; back in front, each one goes on once it is at rest here (a button held while
 //! switching windows would otherwise press on that PC). Up to as many as the agent takes (`Message::InputKinds`).
-//! Windows so far: elsewhere [`PadThread::start`] gives none.
+//! Linux has none yet: there [`PadThread::start`] gives none.
 
 use queqiao_core::protocol::{GamepadState, MAX_GAMEPADS, Message};
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const SLOTS: usize = MAX_GAMEPADS as usize;
 
 /// XInput's own dead zones (XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE and so on): within them a controller is at rest.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const LEFT_STICK_REST: i32 = 7849;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const RIGHT_STICK_REST: i32 = 8689;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const TRIGGER_REST: u8 = 30;
 
 /// No button down, the triggers and sticks within XInput's dead zones.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn at_rest(state: &GamepadState) -> bool {
     let within =
         |x: i16, y: i16, zone: i32| i32::from(x).abs() <= zone && i32::from(y).abs() <= zone;
@@ -32,7 +33,7 @@ fn at_rest(state: &GamepadState) -> bool {
 }
 
 /// Which controller states go to that PC (no I/O: [`PadThread`] reads and sends).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Default)]
 pub(crate) struct Forwarder {
     /// What that PC's controller in each slot was last told (None: it has none there).
@@ -41,7 +42,7 @@ pub(crate) struct Forwarder {
     live: [bool; SLOTS],
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Forwarder {
     /// The messages for this reading of the slots (None: no controller), with a window of the viewer `in_front` or
     /// not, for an agent that takes `limit` controllers.
@@ -95,34 +96,82 @@ impl Forwarder {
     }
 }
 
+/// This PC's controllers in their slots, as XInput's state.
+#[cfg(windows)]
+struct Controllers(queqiao_input::XInputPads);
+
+#[cfg(windows)]
+impl Controllers {
+    fn load() -> Option<Controllers> {
+        queqiao_input::XInputPads::load().map(Controllers)
+    }
+
+    /// Reads the slots below `limit`: those with a controller every time, the empty ones only when `look` (asking one
+    /// takes a while).
+    fn read(&mut self, readings: &mut [Option<GamepadState>; SLOTS], limit: u8, look: bool) {
+        for (slot, reading) in readings.iter_mut().enumerate().take(usize::from(limit)) {
+            if reading.is_some() || look {
+                *reading = self.0.read(slot as u8);
+            }
+        }
+    }
+}
+
+/// This Mac's controllers in their slots, as XInput's state (the framework's objects stay on the thread that made them).
+#[cfg(target_os = "macos")]
+struct Controllers(queqiao_input::GameControllers);
+
+#[cfg(target_os = "macos")]
+impl Controllers {
+    fn load() -> Option<Controllers> {
+        queqiao_input::GameControllers::load().map(Controllers)
+    }
+
+    /// Reads the slots below `limit`, after finding the controllers connected and gone since when `look`.
+    fn read(&mut self, readings: &mut [Option<GamepadState>; SLOTS], limit: u8, look: bool) {
+        if look {
+            self.0.look();
+        }
+        for (slot, reading) in readings.iter_mut().enumerate().take(usize::from(limit)) {
+            *reading = self.0.read(slot as u8);
+        }
+    }
+}
+
 /// The thread that reads this PC's controllers and sends them.
 pub(crate) struct PadThread {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     handle: Option<std::thread::JoinHandle<u32>>,
 }
 
 impl PadThread {
-    /// Starts reading for an agent that takes `limit` controllers, sending through `sender`; None where this PC has no
-    /// XInput (or off Windows).
-    #[cfg(windows)]
+    /// Starts reading for an agent that takes `limit` controllers, sending through `sender`; None where this PC cannot
+    /// read its controllers (no XInput, or Linux).
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn start(sender: queqiao_transport::TrackSender, limit: u8) -> Option<PadThread> {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::{Duration, Instant};
 
         const READ_EVERY: Duration = Duration::from_millis(4);
-        /// Empty slots are asked this seldom (asking one takes a while).
+        /// New controllers are looked for this seldom (Windows: asking an empty slot takes a while).
         const LOOK_FOR_NEW: Duration = Duration::from_secs(1);
 
-        let pads = queqiao_input::XInputPads::load()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let limit = limit.min(MAX_GAMEPADS);
+        // The controllers are loaded on the thread (macOS: its objects are its own); it says whether they could be.
+        let (loaded, has_loaded) = std::sync::mpsc::sync_channel(1);
         let handle = std::thread::Builder::new()
             .name("game controllers".into())
             .spawn(move || {
+                let Some(mut pads) = Controllers::load() else {
+                    let _ = loaded.send(false);
+                    return 0;
+                };
+                let _ = loaded.send(true);
                 let mut forwarder = Forwarder::default();
                 let mut readings: [Option<GamepadState>; SLOTS] = [None; SLOTS];
                 let mut next_look = Instant::now();
@@ -132,12 +181,7 @@ impl PadThread {
                     if look {
                         next_look = Instant::now() + LOOK_FOR_NEW;
                     }
-                    for (slot, reading) in readings.iter_mut().enumerate().take(usize::from(limit))
-                    {
-                        if reading.is_some() || look {
-                            *reading = pads.read(slot as u8);
-                        }
-                    }
+                    pads.read(&mut readings, limit, look);
                     let in_front = queqiao_input::foreground_is_ours();
                     for message in forwarder.step(&readings, in_front, limit) {
                         sender.send_data(message.encode());
@@ -148,19 +192,23 @@ impl PadThread {
                 sent
             })
             .ok()?;
+        if !has_loaded.recv().unwrap_or(false) {
+            let _ = handle.join();
+            return None;
+        }
         Some(PadThread {
             stop,
             handle: Some(handle),
         })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub(crate) fn start(_sender: queqiao_transport::TrackSender, _limit: u8) -> Option<PadThread> {
         None
     }
 
     /// Stops reading: how many messages went.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn stop(mut self) -> u32 {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.handle
@@ -169,14 +217,14 @@ impl PadThread {
             .unwrap_or(0)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub(crate) fn stop(self) -> u32 {
         0
     }
 }
 
 /// A session that ends another way (an error) stops the thread too.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Drop for PadThread {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);

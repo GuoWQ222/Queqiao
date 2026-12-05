@@ -964,7 +964,7 @@ pub(crate) fn run_session(
     }
     window.check_menu_item(MENU_ON_TOP, on_top);
     // The picture fitted to the window, or at its own size, as it was left with this PC.
-    if saved.actual_size == Some(true) && !cfg!(target_os = "macos") {
+    if saved.actual_size == Some(true) {
         window.set_picture_scale(PictureScale::Actual);
     }
     show_picture_scale(&window);
@@ -1207,7 +1207,7 @@ pub(crate) fn run_session(
     let mut tabs_test: (u8, Instant, u8) = (0, Instant::now(), 0);
     // Tests (--actual-size-test): the step, since when, all well so far, the input sent before the bar was used, the
     // part shown's left before the track was clicked.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let mut actual_test: (u8, Instant, bool, u32, u32) = (0, Instant::now(), true, 0, 0);
     // Events for the session window's next turn, as if they were its own: the session's choices in the screens' own
     // windows' control centers (detached.rs), and the tabs test's.
@@ -2384,20 +2384,13 @@ pub(crate) fn run_session(
                         None
                     }
                     // The picture at its own size in the window as it is (scroll bars where it is larger), or fitted to it.
-                    // A Mac's window: the window at the picture's size, as before.
                     MENU_ACTUAL_SIZE | MENU_FIT_WINDOW => {
-                        if cfg!(target_os = "macos") {
-                            if id == MENU_ACTUAL_SIZE {
-                                window.set_client_size(picture_size.0, picture_size.1);
-                            }
+                        window.set_picture_scale(if id == MENU_ACTUAL_SIZE {
+                            PictureScale::Actual
                         } else {
-                            window.set_picture_scale(if id == MENU_ACTUAL_SIZE {
-                                PictureScale::Actual
-                            } else {
-                                PictureScale::Fit
-                            });
-                            show_picture_scale(&window);
-                        }
+                            PictureScale::Fit
+                        });
+                        show_picture_scale(&window);
                         None
                     }
                     MENU_MICROPHONE => {
@@ -2805,8 +2798,8 @@ pub(crate) fn run_session(
             };
         }
         // Tests: the picture at its own size in a window smaller than it, its scroll bar used, then fitted again; a step
-        // every 1.5 s once a picture shows.
-        #[cfg(windows)]
+        // every 1.5 s once a picture shows (Windows and macOS).
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(folder) = options.actual_size_test.as_ref()
             && first_picture_after.is_some()
             && picture_size.0 > 0
@@ -2848,10 +2841,13 @@ pub(crate) fn run_session(
                     ));
                     picture("viewer_actual_size.bmp", lines);
                     actual_test.3 = stats.inputs_sent;
-                    let dragged = window.scroll_bar_for_test(Some(200));
+                    // 200 px, or a fifth of the window in a small one (a small picture's thumb is long: taken to the
+                    // track's end there would leave no track beside it for the next step's click).
+                    let distance = (placed.area.0 / 5).min(200) as i32;
+                    let dragged = window.scroll_bar_for_test(Some(distance));
                     actual_test.2 &= dragged;
                     lines.push(format!(
-                        "actual size test: the bottom bar's thumb dragged 200 px {dragged}"
+                        "actual size test: the bottom bar's thumb dragged {distance} px {dragged}"
                     ));
                 }
                 3 => {
@@ -4310,7 +4306,7 @@ pub(crate) fn run_session(
                                 if pads.is_some() {
                                     "go there while this viewer is in front"
                                 } else {
-                                    "cannot be read (no XInput here)"
+                                    "cannot be read here (no XInput, or Linux)"
                                 }
                             ));
                         }

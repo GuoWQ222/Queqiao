@@ -9,8 +9,15 @@
 //! - Mouse: positions in the drawing area's pixels (points times the screen's scale), buttons, the wheel (precise
 //!   deltas of a trackpad added up into notches). The game mouse holds the pointer still and hidden
 //!   (CGAssociateMouseAndMouseCursorPosition) and sends the mouse's own movement.
-//! - The window: full screen (macOS's own, in a space of its own), resizable, 1:1 through `set_client_size`, always on
-//!   top, opacity, files dropped on it, the boss key (a system-wide key: Carbon's hot keys, which need no permission).
+//! - The window: full screen (macOS's own, in a space of its own), resizable, always on top, opacity, files dropped on
+//!   it, the boss key (a system-wide key: Carbon's hot keys, which need no permission).
+//! - The picture fitted to the window, or at its own size (crate::view, as on Windows and Linux: one of that PC's pixels
+//!   to one of this screen's, the window keeping its size): centred where it is smaller, cropped where it is larger,
+//!   with thin scroll bars along the bottom and the right, in the same colours and as thick in points as the others
+//!   are at 100 %. The bars are drawn by the presenter with the picture (present.rs, metal.rs: rectangles over the
+//!   black beside it) and used here: the state is the window's (`State`), the main thread follows the mouse over them
+//!   (a thumb dragged, the track clicked, the wheel or a trackpad over a bar; none of it reaches that PC) and asks for
+//!   the picture again, the session's loop places it (`placement`) and the pointer maps through the part shown.
 //! - The control center opens from the session bar (overlay.rs) as on Linux, a window of the GUI (desktop).
 
 use std::cell::{Cell, RefCell};
@@ -27,9 +34,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo,
-    NSEvent, NSEventPhase, NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardTypeFileURL,
-    NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+    NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSFloatingWindowLevel,
+    NSNormalWindowLevel, NSPasteboardTypeFileURL, NSResponder, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
@@ -42,6 +50,10 @@ use super::{Hwnd, Rect, Result};
 use crate::mac_keys::{KeyMapper, Wheel, modifier_change};
 use crate::model::WindowEvent;
 use crate::panel::PanelItem;
+use crate::view::{
+    Axis, BarPress, PictureScale, Placement, SCROLL_BAR_INSET, SCROLL_BAR_THICKNESS,
+    SCROLL_BAR_WHEEL_STEP, ScrollBars, Span, place, scroll_bars,
+};
 
 /// What the main thread learns of the window and the session's loop takes (each behind the one lock).
 pub(super) struct Shared {
@@ -70,6 +82,221 @@ struct State {
     pointer: Option<(i32, i32)>,
     /// The session bar's commands not yet taken (`pump`).
     bar: Vec<u16>,
+    /// How the picture fills the drawing area (crate::view), the picture's size as last placed, the part shown's top
+    /// left (at its own size), a scroll bar's thumb being dragged (its bar, how far into the thumb), the bar under the
+    /// pointer, and whether the pointer is over the bars (the arrow there, not that PC's pointer).
+    picture_scale: PictureScale,
+    picture: (u32, u32),
+    scroll: (u32, u32),
+    scroll_drag: Option<(Axis, i32)>,
+    scroll_hover: Option<Axis>,
+    on_bars: bool,
+    /// Scrolling over a bar under a whole pixel (a trackpad's), kept for the next event.
+    bar_wheel_rest: (f64, f64),
+    /// The mouse buttons (a bit each, by the protocol's number) pressed on the picture: their moves and release are
+    /// that PC's; and those pressed on the bars, whose release is theirs.
+    held: u8,
+    taken: u8,
+}
+
+/// What a picture's drawing takes from the window (present.rs, metal.rs): the drawing area's size (pixels), where
+/// the picture goes in it, whether it is fitted, and the scroll bars' rectangles with their colours (0xRRGGBB), drawn
+/// after the picture.
+pub(super) struct Scene {
+    pub(super) area: (u32, u32),
+    pub(super) placement: Placement,
+    pub(super) fitted: bool,
+    pub(super) bars: Vec<(Span, u32)>,
+}
+
+impl State {
+    /// The scroll bars as the window is now (crate::view::scroll_bars), in the drawing area's pixels: as thick in
+    /// points as the other systems' are at 100 %.
+    fn scroll_bars(&self) -> ScrollBars {
+        let pixels = |points: u32| (f64::from(points) * self.scale.max(1.0)).round() as u32;
+        scroll_bars(
+            self.size,
+            self.picture,
+            self.picture_scale,
+            self.scroll,
+            pixels(SCROLL_BAR_THICKNESS),
+            pixels(SCROLL_BAR_INSET),
+        )
+    }
+
+    /// Where the picture is drawn now (its area: the drawing area beside the scroll bars).
+    fn placement(&self) -> Placement {
+        let bars = self.scroll_bars();
+        place(
+            self.picture,
+            bars.shown,
+            self.picture_scale,
+            bars.keep(self.scroll),
+        )
+    }
+
+    /// The picture's size as it is placed now (a new one moves the bars).
+    fn set_picture(&mut self, picture: (u32, u32)) {
+        if self.picture != picture {
+            self.picture = picture;
+            self.scrolled();
+        }
+    }
+
+    /// After a change of size, picture or scale: the part shown kept within the picture, a drag or a lit bar ended
+    /// where its bar went.
+    fn scrolled(&mut self) {
+        let bars = self.scroll_bars();
+        self.scroll = bars.keep(self.scroll);
+        if self
+            .scroll_drag
+            .is_some_and(|(axis, _)| bars.bar(axis).is_none())
+        {
+            self.scroll_drag = None;
+        }
+        if self
+            .scroll_hover
+            .is_some_and(|axis| bars.bar(axis).is_none())
+        {
+            self.scroll_hover = None;
+        }
+        if bars.across.is_none() && bars.down.is_none() {
+            self.on_bars = false;
+        }
+    }
+
+    fn scroll_of(&self, axis: Axis) -> u32 {
+        match axis {
+            Axis::Across => self.scroll.0,
+            Axis::Down => self.scroll.1,
+        }
+    }
+
+    /// The part shown along `axis` moved to `value` (kept within the picture); the picture drawn again if it moved.
+    fn scroll_to(&mut self, axis: Axis, value: i64) {
+        let Some(bar) = self.scroll_bars().bar(axis) else {
+            return;
+        };
+        let value = value.clamp(0, i64::from(bar.range)) as u32;
+        let at = match axis {
+            Axis::Across => &mut self.scroll.0,
+            Axis::Down => &mut self.scroll.1,
+        };
+        if std::mem::replace(at, value) != value {
+            self.repaint = true;
+        }
+    }
+
+    /// A mouse button (the protocol's number) pressed or let go at `x`, `y` (the drawing area's pixels): true where
+    /// the scroll bars take it (then it is not that PC's). A press on a bar or their corner with none held on the
+    /// picture is theirs: the left button takes the thumb or moves the part shown most of a window towards it; its
+    /// release is theirs too, a thumb's drag ending with the left button's.
+    fn bar_button(&mut self, button: u8, down: bool, x: i32, y: i32) -> bool {
+        let bit = 1u8 << button.min(7);
+        if !down {
+            let dragged = button == 0 && self.scroll_drag.take().is_some();
+            if dragged {
+                self.repaint = true;
+            }
+            let taken = self.taken & bit != 0;
+            self.taken &= !bit;
+            return dragged || taken;
+        }
+        if self.held != 0 || self.game_mouse {
+            return false;
+        }
+        let bars = self.scroll_bars();
+        let Some(under) = bars.under(x, y) else {
+            return false;
+        };
+        self.taken |= bit;
+        if button == 0
+            && let Some(bar) = under.and_then(|axis| bars.bar(axis))
+        {
+            match bar.press(x, y, self.scroll_of(bar.axis)) {
+                BarPress::Thumb(grab) => {
+                    self.scroll_drag = Some((bar.axis, grab));
+                    self.repaint = true;
+                }
+                BarPress::Page(to) => self.scroll_to(bar.axis, i64::from(to)),
+            }
+        }
+        true
+    }
+
+    /// The pointer at `x`, `y` (the drawing area's pixels): true where the scroll bars take it (a thumb dragged, or
+    /// over a bar with no button held on the picture); the bar under it lit.
+    fn bar_motion(&mut self, x: i32, y: i32) -> bool {
+        let bars = self.scroll_bars();
+        if let Some((axis, grab)) = self.scroll_drag {
+            if let Some(bar) = bars.bar(axis) {
+                self.scroll_to(axis, i64::from(bar.drag(x, y, grab)));
+            }
+            self.on_bars = true;
+            return true;
+        }
+        let under = if self.held != 0 || self.game_mouse {
+            None
+        } else {
+            bars.under(x, y)
+        };
+        let hover = under.flatten();
+        if std::mem::replace(&mut self.scroll_hover, hover) != hover {
+            self.repaint = true;
+        }
+        self.on_bars = under.is_some();
+        self.on_bars
+    }
+
+    /// The pointer left the drawing area: no bar lit.
+    fn bar_leave(&mut self) {
+        if self.scroll_hover.take().is_some() {
+            self.repaint = true;
+        }
+        self.on_bars = false;
+    }
+
+    /// A scroll by `dx`, `dy` (macOS's deltas: a trackpad's in points when `precise`, else a wheel's lines) at `x`,
+    /// `y`: true where it is over the scroll bars, whose part shown it moves (a notch as far as on the other systems,
+    /// a trackpad's points as they are; up and down over the bottom bar moves across, sideways always does); over the
+    /// picture it is that PC's.
+    fn bar_wheel(&mut self, x: i32, y: i32, (dx, dy): (f64, f64), precise: bool) -> bool {
+        if self.held != 0 || self.game_mouse {
+            return false;
+        }
+        let Some(under) = self.scroll_bars().under(x, y) else {
+            return false;
+        };
+        let scale = self.scale.max(1.0);
+        let unit = if precise {
+            scale
+        } else {
+            f64::from(SCROLL_BAR_WHEEL_STEP) * scale
+        };
+        // Positive deltas bring what is above and left into view: the part shown moves towards the picture's start.
+        self.bar_wheel_rest.0 -= dx * unit;
+        self.bar_wheel_rest.1 -= dy * unit;
+        let take = |rest: &mut f64| {
+            let whole = rest.trunc();
+            *rest -= whole;
+            whole as i64
+        };
+        let (across, down) = (
+            take(&mut self.bar_wheel_rest.0),
+            take(&mut self.bar_wheel_rest.1),
+        );
+        let (across, down) = if under == Some(Axis::Across) {
+            (across + down, 0)
+        } else {
+            (across, down)
+        };
+        for (axis, moved) in [(Axis::Across, across), (Axis::Down, down)] {
+            if moved != 0 {
+                self.scroll_to(axis, i64::from(self.scroll_of(axis)) + moved);
+            }
+        }
+        true
+    }
 }
 
 impl Shared {
@@ -132,6 +359,27 @@ impl Shared {
     /// A command of the session bar (overlay.rs), as the menu gives it (`pump` takes it).
     pub(super) fn bar_command(&self, id: u16) {
         self.lock().bar.push(id);
+    }
+
+    /// Where a picture of `picture` pixels is drawn now (fitted, or a part at its own size beside the scroll bars).
+    fn placement(&self, picture: (u32, u32)) -> Placement {
+        let mut state = self.lock();
+        state.set_picture(picture);
+        state.placement()
+    }
+
+    /// How a picture of `picture` pixels is drawn now: its place and the scroll bars with it (one look at the state,
+    /// so the two agree).
+    pub(super) fn scene(&self, picture: (u32, u32)) -> Scene {
+        let mut state = self.lock();
+        state.set_picture(picture);
+        let bars = state.scroll_bars();
+        Scene {
+            area: state.size,
+            placement: state.placement(),
+            fitted: state.picture_scale == PictureScale::Fit,
+            bars: bars.paint(state.scroll_hover, state.scroll_drag.map(|(axis, _)| axis)),
+        }
     }
 }
 
@@ -266,7 +514,9 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            self.ivars().shared.lock().pointer = None;
+            let mut state = self.ivars().shared.lock();
+            state.pointer = None;
+            state.bar_leave();
         }
 
         #[unsafe(method(cursorUpdate:))]
@@ -276,19 +526,22 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
+            let place = self.place(event);
             let shared = &self.ivars().shared;
             let mut state = shared.lock();
             if event.phase().contains(NSEventPhase::Began) {
                 state.wheel.begin();
+                state.bar_wheel_rest = (0.0, 0.0);
             }
-            let (vertical, horizontal) = state.wheel.scroll(
-                event.scrollingDeltaX(),
-                event.scrollingDeltaY(),
-                event.hasPreciseScrollingDeltas(),
-            );
-            for (delta, horizontal) in [(vertical, false), (horizontal, true)] {
-                if delta != 0 {
-                    state.events.push(WindowEvent::Wheel { delta, horizontal });
+            // Over a scroll bar it moves the part shown; over the picture it is that PC's.
+            let deltas = (event.scrollingDeltaX(), event.scrollingDeltaY());
+            let precise = event.hasPreciseScrollingDeltas();
+            if !state.bar_wheel(place.0, place.1, deltas, precise) {
+                let (vertical, horizontal) = state.wheel.scroll(deltas.0, deltas.1, precise);
+                for (delta, horizontal) in [(vertical, false), (horizontal, true)] {
+                    if delta != 0 {
+                        state.events.push(WindowEvent::Wheel { delta, horizontal });
+                    }
                 }
             }
         }
@@ -397,6 +650,25 @@ define_class!(
     }
 );
 
+/// Tests: a mouse event of `kind` at `at` (the window's points) in the window `number`, as AppKit makes them.
+fn mouse_event(kind: NSEventType, at: NSPoint, number: isize) -> Option<Retained<NSEvent>> {
+    // SAFETY: NSEvent's class method, each argument of the type it takes (the graphics context unused: nil).
+    unsafe {
+        msg_send![
+            NSEvent::class(),
+            mouseEventWithType: kind,
+            location: at,
+            modifierFlags: NSEventModifierFlags(0),
+            timestamp: 0.0f64,
+            windowNumber: number,
+            context: None::<&AnyObject>,
+            eventNumber: 0isize,
+            clickCount: 1isize,
+            pressure: 1.0f32
+        ]
+    }
+}
+
 /// The other mouse buttons' numbers as the protocol's: 2 middle, 3 back, 4 forward.
 fn other_button(number: isize) -> Option<u8> {
     match number {
@@ -434,6 +706,18 @@ impl SessionView {
     fn button(&self, event: &NSEvent, button: u8, down: bool) {
         let place = self.place(event);
         let mut state = self.ivars().shared.lock();
+        // On a scroll bar: its own (a thumb's drag ends with the left button).
+        if state.bar_button(button, down, place.0, place.1) {
+            drop(state);
+            self.apply_cursor();
+            return;
+        }
+        let bit = 1u8 << button.min(7);
+        if down {
+            state.held |= bit;
+        } else {
+            state.held &= !bit;
+        }
         if !state.game_mouse {
             state.events.push(WindowEvent::MouseMove {
                 x: place.0,
@@ -460,10 +744,13 @@ impl SessionView {
             }
         } else {
             state.pointer = Some(place);
-            state.events.push(WindowEvent::MouseMove {
-                x: place.0,
-                y: place.1,
-            });
+            // Over a scroll bar, or dragging its thumb: the bar's.
+            if !state.bar_motion(place.0, place.1) {
+                state.events.push(WindowEvent::MouseMove {
+                    x: place.0,
+                    y: place.1,
+                });
+            }
         }
         drop(state);
         self.apply_cursor();
@@ -485,12 +772,15 @@ impl SessionView {
         }
         state.size = size;
         state.scale = scale;
+        // The scroll bars where the new size puts them.
+        state.scrolled();
     }
 
-    /// The cursor over the window: hidden, that PC's shape, or the arrow.
+    /// The cursor over the window: hidden, that PC's shape, or the arrow (always over the scroll bars).
     fn apply_cursor(&self) {
         let ivars = self.ivars();
-        if ivars.hidden.get() || ivars.held.get() {
+        let on_bars = ivars.shared.lock().on_bars;
+        if ivars.held.get() || (ivars.hidden.get() && !on_bars) {
             let mut empty = ivars.empty.borrow_mut();
             if empty.is_none() {
                 *empty = ns_cursor(&RemoteCursor::invisible());
@@ -498,6 +788,8 @@ impl SessionView {
             if let Some(cursor) = empty.as_ref() {
                 cursor.set();
             }
+        } else if on_bars {
+            NSCursor::arrowCursor().set();
         } else if let Some(cursor) = ivars.cursor.borrow().as_ref() {
             cursor.set();
         } else {
@@ -628,6 +920,15 @@ impl Window {
                 send_shortcuts: false,
                 pointer: None,
                 bar: Vec::new(),
+                picture_scale: PictureScale::Fit,
+                picture: (0, 0),
+                scroll: (0, 0),
+                scroll_drag: None,
+                scroll_hover: None,
+                on_bars: false,
+                bar_wheel_rest: (0.0, 0.0),
+                held: 0,
+                taken: 0,
             }),
         });
         let title = title.to_string();
@@ -1060,7 +1361,8 @@ impl Window {
         self.opacity.get()
     }
 
-    /// Makes the drawing area `width` x `height` pixels (1:1 with the picture; not while full screen).
+    /// Makes the drawing area `width` x `height` pixels (the size kept from the last session, tests; not while full
+    /// screen).
     pub fn set_client_size(&self, width: u32, height: u32) {
         if self.is_full_screen() {
             return;
@@ -1164,23 +1466,75 @@ impl Window {
         std::mem::take(&mut self.shared.lock().events)
     }
 
-    /// A Mac's window always fits the picture to it (crate::view): its "Actual size" makes the window the picture's
-    /// size instead (the session window's menu).
-    pub fn picture_scale(&self) -> crate::view::PictureScale {
-        crate::view::PictureScale::Fit
+    /// How the picture fills the window (crate::view): fitted to it, or at its own size.
+    pub fn picture_scale(&self) -> PictureScale {
+        self.shared.lock().picture_scale
     }
 
-    /// Kept fitted (see [`Window::picture_scale`]).
-    pub fn set_picture_scale(&self, _scale: crate::view::PictureScale) {}
+    /// The picture fitted to the window, or at its own size (one of that PC's pixels to one of this screen's), with
+    /// scroll bars where it is larger than the window. The window keeps its size.
+    pub fn set_picture_scale(&self, scale: PictureScale) {
+        let mut state = self.shared.lock();
+        if std::mem::replace(&mut state.picture_scale, scale) != scale {
+            state.scroll = (0, 0);
+            state.scroll_drag = None;
+            state.scrolled();
+            state.repaint = true;
+        }
+    }
 
-    /// Where a picture of `picture` pixels is drawn: fitted to the window's drawing area.
-    pub fn placement(&self, picture: (u32, u32)) -> crate::view::Placement {
-        crate::view::place(
-            picture,
-            self.client_size(),
-            crate::view::PictureScale::Fit,
-            (0, 0),
-        )
+    /// Where a picture of `picture` pixels is drawn now: the presenter draws it so, and the pointer's moves map back
+    /// through it (its area: the drawing area beside the scroll bars).
+    pub fn placement(&self, picture: (u32, u32)) -> Placement {
+        self.shared.placement(picture)
+    }
+
+    /// Tests: the control center's item `id` chosen, as the control center gives it (the window's menu command).
+    pub fn choose_for_test(&self, id: u16) {
+        self.shared.push(WindowEvent::Menu(id));
+    }
+
+    /// Tests: the scroll bar along the bottom used as the mouse does (mouse events as AppKit gives them, handled by
+    /// the window's view as the mouse's are): its thumb taken at its middle and moved `moved` pixels to the right, or
+    /// (None) a click on its track right of the thumb. False without the bar.
+    pub fn scroll_bar_for_test(&self, moved: Option<i32>) -> bool {
+        let (bar, scale) = {
+            let state = self.shared.lock();
+            (state.scroll_bars().across, state.scale.max(1.0))
+        };
+        let Some(bar) = bar else {
+            return false;
+        };
+        let y = (bar.thumb.top + bar.thumb.bottom()) as i32 / 2;
+        let x = match moved {
+            Some(_) => (bar.thumb.left + bar.thumb.right()) as i32 / 2,
+            None => (bar.thumb.right() + bar.track.right()) as i32 / 2,
+        };
+        let mut steps = vec![(NSEventType::LeftMouseDown, x)];
+        if let Some(moved) = moved {
+            steps.extend((1..=4).map(|step| (NSEventType::LeftMouseDragged, x + moved * step / 4)));
+        }
+        steps.push((NSEventType::LeftMouseUp, x + moved.unwrap_or(0)));
+        let native = self.native.clone();
+        on_main_sync(move |mtm| {
+            let native = native.get(mtm);
+            let number = native.window.windowNumber();
+            for (kind, x) in steps {
+                // The drawing area's pixels as the window's points (AppKit's: from its bottom left).
+                let point = NSPoint::new(f64::from(x) / scale, f64::from(y) / scale);
+                let at = native.view.convertPoint_toView(point, None);
+                let Some(event) = mouse_event(kind, at, number) else {
+                    return false;
+                };
+                match kind {
+                    NSEventType::LeftMouseDown => native.view.button(&event, 0, true),
+                    NSEventType::LeftMouseUp => native.view.button(&event, 0, false),
+                    _ => native.view.moved(&event),
+                }
+            }
+            true
+        })
+        .unwrap_or(false)
     }
 
     /// The drawing area's size in pixels.

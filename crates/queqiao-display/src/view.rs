@@ -329,6 +329,31 @@ impl ScrollBars {
             scroll.1.min(self.down.map_or(0, |bar| bar.range)),
         )
     }
+
+    /// The bars as rectangles to fill, in order (for a presenter that draws them with the picture): the tracks and
+    /// their corner in the track's colour, then each thumb in its shade (dragged, under the pointer, or neither).
+    pub fn paint(&self, hover: Option<Axis>, drag: Option<Axis>) -> Vec<(Span, u32)> {
+        let mut fills: Vec<(Span, u32)> = [
+            self.across.map(|bar| bar.track),
+            self.down.map(|bar| bar.track),
+            self.corner,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|span| (span, SCROLL_BAR_TRACK))
+        .collect();
+        for bar in [self.across, self.down].into_iter().flatten() {
+            let shade = if drag == Some(bar.axis) {
+                SCROLL_BAR_THUMB_DRAGGED
+            } else if hover == Some(bar.axis) {
+                SCROLL_BAR_THUMB_HOVER
+            } else {
+                SCROLL_BAR_THUMB
+            };
+            fills.push((bar.thumb, shade));
+        }
+        fills
+    }
 }
 
 /// The thumb on a track `track` pixels long for a view of `view` of `view + range` picture pixels, the part shown at
@@ -611,6 +636,49 @@ mod tests {
         // Beside the thumb: 900 pixels further (nine tenths of the 1000 shown), within the range.
         assert_eq!(bar.press(800, 795, 0), BarPress::Page(900));
         assert_eq!(bar.press(800, 795, 900), BarPress::Page(1000));
+    }
+
+    #[test]
+    fn bars_painted_tracks_first_then_thumbs_in_their_shades() {
+        // Fitted: nothing to paint.
+        let none = scroll_bars((1000, 800), (2240, 1400), PictureScale::Fit, (0, 0), 12, 3);
+        assert!(none.paint(None, None).is_empty());
+        let both = scroll_bars(
+            (1000, 800),
+            (2240, 1400),
+            PictureScale::Actual,
+            (0, 0),
+            12,
+            3,
+        );
+        let (across, down) = (both.across.unwrap(), both.down.unwrap());
+        // Two tracks and their corner, then the thumbs over them.
+        assert_eq!(
+            both.paint(None, None),
+            vec![
+                (across.track, SCROLL_BAR_TRACK),
+                (down.track, SCROLL_BAR_TRACK),
+                (both.corner.unwrap(), SCROLL_BAR_TRACK),
+                (across.thumb, SCROLL_BAR_THUMB),
+                (down.thumb, SCROLL_BAR_THUMB),
+            ]
+        );
+        // The one under the pointer lighter; the one dragged lighter still, whatever is under the pointer.
+        let painted = both.paint(Some(Axis::Down), Some(Axis::Across));
+        assert_eq!(painted[3], (across.thumb, SCROLL_BAR_THUMB_DRAGGED));
+        assert_eq!(painted[4], (down.thumb, SCROLL_BAR_THUMB_HOVER));
+        let painted = both.paint(Some(Axis::Across), Some(Axis::Across));
+        assert_eq!(painted[3].1, SCROLL_BAR_THUMB_DRAGGED);
+        // One bar: its track and thumb only.
+        let wide = scroll_bars(
+            (1000, 800),
+            (2240, 700),
+            PictureScale::Actual,
+            (0, 0),
+            12,
+            3,
+        );
+        assert_eq!(wide.paint(None, None).len(), 2);
     }
 
     #[test]

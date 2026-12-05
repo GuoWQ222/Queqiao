@@ -1,7 +1,9 @@
 //! The session picture drawn by the GPU on macOS: a CAMetalLayer in the session window, and a shader that turns the
 //! decoder's planes (NV12 and P010 4:2:0, 8- and 16-bit 4:4:4; BT.709 limited range, as the encoders make them) into
 //! RGB, scaled to the window with its aspect kept and black bars around (as yuv.rs does on the CPU, the same
-//! coefficients). The layer waits for the screen's refresh (display sync), with at most three pictures on their way.
+//! coefficients), or a part of it at its own size (crate::view: the window's placement, each of that PC's pixels on
+//! one of the drawable's), the window's scroll bars then drawn over the black beside it in the same pass. The layer
+//! waits for the screen's refresh (display sync), with at most three pictures on their way.
 //!
 //! Pictures in memory are written into textures of their own (three sets, so the one written is never one the GPU
 //! still reads); a decoder's CVPixelBuffer is read where it lies through a CVMetalTextureCache.
@@ -34,11 +36,13 @@ use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
 use super::main_loop::on_main_sync;
 use super::present::Planes;
-use super::window::Native;
+use super::window::{Native, Scene};
 use super::{Error, Result};
+use crate::view::Span;
 use crate::yuv::Layout;
 
-/// The shader: a triangle over the whole viewport (the picture's place in the window), its colour from the planes.
+/// The shader: a triangle over the whole viewport (the picture's place in the window), its colour from the planes
+/// (the part of them `origin` and `extent` say, in the textures' 0..1), or one colour (a scroll bar's rectangle).
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -57,10 +61,15 @@ vertex Out queqiao_vertex(uint id [[vertex_id]]) {
 }
 
 struct Params {
+    // The colour of a rectangle (planes 0).
+    float4 colour;
+    // The part of the planes drawn: its top left and size, in the textures' 0..1.
+    float2 origin;
+    float2 extent;
     // What a sample's normalised value is multiplied by to give 8-bit code values (255 for 8 bits; 16-bit samples
     // with 10 bits in their high bits: 65535 / 256).
     float scale;
-    // 2: luma and one plane of U V pairs; 3: luma, U and V planes.
+    // 2: luma and one plane of U V pairs; 3: luma, U and V planes; 0: none, the colour.
     uint planes;
 };
 
@@ -69,11 +78,15 @@ fragment float4 queqiao_fragment(Out in [[stage_in]],
                                  texture2d<float> first [[texture(1)]],
                                  texture2d<float> second [[texture(2)]],
                                  constant Params& p [[buffer(0)]]) {
+    if (p.planes == 0) {
+        return p.colour;
+    }
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float y = luma.sample(s, in.uv).r * p.scale;
+    float2 uv = p.origin + in.uv * p.extent;
+    float y = luma.sample(s, uv).r * p.scale;
     float2 c = p.planes == 2
-        ? first.sample(s, in.uv).rg * p.scale
-        : float2(first.sample(s, in.uv).r, second.sample(s, in.uv).r) * p.scale;
+        ? first.sample(s, uv).rg * p.scale
+        : float2(first.sample(s, uv).r, second.sample(s, uv).r) * p.scale;
     // BT.709, limited range.
     float l = (y - 16.0) / 219.0;
     float u = (c.x - 128.0) / 224.0;
@@ -83,11 +96,15 @@ fragment float4 queqiao_fragment(Out in [[stage_in]],
 }
 "#;
 
-/// The shader's parameters (as `Params`).
+/// The shader's parameters (as `Params`: Metal's float4 aligns the struct to 16 bytes, so 48 bytes in all).
 #[repr(C)]
 struct Params {
+    colour: [f32; 4],
+    origin: [f32; 2],
+    extent: [f32; 2],
     scale: f32,
     planes: u32,
+    padding: [u32; 2],
 }
 
 type Device = ProtocolObject<dyn MTLDevice>;
@@ -209,13 +226,13 @@ impl MetalPresenter {
         self.native.clone()
     }
 
-    /// Draws a picture in memory of `size` into the window's drawing area `area` (pixels).
+    /// Draws a picture in memory of `size` into the window's drawing area as `scene` places it.
     pub(super) fn show(
         &mut self,
         picture: &Planes,
         layout: Layout,
         size: (u32, u32),
-        area: (u32, u32),
+        scene: &Scene,
     ) -> Result<()> {
         let (width, height) = (size.0 as usize, size.1 as usize);
         let index = self.next;
@@ -273,7 +290,7 @@ impl MetalPresenter {
             Layout::P010 | Layout::Yuv444P16 => 65535.0 / 256.0,
             _ => 255.0,
         };
-        let buffer = self.draw(&planes, scale, size, area)?;
+        let buffer = self.draw(&planes, scale, scene)?;
         self.slots[index].in_use = buffer;
         Ok(())
     }
@@ -283,7 +300,7 @@ impl MetalPresenter {
         &mut self,
         buffer: &CVPixelBuffer,
         size: (u32, u32),
-        area: (u32, u32),
+        scene: &Scene,
     ) -> Result<()> {
         let format = CVPixelBufferGetPixelFormatType(buffer);
         #[allow(non_upper_case_globals)]
@@ -302,6 +319,12 @@ impl MetalPresenter {
         };
         if CVPixelBufferGetPlaneCount(buffer) != 2 {
             return Err(Error::from("a pixel buffer without two planes"));
+        }
+        // The picture at the buffer's top left (the part shown is counted in its pixels).
+        if CVPixelBufferGetWidthOfPlane(buffer, 0) < size.0 as usize
+            || CVPixelBufferGetHeightOfPlane(buffer, 0) < size.1 as usize
+        {
+            return Err(Error::from("a pixel buffer smaller than its picture"));
         }
         if self.cache.is_none() {
             let mut cache: *mut CVMetalTextureCache = std::ptr::null_mut();
@@ -355,7 +378,7 @@ impl MetalPresenter {
             })
             .collect::<Result<_>>()?;
         let planes: Vec<&Texture> = textures.iter().map(|t| &**t).collect();
-        let drawn = self.draw(&planes, scale, size, area)?;
+        let drawn = self.draw(&planes, scale, scene)?;
         // The buffer's textures held until the GPU has read them; earlier ones let go once done.
         self.held.retain(|(_, buffer)| {
             !matches!(
@@ -394,16 +417,15 @@ impl MetalPresenter {
             .ok_or_else(|| Error::from(format!("no {width}x{height} texture")))
     }
 
-    /// Draws `planes` into the next drawable at the picture's place in `area`; the command buffer (None when the
-    /// window has no drawable now: the picture is skipped).
+    /// Draws `planes` into the next drawable, of the drawing area's size, as `scene` places the picture, then the
+    /// scroll bars; the command buffer (None when the window has no drawable now: the picture is skipped).
     fn draw(
         &mut self,
         planes: &[&Texture],
         scale: f32,
-        size: (u32, u32),
-        area: (u32, u32),
+        scene: &Scene,
     ) -> Result<Option<Retained<CommandBuffer>>> {
-        let area = (area.0.max(1), area.1.max(1));
+        let area = (scene.area.0.max(1), scene.area.1.max(1));
         let drawable_size = CGSize::new(f64::from(area.0), f64::from(area.1));
         if self.layer.drawableSize() != drawable_size {
             self.layer.setDrawableSize(drawable_size);
@@ -430,19 +452,25 @@ impl MetalPresenter {
         let encoder = buffer
             .renderCommandEncoderWithDescriptor(&pass)
             .ok_or_else(|| Error::from("no render encoder"))?;
-        let place = crate::desktop::fit(size, area);
         encoder.setRenderPipelineState(&self.pipeline);
-        encoder.setViewport(MTLViewport {
-            originX: f64::from(place.left),
-            originY: f64::from(place.top),
-            width: f64::from(place.right - place.left),
-            height: f64::from(place.bottom - place.top),
-            znear: 0.0,
-            zfar: 1.0,
-        });
-        let params = Params {
+        // The part shown, in the textures' 0..1: the picture's pixels over the luma texture's (the picture at its top
+        // left: a decoder's buffer may be a little larger than its picture).
+        let placement = &scene.placement;
+        let texels = (
+            planes[0].width().max(1) as f32,
+            planes[0].height().max(1) as f32,
+        );
+        let source = placement.source;
+        let picture = Params {
+            colour: [0.0; 4],
+            origin: [source.left as f32 / texels.0, source.top as f32 / texels.1],
+            extent: [
+                source.width as f32 / texels.0,
+                source.height as f32 / texels.1,
+            ],
             scale,
             planes: if planes.len() == 2 { 2 } else { 3 },
+            padding: [0; 2],
         };
         // SAFETY: the textures and parameters match the shader's arguments; the third texture is the second again
         // for two planes (every argument bound).
@@ -450,18 +478,56 @@ impl MetalPresenter {
             encoder.setFragmentTexture_atIndex(Some(planes[0]), 0);
             encoder.setFragmentTexture_atIndex(Some(planes[1]), 1);
             encoder.setFragmentTexture_atIndex(Some(planes[planes.len() - 1]), 2);
-            encoder.setFragmentBytes_length_atIndex(
-                NonNull::from(&params).cast(),
-                std::mem::size_of::<Params>(),
-                0,
-            );
-            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+        }
+        draw_into(&encoder, placement.dest, &picture);
+        // The scroll bars (at its own size and larger than the window), over the black beside the picture.
+        for (span, colour) in &scene.bars {
+            let [_, red, green, blue] = colour.to_be_bytes();
+            let bar = Params {
+                colour: [
+                    f32::from(red) / 255.0,
+                    f32::from(green) / 255.0,
+                    f32::from(blue) / 255.0,
+                    1.0,
+                ],
+                origin: [0.0; 2],
+                extent: [0.0; 2],
+                scale: 0.0,
+                planes: 0,
+                padding: [0; 2],
+            };
+            draw_into(&encoder, *span, &bar);
         }
         encoder.endEncoding();
         let drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         buffer.presentDrawable(drawable);
         buffer.commit();
         Ok(Some(buffer))
+    }
+}
+
+/// One triangle over the rectangle `span` of the drawable (pixels from its top left), coloured by the shader with
+/// `params` (nothing for an empty rectangle).
+fn draw_into(encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>, span: Span, params: &Params) {
+    if span.width == 0 || span.height == 0 {
+        return;
+    }
+    encoder.setViewport(MTLViewport {
+        originX: f64::from(span.left),
+        originY: f64::from(span.top),
+        width: f64::from(span.width),
+        height: f64::from(span.height),
+        znear: 0.0,
+        zfar: 1.0,
+    });
+    // SAFETY: the parameters are the shader's `Params` (the same layout), copied by Metal at once.
+    unsafe {
+        encoder.setFragmentBytes_length_atIndex(
+            NonNull::from(params).cast(),
+            std::mem::size_of::<Params>(),
+            0,
+        );
+        encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
     }
 }
 

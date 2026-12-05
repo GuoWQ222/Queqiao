@@ -161,10 +161,11 @@ pub(crate) struct Options {
     /// added screen's tab closed; each step as that PC tells it (`screen tabs test: PASS`); a picture of the window
     /// with the added screen shown is put in this folder (viewer_tabs.bmp).
     pub(crate) screen_tabs_test: Option<PathBuf>,
-    /// Tests (Windows): the window made smaller than the picture, "Actual size (1:1)" chosen (the picture cropped,
-    /// scroll bars beside it), the bottom bar's thumb dragged and its track clicked (the part shown moves, nothing goes
-    /// to that PC), then "Fit the window" (`actual size test: PASS`); pictures of the window in this folder.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Tests (Windows and macOS): the window made smaller than the picture, "Actual size (1:1)" chosen (the picture
+    /// cropped, scroll bars beside it), the bottom bar's thumb dragged and its track clicked as the mouse does (the
+    /// part shown moves, nothing goes to that PC), then "Fit the window" (`actual size test: PASS`); pictures of the
+    /// window in this folder (viewer_actual_size.bmp, viewer_actual_size_scrolled.bmp).
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) actual_size_test: Option<PathBuf>,
     /// Tests: this many seconds of drawing steps far faster than a person's, then off (annotate.rs's Flood).
     pub(crate) annotate_flood: Option<u64>,
