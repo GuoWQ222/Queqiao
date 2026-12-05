@@ -44,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +60,15 @@ private val WHEEL_TAP = 8.dp
 /** The buttons' grey, see-through over the picture, and pressed. */
 private val BUTTON = Color(0x99808080)
 private val BUTTON_PRESSED = Color(0xCCA0A0A0)
+
+/**
+ * The on-screen buttons' sizes (the user, 2026-12-05: smaller, so that they are not pressed by mistake and leave more
+ * of the picture to tap; about a remote-desktop app's own, a button an eighth of a landscape phone's height): the round
+ * buttons at Android's smallest touch target, the wheel a narrow strip a little over a quarter of that height.
+ */
+private val KEY = 48.dp
+private val WHEEL = DpSize(32.dp, 112.dp)
+private val WHEEL_THUMB = DpSize(24.dp, 40.dp)
 
 /** Which part of a drawn mouse is marked: its left or right button, its wheel, or none. */
 enum class MousePart { Left, Right, Middle, None }
@@ -84,11 +94,11 @@ fun BoxScope.MouseButtons(engine: Engine, viewOnly: Boolean, landscape: Boolean)
             .testTag("mouse_buttons"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundMouseKey(MousePart.Left, stringResource(R.string.mouse_left), "mouse_left") { down ->
+        RoundMouseKey(MousePart.Left, stringResource(R.string.mouse_left), "mouse_left", KEY) { down ->
             if (send) engine.button("left", down)
         }
-        Grip(Modifier.width(36.dp)) { pair += it }
-        RoundMouseKey(MousePart.Right, stringResource(R.string.mouse_right), "mouse_right") { down ->
+        Grip(Modifier.size(28.dp)) { pair += it }
+        RoundMouseKey(MousePart.Right, stringResource(R.string.mouse_right), "mouse_right", KEY) { down ->
             if (send) engine.button("right", down)
         }
     }
@@ -101,24 +111,25 @@ fun BoxScope.MouseButtons(engine: Engine, viewOnly: Boolean, landscape: Boolean)
             .offset { IntOffset(side.x.roundToInt(), side.y.roundToInt()) },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Grip(Modifier.size(64.dp, 28.dp)) { side += it }
+        Grip(Modifier.size(KEY, 24.dp)) { side += it }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RoundMouseKey(MousePart.Middle, stringResource(R.string.mouse_middle), "mouse_middle") { down ->
+            RoundMouseKey(MousePart.Middle, stringResource(R.string.mouse_middle), "mouse_middle", KEY) { down ->
                 if (send) engine.button("middle", down)
             }
-            Spacer(Modifier.width(10.dp))
-            WheelStrip(stringResource(R.string.mouse_wheel)) { delta -> if (send) engine.wheel(delta) }
+            Spacer(Modifier.width(8.dp))
+            WheelStrip(stringResource(R.string.mouse_wheel), WHEEL.height, WHEEL.width, WHEEL_THUMB) { delta ->
+                if (send) engine.wheel(delta)
+            }
         }
     }
 }
 
-/** Where a group of buttons is moved from: dots on nothing, so the buttons themselves only press. */
+/** Where a group of buttons is moved from ([modifier] gives its size): dots on nothing, so the buttons only press. */
 @Composable
 private fun Grip(modifier: Modifier, onDrag: (Offset) -> Unit) {
     val drag by rememberUpdatedState(onDrag)
     Box(
         modifier
-            .size(36.dp, 36.dp)
             .pointerInput(Unit) {
                 detectDragGestures { change, amount ->
                     change.consume()
@@ -126,7 +137,7 @@ private fun Grip(modifier: Modifier, onDrag: (Offset) -> Unit) {
                 }
             },
         contentAlignment = Alignment.Center,
-    ) { Text("⋮⋮", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp) }
+    ) { Text("⋮⋮", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp) }
 }
 
 /** A round mouse button: down while the finger is on it, up when it lifts (or leaves it). */
@@ -195,22 +206,29 @@ fun MouseGlyph(part: MousePart, modifier: Modifier) {
 
 /**
  * The wheel: a strip with a thumb that follows the finger. A drag scrolls (up rolls it away from the person: the page
- * goes up; 120 per [WHEEL_NOTCH]); a tap on the upper or lower half is one notch that way.
+ * goes up; 120 per [WHEEL_NOTCH]); a tap on the upper or lower half is one notch that way. [width] and [thumbSize]: the
+ * strip's width and its thumb's size (the virtual mouse's panel keeps the larger ones).
  */
 @Composable
-fun WheelStrip(label: String, height: Dp = 200.dp, onWheel: (Int) -> Unit) {
+fun WheelStrip(
+    label: String,
+    height: Dp = 200.dp,
+    width: Dp = 48.dp,
+    thumbSize: DpSize = DpSize(40.dp, 72.dp),
+    onWheel: (Int) -> Unit,
+) {
     val wheel by rememberUpdatedState(onWheel)
     var thumb by remember { mutableFloatStateOf(0f) }
     Box(
         Modifier
-            .size(48.dp, height)
-            .clip(RoundedCornerShape(14.dp))
+            .size(width, height)
+            .clip(RoundedCornerShape(width * 0.3f))
             .background(BUTTON)
             .semantics { contentDescription = label }
             .pointerInput(Unit) {
                 val notch = WHEEL_NOTCH.toPx()
                 val tap = WHEEL_TAP.toPx()
-                val travel = (size.height - 72.dp.toPx()) / 2
+                val travel = (size.height - thumbSize.height.toPx()) / 2
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
@@ -240,16 +258,22 @@ fun WheelStrip(label: String, height: Dp = 200.dp, onWheel: (Int) -> Unit) {
         Column(
             Modifier
                 .offset { IntOffset(0, thumb.roundToInt()) }
-                .size(40.dp, 72.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(thumbSize)
+                .clip(RoundedCornerShape(thumbSize.width * 0.3f))
                 .background(Q.Night.copy(alpha = 0.55f))
-                .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
+                .border(
+                    if (thumbSize.width < 32.dp) 1.5.dp else 2.dp,
+                    Color.White.copy(alpha = 0.85f),
+                    RoundedCornerShape(thumbSize.width * 0.3f),
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceEvenly,
         ) {
-            Text("▲", color = Q.Gold, fontSize = 13.sp)
-            Box(Modifier.size(8.dp).clip(CircleShape).background(Q.Gold))
-            Text("▼", color = Q.Gold, fontSize = 13.sp)
+            // The arrows and the dot in proportion to the thumb (13 sp and 8 dp in a 72 dp one), legible at 8 sp.
+            val arrow = (thumbSize.height.value * 13f / 72f).coerceAtLeast(8f).sp
+            Text("▲", color = Q.Gold, fontSize = arrow, lineHeight = arrow)
+            Box(Modifier.size(thumbSize.height * (8f / 72f)).clip(CircleShape).background(Q.Gold))
+            Text("▼", color = Q.Gold, fontSize = arrow, lineHeight = arrow)
         }
     }
 }

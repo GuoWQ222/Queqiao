@@ -398,6 +398,11 @@ Status (this file records what is done as it lands):
   - Agent: an encode error within 10 s of a size change goes back to the last size that encoded and tells the viewer
     (the Android app says it in the phone's language) instead of ending the session (`SizeTrial` in session.rs).
   The emulator test starts with a size left on trial and checks the session starts at the PC's own size and says so.
+- 2026-12-05: Android's on-screen mouse buttons ("Mouse pointer" with mouse buttons shown) smaller (the user: they
+  were pressed by mistake and covered taps on the picture; another app's screenshot as the reference): round buttons
+  of 48 dp instead of 64 (Android's smallest touch target), the wheel a 32 x 112 dp strip instead of 48 x 200 with a
+  24 x 40 dp thumb, the grips smaller to match. The virtual mouse's panel keeps its sizes. The emulator test checks
+  the sizes and keeps a picture (mouse_buttons).
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

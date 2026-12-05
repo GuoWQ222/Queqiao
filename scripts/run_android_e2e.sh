@@ -90,9 +90,9 @@ pids+=($!)
 adb shell am instrument -w -e server "10.0.2.2:$port" -e pin "$pin" -e user tester -e password "$password" \
     -e device "$device" -e sensor_turn 1 com.queqiao.app.test/androidx.test.runner.AndroidJUnitRunner \
     > "$out/instrument.txt" 2>&1
-for name in login sign_up devices session size_trial_told landscape edge_swipe edge_swipe_bars_shown gesture_zoomed rail_tab \
-    rail_tab_left rail_tab_top portrait controls controls_display super_screen controls_network relay_choices \
-    relay_always held_landscape sensor_landscape after failure; do
+for name in login sign_up devices session size_trial_told mouse_buttons landscape edge_swipe edge_swipe_bars_shown \
+    gesture_zoomed rail_tab rail_tab_left rail_tab_top portrait controls controls_display super_screen controls_network \
+    relay_choices relay_always held_landscape sensor_landscape after failure; do
     adb exec-out run-as com.queqiao.app cat "files/test_pictures/$name.png" > "$out/$name.png" 2> /dev/null
     head -c 4 "$out/$name.png" 2> /dev/null | grep -q PNG || rm -f "$out/$name.png"
 done

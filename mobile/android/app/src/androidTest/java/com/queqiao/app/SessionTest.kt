@@ -12,7 +12,9 @@ import android.view.MotionEvent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -27,6 +29,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
@@ -561,6 +564,12 @@ class SessionTest {
         press("rail_controls")
         rule.waitUntil(5_000) { !rule.exists("mode_mouse") }
         Thread.sleep(300)
+        // The mouse's buttons on the screen, their smaller sizes (the user, 2026-12-05: the larger ones were pressed by
+        // mistake and covered the picture).
+        rule.waitUntil(5_000) { rule.exists("mouse_left") && rule.exists("mouse_wheel") }
+        rule.onNodeWithTag("mouse_left").assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+        rule.onNodeWithTag("mouse_wheel").assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(112.dp)
+        picture("mouse_buttons")
         // 13 One finger moved right.
         touch.down(0, at(0.55f, 0.5f))
         touch.glide(400, 0 to (at(0.55f, 0.5f) to at(0.75f, 0.5f)))
