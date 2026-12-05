@@ -184,8 +184,8 @@ enum Command {
     /// The bandwidth estimate starts again from this (the bitrate the encoder gets, bit/s).
     ResetBitrate(u64),
     /// After a network change, or a new relay choice: gather on these (the server connection's address now, the
-    /// session's servers, the relay choice).
-    Regather(IpAddr, IceServers, RelayChoice),
+    /// session's servers, the relay choice). Boxed: the servers are the largest thing a command carries, and rare.
+    Regather(IpAddr, Box<IceServers>, RelayChoice),
     RestartOffer,
     RestartAnswer(String),
     AcceptRestart(String),
@@ -859,7 +859,7 @@ impl Peer {
         self.relay_given
             .store(servers.turn.is_some(), Ordering::Relaxed);
         let relay = self.relay_choice();
-        self.command(Command::Regather(local_ip, servers, relay));
+        self.command(Command::Regather(local_ip, Box::new(servers), relay));
     }
 
     /// The viewer's relay switch and choice of relay server for the next gathering (the user, 2026-11-29: its control
@@ -2543,7 +2543,7 @@ impl Network {
                 self.fec_tx = (on && !off).then(fec::Sender::new);
             }
             Command::Regather(local_ip, servers, relay) => {
-                match self.regather(local_ip, servers, &relay) {
+                match self.regather(local_ip, *servers, &relay) {
                     Ok(()) => {
                         let _ = self.events.send(PeerEvent::Regathered);
                     }

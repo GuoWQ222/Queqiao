@@ -173,6 +173,7 @@ pub enum AccountEvent {
         turn: Option<TurnAccess>,
         backups: Vec<TurnAccess>,
         punch: Option<PunchSettings>,
+        carrier_stun: Vec<String>,
     },
     /// Agent: help requests are open under this help ID.
     HelpOpen(String),
@@ -1422,6 +1423,7 @@ impl Signaling for SessionSignal<'_> {
                     turn,
                     backups,
                     punch,
+                    carrier_stun,
                 }) => {
                     // A report may go for each session the server asked one of (`report_path`).
                     let punch = punch.unwrap_or_default();
@@ -1455,11 +1457,17 @@ impl Signaling for SessionSignal<'_> {
                         Some(address) => Some(resolve(&address)?),
                         None => None,
                     };
+                    // One whose name does not resolve is left out, as a backup relay is.
+                    let carrier_stun = carrier_stun
+                        .iter()
+                        .filter_map(|address| resolve(address).ok())
+                        .collect();
                     break Ok(IceServers {
                         stun,
                         turn,
                         backups,
                         punch,
+                        carrier_stun,
                     });
                 }
                 Some(AccountEvent::Closed(reason)) => break Err(Error(reason)),

@@ -16,6 +16,14 @@
 //!
 //! Meanwhile the router is asked for a port to the socket (`portmap`: UPnP, NAT-PMP or PCP); one that came in time,
 //! at a public address, is offered as a server-reflexive candidate too, and kept as long as the socket is used.
+//!
+//! A STUN server on one carrier's addresses (`IceServers::carrier_stun`) may see the socket at another public address:
+//! a site on several lines whose router picks the line by the destination's carrier (found 2026-12-05: an office on
+//! China Telecom and China Mobile, the relays saw only its Telecom address, and a phone on Mobile went through a relay
+//! where another product went direct over the Mobile line). Each such address is offered as a server-reflexive
+//! candidate of its own. Their requests leave first, before the relay's and the NAT's, so that the order the NAT
+//! numbers those in (which the punching predicts from) stays as it was, and they are no part of what the NAT is taken
+//! to do.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -122,6 +130,20 @@ pub(crate) fn gather(
     for (index, probe) in probes.iter_mut().enumerate() {
         probe.next_send = started + PROBE_GAP * (index as u32 + 1);
     }
+    // The carrier STUN servers: asked at once, before anything else leaves (see above).
+    let mut carriers: Vec<Binding> = if relay_only || !host.is_ipv4() {
+        Vec::new()
+    } else {
+        servers
+            .carrier_stun
+            .iter()
+            .filter(|server| server.is_ipv4())
+            .map(|server| Binding::new(*server))
+            .collect()
+    };
+    for carrier in &mut carriers {
+        carrier.send_if_due(socket, Instant::now());
+    }
     let mut rest_done_at: Option<Instant> = None;
     let mut buffer = vec![0u8; 2048];
     loop {
@@ -155,6 +177,9 @@ pub(crate) fn gather(
         for probe in &mut probes {
             probe.send_if_due(socket, now);
         }
+        for carrier in &mut carriers {
+            carrier.send_if_due(socket, now);
+        }
         let turn_done = turns.iter().any(|(client, _)| client.relayed.is_some())
             || (queue.is_empty() && turns.iter().all(|(client, _)| client.failure.is_some()));
         let binding_done = binding
@@ -163,7 +188,10 @@ pub(crate) fn gather(
         if turn_done && binding_done && rest_done_at.is_none() {
             rest_done_at = Some(now);
         }
-        let probes_done = probes.iter().all(|probe| probe.mapped.is_some())
+        let probes_done = probes
+            .iter()
+            .chain(&carriers)
+            .all(|probe| probe.mapped.is_some())
             || rest_done_at.is_some_and(|at| now >= at + NAT_GRACE);
         if (turn_done && binding_done && probes_done) || now >= deadline {
             break;
@@ -183,6 +211,7 @@ pub(crate) fn gather(
         .chain(
             probes
                 .iter()
+                .chain(&carriers)
                 .filter(|probe| probe.mapped.is_none() && probe.tries < 5)
                 .map(|probe| Some(probe.next_send)),
         )
@@ -201,7 +230,11 @@ pub(crate) fn gather(
                 {
                     continue;
                 }
-                if probes.iter_mut().any(|probe| probe.accept(from, packet)) {
+                if probes
+                    .iter_mut()
+                    .chain(&mut carriers)
+                    .any(|probe| probe.accept(from, packet))
+                {
                     continue;
                 }
                 if let Some((client, _)) =
@@ -290,6 +323,31 @@ pub(crate) fn gather(
             .is_some_and(|binding| binding.mapped.is_none())
         {
             notes.push("no answer from the STUN server".into());
+        }
+        for carrier in &carriers {
+            match carrier.mapped {
+                Some(mapped)
+                    if mapped != host
+                        && mapped.is_ipv4()
+                        && !candidates
+                            .iter()
+                            .any(|candidate| candidate.addr() == mapped) =>
+                {
+                    candidates.push(Candidate::server_reflexive(mapped, host, "udp").map_err(err)?);
+                    notes.push(format!(
+                        "candidate server-reflexive {mapped} (carrier STUN server {})",
+                        carrier.server
+                    ));
+                }
+                Some(mapped) => notes.push(format!(
+                    "carrier STUN server {}: the same address, {mapped}",
+                    carrier.server
+                )),
+                None => notes.push(format!(
+                    "no answer from carrier STUN server {}",
+                    carrier.server
+                )),
+            }
         }
     }
     let mapping = match &asking {

@@ -2014,11 +2014,19 @@ impl Hub {
                 {
                     connection.report_credits = (connection.report_credits + 1).min(4);
                 }
+                // The carrier STUN servers as the operator set them (`queqiao-server carrier-stun`).
+                let carrier_stun = self
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.carrier_stun().ok())
+                    .unwrap_or_default();
                 let _ = sender.send(Outgoing::Message(ServerMessage::IceServers {
                     stun,
                     turn,
                     backups,
                     punch: Some(punch),
+                    carrier_stun,
                 }));
             }
             ClientMessage::GetUpdate { name } => {

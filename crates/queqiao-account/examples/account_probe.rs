@@ -606,16 +606,28 @@ fn main() {
                 .session(&dev_a.id, Role::Agent, "relay-probe")
                 .ice_servers(None);
             match servers {
-                Ok(servers) => match servers.turn {
-                    Some(turn) => {
-                        relay::checks(&mut probe, &turn);
-                        // A logout ends the program's relay credentials as well as its saved login.
-                        viewer_d.send(queqiao_account::ClientMessage::Logout);
-                        std::thread::sleep(Duration::from_millis(500));
-                        relay::revoked(&mut probe, &turn);
+                Ok(servers) => {
+                    // The carrier STUN servers (`queqiao-server carrier-stun`): as many as QQ_PROBE_CARRIER_STUN says,
+                    // when it is set. Only their number is shown.
+                    let wanted = std::env::var("QQ_PROBE_CARRIER_STUN")
+                        .ok()
+                        .and_then(|count| count.parse::<usize>().ok());
+                    probe.check(
+                        "carrier STUN servers as the server set them",
+                        wanted.is_none_or(|count| servers.carrier_stun.len() == count),
+                        format!("{} sent", servers.carrier_stun.len()),
+                    );
+                    match servers.turn {
+                        Some(turn) => {
+                            relay::checks(&mut probe, &turn);
+                            // A logout ends the program's relay credentials as well as its saved login.
+                            viewer_d.send(queqiao_account::ClientMessage::Logout);
+                            std::thread::sleep(Duration::from_millis(500));
+                            relay::revoked(&mut probe, &turn);
+                        }
+                        None => probe.check("server offers a relay", false, "no TURN server"),
                     }
-                    None => probe.check("server offers a relay", false, "no TURN server"),
-                },
+                }
                 Err(error) => probe.check("relay credentials for a logged-in device", false, error),
             }
         }

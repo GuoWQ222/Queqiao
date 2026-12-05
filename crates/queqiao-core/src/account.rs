@@ -402,6 +402,12 @@ pub enum ServerMessage {
         /// `features::PUNCH` (punching on, no reports).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         punch: Option<PunchSettings>,
+        /// host:port of STUN servers on one carrier's addresses each (China Telecom, Unicom or Mobile only), as the
+        /// server's operator set them (`queqiao-server carrier-stun`); none from servers before. A PC on several lines
+        /// whose router picks the line by the destination's carrier shows each its address on that carrier's line,
+        /// which the relays (on every carrier's routes at once) never see.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        carrier_stun: Vec<String>,
     },
     /// Something the person should know.
     Notice {
@@ -627,9 +633,12 @@ mod tests {
         // An earlier server's IceServers has no backups; an earlier program reads a new one (it ignores them).
         let earlier = r#"{"type":"ice_servers","stun":"198.51.100.7:3478","turn":null}"#;
         match serde_json::from_str::<ServerMessage>(earlier).unwrap() {
-            ServerMessage::IceServers { backups, punch, .. } => {
-                assert!(backups.is_empty() && punch.is_none())
-            }
+            ServerMessage::IceServers {
+                backups,
+                punch,
+                carrier_stun,
+                ..
+            } => assert!(backups.is_empty() && punch.is_none() && carrier_stun.is_empty()),
             other => panic!("{other:?}"),
         }
         let access = TurnAccess {
@@ -658,10 +667,26 @@ mod tests {
                 rounds: 2,
                 reports: true,
             }),
+            carrier_stun: Vec::new(),
         };
         let text = serde_json::to_string(&new).unwrap();
         assert!(text.contains("\"backups\""));
+        // No carrier STUN servers: nothing said of them (the message is the earlier one).
+        assert!(!text.contains("carrier_stun"));
         assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), new);
+        let carriers = ServerMessage::IceServers {
+            stun: None,
+            turn: None,
+            backups: Vec::new(),
+            punch: None,
+            carrier_stun: vec!["198.51.100.9:3478".into(), "203.0.113.9:3478".into()],
+        };
+        let text = serde_json::to_string(&carriers).unwrap();
+        assert!(text.contains(r#""carrier_stun":["198.51.100.9:3478","203.0.113.9:3478"]"#));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&text).unwrap(),
+            carriers
+        );
         let rtts = ClientMessage::RelayRtts {
             rtts: vec![RelayRtt {
                 relay: "198.51.100.7:3478".into(),

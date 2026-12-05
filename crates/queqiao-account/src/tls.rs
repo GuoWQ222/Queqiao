@@ -260,11 +260,13 @@ pub(crate) fn run(
                         turn,
                         backups,
                         punch,
+                        carrier_stun,
                     }) => AccountEvent::IceServers {
                         stun,
                         turn,
                         backups,
                         punch,
+                        carrier_stun,
                     },
                     Ok(ServerMessage::HelpOpen { help_id }) => AccountEvent::HelpOpen(help_id),
                     Ok(ServerMessage::HelpClosed { reason }) => AccountEvent::HelpClosed(reason),

@@ -228,6 +228,36 @@ impl Store {
         Ok(())
     }
 
+    /// The STUN servers on one carrier's addresses each (`queqiao-server carrier-stun`), host:port, in the order set.
+    pub fn carrier_stun(&self) -> Result<Vec<String>, String> {
+        let value: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'carrier_stun'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(value
+            .unwrap_or_default()
+            .split(' ')
+            .filter(|address| !address.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    pub fn set_carrier_stun(&self, servers: &[String]) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO settings (name, value) VALUES ('carrier_stun', ?1)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![servers.join(" ")],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// One session's path report counted (today, its NAT kinds, method, how long to direct in steps); counts older
     /// than `PATH_STATS_DAYS` go.
     pub fn record_path(&self, report: &PathReport) -> Result<(), String> {
@@ -1090,6 +1120,16 @@ mod tests {
         };
         store.set_punch_settings(&off).unwrap();
         assert_eq!(store.punch_settings().unwrap(), off);
+        // Carrier STUN servers: none until set, in the order set, none again when set so.
+        assert!(store.carrier_stun().unwrap().is_empty());
+        let carriers = vec![
+            "198.51.100.9:3478".to_string(),
+            "203.0.113.9:3478".to_string(),
+        ];
+        store.set_carrier_stun(&carriers).unwrap();
+        assert_eq!(store.carrier_stun().unwrap(), carriers);
+        store.set_carrier_stun(&[]).unwrap();
+        assert!(store.carrier_stun().unwrap().is_empty());
         let report = |method: &str, ms: u32| PathReport {
             local_nat: "open".into(),
             remote_nat: "linear".into(),

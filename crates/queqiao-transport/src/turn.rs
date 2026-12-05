@@ -38,6 +38,9 @@ pub struct IceServers {
     pub backups: Vec<TurnServer>,
     /// Punching as the server set it (punching on, no limit, no reports from a server before it).
     pub punch: queqiao_core::account::PunchSettings,
+    /// STUN servers on one carrier's addresses each (`ServerMessage::IceServers::carrier_stun`): each may see this PC
+    /// at another public address (its line on that carrier), offered as a candidate of its own.
+    pub carrier_stun: Vec<SocketAddr>,
 }
 
 impl IceServers {

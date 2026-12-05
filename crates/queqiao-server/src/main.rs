@@ -41,6 +41,12 @@
 //! queqiao-server path-stats [--days 30] [--data <folder>]
 //!     Those reports summed: per pair of NAT kinds, how many sessions went direct, how, how long it took. A report holds
 //!     only NAT kinds, the method and a duration; the server keeps counts by day (90 days), never who sent one.
+//! queqiao-server carrier-stun [<host:port>... | none] [--data <folder>]
+//!     On the account server: the STUN servers on one carrier's addresses each (China Telecom, Unicom or Mobile only)
+//!     that sessions ask as well, from the next session on (none until set; without addresses it prints them). A site
+//!     on several lines whose router picks the line by the destination's carrier shows each its address on that line.
+//! queqiao-server stun [--listen 0.0.0.0:3478]
+//!     On such a server: answers STUN Binding requests over UDP and nothing else (see stun_only.rs).
 //! Without arguments it prints its version.
 
 mod cert;
@@ -49,6 +55,7 @@ mod link;
 mod relays;
 mod replica;
 mod store;
+mod stun_only;
 mod turn;
 
 use std::net::{IpAddr, SocketAddr};
@@ -76,6 +83,8 @@ fn main() {
         Some("relay") => relay(&args[1..]),
         Some("punch") => punch(&args[1..]),
         Some("path-stats") => path_stats(&args[1..]),
+        Some("carrier-stun") => carrier_stun(&args[1..]),
+        Some("stun") => stun(&args[1..]),
         _ => {
             println!("{banner}");
             println!(
@@ -110,6 +119,10 @@ fn main() {
                 "       queqiao-server punch [on|off] [--rounds <n, 0: no limit>] [--reports on|off] [--data <folder>]"
             );
             println!("       queqiao-server path-stats [--days 30] [--data <folder>]");
+            println!(
+                "       queqiao-server carrier-stun [<host:port>... | none] [--data <folder>]"
+            );
+            println!("       queqiao-server stun [--listen 0.0.0.0:3478]");
             return;
         }
     };
@@ -253,6 +266,62 @@ fn punch(args: &[String]) -> Result<(), String> {
         }
     );
     Ok(())
+}
+
+/// `carrier-stun`: sets (or prints) the STUN servers on one carrier's addresses each that the sessions ask as well.
+fn carrier_stun(args: &[String]) -> Result<(), String> {
+    let usage = "usage: queqiao-server carrier-stun [<host:port>... | none] [--data <folder>]";
+    let store = Store::open(&data_folder(args)?.join("queqiao.db"))?;
+    // The words that are not --data and its folder.
+    let mut words = Vec::new();
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "--data" => {
+                rest.next();
+            }
+            flag if flag.starts_with("--") => return Err(usage.to_string()),
+            _ => words.push(word.clone()),
+        }
+    }
+    let servers = match words.as_slice() {
+        [] => store.carrier_stun()?,
+        [none] if none == "none" => {
+            store.set_carrier_stun(&[])?;
+            Vec::new()
+        }
+        servers => {
+            for server in servers {
+                let valid = server.rsplit_once(':').is_some_and(|(host, port)| {
+                    !host.is_empty()
+                        && !host.contains(char::is_whitespace)
+                        && port.parse::<u16>().is_ok_and(|port| port != 0)
+                });
+                if !valid {
+                    return Err(format!("{server}: not host:port\n{usage}"));
+                }
+            }
+            store.set_carrier_stun(servers)?;
+            servers.to_vec()
+        }
+    };
+    if servers.is_empty() {
+        println!("carrier STUN servers: none");
+    } else {
+        println!("carrier STUN servers: {}", servers.join(", "));
+    }
+    Ok(())
+}
+
+/// `stun`: a STUN server on one carrier's addresses (stun_only.rs).
+fn stun(args: &[String]) -> Result<(), String> {
+    let listen = match values(args, "--listen").pop() {
+        Some(listen) => listen
+            .parse()
+            .map_err(|_| format!("--listen {listen}: not IP:port"))?,
+        None => SocketAddr::from(([0, 0, 0, 0], 3478)),
+    };
+    stun_only::run(listen)
 }
 
 /// The sessions' anonymous path reports of the last days, summed: per pair of NAT kinds (the viewer's, the agent's),
