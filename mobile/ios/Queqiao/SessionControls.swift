@@ -89,11 +89,15 @@ struct QRailButton: View {
 }
 
 /// A square tile of the control center's quick row: an icon above its label, gold-bordered while on.
+/// A quick tile: a quarter of its row (four to a row, as the Android app's), its icon over its name (two lines where a
+/// quarter of a narrow phone is too little for it); gold while what it stands for is on; `dot`, a state's colour in
+/// its corner (the network's delay).
 struct QTile: View {
     let title: LocalizedStringKey
     let icon: String
     var tint: Color? = nil
     var on = false
+    var dot: Color? = nil
     let id: String
     let action: () -> Void
 
@@ -106,16 +110,23 @@ struct QTile: View {
                     .foregroundColor(on ? Q.gold : (tint ?? Q.nightText))
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 12))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .font(.system(size: 11))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.8)
                     .foregroundColor(on ? Q.gold : Q.nightText)
                     .padding(.horizontal, 4)
             }
-            .frame(width: 76, height: 76)
+            .frame(maxWidth: .infinity)
+            .frame(height: 76)
             .background(on ? Q.nightSelected : Q.nightChip)
-            .cornerRadius(12)
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(on ? Q.gold : Color.clear, lineWidth: 1.5))
+            .overlay(alignment: .topTrailing) {
+                if let dot {
+                    Circle().fill(dot).frame(width: 7, height: 7).padding(7)
+                }
+            }
+            .cornerRadius(14)
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(on ? Q.gold : Color.clear, lineWidth: 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())

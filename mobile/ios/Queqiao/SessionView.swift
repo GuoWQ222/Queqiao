@@ -10,6 +10,7 @@ struct RemoteScreen: UIViewRepresentable {
     let gameMouse: Bool
     let sensitivity: CGFloat
     let coveredBottom: CGFloat
+    let smallWindowAuto: Bool
     let made: (RemoteScreenView) -> Void
 
     func makeUIView(context: Context) -> RemoteScreenView {
@@ -26,6 +27,7 @@ struct RemoteScreen: UIViewRepresentable {
         view.gameMouse = gameMouse
         view.sensitivity = sensitivity
         if view.coveredBottom != coveredBottom { view.coveredBottom = coveredBottom }
+        if view.smallWindowAuto != smallWindowAuto { view.smallWindowAuto = smallWindowAuto }
     }
 
     static func dismantleUIView(_ view: RemoteScreenView, coordinator: ()) {
@@ -100,27 +102,26 @@ struct KeptChoices {
     }
 }
 
-/// The control center's pages: the main page, its four sub-pages, and the network status (opened from More).
+/// The control center's pages, as the Android app's: the main page, and the pages its tiles and rows open.
 private enum ToolsPage {
-    case main, display, security, more, shortcuts, network, superScreen, peripherals
+    case main, display, security, more, shortcuts, network, superScreen, peripherals, screens
 
     var title: LocalizedStringKey {
         switch self {
         case .main: return "Controls"
-        case .display: return "Display"
+        case .display: return "Image quality"
         case .security: return "Security"
         case .more: return "More"
         case .shortcuts: return "Shortcuts"
-        case .network: return "Network status"
+        case .network: return "Network"
         case .superScreen: return "Super Screen"
         case .peripherals: return "Peripherals"
+        case .screens: return "Screens"
         }
     }
 
-    /// Where the back arrow goes.
-    var parent: ToolsPage {
-        self == .network ? .more : .main
-    }
+    /// Where the back arrow goes: every page opens from the main page.
+    var parent: ToolsPage { .main }
 }
 
 /// The session: the PC's picture filling the screen, the quick rail over its edge (on the right with the phone on its
@@ -160,6 +161,8 @@ struct SessionView: View {
     /// A picture size on trial: its check's number (a newer trial or its end makes an older check do nothing).
     @State private var trialCheck = 0
     @Environment(\.scenePhase) private var scenePhase
+    /// The small window opens by itself when the app leaves the screen during a session (the More page; kept; off).
+    @AppStorage("smallWindowAuto") private var smallWindowAuto = false
     @State private var mode = RemoteScreenView.Mode.touch
     /// The PC's sound is not played on the phone.
     @State private var muted = false
@@ -326,7 +329,8 @@ struct SessionView: View {
     /// The Simulator test's views, by ";" (QUEQIAO_TEST_SHOW; nothing sets it on a phone): one every 4 s from 3 s after
     /// the first picture, each pictured by the test: "tools:<page>" (main, display, super, peripherals, shortcuts),
     /// "keyboard:<page>" (input, shortcuts, pc), "mouse" (mouse mode with its buttons), "virtual" (the virtual mouse),
-    /// "files" (the files screen).
+    /// "files" (the files screen), "landscape" and "portrait" (the phone held so, as the Rotate tile does), "small_window" (the Small window tile), "relay_on" ("Always through a relay server" on: kept, so for a views run's last
+    /// step only).
     private static let testViews = ProcessInfo.processInfo.environment["QUEQIAO_TEST_SHOW"]?
         .split(separator: ";").map(String.init) ?? []
 
@@ -373,9 +377,11 @@ struct SessionView: View {
             .onPreferenceChange(ScreenSize.self) { screenSize = $0 }
             RemoteScreen(mode: mode, keyboard: phoneKeyboard, tabletTouch: tabletTouch,
                          virtualMouse: mode == .touch && virtualMouseChoice, gameMouse: gameMouse,
-                         sensitivity: CGFloat(sensitivity), coveredBottom: coveredBottom) { [device] view in
+                         sensitivity: CGFloat(sensitivity), coveredBottom: coveredBottom,
+                         smallWindowAuto: smallWindowAuto && engine.session.stage == "picture") { [device] view in
                 // Zoomed or moved by the fingers: kept for the next session with this PC.
                 view.onZoomed = { zoom, at in KeptChoices(pc: device.id).zoomed(zoom, at) }
+                view.onSmallWindow = { shown in smallWindowChanged(shown) }
                 DispatchQueue.main.async { screenView = view }
             }
             .ignoresSafeArea()
@@ -477,17 +483,43 @@ struct SessionView: View {
     /// sends its sound only when it plays here, until the app is back; then a keyframe at once. The session itself
     /// goes on in the background (the audio background mode keeps the app running while its sound engine runs).
     /// Nothing stays held on the PC meanwhile: controllers at rest, the keyboard panel's keys up.
+    ///
+    /// The small window keeps the picture: while it shows, nothing pauses. One that opens by itself opens as the app
+    /// goes, so the pause waits a moment for it.
     private func phaseChanged(_ phase: ScenePhase) {
         guard engine.session.stage == "picture" || engine.session.stage == "connected" else { return }
         switch phase {
         case .background:
-            engine.pause(true, sound: !muted)
             controllers.release(gone: false)
             presses.releaseAll()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard UIApplication.shared.applicationState == .background, screenView?.smallWindowShown != true
+                else { return }
+                engine.pause(true, sound: !muted)
+            }
         case .active:
             engine.pause(false, sound: !muted)
         default:
             break
+        }
+    }
+
+    /// The small window opened or closed: closed with the app away, the picture pauses as for any time away; opened
+    /// with it away (after the pause), the pictures come again.
+    private func smallWindowChanged(_ shown: Bool) {
+        guard UIApplication.shared.applicationState == .background,
+              engine.session.stage == "picture" || engine.session.stage == "connected" else { return }
+        engine.pause(!shown, sound: !muted)
+    }
+
+    /// The Small window tile: the picture into a small window now (it shows over other apps once this one is left).
+    private func smallWindowNow() {
+        guard RemoteScreenView.smallWindowSupported else {
+            engine.say(NSLocalizedString("This phone has no small window (picture in picture).", comment: ""))
+            return
+        }
+        if screenView?.startSmallWindow() != true {
+            engine.say(NSLocalizedString("The small window cannot open now: it needs the PC's picture first.", comment: ""))
         }
     }
 
@@ -509,6 +541,15 @@ struct SessionView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("stage")
             if stopped {
+                // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
+                // person's tap (the switch stays on for the next sessions).
+                if engine.session.stage == "failed" && engine.session.noRelay {
+                    GoldButton(title: "Connect directly this once") {
+                        engine.connect(device, directOnce: true, filesOnly: engine.filesOnly)
+                    }
+                    .frame(width: 240)
+                    .accessibilityIdentifier("direct_once")
+                }
                 GoldButton(title: "Back") { engine.disconnect() }.frame(width: 200)
             }
         }
@@ -528,6 +569,9 @@ struct SessionView: View {
     private var stageText: String {
         switch engine.session.stage {
         case "failed":
+            if engine.session.noRelay {
+                return NSLocalizedString("No relay server can carry this session now, and “Always through a relay server” is on.", comment: "")
+            }
             return String(format: NSLocalizedString("Could not connect: %@", comment: ""), engine.session.message)
         case "busy":
             // Another device has the PC (the take-over question is asked over this).
@@ -706,7 +750,8 @@ struct SessionView: View {
         case "tools":
             setTools(true)
             let pages: [String: ToolsPage] = ["display": .display, "super": .superScreen, "peripherals": .peripherals,
-                                              "shortcuts": .shortcuts, "network": .network, "more": .more]
+                                              "shortcuts": .shortcuts, "network": .network, "more": .more,
+                                              "screens": .screens, "security": .security]
             page = pages[arg] ?? .main
         case "keyboard":
             keyboardTab = KeyboardTab(rawValue: arg) ?? .pc
@@ -717,6 +762,13 @@ struct SessionView: View {
         case "virtual":
             mode = .touch
             virtualMouseChoice = true
+        case "small_window":
+            smallWindowNow()
+        case "relay_on":
+            engine.chooseRelay(RelayChoice(always: true, server: ""))
+        case "landscape", "portrait":
+            turning = parts[0] == "landscape" ? .landscape : .portrait
+            turning.apply()
         default:
             break
         }
@@ -740,13 +792,14 @@ struct SessionView: View {
     }
 
     /// The quick rail: the magpie (the control center), the keyboard, the desktop (Win+D), the windows (Win+Tab), and
-    /// at its end the chevron that puts it away.
+    /// the chevron that puts it away, evenly spaced along it (the space before, between and after them alike), on the
+    /// right in landscape and along the bottom upright, as the Android app's (the user, 2026-12-06).
     @ViewBuilder private var rail: some View {
         if wide {
-            VStack(spacing: 6) {
-                railButtons
+            VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                hideButton
+                railItems
+                Spacer(minLength: 0)
             }
             .padding(.vertical, 8)
             .frame(width: 68)
@@ -754,8 +807,9 @@ struct SessionView: View {
             .background(Q.night.opacity(0.88).ignoresSafeArea(.container, edges: [.vertical, .trailing]))
         } else {
             HStack(spacing: 0) {
-                railButtons
-                hideButton
+                Spacer(minLength: 0)
+                railItems
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 6)
             .frame(height: 64)
@@ -764,24 +818,29 @@ struct SessionView: View {
         }
     }
 
-    /// The rail's buttons; the keyboard, desktop and windows ones are dimmed while view only (they would send keys).
-    @ViewBuilder private var railButtons: some View {
-        let width: CGFloat? = wide ? 64 : nil
+    /// The rail's buttons and its chevron with the spaces between them; the keyboard, desktop and windows buttons are
+    /// dimmed while view only (they would send keys).
+    @ViewBuilder private var railItems: some View {
         let input = !engine.viewOnly
-        QRailButton(title: "Controls", image: Image("Magpie"), symbol: false, on: tools, width: width,
+        QRailButton(title: "Controls", image: Image("Magpie"), symbol: false, on: tools, width: 64,
                     id: "rail_controls") { setTools(!tools) }
+        Spacer(minLength: 0)
         QRailButton(title: "Keyboard", image: Image(systemName: "keyboard"), symbol: true, on: keyboardPanel,
-                    width: width, id: "rail_keyboard") { toggleKeyboard() }
+                    width: 64, id: "rail_keyboard") { toggleKeyboard() }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
+        Spacer(minLength: 0)
         QRailButton(title: "Desktop", image: Image(systemName: "desktopcomputer"), symbol: true, on: false,
-                    width: width, id: "rail_desktop") { screenView?.combo([Keys.win, Keys.d]) }
+                    width: 64, id: "rail_desktop") { screenView?.combo([Keys.win, Keys.d]) }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
+        Spacer(minLength: 0)
         QRailButton(title: "Windows", image: Image(systemName: "square.grid.2x2"), symbol: true, on: false,
-                    width: width, id: "rail_windows") { screenView?.combo([Keys.win, Keys.tab]) }
+                    width: 64, id: "rail_windows") { screenView?.combo([Keys.win, Keys.tab]) }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
+        Spacer(minLength: 0)
+        hideButton
     }
 
     private var hideButton: some View {
@@ -916,6 +975,7 @@ struct SessionView: View {
         case .network: networkPage
         case .superScreen: superScreenPage
         case .peripherals: peripheralsPage
+        case .screens: screensPage
         }
     }
 
@@ -969,10 +1029,6 @@ struct SessionView: View {
             }
             inputSwitches
             VStack(spacing: 0) {
-                QNavRow(title: "Display", icon: "display", summary: pictureSummary, id: "page_display") {
-                    page = .display
-                }
-                QRowDivider()
                 QNavRow(title: "Security", icon: "lock.shield",
                         summary: NSLocalizedString(privacy ? "Privacy screen on" : "Off", comment: ""),
                         id: "page_security") { page = .security }
@@ -981,9 +1037,6 @@ struct SessionView: View {
             }
             .background(Q.nightChip)
             .cornerRadius(12)
-            QNavRow(title: "Shortcuts", icon: "command", summary: "", id: "page_shortcuts") { page = .shortcuts }
-                .background(Q.nightChip)
-                .cornerRadius(12)
         }
     }
 
@@ -1022,14 +1075,16 @@ struct SessionView: View {
         .cornerRadius(12)
     }
 
-    /// The quick tiles, one row that scrolls sideways when it needs to.
+    /// The quick tiles, three rows of four as the Android app's (the user, 2026-12-06: "like Android"): disconnect,
+    /// turning, sound, view only; Super Screen, the PC's shortcuts, files, the small window; the PC's screens, the
+    /// network (its delay's colour on it), peripherals, image quality.
     private var tiles: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        VStack(spacing: 10) {
             HStack(spacing: 10) {
                 QTile(title: "Disconnect", icon: "power", tint: Q.danger, id: "tile_disconnect") {
                     engine.disconnect()
                 }
-                QTile(title: turning.title, icon: turningIcon, id: "tile_rotate") { turnNext() }
+                QTile(title: turning.title, icon: turningIcon, on: turning != .auto, id: "tile_rotate") { turnNext() }
                 QTile(title: "Sound", icon: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", on: !muted,
                       id: "tile_sound") {
                     muted.toggle()
@@ -1040,16 +1095,35 @@ struct SessionView: View {
                     engine.viewOnly.toggle()
                     if engine.viewOnly { keyboardPanel = false }
                 }
-                QTile(title: "Super Screen", icon: "rectangle.on.rectangle", on: engine.superScreen.on, id: "tile_super") {
-                    page = .superScreen
-                }
-                QTile(title: "Files", icon: "folder", id: "tile_files") {
+            }
+            HStack(spacing: 10) {
+                QTile(title: "Super Screen", icon: "rectangle.on.rectangle", on: engine.superScreen.on,
+                      id: "tile_super") { page = .superScreen }
+                QTile(title: "Shortcuts", icon: "command", id: "tile_shortcuts") { page = .shortcuts }
+                QTile(title: "Files", icon: "arrow.up.arrow.down", id: "tile_files") {
                     setTools(false)
                     filesShown = true
                 }
+                QTile(title: "Small window", icon: "pip.enter", id: "tile_small_window") {
+                    setTools(false)
+                    smallWindowNow()
+                }
+            }
+            HStack(spacing: 10) {
+                QTile(title: "Screen", icon: "display.2", id: "tile_screens") { page = .screens }
+                QTile(title: "Network", icon: "antenna.radiowaves.left.and.right", dot: delayColor,
+                      id: "tile_network") { page = .network }
                 QTile(title: "Peripherals", icon: "gamecontroller", id: "tile_peripherals") { page = .peripherals }
+                QTile(title: "Image quality", icon: "slider.horizontal.3", id: "tile_quality") { page = .display }
             }
         }
+    }
+
+    /// The network tile's dot: the round trip's colour (green under 120 ms, gold under 250, red beyond), none before
+    /// the first figures.
+    private var delayColor: Color? {
+        guard let rtt = engine.figures.rttMs else { return nil }
+        return rtt < 120 ? Q.online : rtt < 250 ? Q.gold : Q.danger
     }
 
     private var turningIcon: String {
@@ -1085,18 +1159,6 @@ struct SessionView: View {
         return mode == .touch
             ? "Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)"
             : "Move the pointer like a touchpad · tap to click · hold to drag"
-    }
-
-    private var qualityName: String {
-        switch quality {
-        case "smooth": return NSLocalizedString("Smooth", comment: "")
-        case "sharp": return NSLocalizedString("Sharp", comment: "")
-        default: return NSLocalizedString("Balanced", comment: "")
-        }
-    }
-
-    private var pictureSummary: String {
-        qualityName + " · " + String(format: NSLocalizedString("%lld fps", comment: ""), fps)
     }
 
     // MARK: The sub-pages
@@ -1136,11 +1198,7 @@ struct SessionView: View {
                     .font(.system(size: 12))
                     .foregroundColor(Q.nightMuted)
             }
-            sectionTitle("Screens").padding(.top, 10)
-            if engine.screenCount > 1 {
-                screensList
-            }
-            Text("Resolution").font(.system(size: 12)).foregroundColor(Q.nightMuted)
+            sectionTitle("Resolution").padding(.top, 10)
             QSegmented(choices: [
                 QChoice(value: "0", title: "PC's own", id: "res_own"),
                 QChoice(value: "1080", title: "1080p", id: "res_1080"),
@@ -1280,9 +1338,21 @@ struct SessionView: View {
     }
 
     /// The PC's screens, one chosen.
+    /// The PC's screens to choose the one shown (the Screen tile's page), with their sizes where the PC said them.
+    private var screensPage: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            screensList
+            Text("The screen shown on this phone. The mark moves as soon as you tap; if that PC cannot show it, the one before comes back and the PC says why.")
+                .font(.system(size: 12))
+                .foregroundColor(Q.nightMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var screensList: some View {
         VStack(spacing: 0) {
-            ForEach(0..<engine.screenCount, id: \.self) { n in
+            // Opened before that PC listed its screens: the one shown.
+            ForEach(0..<max(engine.screenCount, 1), id: \.self) { n in
                 if n > 0 { QRowDivider() }
                 QRadioRow(title: screenTitle(n), selected: engine.currentScreen == n, id: "screen_\(n + 1)") {
                     engine.showScreen(n)
@@ -1330,17 +1400,17 @@ struct SessionView: View {
                         ? LocalizedStringKey("The phone's clipboard is on the PC now")
                         : LocalizedStringKey("The phone's clipboard has no text")
                 }
-                QRowDivider()
-                QNavRow(title: "Network status", icon: "antenna.radiowaves.left.and.right", summary: rttText,
-                        id: "page_network") { page = .network }
-                QRowDivider()
-                QNavRow(title: "Gesture guide", icon: "hand.tap", summary: "", id: "guide_row") { openGuide() }
             }
             .background(Q.nightChip)
             .cornerRadius(12)
             if let note = clipboardNote {
                 Text(note).font(.system(size: 12)).foregroundColor(Q.nightMuted).padding(.horizontal, 4)
             }
+            QSwitchRow(title: "Small window when you leave the app",
+                       caption: "The picture stays on top of other apps; tap it to come back",
+                       isOn: $smallWindowAuto, id: "small_window_auto")
+                .background(Q.nightChip)
+                .cornerRadius(12)
         }
     }
 
@@ -1385,7 +1455,58 @@ struct SessionView: View {
             QSwitchRow(title: "Show these on the picture", isOn: $figuresOverlay, id: "net_overlay")
                 .background(Q.nightChip)
                 .cornerRadius(12)
+            relaySection
         }
+    }
+
+    /// How sessions reach the PC, as the desktop viewer's Network group: always through a relay server (off: direct
+    /// when possible), and which relay server first (Automatic: the account server's choice, the nearest to both with
+    /// room). Kept for the next sessions; this one reconnects with it at once (the core's note says so).
+    private var relaySection: some View {
+        let choice = engine.relayChoice
+        let chinese = Locale.preferredLanguages.first?.hasPrefix("zh") == true
+        // Automatic, the account's relay servers by place, and a chosen one the account no longer offers (to leave it).
+        var options = [("", NSLocalizedString("Automatic", comment: ""))]
+        options += engine.relays.map { relay in
+            let place = chinese ? relay.placeZh : relay.place
+            return (relay.name, place.isEmpty ? relay.name : place)
+        }
+        if !choice.server.isEmpty && !engine.relays.contains(where: { $0.name == choice.server }) {
+            options.append((choice.server, choice.server))
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Relay server")
+            QSwitchRow(title: "Always through a relay server",
+                       caption: "Off: direct when possible, a relay server when not",
+                       isOn: Binding(get: { choice.always }, set: { on in
+                           var next = engine.relayChoice
+                           next.always = on
+                           engine.chooseRelay(next)
+                       }),
+                       id: "relay_always")
+                .background(Q.nightChip)
+                .cornerRadius(12)
+            VStack(spacing: 0) {
+                ForEach(Array(options.enumerated()), id: \.offset) { i, option in
+                    if i > 0 { QRowDivider() }
+                    QRadioRow(title: option.1, selected: choice.server == option.0,
+                              id: option.0.isEmpty ? "relay_auto" : "relay:\(option.0)") {
+                        var next = engine.relayChoice
+                        next.server = option.0
+                        engine.chooseRelay(next)
+                    }
+                }
+            }
+            .background(Q.nightChip)
+            .cornerRadius(12)
+            if engine.relays.isEmpty {
+                Text("This account's server offers no relay servers by name.")
+                    .font(.system(size: 12))
+                    .foregroundColor(Q.nightMuted)
+                    .accessibilityIdentifier("relay_none")
+            }
+        }
+        .onAppear { engine.askRelays() }
     }
 
     private var pathText: String {

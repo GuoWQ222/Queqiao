@@ -122,6 +122,15 @@ struct FilesView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("stage")
             if stopped {
+                // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
+                // person's tap (the switch stays on for the next sessions).
+                if engine.session.stage == "failed" && engine.session.noRelay {
+                    GoldButton(title: "Connect directly this once") {
+                        engine.connect(device, directOnce: true, filesOnly: true)
+                    }
+                    .frame(width: 240)
+                    .accessibilityIdentifier("direct_once")
+                }
                 GoldButton(title: "Back") { engine.disconnect() }.frame(width: 200)
             }
         }
@@ -139,6 +148,9 @@ struct FilesView: View {
     private var stageText: String {
         switch engine.session.stage {
         case "failed":
+            if engine.session.noRelay {
+                return NSLocalizedString("No relay server can carry this session now, and “Always through a relay server” is on.", comment: "")
+            }
             return String(format: NSLocalizedString("Could not connect: %@", comment: ""), engine.session.message)
         case "busy":
             if engine.session.controller.isEmpty {

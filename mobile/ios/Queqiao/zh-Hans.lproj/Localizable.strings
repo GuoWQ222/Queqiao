@@ -83,7 +83,7 @@
 "Resolution" = "分辨率";
 "PC's own" = "电脑原始";
 "Data now: about %lld MB a minute" = "当前流量：约每分钟 %lld MB";
-"Screens" = "显示器";
+"Screens" = "屏幕";
 "The PC's monitors go dark for anyone there; you still see the picture" = "电脑本地显示器变黑，你仍能看到画面";
 "Mute the PC's speakers" = "电脑扬声器静音";
 "Its sound still plays here" = "声音仍在手机上播放";
@@ -111,7 +111,6 @@
 "Next" = "下一步";
 "Got it" = "知道了";
 "View only" = "仅查看";
-"Display" = "显示";
 "Security" = "安全";
 "More" = "更多";
 "Shortcuts" = "快捷操作";
@@ -119,7 +118,6 @@
 "30 fps" = "30 帧";
 "60 fps" = "60 帧";
 "Send the phone's clipboard" = "发送手机剪贴板";
-"Network status" = "网络状态";
 "Files" = "文件";
 "Files (without the desktop)" = "文件传输（不打开桌面）";
 
@@ -253,3 +251,23 @@
 "Files are still on their way: wait for them or cancel them before leaving." = "文件仍在传输中：请等待完成或取消后再离开。";
 "File transfers finished" = "文件传输已结束";
 "%lld of %lld done" = "已完成 %1$lld / %2$lld";
+
+/* Control center as the Android app: tiles, screens, small window, relay server */
+"Image quality" = "画质";
+"Network" = "网络";
+"Screen" = "屏幕";
+"Small window" = "小窗";
+"Small window when you leave the app" = "离开应用时自动进入小窗";
+"The picture stays on top of other apps; tap it to come back" = "画面浮在其他应用上方，点按即可返回";
+"The screen shown on this phone. The mark moves as soon as you tap; if that PC cannot show it, the one before comes back and the PC says why." = "手机上显示的那块屏幕。轻点后标记立即移动；如果那台电脑无法显示它，会回到之前的屏幕，并说明原因。";
+"Relay server" = "中转服务器";
+"Always through a relay server" = "始终经中转服务器";
+"Off: direct when possible, a relay server when not" = "关闭时：能直连就直连，不能时经中转服务器";
+"Automatic" = "自动";
+"This account's server offers no relay servers by name." = "此账号的服务器没有可选的中转服务器。";
+"The session reconnects with it." = "会话将按此重新连接。";
+"It applies from the next session (this one has no relay server)." = "从下一次会话起生效（本次会话没有中转服务器）。";
+"No relay server can carry this session now, and “Always through a relay server” is on." = "现在没有中转服务器能承载此会话，而“始终经中转服务器”已打开。";
+"Connect directly this once" = "这次直接连接";
+"The small window cannot open now: it needs the PC's picture first." = "现在无法打开小窗：需要先有电脑的画面。";
+"This phone has no small window (picture in picture)." = "这部手机不支持小窗（画中画）。";

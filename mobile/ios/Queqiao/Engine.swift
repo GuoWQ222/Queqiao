@@ -35,6 +35,22 @@ struct SessionState: Equatable {
     var controller = ""
     /// The person may take control from `controller` (a device of the account, not asked to already).
     var mayTakeOver = false
+    /// "failed": no relay server could carry it while "always through a relay server" is on (the direct way offered).
+    var noRelay = false
+}
+
+/// How sessions reach the PC (the Network page; kept): always through a relay server, and the relay server asked for
+/// first ("": automatic, the account server's choice).
+struct RelayChoice: Equatable {
+    var always = false
+    var server = ""
+}
+
+/// A relay server the account offers: its name ("beijing") and place in English and Chinese.
+struct RelayServer: Equatable {
+    let name: String
+    let place: String
+    let placeZh: String
 }
 
 /// The session's figures, once a second (as the desktop's card).
@@ -119,6 +135,12 @@ final class Engine: ObservableObject {
     /// The session is for files only (the device's Files): the files screen from the start, no picture, and leaving it
     /// ends the session (as on Android).
     @Published private(set) var filesOnly = false
+    /// How sessions reach the PC (the Network page's relay switch and relay server), kept on the phone.
+    @Published private(set) var relayChoice = RelayChoice(
+        always: UserDefaults.standard.bool(forKey: "relayAlways"),
+        server: UserDefaults.standard.string(forKey: "relayServer") ?? "")
+    /// The relay servers the account offers (`askRelays`).
+    @Published private(set) var relays: [RelayServer] = []
     private(set) var ownDeviceId = ""
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
@@ -144,6 +166,7 @@ final class Engine: ObservableObject {
             DispatchQueue.main.async { self?.pathChanged(seen) }
         }
         pathMonitor.start(queue: DispatchQueue(label: "queqiao-networks"))
+        sendRelayChoice()
         // The saved login, if there is one.
         command(["resume": [String: Any]()])
         // Tests in the Simulator (.github/workflows/ios.yml): a login given as "server|pin|user|password" (simctl passes
@@ -207,8 +230,9 @@ final class Engine: ObservableObject {
     func logOut() { command(["log_out": [String: Any]()]) }
 
     /// A session with `device`; `takeOver`: from the device of the account controlling it (the person confirmed);
-    /// `filesOnly`: for its files, without the picture.
-    func connect(_ device: Device, takeOver: Bool = false, filesOnly: Bool = false) {
+    /// `directOnce`: this once without "always through a relay server" (the person's tap after no relay could carry
+    /// it); `filesOnly`: for its files, without the picture.
+    func connect(_ device: Device, takeOver: Bool = false, directOnce: Bool = false, filesOnly: Bool = false) {
         self.filesOnly = filesOnly
         Files.shared.sessionStarting()
         resetSessionState()
@@ -217,8 +241,23 @@ final class Engine: ObservableObject {
         stream = nil
         viewOnly = false
         screen = .session(device)
-        command(["connect": ["device": device.id, "take_over": takeOver]])
+        command(["connect": ["device": device.id, "take_over": takeOver, "direct_once": directOnce]])
     }
+
+    /// The relay switch and relay server: kept, and the session reconnects with them (the core says when: a note).
+    func chooseRelay(_ choice: RelayChoice) {
+        relayChoice = choice
+        UserDefaults.standard.set(choice.always, forKey: "relayAlways")
+        UserDefaults.standard.set(choice.server, forKey: "relayServer")
+        sendRelayChoice()
+    }
+
+    private func sendRelayChoice() {
+        command(["relay": ["always": relayChoice.always, "server": relayChoice.server]])
+    }
+
+    /// The account's relay servers, to choose from: they come in `relays`.
+    func askRelays() { command(["relays": [String: Any]()]) }
 
     /// What the last session's PC said and showed, forgotten (a new session or help begins).
     private func resetSessionState() {
@@ -444,6 +483,16 @@ final class Engine: ObservableObject {
                 testConnect = nil
                 connect(device)
             }
+        } else if let list = event["relays"] as? [[String: Any]] {
+            relays = list.map {
+                RelayServer(name: $0["name"] as? String ?? "", place: $0["place"] as? String ?? "",
+                            placeZh: $0["place_zh"] as? String ?? "")
+            }
+        } else if let choice = event["relay_choice"] as? [String: Any] {
+            // When the relay choice reaches a session: at once (it reconnects), or from the next one.
+            say(NSLocalizedString(choice["now"] as? Bool == true
+                ? "The session reconnects with it." : "It applies from the next session (this one has no relay server).",
+                comment: ""))
         } else if let failure = event["error"] as? [String: Any] {
             busy = false
             helping = false
@@ -465,6 +514,7 @@ final class Engine: ObservableObject {
             case "failed":
                 state.stage = "failed"
                 state.message = s["message"] as? String ?? ""
+                state.noRelay = s["no_relay"] as? Bool ?? false
             case "busy":
                 // Another device has the PC: the session view asks whether to take control.
                 state.stage = "busy"

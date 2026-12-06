@@ -35,9 +35,10 @@ xcrun simctl boot "$device" > /dev/null 2>&1
 xcrun simctl bootstatus "$device" -b > /dev/null 2>&1
 xcrun simctl uninstall "$device" com.queqiao.app > /dev/null 2>&1
 
-# The stand-in PC, online for as long as the tests may take (its folder absolute: it is its XDG_CONFIG_HOME).
+# The stand-in PC, online for as long as the tests may take (its folder absolute: it is its XDG_CONFIG_HOME), taking
+# their sessions one after another (each test connects; the relay test three times).
 "$bin/examples/test_agent" "$out/agent" "127.0.0.1:$port" "$pin" tester "$password" sim-test-pc 600 \
-    "$out/agent_report.txt" > "$out/agent.txt" 2>&1 &
+    "$out/agent_report.txt" 12 > "$out/agent.txt" 2>&1 &
 pids+=($!)
 sleep 3
 

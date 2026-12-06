@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Combine
 import UIKit
 
@@ -105,13 +106,59 @@ final class RemoteScreenView: UIView, UIKeyInput {
             if let keep { self.zoomAt(self.zoom, keep) }
             self.setNeedsLayout()
         }
+        makeSmallWindow()
     }
 
     required init?(coder: NSCoder) { fatalError("not from a storyboard") }
 
+    // MARK: The small window
+
+    /// The picture in a small window over other apps (iOS's picture in picture; the Android app's small window), from
+    /// the layer the decoder feeds: live, so with no time line and no skipping. It goes on showing while the app is
+    /// away; its button brings the session back.
+    private var smallWindow: AVPictureInPictureController?
+
+    /// The small window opens by itself when the app leaves the screen (the More page's switch, while the picture
+    /// shows).
+    var smallWindowAuto = false {
+        didSet { smallWindow?.canStartPictureInPictureAutomaticallyFromInline = smallWindowAuto }
+    }
+
+    /// The small window shows (from its opening to its closing).
+    private(set) var smallWindowShown = false
+
+    /// Told when the small window opens (true) or closes.
+    var onSmallWindow: (Bool) -> Void = { _ in }
+
+    private func makeSmallWindow() {
+        guard smallWindow == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: picture.displayLayer,
+                                                               playbackDelegate: self)
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.delegate = self
+        controller.requiresLinearPlayback = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = smallWindowAuto
+        smallWindow = controller
+    }
+
+    /// The phone has small windows (iPhones do; the Simulator does not).
+    static var smallWindowSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
+    /// The small window now; false where the phone has none, or before the picture is ready for one.
+    @discardableResult
+    func startSmallWindow() -> Bool {
+        makeSmallWindow()
+        guard let window = smallWindow, window.isPictureInPicturePossible else { return false }
+        window.startPictureInPicture()
+        return true
+    }
+
     deinit { decoder?.stop() }
 
-    func stop() { decoder?.stop() }
+    func stop() {
+        smallWindow?.stopPictureInPicture()
+        decoder?.stop()
+    }
 
     // MARK: Placing the picture
 
@@ -693,5 +740,48 @@ final class RemoteScreenView: UIView, UIKeyInput {
             path.stroke()
             _ = context
         }
+    }
+}
+
+/// The small window's live picture: always playing, no time line to move along, nothing to skip.
+extension RemoteScreenView: AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        smallWindowShown = true
+        onSmallWindow(true)
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        smallWindowShown = false
+        onSmallWindow(false)
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        smallWindowShown = false
+        onSmallWindow(false)
+    }
+
+    func pictureInPictureController(
+        _ controller: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion: @escaping (Bool) -> Void
+    ) {
+        // The session's screen is still there under it.
+        completion(true)
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
+
+    func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { false }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                    didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval skipInterval: CMTime,
+                                    completion completionHandler: @escaping () -> Void) {
+        completionHandler()
     }
 }

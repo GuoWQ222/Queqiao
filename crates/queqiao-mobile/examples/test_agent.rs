@@ -2,8 +2,10 @@
 //! to the account as an agent, takes one session from a device of the account, streams a moving test picture
 //! (OpenH264, 640x360, 30 fps), answers round-trip pings, and counts the input and the typed text it receives. Not a
 //! real agent: no screen captured, nothing injected.
-//! Usage: test_agent <folder> <server> <pin> <user> <password> <device name> <seconds> <report file>
+//! Usage: test_agent <folder> <server> <pin> <user> <password> <device name> <seconds> <report file> [sessions]
 //! The report's lines: "session: yes|no", "frames sent: N", "input events: N", "typed: <text>", "ended: <why>".
+//! `sessions` (default 1): that many sessions taken one after another within the seconds, each reported so (a session
+//! that does not start, "error: <why>", and the next taken; the iOS UI tests connect again after a refusal).
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -23,7 +25,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 9 {
         println!(
-            "usage: test_agent <folder> <server> <pin> <user> <password> <device name> <seconds> <report>"
+            "usage: test_agent <folder> <server> <pin> <user> <password> <device name> <seconds> <report> [sessions]"
         );
         return;
     }
@@ -56,7 +58,25 @@ fn run(args: &[String], seconds: u64, report: &mut String) -> Result<(), String>
     .map_err(|e| e.to_string())?;
     println!("online as {}", device.name);
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    // One session request (a hello from a device of the account).
+    let sessions: usize = args.get(9).and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
+    if sessions == 1 {
+        return session(&mut account, deadline, report);
+    }
+    for _ in 0..sessions {
+        if Instant::now() > deadline {
+            break;
+        }
+        // Said, and the next one taken.
+        if let Err(error) = session(&mut account, deadline, report) {
+            let _ = writeln!(report, "error: {error}");
+        }
+        println!("{}", report.lines().last().unwrap_or(""));
+    }
+    Ok(())
+}
+
+/// One session, from its request (a hello from a device of the account) to its end, reported.
+fn session(account: &mut Account, deadline: Instant, report: &mut String) -> Result<(), String> {
     let (from, id, body) = loop {
         if Instant::now() > deadline {
             let _ = writeln!(report, "session: no");
