@@ -77,6 +77,10 @@ final class RemoteScreenView: UIView, UIKeyInput {
         backgroundColor = .black
         isMultipleTouchEnabled = true
         picture.displayLayer.videoGravity = .resize
+        // The picture takes no touches: they land on this view, which takes every finger. The picture's own view
+        // (multiple touch off, as a view is by default) took the first finger and dropped the second, so a pinch on
+        // the picture did nothing (a user's report, 2026-12-06; one finger worked through the responder chain).
+        picture.isUserInteractionEnabled = false
         addSubview(picture)
         pointer.image = RemoteScreenView.arrow()
         pointer.isHidden = true
@@ -185,6 +189,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
         clampPan()
         picture.frame = shown()
         placePointer()
+        // The zoom, as VoiceOver says it and the UI test reads it (UITests/PinchTest.swift).
+        accessibilityValue = "\(Int((zoom * 100).rounded()))%"
     }
 
     /// The pointer drawn at its place: the PC's own shape (a PC pixel `pointerScale` points, its hot spot at the

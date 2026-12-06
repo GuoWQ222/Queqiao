@@ -68,4 +68,20 @@ targets:
         OTHER_LDFLAGS: ["-lc++", "-lresolv"]
         QUEQIAO_DEFAULT_SERVER: ""
         QUEQIAO_DEFAULT_PIN: ""
-    scheme: {}
+    # Its scheme, with the UI tests as its test action.
+    scheme:
+      testTargets:
+        - QueqiaoUITests
+  # The session's gestures as a finger makes them, in the Simulator (scripts/run_ios_ui_tests.sh gives them a server and
+  # a stand-in PC): `xcodebuild test -scheme Queqiao`.
+  QueqiaoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Queqiao
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.queqiao.app.uitests
