@@ -22,6 +22,31 @@ console=$(echo "show State:/Users/ConsoleUser" | /usr/sbin/scutil | /usr/bin/awk
 [ -n "$console" ] || console=$(/usr/bin/stat -f %Su /dev/console)
 if [ -n "$console" ] && [ "$console" != root ] && [ "$console" != loginwindow ]; then
     uid=$(/usr/bin/id -u "$console")
+    # The Dock's recent applications: after an install of another build, the earlier Queqiao's entry stayed there beside
+    # the one the new Queqiao got, two "Queqiao" (found on a Mac with macOS 27, 2026-12-06). Taken out before Queqiao
+    # starts again, and the Dock started again to read that (only when one was taken out); one the person keeps in the
+    # Dock stays.
+    as_person() { /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$console" "$@"; }
+    dock=$(/usr/bin/mktemp /tmp/queqiao-dock.XXXXXX) || dock=
+    if [ -n "$dock" ] && as_person /usr/bin/defaults export com.apple.dock - > "$dock" 2> /dev/null; then
+        count=0
+        while /usr/libexec/PlistBuddy -c "Print :recent-apps:$count" "$dock" > /dev/null 2>&1; do
+            count=$((count + 1))
+        done
+        removed=0
+        while [ "$count" -gt 0 ]; do
+            count=$((count - 1))
+            id=$(/usr/libexec/PlistBuddy -c "Print :recent-apps:$count:tile-data:bundle-identifier" "$dock" 2> /dev/null)
+            if [ "$id" = com.queqiao.mac ] && /usr/libexec/PlistBuddy -c "Delete :recent-apps:$count" "$dock"; then
+                removed=$((removed + 1))
+            fi
+        done
+        if [ "$removed" -gt 0 ] && as_person /usr/bin/defaults import com.apple.dock - < "$dock"; then
+            as_person /usr/bin/killall Dock 2> /dev/null || true
+            echo "postinstall: $removed earlier Queqiao entry(s) taken out of the Dock's recent applications"
+        fi
+    fi
+    [ -n "$dock" ] && /bin/rm -f "$dock"
     /bin/launchctl bootout "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
     /bin/launchctl enable "gui/$uid/$LABEL_AGENT" 2> /dev/null || true
     # What fails is said (this script's output goes to /var/log/install.log). On macOS 27 the agent was not in the
