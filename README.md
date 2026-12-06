@@ -108,10 +108,15 @@ Sessions on a phone work the same way. Choose a device and tap **Connect**. Tap 
 |---|---|:---:|:---:|
 | **Windows** | Windows 10 (1809 or later), Windows 11; x64 | ✅ | ✅ including the sign-in screen, with the service |
 | **Linux** | glibc 2.31 or later (Ubuntu 20.04+, Debian 11+, Fedora 32+); x86_64 | ✅ | ✅ on X11 and Wayland (Wayland needs PipeWire 0.3: Ubuntu 22.04+), including the sign-in screen, with the service |
-| **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | Coming soon | Coming soon |
+| **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | ✅ | ✅ including the lock screen |
 | **Android** | Android 8.0 or later | ✅ | ❌ Not supported |
 | **iOS / iPadOS** | iOS 15 or later | Coming soon | ❌ Not supported |
 | **HarmonyOS NEXT** | HarmonyOS 5 (API 12) or later | Coming soon | ❌ Not supported |
+
+On a Mac, the installer is not yet notarized by Apple. If macOS says it cannot verify the developer, choose
+**Open Anyway** in **System Settings › Privacy & Security**. To be controlled, Queqiao needs a few macOS permissions
+(Screen Recording, Accessibility and others): **Settings › System permissions** lists them, and **Allow all...**
+opens each missing one in System Settings.
 
 ### Linux desktops (Beta)
 

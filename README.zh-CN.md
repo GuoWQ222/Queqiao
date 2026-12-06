@@ -108,10 +108,13 @@
 |---|---|:---:|:---:|
 | **Windows** | Windows 10（1809 或更高版本）、Windows 11，x64 | ✅ | ✅ 安装服务后也可访问登录界面 |
 | **Linux** | glibc 2.31 或更高版本（Ubuntu 20.04+、Debian 11+、Fedora 32+），x86_64 | ✅ | ✅ 支持 X11 和 Wayland（Wayland 需要 PipeWire 0.3，即 Ubuntu 22.04+），安装服务后也可访问登录界面 |
-| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | 即将推出 | 即将推出 |
+| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | ✅ | ✅ 也可访问锁屏界面 |
 | **Android** | Android 8.0 或更高版本 | ✅ | ❌ 不支持 |
 | **iOS / iPadOS** | iOS 15 或更高版本 | 即将推出 | ❌ 不支持 |
 | **HarmonyOS NEXT** | HarmonyOS 5（API 12）或更高版本 | 即将推出 | ❌ 不支持 |
+
+Mac 安装包尚未经过 Apple 公证。如果 macOS 提示无法验证开发者，请在「系统设置 › 隐私与安全性」中点击「仍要打开」。
+作为被控端时，鹊桥需要几项 macOS 权限（屏幕录制、辅助功能等）：「设置 › 系统权限」列出了这些权限，点击「全部允许...」会在系统设置中逐项打开尚未允许的权限。
 
 ### Linux 桌面环境（Beta）
 
