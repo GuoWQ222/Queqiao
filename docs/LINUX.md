@@ -117,9 +117,13 @@ Transfers, Settings), the session banner and the consent prompt, the help window
 the "help someone" form, the session's password form, the small dialogs and menus, the session bar and card of figures on the viewer (child windows
 of the session window, drawn on the CPU), and pictures of these windows for tests. The session's control center (the bar's
 "Control center", 2026-11-25) and file transfer window are windows of the GUI
-thread too, with the Windows windows' contents (panel.rs, model.rs): the control center opens at the session window's
-top right (where the compositor places windows itself, as on Wayland, wherever it puts it) and closes on a choice, Esc
-or a click elsewhere. The account mode is
+thread too, with the Windows windows' contents (panel.rs, model.rs). The control center is laid out as Windows' (from
+2026-12-06): at first only the column of groups, under the bar's Control center button; a group pointed at opens its
+choices on a card beside the column, level with its row, and a group inside it (Screen's "Other resolutions") a third
+card beside that; the pointer may cross other rows on its way to the open card; the arrow keys, Enter and Esc work as
+on Windows. One transparent window holds the cards, cut to them on X11 (SHAPE), so the screen shows around them and
+clicks there go through; on Wayland the compositor places that window. It closes on a choice, Esc or a click
+elsewhere. `examples/linux_control_center_probe` drives it with xdotool on a test X server. The account mode is
 shared with Windows (the agent's and the viewer's account.rs): login, online, the device list, help requests,
 Wake-on-LAN (the cards from /sys/class/net; the check from sysfs and ethtool), start at sign-in (an XDG autostart
 entry), one agent per user (a lock in a private runtime folder; opened again, it shows the running one's window).

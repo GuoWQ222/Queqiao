@@ -505,27 +505,84 @@ impl Window {
     }
 
     /// Opens the control center (tests: with `groups` open: a group of the column, then one inside it), or closes it
-    /// when it is open. `_anchor`: where Windows puts it; here it opens at the window's top right, under the bar.
-    pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
+    /// when it is open. `anchor`: where the bar's Control center button ends (its bottom right, in this window), as
+    /// Windows takes it: the column opens under it, its right edge there. (0, 0): not known (the bar tucked away); then
+    /// at the window's top right, under the bar.
+    pub fn open_panel(&self, anchor: (i32, i32), groups: &[usize]) {
         if self.panel_open() {
             *self.center.borrow_mut() = None;
             return;
         }
-        // At the top right, under the floating bar (which is below the title bar, in a window).
         let top = if self.bar_shown.get() { HEIGHT } else { 0 };
-        let position = self.screen_origin().map(|(x, y)| {
-            [
-                (x + self.size.0 as i32 - 610).max(x) as f32,
-                (y + top + 52) as f32,
-            ]
+        let spot = self.screen_origin().map(|(x, y)| {
+            let (right, top) = if anchor == (0, 0) {
+                (x + self.size.0 as i32 - 10, y + top + 52)
+            } else {
+                (x + anchor.0, y + anchor.1 + 6)
+            };
+            crate::desktop::control_center::Spot {
+                right,
+                top,
+                area: self.usable_area(),
+            }
         });
         let center = crate::desktop::control_center::ControlCenter::open(
             self.panel.borrow().clone(),
             self.checks.borrow().clone(),
-            position,
+            spot,
             groups,
         );
         *self.center.borrow_mut() = center.ok();
+    }
+
+    /// The monitor the window is on, less what the desktop's panels take (_NET_WORKAREA, where the window manager
+    /// gives it).
+    fn usable_area(&self) -> Rect {
+        let screen = &self.connection.setup().roots[0];
+        let monitor = self.monitor_rect().unwrap_or(Rect {
+            left: 0,
+            top: 0,
+            right: screen.width_in_pixels.into(),
+            bottom: screen.height_in_pixels.into(),
+        });
+        let work = self
+            .connection
+            .intern_atom(false, b"_NET_WORKAREA")
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|atom| {
+                self.connection
+                    .get_property(false, self.root, atom.atom, AtomEnum::CARDINAL, 0, 4)
+                    .ok()?
+                    .reply()
+                    .ok()
+            })
+            .and_then(|reply| {
+                let values: Vec<i32> = reply.value32()?.map(|value| value as i32).collect();
+                match values[..] {
+                    [left, top, width, height] if width > 0 && height > 0 => Some(Rect {
+                        left,
+                        top,
+                        right: left + width,
+                        bottom: top + height,
+                    }),
+                    _ => None,
+                }
+            });
+        match work {
+            Some(work)
+                if work.left.max(monitor.left) < work.right.min(monitor.right)
+                    && work.top.max(monitor.top) < work.bottom.min(monitor.bottom) =>
+            {
+                Rect {
+                    left: work.left.max(monitor.left),
+                    top: work.top.max(monitor.top),
+                    right: work.right.min(monitor.right),
+                    bottom: work.bottom.min(monitor.bottom),
+                }
+            }
+            _ => monitor,
+        }
     }
 
     /// The control center is open.
@@ -1655,7 +1712,16 @@ impl Window {
             Event::ClientMessage(message) if message.type_ == self.atoms._QUEQIAO_BAR => {
                 match message.data.as_data32()[0] as u16 {
                     crate::model::BAR_END => self.closed.set(true),
-                    crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
+                    // With where its button ends (`data[1]` 1, then x and y in this window), when the bar gave it.
+                    crate::model::BAR_MORE => {
+                        let data = message.data.as_data32();
+                        let anchor = if data[1] == 1 {
+                            (data[2] as i32, data[3] as i32)
+                        } else {
+                            (0, 0)
+                        };
+                        self.open_panel(anchor, &[]);
+                    }
                     id => self.events.borrow_mut().push(WindowEvent::Menu(id)),
                 }
             }

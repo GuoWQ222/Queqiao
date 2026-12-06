@@ -29,6 +29,10 @@ pub(crate) trait View: Send {
     fn draw(&mut self, ctx: &egui::Context) -> bool;
     /// The person closed the window (its frame's close button).
     fn closed(&mut self);
+    /// Tests: the part of the window its picture shows (pixels: x, y, width, height); none: all of it.
+    fn picture_area(&self) -> Option<[i32; 4]> {
+        None
+    }
 }
 
 enum Request {
@@ -258,6 +262,13 @@ struct App {
 }
 
 impl eframe::App for App {
+    /// Linux: what no window draws on stays transparent (the control center's window around its cards); every other
+    /// window fills itself. macOS: eframe's own.
+    #[cfg(target_os = "linux")]
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         for request in self.incoming.try_iter() {
             match request {
@@ -285,7 +296,7 @@ impl eframe::App for App {
                     // layer).
                     if let Some(at) = pictures.iter().position(|picture| picture.0 == id) {
                         let (_, sender) = pictures.remove(at);
-                        take_picture(ctx, sender);
+                        take_picture(ctx, sender, view.picture_area());
                     }
                     if ctx.input(|i| i.viewport().close_requested()) {
                         view.closed();
@@ -314,8 +325,9 @@ impl eframe::App for App {
 }
 
 /// Reads the window's picture at the end of this frame: a paint callback on the top layer, so everything else is
-/// drawn by then, reads the frame being drawn (OpenGL's back buffer) and sends it.
-fn take_picture(ctx: &egui::Context, sender: Sender<Picture>) {
+/// drawn by then, reads the frame being drawn (OpenGL's back buffer) and sends it; only `area` of it, where given
+/// (pixels: x, y, width, height).
+fn take_picture(ctx: &egui::Context, sender: Sender<Picture>, area: Option<[i32; 4]>) {
     let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
         let [width, height] = info.screen_size_px.map(|side| side as usize);
         let mut rgba = vec![0u8; width * height * 4];
@@ -333,13 +345,23 @@ fn take_picture(ctx: &egui::Context, sender: Sender<Picture>) {
             );
         }
         // OpenGL's rows go bottom up; the picture's top down, blue first.
-        let mut bgrx = Vec::with_capacity(rgba.len());
-        for row in rgba.chunks_exact(width * 4).rev() {
-            for pixel in row.as_chunks::<4>().0 {
+        let [x, y, w, h] = area.map_or([0, 0, width, height], |[x, y, w, h]| {
+            let x = (x.max(0) as usize).min(width);
+            let y = (y.max(0) as usize).min(height);
+            [
+                x,
+                y,
+                (w.max(0) as usize).min(width - x),
+                (h.max(0) as usize).min(height - y),
+            ]
+        });
+        let mut bgrx = Vec::with_capacity(w * h * 4);
+        for row in rgba.chunks_exact(width * 4).rev().skip(y).take(h) {
+            for pixel in row[x * 4..(x + w) * 4].as_chunks::<4>().0 {
                 bgrx.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
             }
         }
-        let _ = sender.send((width, height, bgrx));
+        let _ = sender.send((w, h, bgrx));
     });
     ctx.layer_painter(egui::LayerId::new(
         egui::Order::Debug,

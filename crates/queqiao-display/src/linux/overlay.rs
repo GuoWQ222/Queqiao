@@ -152,6 +152,21 @@ impl Pieces for XPieces {
             .send_event(false, to, EventMask::NO_EVENT, message);
         let _ = self.connection.flush();
     }
+
+    /// The control center's button: with where it ends (in the window the bar is on, its title bar included), for the
+    /// control center to open under it. Only to that window: the anchor is in its coordinates.
+    fn send_from(&self, id: u16, (x, y): (i32, i32)) {
+        if id != crate::model::BAR_MORE || (self.target != self.owner && !self.own.contains(&id)) {
+            self.send(id);
+            return;
+        }
+        let data = [u32::from(id), 1, x as u32, (y + self.top) as u32, 0];
+        let message = ClientMessageEvent::new(32, self.owner, self.bar_atom, data);
+        let _ = self
+            .connection
+            .send_event(false, self.owner, EventMask::NO_EVENT, message);
+        let _ = self.connection.flush();
+    }
 }
 
 pub struct SessionOverlay {
