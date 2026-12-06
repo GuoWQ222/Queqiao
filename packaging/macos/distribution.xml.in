@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- productbuild's distribution for Queqiao-@VERSION@.pkg (scripts/package_macos.sh): both architectures, macOS 11 or
-     later, the boot volume only. -->
+<!-- productbuild's distribution for Queqiao-@VERSION@.pkg (scripts/package_macos.sh): the architectures built (both
+     for the universal package), macOS 11 or later, the boot volume only. -->
 <installer-gui-script minSpecVersion="2">
     <title>Queqiao</title>
-    <options customize="never" require-scripts="true" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+    <options customize="never" require-scripts="true" hostArchitectures="@HOSTS@" rootVolumeOnly="true"/>
     <volume-check>
         <allowed-os-versions>
             <os-version min="11.0"/>

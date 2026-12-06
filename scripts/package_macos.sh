@@ -281,7 +281,8 @@ if [ "$identity" != - ]; then
 fi
 
 # The package: one component (the app not relocatable: installed where the launchd jobs name it), its scripts, and
-# the distribution that names both architectures.
+# the distribution that names the architectures built (both for the universal package; a one-architecture build only
+# its own, so that Installer refuses it on the other kind of Mac instead of installing programs that cannot run there).
 component_plist=$stage/component.plist
 pkgbuild --analyze --root "$root" "$component_plist" > /dev/null || fail "pkgbuild --analyze"
 # macOS 27's pkgbuild leaves the key out of its analysis (found on a Mac with macOS 27, 2026-12-06): added there.
@@ -296,7 +297,14 @@ pkgbuild --analyze --root "$root" "$component_plist" > /dev/null || fail "pkgbui
 pkgbuild --root "$root" --component-plist "$component_plist" --identifier com.queqiao.mac.pkg --version "$version" \
     --scripts "$ws/packaging/macos/scripts" --install-location / --ownership recommended \
     "$stage/queqiao-component.pkg" > /dev/null || fail pkgbuild
-sed "s/@VERSION@/$version/g" "$ws/packaging/macos/distribution.xml.in" > "$stage/distribution.xml" || fail distribution
+hosts=
+for arch in "${arches[@]}"; do
+    case "$arch" in aarch64) host=arm64 ;; *) host=$arch ;; esac
+    hosts=${hosts:+$hosts,}$host
+done
+sed -e "s/@VERSION@/$version/g" -e "s/@HOSTS@/$hosts/g" "$ws/packaging/macos/distribution.xml.in" > "$stage/distribution.xml" \
+    || fail distribution
+grep -q "hostArchitectures=\"$hosts\"" "$stage/distribution.xml" || fail "distribution: architectures $hosts"
 pkg=$out/Queqiao-$version.pkg
 rm -f "$pkg"
 productbuild --distribution "$stage/distribution.xml" --package-path "$stage" "$pkg" > /dev/null || fail productbuild
