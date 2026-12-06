@@ -247,7 +247,11 @@ pub fn install(args: &[String]) -> Result<(), String> {
         }
     };
     if works {
-        let _ = std::fs::copy(&path, &kept);
+        // Kept for putting it back after a later update that fails: moved there, so that one copy stays, not two.
+        if std::fs::rename(&path, &kept).is_err() {
+            let _ = std::fs::copy(&path, &kept);
+        }
+        let _ = std::fs::remove_dir_all(updates_folder());
         log::line(&format!("update: {version} installed and keeps running"));
         return Ok(());
     }
@@ -269,6 +273,7 @@ pub fn install(args: &[String]) -> Result<(), String> {
             "update: {why}; no earlier package kept here to put back"
         ));
     }
+    let _ = std::fs::remove_dir_all(updates_folder());
     Err(why)
 }
 

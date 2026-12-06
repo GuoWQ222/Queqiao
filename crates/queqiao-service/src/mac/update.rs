@@ -2,7 +2,7 @@
 //! and Linux, everything is checked here again, whatever the agent says: the manifest's signature by the release key
 //! built into this service, the package's size and SHA-256, that it is a later version and an installer package (a
 //! .pkg, a xar archive). Only then is it written where only root may write (`/Library/Application Support/Queqiao/
-//! updates`, made new each time) and installed by `queqiao-service install-update`, started apart from this service
+//! updates`, made new each time and emptied once it was installed or put back) and installed by `queqiao-service install-update`, started apart from this service
 //! (a session of its own, which launchd leaves running when it stops the service: the LaunchDaemon's
 //! AbandonProcessGroup), because installing replaces the service. It waits for the new service to run, and otherwise
 //! puts back the package an earlier update installed. A version tried that way is not tried again for a week
@@ -181,7 +181,11 @@ pub fn install(args: &[String]) -> Result<(), String> {
         }
     };
     if works {
-        let _ = std::fs::copy(&path, &kept);
+        // Kept for putting it back after a later update that fails: moved there, so that one copy stays, not two.
+        if std::fs::rename(&path, &kept).is_err() {
+            let _ = std::fs::copy(&path, &kept);
+        }
+        let _ = std::fs::remove_dir_all(updates_folder());
         log::line(&format!("update: {version} installed and runs"));
         return Ok(());
     }
@@ -203,6 +207,7 @@ pub fn install(args: &[String]) -> Result<(), String> {
             "update: {why}; no earlier package kept here to put back"
         ));
     }
+    let _ = std::fs::remove_dir_all(updates_folder());
     Err(why)
 }
 

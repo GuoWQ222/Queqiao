@@ -22,6 +22,8 @@ pub use crate::update_flow::{Found, Updater};
 
 /// Only with the service (`through_service`): it alone installs packages.
 pub fn start(lines: &mut Vec<String>, through_service: bool) -> Updater {
+    // Packages an earlier run downloaded: handed over then (or never: "Try again" downloads anew).
+    let _ = std::fs::remove_dir_all(folder());
     // Tests look sooner, and press "Download and install" themselves (builds with the `test-switches` feature only).
     let test = |name: &str| {
         if cfg!(feature = "test-switches") {
@@ -131,6 +133,8 @@ pub fn apply_through_service(
     lines: &mut Vec<String>,
 ) -> Result<(), String> {
     let bytes = std::fs::read(installer).map_err(|e| format!("{}: {e}", installer.display()))?;
+    // The service keeps its own copy: none left here (it stayed in the person's caches after each update).
+    let _ = std::fs::remove_file(installer);
     let reply = service.update(manifest, signature, bytes)?;
     lines.push(format!("updates: the Queqiao service: {reply}"));
     Ok(())
