@@ -298,7 +298,7 @@ fn menu_item(
         PanelItem::Slider { id, label, value } => slider(*id, label, *value, target, mtm),
         PanelItem::Group { icon, label, items } => {
             let entry = plain(label, mtm);
-            entry.setImage(symbol(*icon).as_deref());
+            show_icon(&entry, *icon);
             entry.setSubmenu(Some(&menu_of(items, checks, target, mtm)));
             entry
         }
@@ -336,7 +336,7 @@ fn menu_item(
                     NSControlStateValueOff
                 });
             }
-            entry.setImage(symbol(*icon).as_deref());
+            show_icon(&entry, *icon);
             let mut detail = detail.clone();
             match keys {
                 Some((_, modifiers)) => entry.setKeyEquivalentModifierMask(modifiers),
@@ -480,9 +480,21 @@ fn slider(
     entry
 }
 
-/// The group's or item's icon: an SF Symbol (macOS 11 and later have these). Shown as the system shows menu icons:
-/// macOS 27 and later decide that themselves and hide them by default (NSMenuItem's preferredImageVisibility left
-/// Automatic), so this menu looks as every other menu on that Mac does.
+/// The group's or item's icon beside its title, as Windows' control center shows them (the user, 2026-12-06: "I'd like
+/// to show the icons"). macOS 27 and later hide menu items' images unless the item asks for them.
+fn show_icon(entry: &NSMenuItem, icon: PanelIcon) {
+    let Some(image) = symbol(icon) else {
+        return;
+    };
+    entry.setImage(Some(&image));
+    if entry.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+        // SAFETY: NSMenuItem's preferredImageVisibility (macOS 27) is an NSInteger enum; 1 is
+        // NSMenuItemImageVisibilityVisible.
+        let _: () = unsafe { msg_send![entry, setPreferredImageVisibility: 1isize] };
+    }
+}
+
+/// The icon as an SF Symbol (macOS 11 and later have these).
 fn symbol(icon: PanelIcon) -> Option<Retained<NSImage>> {
     let name = match icon {
         PanelIcon::None => return None,
