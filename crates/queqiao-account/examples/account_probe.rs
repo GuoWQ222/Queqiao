@@ -5,6 +5,8 @@
 //!
 //! account_probe <host:port> <fingerprint> <user1> <password1> <user2> <password2> [--signup-open]
 //! (--signup-open: the server takes new accounts, `serve --allow-signup`; without it, new accounts must be refused).
+//! account_probe <host:port> <fingerprint> <user> <password> --viewers: two viewers of one PC at once, from two
+//! processes (`viewers`).
 //! Prints a CHECK line per check and PROBE_PASS or PROBE_FAIL.
 
 use std::time::{Duration, Instant};
@@ -264,6 +266,19 @@ fn burst(probe: &mut Probe, server: &str, pin: &str) {
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let [server, pin, mode] = &args[..]
+        && mode == "--second-viewer"
+    {
+        second_viewer(server, pin);
+        return;
+    }
+    if let [server, pin, user, password, mode] = &args[..]
+        && mode == "--viewers"
+    {
+        let mut probe = Probe { failed: 0 };
+        viewers(&mut probe, server, pin, user, password);
+        finish(&probe);
+    }
     if let [server, pin, mode] = &args[..]
         && mode == "--burst"
     {
@@ -655,6 +670,269 @@ fn main() {
     );
     // Sign-up and the account hardening run apart (--accounts), against the server started anew.
     finish(&probe);
+}
+
+/// Every event within `time`.
+fn events_for(account: &mut Account, time: Duration) -> Vec<AccountEvent> {
+    let deadline = Instant::now() + time;
+    let mut events = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return events;
+        }
+        if let Some(event) = account.next_event(left) {
+            events.push(event);
+        }
+    }
+}
+
+/// The sessions of the signals among `events`.
+fn signal_sessions(events: &[AccountEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AccountEvent::Signal { session, .. } => Some(session.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// Two viewers of one PC at once, as two viewer programs started there (2026-12-05: the second took the first one's
+/// place on the server, and got its sessions' answers): this process and a copy of it (`second_viewer`), each its own
+/// instance, log in as the same device. Both must stay connected, and the agent's answer to each one's session must
+/// reach that one only. A server from before viewer instances fails this (one viewer per device).
+fn viewers(probe: &mut Probe, server: &str, pin: &str, user: &str, password: &str) {
+    use std::io::{BufRead, Write};
+    let (agent_device, pc) = (device("viewers-agent"), device("viewers-pc"));
+    let credentials = Some((user, password));
+    let mut agent = match Account::connect(
+        &mut login(server, pin),
+        &agent_device,
+        Role::Agent,
+        credentials,
+    ) {
+        Ok(agent) => agent,
+        Err(error) => return probe.check("the agent logs in", false, error.0),
+    };
+    let mut saved = login(server, pin);
+    let mut first = match Account::connect(&mut saved, &pc, Role::Viewer, credentials) {
+        Ok(first) => first,
+        Err(error) => return probe.check("the first viewer logs in", false, error.0),
+    };
+    let feature = queqiao_core::account::features::VIEWER_INSTANCES;
+    probe.check(
+        "the server keeps a connection per viewer instance",
+        first.supports(feature),
+        if first.supports(feature) {
+            "said in its welcome"
+        } else {
+            "not said: a server from before them"
+        },
+    );
+    // The second viewer: this probe again, as the same device. Its key and saved login go on its standard input,
+    // never on a command line.
+    let (Some(key), Some(token)) = (&pc.key, &saved.refresh_token) else {
+        return probe.check(
+            "the first viewer's login is saved",
+            false,
+            "no key or token",
+        );
+    };
+    let spawned = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args([server, pin, "--second-viewer"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+    });
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return probe.check("the second viewer starts", false, error),
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(
+            stdin,
+            "{}\t{}\t{}\t{token}\t{}",
+            pc.id,
+            pc.name,
+            hex(key.pkcs8()),
+            agent_device.id
+        );
+    }
+    let (lines_sender, lines) = std::sync::mpsc::channel::<String>();
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if lines_sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    // Its lines until `end` (or 20 s).
+    let read_until = |end: &str| -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut read = Vec::new();
+        while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            let done = line.starts_with(end);
+            read.push(line);
+            if done {
+                break;
+            }
+        }
+        read
+    };
+    let started = read_until("SESSION");
+    let second_session = started
+        .iter()
+        .find_map(|line| line.strip_prefix("SESSION "))
+        .map(str::to_string);
+    probe.check(
+        "a second viewer of the PC logs in beside the first",
+        second_session.is_some(),
+        started.join(" | "),
+    );
+    let Some(second_session) = second_session else {
+        let _ = child.kill();
+        return;
+    };
+    let first_session = new_session_id();
+    let _ = first
+        .session(&agent_device.id, Role::Agent, &first_session)
+        .send("hello", "the first viewer");
+    // The agent answers each hello on its session, as it would with a session's answer.
+    let mut heard = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while heard.len() < 2 && Instant::now() < deadline {
+        if let Some(AccountEvent::Signal {
+            from_role: Role::Viewer,
+            session,
+            kind,
+            ..
+        }) = wait_for(&mut agent, Duration::from_secs(1), |event| {
+            matches!(event, AccountEvent::Signal { .. })
+        }) && kind == "hello"
+        {
+            let _ = agent
+                .session(&pc.id, Role::Viewer, &session)
+                .send("answer", "the agent's answer");
+            heard.push(session);
+        }
+    }
+    heard.sort();
+    let mut both = vec![first_session.clone(), second_session.clone()];
+    both.sort();
+    probe.check(
+        "the agent hears both viewers' hellos",
+        heard == both,
+        format!("{} of 2", heard.len()),
+    );
+    let events = events_for(&mut first, Duration::from_secs(4));
+    let first_closed = events
+        .iter()
+        .any(|event| matches!(event, AccountEvent::Closed(_)));
+    probe.check(
+        "the first viewer stays connected",
+        !first_closed && first.online(),
+        if first_closed {
+            "closed (the second took its place)"
+        } else {
+            "connected"
+        },
+    );
+    let first_got = signal_sessions(&events);
+    probe.check(
+        "the first viewer gets its own session's answer only",
+        first_got == [first_session.clone()],
+        format!(
+            "{} answers, its own: {}",
+            first_got.len(),
+            first_got.contains(&first_session)
+        ),
+    );
+    let finished = read_until("DONE");
+    let second_got: Vec<&str> = finished
+        .iter()
+        .filter_map(|line| line.strip_prefix("GOT "))
+        .collect();
+    let second_closed = finished.iter().any(|line| line.starts_with("CLOSED"));
+    probe.check(
+        "the second viewer gets its own session's answer only, and stays connected",
+        second_got == [second_session.as_str()] && !second_closed,
+        format!(
+            "{} answers, its own: {}, closed: {second_closed}",
+            second_got.len(),
+            second_got.contains(&second_session.as_str())
+        ),
+    );
+    let pc_online = agent
+        .devices
+        .iter()
+        .any(|device| device.id == pc.id && device.online);
+    probe.check("the PC is listed online", pc_online, "in the agent's list");
+    let _ = child.wait();
+}
+
+/// The second viewer of `viewers`, in its own process: the device and saved login on standard input (id, name, key,
+/// refresh token, the agent's id, tab-separated). Logs in, says hello to the agent on a session of its own, and prints
+/// what came back for 6 s: SESSION <its session>, GOT <session> per signal, CLOSED when its connection closed, DONE.
+fn second_viewer(server: &str, pin: &str) {
+    use std::io::{BufRead, Write};
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    let fields: Vec<&str> = line.trim_end().split('\t').collect();
+    let [id, name, key, token, agent] = fields[..] else {
+        println!("FAILED bad input");
+        return;
+    };
+    let device = unhex(key)
+        .ok_or_else(|| queqiao_transport::Error("bad key".into()))
+        .and_then(|pkcs8| DeviceIdentity::handed_over(id, name, &pkcs8, Vec::new()));
+    let mut saved = SavedLogin {
+        refresh_token: Some(token.to_string()),
+        ..login(server, pin)
+    };
+    let mut viewer =
+        match device.and_then(|device| Account::connect(&mut saved, &device, Role::Viewer, None)) {
+            Ok(viewer) => viewer,
+            Err(error) => {
+                println!("FAILED {}", error.0);
+                return;
+            }
+        };
+    let session = new_session_id();
+    let _ = viewer
+        .session(agent, Role::Agent, &session)
+        .send("hello", "the second viewer");
+    println!("SESSION {session}");
+    let _ = std::io::stdout().flush();
+    let events = events_for(&mut viewer, Duration::from_secs(6));
+    for got in signal_sessions(&events) {
+        println!("GOT {got}");
+    }
+    if let Some(AccountEvent::Closed(reason)) = events
+        .iter()
+        .find(|event| matches!(event, AccountEvent::Closed(_)))
+    {
+        println!("CLOSED {reason}");
+    }
+    println!("DONE");
 }
 
 /// PROBE_PASS or PROBE_FAIL, and the exit code.

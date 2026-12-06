@@ -93,6 +93,10 @@ pub mod features {
     /// at login, a program that logged in while relays were rejoining kept gaps for hours, which the ranking counted
     /// as far away).
     pub const RELAY_LIST: &str = "relay_list";
+    /// A viewer's logins name its instance (`ClientMessage::Login`'s `instance`): several viewers of one PC are online at
+    /// once, each with its own sessions' signals (2026-12-05: a second viewer on a PC took the first one's place, and
+    /// got its sessions' answers).
+    pub const VIEWER_INSTANCES: &str = "viewer_instances";
 }
 
 /// The update manifests an account server may hand out (`ClientMessage::GetUpdate`): Windows', the .deb's, the .rpm's
@@ -103,6 +107,10 @@ pub const UPDATE_MANIFESTS: [&str; 4] = [
     "queqiao-update-rpm.json",
     "queqiao-update-pkg.json",
 ];
+
+/// The longest instance a login names (`ClientMessage::Login`'s `instance`): letters, digits and dashes. A server takes a
+/// longer one, or one with other characters, as none.
+pub const MAX_INSTANCE: usize = 64;
 
 /// A standby account server that keeps a live copy of the accounts: where a program connects when the account server
 /// cannot be reached, and its certificate's SHA-256 (the account server, whose certificate is pinned, vouches for it).
@@ -204,6 +212,14 @@ pub enum ClientMessage {
         /// leave phones out (`Device::is_phone`). Empty from programs before it (the server keeps what it had).
         #[serde(default, skip_serializing_if = "String::is_empty")]
         platform: String,
+        /// A viewer's: the running program's own random id ([`MAX_INSTANCE`] letters, digits or dashes at most), the
+        /// same in each of its logins while it runs. The server keeps a connection per instance, so several viewers of
+        /// one PC are online at once (each logged in again takes only its own earlier connection's place), and a
+        /// session's signals go to the viewer that started it. Empty from an agent and from programs before it (one
+        /// viewer per device, as before); servers before it ignore it (serde's default) and keep one viewer per
+        /// device.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        instance: String,
     },
     Resume {
         refresh_token: String,
@@ -214,6 +230,9 @@ pub enum ClientMessage {
         /// As `Login`'s: a device registered before it gets its platform at its next start.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         platform: String,
+        /// As `Login`'s.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        instance: String,
     },
     /// A new account (only on a server that takes new accounts), then logged in as with `Login`.
     Register {
@@ -228,6 +247,9 @@ pub enum ClientMessage {
         /// As `Login`'s (a `Login` with `create` for a new name becomes a `Register` on the server).
         #[serde(default, skip_serializing_if = "String::is_empty")]
         platform: String,
+        /// As `Login`'s.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        instance: String,
     },
     /// Forward to the program `to_role` on device `to` (same account only).
     Signal {
@@ -594,6 +616,7 @@ mod tests {
             machine: String::new(),
             create: false,
             platform: String::new(),
+            instance: String::new(),
         };
         assert!(!serde_json::to_string(&login).unwrap().contains("create"));
         let control = ClientMessage::ControlState {
@@ -730,6 +753,7 @@ mod tests {
             role: Role::Agent,
             public_key: "00".into(),
             platform: String::new(),
+            instance: String::new(),
         };
         assert_eq!(serde_json::to_string(&resume).unwrap(), earlier_resume);
         // With one, it goes there and back; an earlier server ignores the field (serde's default).
@@ -743,6 +767,7 @@ mod tests {
             machine: String::new(),
             create: true,
             platform: "android".into(),
+            instance: String::new(),
         };
         let text = serde_json::to_string(&login).unwrap();
         assert!(text.contains("\"platform\":\"android\""), "{text}");
@@ -756,6 +781,7 @@ mod tests {
             public_key: "00".into(),
             machine: String::new(),
             platform: "ios".into(),
+            instance: String::new(),
         };
         let text = serde_json::to_string(&register).unwrap();
         assert_eq!(
@@ -783,6 +809,76 @@ mod tests {
             serde_json::from_str::<ServerMessage>(&text).unwrap(),
             devices
         );
+    }
+
+    #[test]
+    fn a_viewer_instance_goes_with_logins_and_stays_out_of_earlier_ones() {
+        // Programs before it (and agents): their Login, Resume and Register read with no instance, and are written as
+        // before without one.
+        let earlier_login = r#"{"type":"login","user":"u","password":"p","device_id":"d","device_name":"n","role":"viewer","public_key":"00"}"#;
+        let earlier_resume = r#"{"type":"resume","refresh_token":"t","device_id":"d","device_name":"n","role":"viewer","public_key":"00"}"#;
+        let earlier_register = r#"{"type":"register","user":"u","password":"p","device_id":"d","device_name":"n","role":"viewer","public_key":"00"}"#;
+        for text in [earlier_login, earlier_resume, earlier_register] {
+            let message = serde_json::from_str::<ClientMessage>(text).unwrap();
+            match &message {
+                ClientMessage::Login { instance, .. }
+                | ClientMessage::Resume { instance, .. }
+                | ClientMessage::Register { instance, .. } => assert!(instance.is_empty()),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(serde_json::to_string(&message).unwrap(), text);
+        }
+        // With one, each goes there and back.
+        let instance = "0123456789abcdef".to_string();
+        let messages = [
+            ClientMessage::Login {
+                user: "u".into(),
+                password: "p".into(),
+                device_id: "d".into(),
+                device_name: "n".into(),
+                role: Role::Viewer,
+                public_key: "00".into(),
+                machine: String::new(),
+                create: false,
+                platform: "windows".into(),
+                instance: instance.clone(),
+            },
+            ClientMessage::Resume {
+                refresh_token: "t".into(),
+                device_id: "d".into(),
+                device_name: "n".into(),
+                role: Role::Viewer,
+                public_key: "00".into(),
+                platform: String::new(),
+                instance: instance.clone(),
+            },
+            ClientMessage::Register {
+                user: "u".into(),
+                password: "p".into(),
+                device_id: "d".into(),
+                device_name: "n".into(),
+                role: Role::Viewer,
+                public_key: "00".into(),
+                machine: String::new(),
+                platform: String::new(),
+                instance: instance.clone(),
+            },
+        ];
+        for message in messages {
+            let text = serde_json::to_string(&message).unwrap();
+            assert!(text.contains(r#""instance":"0123456789abcdef""#), "{text}");
+            assert_eq!(
+                serde_json::from_str::<ClientMessage>(&text).unwrap(),
+                message
+            );
+        }
+        // A server before it reads such a login as it reads any field it does not know: passed over (no
+        // `deny_unknown_fields` on these messages), as here a field from after this one.
+        let later = r#"{"type":"resume","refresh_token":"t","device_id":"d","device_name":"n","role":"viewer","public_key":"00","instance":"ab","something_later":7}"#;
+        match serde_json::from_str::<ClientMessage>(later).unwrap() {
+            ClientMessage::Resume { instance, .. } => assert_eq!(instance, "ab"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

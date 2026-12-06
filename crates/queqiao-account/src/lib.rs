@@ -117,6 +117,18 @@ pub fn platform() -> String {
     built_for().to_string()
 }
 
+/// This running program's instance, as a viewer's logins name it (`ClientMessage::Login`'s `instance`): random, made
+/// once per process, the same in each of its logins (a reconnect, a move to a better network) until it ends. The
+/// server keeps a connection per instance, so two viewers started on one PC no longer take each other's place, and
+/// each gets its own sessions' signals (2026-12-05). An agent names none: one per device, as before.
+fn instance(role: Role) -> String {
+    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    match role {
+        Role::Viewer => INSTANCE.get_or_init(|| config::random_hex(8)).clone(),
+        Role::Agent => String::new(),
+    }
+}
+
 /// The system this program was built for.
 fn built_for() -> &'static str {
     if cfg!(target_os = "windows") {
@@ -460,6 +472,7 @@ impl Account {
                 machine: device.machine(),
                 create,
                 platform: platform(),
+                instance: instance(role),
             },
             Credentials::NewAccount(user, password) => ClientMessage::Register {
                 user: typed_user_name(user),
@@ -470,6 +483,7 @@ impl Account {
                 public_key: key.public_hex().to_string(),
                 machine: device.machine(),
                 platform: platform(),
+                instance: instance(role),
             },
             Credentials::Saved => ClientMessage::Resume {
                 refresh_token: login.refresh_token.clone().ok_or_else(|| {
@@ -480,6 +494,7 @@ impl Account {
                 role,
                 public_key: key.public_hex().to_string(),
                 platform: platform(),
+                instance: instance(role),
             },
         };
         socket
@@ -1633,6 +1648,22 @@ mod belongs_elsewhere_tests {
         );
         // Inside a name nothing changes (the server refuses what is not a name).
         assert_eq!(super::typed_user_name("a b"), "a b");
+    }
+
+    #[test]
+    fn a_viewer_names_one_instance_while_it_runs_and_an_agent_none() {
+        use queqiao_core::account::{MAX_INSTANCE, Role};
+        let first = super::instance(Role::Viewer);
+        // As the server takes it: letters, digits or dashes, MAX_INSTANCE at most.
+        assert!(!first.is_empty() && first.len() <= MAX_INSTANCE, "{first}");
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+        // Each login of this program (a reconnect, a move to another network) names the same one, from any thread.
+        assert_eq!(super::instance(Role::Viewer), first);
+        let elsewhere = std::thread::spawn(|| super::instance(Role::Viewer))
+            .join()
+            .unwrap();
+        assert_eq!(elsewhere, first);
+        assert!(super::instance(Role::Agent).is_empty());
     }
 
     #[test]

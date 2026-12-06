@@ -1,8 +1,9 @@
 //! Connections: TLS, then a WebSocket, then a login or resume within 15 s. Each connected program (agent
 //! or viewer of a device) gets a channel; the hub forwards signals between the programs of one account only
-//! and pushes the account's device list whenever a program connects or leaves.
+//! and pushes the account's device list whenever a program connects or leaves. A device has one agent connection;
+//! each viewer running on it has its own (its instance), and a session's signals go back to the viewer that started it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -251,7 +252,7 @@ fn network_of(ip: IpAddr) -> IpAddr {
 }
 
 /// To a connection's task: a message for its client, or the order to close (a newer connection of the
-/// same device and program took its place).
+/// same device and program took its place: the same instance's, or the viewers' cap was reached).
 enum Outgoing {
     Message(ServerMessage),
     Kick,
@@ -375,6 +376,11 @@ struct Connection {
     user_id: i64,
     device_name: String,
     sender: Outbox,
+    /// A viewer's instance (`ClientMessage::Login`'s `instance`): one connection each. Empty for an agent, and for a
+    /// viewer from before instances (one such connection per device, as before).
+    instance: String,
+    /// A viewer's: the sessions it signalled, the latest last (MAX_SESSIONS at most): their signals come back to it.
+    sessions: VecDeque<String>,
     /// An agent's: the device controlling it now, as it reported (`ClientMessage::ControlState`); gone with the
     /// connection.
     controlled_by: String,
@@ -387,6 +393,140 @@ struct Connection {
     report_credits: u32,
     /// When it last asked for an update manifest (`GetUpdate`: one a minute).
     update_asked: Option<Instant>,
+}
+
+/// Viewer connections of one device at once, at most (each viewer running on the PC has its own): past them, the oldest
+/// is closed. A closed viewer logs in again by itself, closing the next oldest: enough for every window a person keeps
+/// open (one per remote device) and the device list, so that never goes round.
+const MAX_VIEWERS: usize = 16;
+/// Sessions remembered per viewer connection, the ones it signalled last (a viewer runs a few at once).
+const MAX_SESSIONS: usize = 64;
+/// The longest session id remembered (the programs' are 16 hex digits): a signal with a longer one still goes, but
+/// what comes back for it goes as for a session not known.
+const MAX_SESSION_ID: usize = 64;
+
+/// The programs online, by device and program: an agent's one connection, a viewer's one per instance (each viewer
+/// running on the PC), the oldest first.
+#[derive(Default)]
+struct Online(HashMap<(String, Role), Vec<Connection>>);
+
+impl Online {
+    /// Puts `connection` online as `key`: it takes the place of the same instance's connection (logged in again: its
+    /// sessions stay the instance's), and past MAX_VIEWERS of the oldest one. Those are returned, to be closed.
+    fn insert(&mut self, key: (String, Role), mut connection: Connection) -> Vec<Connection> {
+        let connections = self.0.entry(key).or_default();
+        let mut replaced = Vec::new();
+        if let Some(at) = connections
+            .iter()
+            .position(|c| c.instance == connection.instance)
+        {
+            let mut earlier = connections.remove(at);
+            connection.sessions = std::mem::take(&mut earlier.sessions);
+            replaced.push(earlier);
+        }
+        connections.push(connection);
+        while connections.len() > MAX_VIEWERS {
+            replaced.push(connections.remove(0));
+        }
+        replaced
+    }
+
+    /// Takes connection `id` of `key` offline, if it still is (not replaced): whether it was. Its sessions go with it.
+    fn remove(&mut self, key: &(String, Role), id: u64) -> bool {
+        let Some(connections) = self.0.get_mut(key) else {
+            return false;
+        };
+        let Some(at) = connections.iter().position(|c| c.id == id) else {
+            return false;
+        };
+        connections.remove(at);
+        if connections.is_empty() {
+            self.0.remove(key);
+        }
+        true
+    }
+
+    /// The connections of `device`'s program `role`, the oldest first (none: offline).
+    fn connections(&self, device: &str, role: Role) -> &[Connection] {
+        self.0
+            .get(&(device.to_string(), role))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `device`'s program `role`, as one connection: the agent's, or the viewer logged in last (any of them speaks for
+    /// the device).
+    fn newest(&self, device: &str, role: Role) -> Option<&Connection> {
+        self.connections(device, role).last()
+    }
+
+    /// Connection `id` of `device`'s program `role`.
+    fn get_mut(&mut self, device: &str, role: Role, id: u64) -> Option<&mut Connection> {
+        self.0
+            .get_mut(&(device.to_string(), role))?
+            .iter_mut()
+            .find(|c| c.id == id)
+    }
+
+    /// Every connection, with its device and program.
+    fn iter(&self) -> impl Iterator<Item = (&(String, Role), &Connection)> {
+        self.0
+            .iter()
+            .flat_map(|(key, connections)| connections.iter().map(move |c| (key, c)))
+    }
+
+    /// Where a signal for `session` to `device`'s program `role` goes: the viewer connection that signalled that
+    /// session; for a session none did (or whose viewer left), the only one, or the one logged in last. An agent's one.
+    fn signal_target(&self, device: &str, role: Role, session: &str) -> Option<&Connection> {
+        let connections = self.connections(device, role);
+        connections
+            .iter()
+            .find(|c| c.sessions.iter().any(|known| known == session))
+            .or(connections.last())
+    }
+
+    /// Viewer connection `id` of `device` signalled `session`: what comes for that session goes back to it (and no
+    /// longer to another viewer of the device that signalled it before).
+    fn remember_session(&mut self, device: &str, id: u64, session: &str) {
+        if session.is_empty() || session.len() > MAX_SESSION_ID {
+            return;
+        }
+        let Some(connections) = self.0.get_mut(&(device.to_string(), Role::Viewer)) else {
+            return;
+        };
+        for connection in connections.iter_mut() {
+            if connection.id == id {
+                if connection
+                    .sessions
+                    .back()
+                    .is_some_and(|last| last == session)
+                {
+                    continue;
+                }
+                connection.sessions.retain(|known| known != session);
+                connection.sessions.push_back(session.to_string());
+                if connection.sessions.len() > MAX_SESSIONS {
+                    connection.sessions.pop_front();
+                }
+            } else {
+                connection.sessions.retain(|known| known != session);
+            }
+        }
+    }
+}
+
+/// A viewer's instance as its login names it, from the client: kept when it is one (1 to MAX_INSTANCE letters, digits
+/// or dashes), otherwise none (one viewer connection per device, as from programs before instances). An agent has
+/// none: one per device.
+fn checked_instance(role: Role, instance: String) -> String {
+    let fits = instance.len() <= queqiao_core::account::MAX_INSTANCE
+        && instance
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if role == Role::Viewer && fits {
+        instance
+    } else {
+        String::new()
+    }
 }
 
 /// How often a connection may ask for an update manifest.
@@ -421,6 +561,7 @@ fn features(signup: bool) -> Vec<String> {
         queqiao_core::account::features::PUNCH.to_string(),
         queqiao_core::account::features::UPDATES.to_string(),
         queqiao_core::account::features::RELAY_LIST.to_string(),
+        queqiao_core::account::features::VIEWER_INSTANCES.to_string(),
     ];
     if signup {
         features.push(queqiao_core::account::features::LOGIN_OR_CREATE.to_string());
@@ -463,7 +604,7 @@ pub struct Hub {
     waiting: Mutex<Waiting>,
     /// The relays handed out: this server's own TURN part and the relay servers that joined it.
     relays: Arc<Relays>,
-    online: Mutex<HashMap<(String, Role), Connection>>,
+    online: Mutex<Online>,
     next_id: AtomicU64,
     /// Agents taking help requests, by device id.
     help: Mutex<HashMap<String, HelpOffer>>,
@@ -487,6 +628,10 @@ struct Identity {
     device_id: String,
     device_name: String,
     role: Role,
+    /// A viewer's instance (`checked_instance`); empty for an agent.
+    instance: String,
+    /// The connection's own id in `online`, given as it goes online (`Hub::join`).
+    connection: u64,
 }
 
 impl Hub {
@@ -503,7 +648,7 @@ impl Hub {
             failures: Mutex::new(Failures::default()),
             waiting: Mutex::new(Waiting::default()),
             relays,
-            online: Mutex::new(HashMap::new()),
+            online: Mutex::new(Online::default()),
             next_id: AtomicU64::new(1),
             help: Mutex::new(HashMap::new()),
             grants: Mutex::new(HashMap::new()),
@@ -601,6 +746,7 @@ impl Hub {
                 machine,
                 create: true,
                 platform,
+                instance,
             } if self.signup && self.name_is_free(&user) => ClientMessage::Register {
                 user,
                 password,
@@ -610,6 +756,7 @@ impl Hub {
                 public_key,
                 machine,
                 platform,
+                instance,
             },
             other => other,
         };
@@ -677,7 +824,7 @@ impl Hub {
         };
         // Logged in: a registration that got this far made the account.
         let created = registering && checked.is_ok();
-        let (identity, new_token, new_device) = match checked {
+        let (mut identity, new_token, new_device) = match checked {
             Ok(result) => result,
             Err(Refusal { message, .. }) => {
                 // A failed login waits a little, which slows down guessing.
@@ -699,68 +846,8 @@ impl Hub {
         }
         let (sender, mut receiver) = Outbox::new();
         let overflow = sender.overflow.clone();
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let key = (identity.device_id.clone(), identity.role);
-        // Online and welcomed under one lock: what is pushed to the account's programs meanwhile (another device's
-        // list, the leaving of the connection this one replaces) is queued after the welcome. Before, it could come
-        // first, and a client waiting for its welcome took it for the answer (the user, 2026-12-06: a second viewer on
-        // a Mac failed with "unexpected answer: Devices { ... }"). What else the welcome says is gathered before.
-        let stored = self.stored_devices(identity.user_id);
-        let features = features(self.signup);
-        let (relays, named_relays, standbys) = (
-            self.relays.addresses(),
-            self.relays.named(),
-            self.standbys(),
-        );
-        let replaced = {
-            let mut online = self.online.lock().map_err(|e| e.to_string())?;
-            let replaced = online.insert(
-                key.clone(),
-                Connection {
-                    id,
-                    user_id: identity.user_id,
-                    device_name: identity.device_name.clone(),
-                    sender: sender.clone(),
-                    controlled_by: String::new(),
-                    rtts: HashMap::new(),
-                    tcp: false,
-                    report_credits: 0,
-                    update_asked: None,
-                },
-            );
-            let welcome = ServerMessage::Welcome {
-                user: identity.user.clone(),
-                device_id: identity.device_id.clone(),
-                refresh_token: new_token,
-                devices: listed_devices(stored, &online, identity.user_id),
-                features,
-                created,
-                relays,
-                named_relays,
-                standbys,
-            };
-            let _ = sender.send(Outgoing::Message(welcome));
-            replaced
-        };
-        if let Some(old) = replaced {
-            let _ = old.sender.send(Outgoing::Kick);
-        }
-        self.push_devices(identity.user_id);
-        // The account's other devices are told of a new device, or of a known one with a new key.
-        let name = identity.device_name.clone();
-        match new_device {
-            DeviceNews::New => self.notify_account(
-                identity.user_id,
-                Some(&key),
-                ServerMessage::DeviceJoined { name },
-            ),
-            DeviceNews::KeyChanged => self.notify_account(
-                identity.user_id,
-                Some(&key),
-                ServerMessage::DeviceKeyChanged { name },
-            ),
-            DeviceNews::Known => {}
-        }
+        identity.connection = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.join(&identity, &sender, new_token, created, new_device)?;
 
         loop {
             tokio::select! {
@@ -807,13 +894,93 @@ impl Hub {
             }
         }
 
-        // Leave only if this connection is still the device's current one (not replaced by a newer one).
+        self.leave(&identity);
+        Ok(())
+    }
+
+    /// Puts a logged-in connection online, welcomes it, closes the connections it takes the place of, and tells the
+    /// account's programs.
+    fn join(
+        &self,
+        identity: &Identity,
+        sender: &Outbox,
+        refresh_token: Option<String>,
+        created: bool,
+        news: DeviceNews,
+    ) -> Result<(), String> {
+        let key = (identity.device_id.clone(), identity.role);
+        // Online and welcomed under one lock: what is pushed to the account's programs meanwhile (another device's
+        // list, the leaving of the connection this one replaces) is queued after the welcome. Before, it could come
+        // first, and a client waiting for its welcome took it for the answer (the user, 2026-12-06: a second viewer on
+        // a Mac failed with "unexpected answer: Devices { ... }"). What else the welcome says is gathered before.
+        let stored = self.stored_devices(identity.user_id);
+        let features = features(self.signup);
+        let (relays, named_relays, standbys) = (
+            self.relays.addresses(),
+            self.relays.named(),
+            self.standbys(),
+        );
+        let replaced = {
+            let mut online = self.online.lock().map_err(|e| e.to_string())?;
+            let replaced = online.insert(
+                key,
+                Connection {
+                    id: identity.connection,
+                    user_id: identity.user_id,
+                    device_name: identity.device_name.clone(),
+                    sender: sender.clone(),
+                    instance: identity.instance.clone(),
+                    sessions: VecDeque::new(),
+                    controlled_by: String::new(),
+                    rtts: HashMap::new(),
+                    tcp: false,
+                    report_credits: 0,
+                    update_asked: None,
+                },
+            );
+            let welcome = ServerMessage::Welcome {
+                user: identity.user.clone(),
+                device_id: identity.device_id.clone(),
+                refresh_token,
+                devices: listed_devices(stored, &online, identity.user_id),
+                features,
+                created,
+                relays,
+                named_relays,
+                standbys,
+            };
+            let _ = sender.send(Outgoing::Message(welcome));
+            replaced
+        };
+        for old in replaced {
+            let _ = old.sender.send(Outgoing::Kick);
+        }
+        self.push_devices(identity.user_id);
+        // The account's other devices are told of a new device, or of a known one with a new key.
+        let name = identity.device_name.clone();
+        match news {
+            DeviceNews::New => self.notify_account(
+                identity.user_id,
+                Some(identity.connection),
+                ServerMessage::DeviceJoined { name },
+            ),
+            DeviceNews::KeyChanged => self.notify_account(
+                identity.user_id,
+                Some(identity.connection),
+                ServerMessage::DeviceKeyChanged { name },
+            ),
+            DeviceNews::Known => {}
+        }
+        Ok(())
+    }
+
+    /// The connection ended: offline, unless a newer one took its place already (of its instance, or past the viewers'
+    /// cap); the account's programs get the list again either way.
+    fn leave(&self, identity: &Identity) {
+        let key = (identity.device_id.clone(), identity.role);
         if let Ok(mut online) = self.online.lock()
-            && online
-                .get(&key)
-                .is_some_and(|connection| connection.id == id)
+            && online.remove(&key, identity.connection)
         {
-            online.remove(&key);
             drop(online);
             // An agent that leaves takes its help requests and grants with it.
             if identity.role == Role::Agent {
@@ -821,7 +988,6 @@ impl Hub {
             }
         }
         self.push_devices(identity.user_id);
-        Ok(())
     }
 
     /// A relay server joining (`link`): it proves it holds the key `add-relay` made for `name` (a wrong one counts as a
@@ -1063,7 +1229,7 @@ impl Hub {
             return Err(not_ours());
         }
         let online = self.online.lock().map_err(|e| e.to_string())?;
-        if online.contains_key(&(device_id.to_string(), Role::Agent)) {
+        if online.newest(device_id, Role::Agent).is_some() {
             return Err(format!("{name} is online already"));
         }
         if macs.is_empty() {
@@ -1170,7 +1336,7 @@ impl Hub {
             .unwrap_or_default();
         if let Some(agent) = self.online.lock().ok().and_then(|online| {
             online
-                .get(&(identity.device_id.clone(), Role::Agent))
+                .newest(&identity.device_id, Role::Agent)
                 .map(|c| c.sender.clone())
         }) {
             let _ = agent.send(Outgoing::Message(ServerMessage::HelpRequested {
@@ -1247,7 +1413,7 @@ impl Hub {
         };
         let agent_sender = self.online.lock().ok().and_then(|online| {
             online
-                .get(&(agent_id.clone(), Role::Agent))
+                .newest(&agent_id, Role::Agent)
                 .filter(|c| c.user_id == agent_user)
                 .map(|c| c.sender.clone())
         });
@@ -1558,8 +1724,8 @@ impl Hub {
                 let _ = sender.send(Outgoing::Message(ServerMessage::PasswordChanged {
                     refresh_token,
                 }));
-                let this = (identity.device_id.clone(), identity.role);
-                // The relay credentials of the account's other programs end with their saved logins.
+                // The relay credentials of the account's other programs end with their saved logins (those of this
+                // device's other viewers are this one's too: they are closed below all the same).
                 for device in self.device_list(identity.user_id) {
                     for role in [Role::Agent, Role::Viewer] {
                         if (device.id.as_str(), role)
@@ -1571,7 +1737,7 @@ impl Hub {
                 }
                 self.disconnect_account(
                     identity.user_id,
-                    Some(&this),
+                    Some(identity.connection),
                     "the account's password was changed: log in again",
                 );
             }
@@ -1600,20 +1766,20 @@ impl Hub {
             .is_some_and(|exists| !exists)
     }
 
-    fn notify_account(&self, user_id: i64, except: Option<&(String, Role)>, notice: ServerMessage) {
+    fn notify_account(&self, user_id: i64, except: Option<u64>, notice: ServerMessage) {
         if let Ok(online) = self.online.lock() {
-            for (key, connection) in online.iter() {
-                if connection.user_id == user_id && Some(key) != except {
+            for (_, connection) in online.iter() {
+                if connection.user_id == user_id && Some(connection.id) != except {
                     let _ = connection.sender.send(Outgoing::Message(notice.clone()));
                 }
             }
         }
     }
 
-    /// Closes the account's connections (all but `except`), telling them why.
-    fn disconnect_account(&self, user_id: i64, except: Option<&(String, Role)>, reason: &str) {
+    /// Closes the account's connections (all but the connection `except`), telling them why.
+    fn disconnect_account(&self, user_id: i64, except: Option<u64>, reason: &str) {
         self.disconnect(
-            |key, connection| connection.user_id == user_id && Some(key) != except,
+            |_, connection| connection.user_id == user_id && Some(connection.id) != except,
             reason,
         );
     }
@@ -1678,6 +1844,7 @@ impl Hub {
             public_key,
             machine,
             platform,
+            instance,
         } = first
         {
             if !self.signup {
@@ -1732,6 +1899,7 @@ impl Hub {
                 machine,
                 create: false,
                 platform,
+                instance,
             });
         }
         match first {
@@ -1745,6 +1913,7 @@ impl Hub {
                 machine,
                 create: _,
                 platform,
+                instance,
             } => {
                 // The device's fields, and whether it may log in to this account, before the password: once that is
                 // right nothing refuses the login any more, and a new device is announced (the security review of
@@ -1825,6 +1994,8 @@ impl Hub {
                     device_id,
                     device_name,
                     role,
+                    instance: checked_instance(role, instance),
+                    connection: 0,
                 };
                 Ok((identity, Some(token), news))
             }
@@ -1835,6 +2006,7 @@ impl Hub {
                 role,
                 public_key,
                 platform,
+                instance,
             } => {
                 let store = self.store.lock().map_err(|e| e.to_string())?;
                 let row = store
@@ -1866,6 +2038,8 @@ impl Hub {
                     device_id,
                     device_name,
                     role,
+                    instance: checked_instance(role, instance),
+                    connection: 0,
                 };
                 Ok((identity, None, news))
             }
@@ -1889,24 +2063,32 @@ impl Hub {
                 body,
                 signature,
             } => {
-                let delivered = self.online.lock().ok().and_then(|online| {
-                    let target = online.get(&(to.clone(), to_role))?;
+                let delivered = self.online.lock().ok().and_then(|mut online| {
+                    // To a viewer: the one that signalled the session (Online::signal_target).
+                    let target = online.signal_target(&to, to_role, &session)?;
                     // Between the devices of one account, or two that a help code joined.
-                    (target.user_id == identity.user_id || self.granted(&identity.device_id, &to))
-                        .then(|| {
-                            target
-                                .sender
-                                .send(Outgoing::Message(ServerMessage::Signal {
-                                    from: identity.device_id.clone(),
-                                    from_name: identity.device_name.clone(),
-                                    from_role: identity.role,
-                                    session,
-                                    kind,
-                                    body,
-                                    signature,
-                                }))
-                                .is_ok()
-                        })
+                    if target.user_id != identity.user_id && !self.granted(&identity.device_id, &to)
+                    {
+                        return None;
+                    }
+                    let sent = target
+                        .sender
+                        .send(Outgoing::Message(ServerMessage::Signal {
+                            from: identity.device_id.clone(),
+                            from_name: identity.device_name.clone(),
+                            from_role: identity.role,
+                            session: session.clone(),
+                            kind,
+                            body,
+                            signature,
+                        }))
+                        .is_ok();
+                    // A viewer's session: what comes for it goes back to this connection, not to another viewer of
+                    // the device (2026-12-05: two viewers started on one PC got each other's answers).
+                    if sent && identity.role == Role::Viewer {
+                        online.remember_session(&identity.device_id, identity.connection, &session);
+                    }
+                    Some(sent)
                 });
                 // The same answer whether the device is offline or another account's (nothing to learn).
                 if delivered != Some(true) {
@@ -1925,7 +2107,7 @@ impl Hub {
                 let ((mine, my_tcp), other) = match self.online.lock() {
                     Ok(mut online) => (
                         online
-                            .get_mut(&(identity.device_id.clone(), identity.role))
+                            .get_mut(&identity.device_id, identity.role, identity.connection)
                             .map(|connection| {
                                 // Said here too: its round trips may come only after this, right after a login.
                                 connection.tcp |= tcp;
@@ -1933,7 +2115,13 @@ impl Hub {
                             })
                             .unwrap_or_default(),
                         peer.as_ref().and_then(|peer| {
-                            let connection = online.get(&(peer.clone(), opposite))?;
+                            // Any of the peer's viewers speaks for its PC: the latest that measured the relays.
+                            let connections = online.connections(peer, opposite);
+                            let connection = connections
+                                .iter()
+                                .rev()
+                                .find(|c| !c.rtts.is_empty())
+                                .or(connections.last())?;
                             Some((connection.user_id, connection.rtts.clone(), connection.tcp))
                         }),
                     ),
@@ -2025,7 +2213,7 @@ impl Hub {
                 if punch.reports
                     && let Ok(mut online) = self.online.lock()
                     && let Some(connection) =
-                        online.get_mut(&(identity.device_id.clone(), identity.role))
+                        online.get_mut(&identity.device_id, identity.role, identity.connection)
                 {
                     connection.report_credits = (connection.report_credits + 1).min(4);
                 }
@@ -2047,7 +2235,7 @@ impl Hub {
             ClientMessage::GetUpdate { name } => {
                 // A logged-in device's, at most one a minute per connection; only the three manifests' names.
                 let allowed = self.online.lock().is_ok_and(|mut online| {
-                    match online.get_mut(&(identity.device_id.clone(), identity.role)) {
+                    match online.get_mut(&identity.device_id, identity.role, identity.connection) {
                         Some(connection)
                             if connection
                                 .update_asked
@@ -2086,7 +2274,7 @@ impl Hub {
                     .collect();
                 if let Ok(mut online) = self.online.lock()
                     && let Some(connection) =
-                        online.get_mut(&(identity.device_id.clone(), identity.role))
+                        online.get_mut(&identity.device_id, identity.role, identity.connection)
                 {
                     connection.rtts = rtts;
                     connection.tcp = tcp;
@@ -2097,7 +2285,11 @@ impl Hub {
                 // method and a duration bucket. Who sent it is not kept.
                 let credited = report.valid()
                     && self.online.lock().is_ok_and(|mut online| {
-                        match online.get_mut(&(identity.device_id.clone(), identity.role)) {
+                        match online.get_mut(
+                            &identity.device_id,
+                            identity.role,
+                            identity.connection,
+                        ) {
                             Some(connection) if connection.report_credits > 0 => {
                                 connection.report_credits -= 1;
                                 true
@@ -2154,9 +2346,16 @@ impl Hub {
                 match renamed {
                     Ok(shown) => {
                         if let Ok(mut online) = self.online.lock() {
-                            for ((device, _), connection) in online.iter_mut() {
-                                if *device == device_id && connection.user_id == identity.user_id {
-                                    connection.device_name = shown.clone();
+                            for role in [Role::Agent, Role::Viewer] {
+                                for connection in online
+                                    .0
+                                    .get_mut(&(device_id.clone(), role))
+                                    .into_iter()
+                                    .flatten()
+                                {
+                                    if connection.user_id == identity.user_id {
+                                        connection.device_name = shown.clone();
+                                    }
                                 }
                             }
                         }
@@ -2262,7 +2461,7 @@ impl Hub {
                 }
                 let controller = clean_controller(&controller);
                 let changed = self.online.lock().is_ok_and(|mut online| {
-                    match online.get_mut(&(identity.device_id.clone(), Role::Agent)) {
+                    match online.get_mut(&identity.device_id, Role::Agent, identity.connection) {
                         Some(connection) if connection.controlled_by != controller => {
                             connection.controlled_by = controller;
                             true
@@ -2278,7 +2477,7 @@ impl Hub {
             ClientMessage::EndControl { device_id } => {
                 let agent = self.online.lock().ok().and_then(|online| {
                     online
-                        .get(&(device_id.clone(), Role::Agent))
+                        .newest(&device_id, Role::Agent)
                         .filter(|c| c.user_id == identity.user_id)
                         .map(|c| c.sender.clone())
                 });
@@ -2342,7 +2541,7 @@ impl Hub {
     fn push_devices(&self, user_id: i64) {
         let devices = self.device_list(user_id);
         if let Ok(online) = self.online.lock() {
-            for connection in online.values().filter(|c| c.user_id == user_id) {
+            for (_, connection) in online.iter().filter(|(_, c)| c.user_id == user_id) {
                 let devices = devices.clone();
                 let _ = connection
                     .sender
@@ -2352,22 +2551,20 @@ impl Hub {
     }
 }
 
-/// The account's stored devices as its programs see them: online (as agent or viewer), controllable, by whom
-/// controlled, and the name the online connection gives (renamed: the account's).
-fn listed_devices(
-    stored: Vec<StoredDevice>,
-    online: &HashMap<(String, Role), Connection>,
-    user_id: i64,
-) -> Vec<Device> {
+/// The account's stored devices as its programs see them: online (as agent or any of its viewers), controllable, by
+/// whom controlled, and the name the online connection gives (renamed: the account's).
+fn listed_devices(stored: Vec<StoredDevice>, online: &Online, user_id: i64) -> Vec<Device> {
     stored
         .into_iter()
         .map(|(id, name, public_key, platform)| {
             let agent = online
-                .get(&(id.clone(), Role::Agent))
+                .newest(&id, Role::Agent)
                 .filter(|c| c.user_id == user_id);
             let viewer = online
-                .get(&(id.clone(), Role::Viewer))
-                .filter(|c| c.user_id == user_id);
+                .connections(&id, Role::Viewer)
+                .iter()
+                .rev()
+                .find(|c| c.user_id == user_id);
             let name = agent.or(viewer).map_or(name, |c| c.device_name.clone());
             let platform = listed_platform(platform);
             Device {
@@ -2696,6 +2893,7 @@ mod platform_tests {
                 machine: String::new(),
                 create: false,
                 platform: platform.into(),
+                instance: String::new(),
             })
             .map_err(|refusal| refusal.message)
             .unwrap()
@@ -2736,6 +2934,7 @@ mod platform_tests {
                 role: Role::Viewer,
                 public_key: key(1),
                 platform: "android".into(),
+                instance: String::new(),
             })
             .map_err(|refusal| refusal.message)
             .unwrap();
@@ -2770,6 +2969,7 @@ mod platform_tests {
                 public_key: key(3),
                 machine: String::new(),
                 platform: "ios".into(),
+                instance: String::new(),
             })
             .map_err(|refusal| refusal.message)
             .unwrap();
@@ -2779,5 +2979,409 @@ mod platform_tests {
         );
         drop(hub);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod instance_tests {
+    use super::*;
+
+    const AGENT: &str = "pc-agent-0001";
+    const VIEWER: &str = "pc-viewer-001";
+
+    fn key(n: u8) -> String {
+        format!("{n:064x}")
+    }
+
+    /// A hub with the account alice, in a folder of its own (`name`).
+    fn hub(name: &str) -> (Arc<Hub>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("qq_hub_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("test.db")).unwrap();
+        store.add_user("alice", "correct horse").unwrap();
+        let hub = Hub::new(store, Relays::new(None, 0.0, ""), false, dir.join("update"));
+        (hub, dir)
+    }
+
+    /// The program `role` of `device` (key `n`) logged in with the password: its saved login, for `connect`.
+    fn login(hub: &Hub, device: &str, n: u8, role: Role) -> String {
+        let (_, token, _) = hub
+            .authenticate(ClientMessage::Login {
+                user: "alice".into(),
+                password: "correct horse".into(),
+                device_id: device.into(),
+                device_name: device.into(),
+                role,
+                public_key: key(n),
+                machine: String::new(),
+                create: false,
+                platform: "windows".into(),
+                instance: String::new(),
+            })
+            .map_err(|refusal| refusal.message)
+            .unwrap();
+        token.unwrap()
+    }
+
+    /// One connection as the hub sees it, and what it was sent.
+    struct Client {
+        identity: Identity,
+        sender: Outbox,
+        receiver: UnboundedReceiver<Queued>,
+    }
+
+    impl Client {
+        /// What was queued for it since the last look: messages, and None for the order to close.
+        fn received(&mut self) -> Vec<Option<ServerMessage>> {
+            let mut all = Vec::new();
+            while let Ok(item) = self.receiver.try_recv() {
+                all.push(match item {
+                    Queued::Text(text) => Some(serde_json::from_str(&text).unwrap()),
+                    Queued::Kick => None,
+                });
+            }
+            all
+        }
+
+        /// The sessions of the signals it was sent since the last look, and whether it was closed.
+        fn signals(&mut self) -> (Vec<String>, bool) {
+            let received = self.received();
+            let sessions = received
+                .iter()
+                .filter_map(|message| match message {
+                    Some(ServerMessage::Signal { session, .. }) => Some(session.clone()),
+                    _ => None,
+                })
+                .collect();
+            (sessions, received.iter().any(Option::is_none))
+        }
+
+        /// Whether it was closed since the last look.
+        fn closed(&mut self) -> bool {
+            self.signals().1
+        }
+    }
+
+    /// A connection of `device`'s program `role` (key `n`) resuming the saved login `token` as `instance`, put online
+    /// as `connection` does.
+    fn connect(hub: &Hub, token: &str, device: &str, n: u8, role: Role, instance: &str) -> Client {
+        let (mut identity, _, news) = hub
+            .authenticate(ClientMessage::Resume {
+                refresh_token: token.into(),
+                device_id: device.into(),
+                device_name: device.into(),
+                role,
+                public_key: key(n),
+                platform: String::new(),
+                instance: instance.into(),
+            })
+            .map_err(|refusal| refusal.message)
+            .unwrap();
+        let (sender, receiver) = Outbox::new();
+        identity.connection = hub.next_id.fetch_add(1, Ordering::Relaxed);
+        hub.join(&identity, &sender, None, false, news).unwrap();
+        let mut client = Client {
+            identity,
+            sender,
+            receiver,
+        };
+        // Welcomed first, as ever.
+        assert!(matches!(
+            client.received().first(),
+            Some(Some(ServerMessage::Welcome { .. }))
+        ));
+        client
+    }
+
+    fn signal(hub: &Hub, from: &Client, to: &str, to_role: Role, session: &str) {
+        hub.handle(
+            &from.identity,
+            ClientMessage::Signal {
+                to: to.into(),
+                to_role,
+                session: session.into(),
+                kind: "offer".into(),
+                body: String::new(),
+                signature: String::new(),
+            },
+            &from.sender,
+            None,
+        );
+    }
+
+    /// The viewer instances online for `device`, the oldest first.
+    fn instances(hub: &Hub, device: &str) -> Vec<String> {
+        let online = hub.online.lock().unwrap();
+        online
+            .connections(device, Role::Viewer)
+            .iter()
+            .map(|c| c.instance.clone())
+            .collect()
+    }
+
+    fn listed(hub: &Hub, user_id: i64, device: &str) -> Device {
+        hub.device_list(user_id)
+            .into_iter()
+            .find(|d| d.id == device)
+            .unwrap()
+    }
+
+    /// Two viewers started on one PC (the user, 2026-12-05: they knocked each other off the server): both stay online,
+    /// and the PC is online while either is.
+    #[test]
+    fn two_viewer_instances_of_one_device_are_online_at_once() {
+        let (hub, dir) = hub("two_viewers");
+        let token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut one = connect(&hub, &token, VIEWER, 1, Role::Viewer, "one");
+        let mut two = connect(&hub, &token, VIEWER, 1, Role::Viewer, "two");
+        assert!(!one.closed() && !two.closed());
+        assert_eq!(instances(&hub, VIEWER), ["one", "two"]);
+        let user_id = one.identity.user_id;
+        assert!(listed(&hub, user_id, VIEWER).online);
+        // The first one ends: the second goes on, the PC still online.
+        hub.leave(&one.identity);
+        assert_eq!(instances(&hub, VIEWER), ["two"]);
+        assert!(listed(&hub, user_id, VIEWER).online);
+        assert!(!two.closed());
+        hub.leave(&two.identity);
+        assert!(instances(&hub, VIEWER).is_empty());
+        assert!(!listed(&hub, user_id, VIEWER).online);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each viewer gets only the signals of the sessions it signalled; a session not known goes to the only viewer, or to
+    /// the one logged in last.
+    #[test]
+    fn each_viewer_instance_receives_only_its_own_sessions_signals() {
+        let (hub, dir) = hub("own_sessions");
+        let agent_token = login(&hub, AGENT, 2, Role::Agent);
+        let viewer_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut agent = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "");
+        let mut one = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "one");
+        let mut two = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "two");
+        signal(&hub, &one, AGENT, Role::Agent, "s-one");
+        signal(&hub, &two, AGENT, Role::Agent, "s-two");
+        assert_eq!(agent.signals().0, ["s-one", "s-two"]);
+        // The answers, the second's first.
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-two");
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-one");
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-one");
+        assert_eq!(one.signals(), (vec!["s-one".into(), "s-one".into()], false));
+        assert_eq!(two.signals(), (vec!["s-two".into()], false));
+        // A session neither signalled: the one logged in last.
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-unknown");
+        assert!(one.signals().0.is_empty());
+        assert_eq!(two.signals().0, ["s-unknown"]);
+        // A session that moved to the other viewer goes there from then on.
+        signal(&hub, &one, AGENT, Role::Agent, "s-two");
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-two");
+        assert_eq!(one.signals().0, ["s-two"]);
+        assert!(two.signals().0.is_empty());
+        // The second leaves: its sessions are forgotten, and what comes for them goes to the only viewer left.
+        signal(&hub, &two, AGENT, Role::Agent, "s-three");
+        hub.leave(&two.identity);
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-three");
+        assert_eq!(one.signals().0, ["s-three"]);
+        // Every signal reached its viewer: the agent heard of no device offline.
+        let received = agent.received();
+        assert!(
+            !received
+                .iter()
+                .any(|message| matches!(message, Some(ServerMessage::Error { .. }) | None))
+        );
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A viewer logged in again (its connection lost, or moved to a better network) takes only its own earlier
+    /// connection's place, and keeps its sessions.
+    #[test]
+    fn a_same_instance_relogin_replaces_only_itself() {
+        let (hub, dir) = hub("relogin");
+        let agent_token = login(&hub, AGENT, 2, Role::Agent);
+        let viewer_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut agent = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "");
+        let mut one = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "one");
+        let mut two = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "two");
+        signal(&hub, &one, AGENT, Role::Agent, "s-one");
+        let mut again = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "one");
+        assert!(one.closed(), "its earlier connection is closed");
+        assert!(!two.closed(), "the other viewer stays");
+        assert_eq!(instances(&hub, VIEWER), ["two", "one"]);
+        // Its session's signals come to the new connection (an ICE restart's answer after a network change).
+        signal(&hub, &agent, VIEWER, Role::Viewer, "s-one");
+        assert_eq!(again.signals(), (vec!["s-one".into()], false));
+        assert!(two.signals().0.is_empty());
+        // The replaced one's end takes nothing offline.
+        hub.leave(&one.identity);
+        assert_eq!(instances(&hub, VIEWER), ["two", "one"]);
+        // The agent logged in again replaces its earlier connection, as ever.
+        let mut agent_again = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "");
+        assert!(agent.closed());
+        signal(&hub, &again, AGENT, Role::Agent, "s-one");
+        assert_eq!(agent_again.signals().0, ["s-one"]);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Viewers from before instances (every program released so far) have one place per device, as before; an
+    /// instance that is not one counts as none; an agent has one place whatever it says.
+    #[test]
+    fn a_viewer_without_an_instance_is_replaced_as_before() {
+        let (hub, dir) = hub("no_instance");
+        let agent_token = login(&hub, AGENT, 2, Role::Agent);
+        let viewer_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut first = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "");
+        let mut newer = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "");
+        assert!(first.closed());
+        assert_eq!(instances(&hub, VIEWER), [""]);
+        // Beside a viewer that names its instance.
+        let mut named = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "abc-123");
+        assert!(!newer.closed());
+        assert_eq!(instances(&hub, VIEWER), ["", "abc-123"]);
+        // Too long, or with other characters: none, which takes the place of the one without.
+        let long = "a".repeat(queqiao_core::account::MAX_INSTANCE + 1);
+        for wrong in [long.as_str(), "a b", "x\n", "\u{4e00}"] {
+            connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, wrong);
+            assert_eq!(instances(&hub, VIEWER), ["abc-123", ""], "{wrong:?}");
+        }
+        assert!(newer.closed() && !named.closed());
+        // An agent naming instances: still one per device.
+        let mut agent = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "one");
+        connect(&hub, &agent_token, AGENT, 2, Role::Agent, "two");
+        assert!(agent.closed());
+        let online = hub.online.lock().unwrap();
+        let agents = online.connections(AGENT, Role::Agent);
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0].instance.is_empty());
+        drop(online);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// At most MAX_VIEWERS viewers of one device: past them, the oldest is closed.
+    #[test]
+    fn viewers_of_one_device_are_capped() {
+        let (hub, dir) = hub("cap");
+        let token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut clients: Vec<Client> = (0..MAX_VIEWERS + 2)
+            .map(|i| connect(&hub, &token, VIEWER, 1, Role::Viewer, &format!("i{i}")))
+            .collect();
+        let closed: Vec<bool> = clients.iter_mut().map(Client::closed).collect();
+        assert_eq!(closed[..2], [true, true]);
+        assert!(closed[2..].iter().all(|closed| !closed));
+        let expected: Vec<String> = (2..MAX_VIEWERS + 2).map(|i| format!("i{i}")).collect();
+        assert_eq!(instances(&hub, VIEWER), expected);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a device closes every viewer of it, and tells each why; a password change closes every connection but
+    /// the one that changed it, this device's other viewers too.
+    #[test]
+    fn removing_the_device_closes_every_instance() {
+        let (hub, dir) = hub("remove");
+        let agent_token = login(&hub, AGENT, 2, Role::Agent);
+        let viewer_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut agent = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "");
+        let mut viewers: Vec<Client> = ["", "one", "two"]
+            .iter()
+            .map(|instance| connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, instance))
+            .collect();
+        let told = |client: &mut Client, reason: &str| {
+            let received = client.received();
+            received.iter().any(Option::is_none)
+                && received.iter().any(|message| {
+                    matches!(message, Some(ServerMessage::Error { message }) if message == reason)
+                })
+        };
+        // A password change on the first viewer: the others and the agent are closed.
+        hub.disconnect_account(
+            agent.identity.user_id,
+            Some(viewers[0].identity.connection),
+            "changed",
+        );
+        assert!(!told(&mut viewers[0], "changed"));
+        assert!(told(&mut viewers[1], "changed") && told(&mut viewers[2], "changed"));
+        assert!(told(&mut agent, "changed"));
+        // The device removed from the agent: each of its viewers.
+        hub.handle(
+            &agent.identity,
+            ClientMessage::RemoveDevice {
+                device_id: VIEWER.into(),
+            },
+            &agent.sender,
+            None,
+        );
+        for viewer in &mut viewers {
+            assert!(told(viewer, "this device was removed from the account"));
+        }
+        assert!(!agent.closed());
+        drop(hub);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a viewer connection remembers stays bounded: its MAX_SESSIONS latest, no session id over MAX_SESSION_ID.
+    #[test]
+    fn remembered_sessions_are_bounded() {
+        let mut online = Online::default();
+        let connection = |id: u64, instance: &str| Connection {
+            id,
+            user_id: 1,
+            device_name: "PC".into(),
+            sender: Outbox::new().0,
+            instance: instance.into(),
+            sessions: VecDeque::new(),
+            controlled_by: String::new(),
+            rtts: HashMap::new(),
+            tcp: false,
+            report_credits: 0,
+            update_asked: None,
+        };
+        let key = (VIEWER.to_string(), Role::Viewer);
+        assert!(online.insert(key.clone(), connection(1, "one")).is_empty());
+        assert!(online.insert(key.clone(), connection(2, "two")).is_empty());
+        for i in 0..MAX_SESSIONS + 10 {
+            online.remember_session(VIEWER, 1, &format!("s{i}"));
+        }
+        let target = |online: &Online, session: &str| {
+            online
+                .signal_target(VIEWER, Role::Viewer, session)
+                .unwrap()
+                .id
+        };
+        assert_eq!(
+            online.connections(VIEWER, Role::Viewer)[0].sessions.len(),
+            MAX_SESSIONS
+        );
+        // The oldest are forgotten (the one logged in last gets them), the latest kept.
+        assert_eq!(target(&online, "s0"), 2);
+        assert_eq!(target(&online, &format!("s{}", MAX_SESSIONS + 9)), 1);
+        assert_eq!(target(&online, "s10"), 1);
+        // One used again is the latest: not forgotten next.
+        online.remember_session(VIEWER, 1, "s10");
+        online.remember_session(VIEWER, 1, "another");
+        assert_eq!(target(&online, "s10"), 1);
+        assert_eq!(target(&online, "s11"), 2);
+        // Too long, or none: not remembered.
+        let long = "s".repeat(MAX_SESSION_ID + 1);
+        online.remember_session(VIEWER, 1, &long);
+        online.remember_session(VIEWER, 1, "");
+        assert_eq!(target(&online, &long), 2);
+        assert!(
+            online.connections(VIEWER, Role::Viewer)[0]
+                .sessions
+                .iter()
+                .all(|s| !s.is_empty() && s.len() <= MAX_SESSION_ID)
+        );
+        // Gone with its connection.
+        assert!(online.remove(&key, 1));
+        assert!(!online.remove(&key, 1));
+        assert_eq!(target(&online, "s10"), 2);
+        assert!(online.remove(&key, 2));
+        assert!(online.signal_target(VIEWER, Role::Viewer, "s10").is_none());
+        assert!(online.0.is_empty());
     }
 }
