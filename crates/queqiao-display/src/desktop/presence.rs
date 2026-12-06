@@ -682,23 +682,17 @@ impl Presence {
                     .map(|()| PresenceEvent::MainShown)
             }
             // One device controls a PC at a time: with another device in control, the person is asked.
+            // ...not when that device is this PC (its own session there: connecting again takes it up).
             Action::Connect(id) => {
                 let controller = self
                     .shown
                     .lock()
                     .ok()
-                    .and_then(|shown| {
-                        shown
-                            .devices
-                            .iter()
-                            .find(|d| d.id == id)
-                            .map(|d| d.controlled_by.clone())
-                    })
-                    .unwrap_or_default();
-                if controller.is_empty() {
-                    Some(PresenceEvent::Connect(id))
-                } else {
-                    dialogs::confirm_take_over(&controller).then_some(PresenceEvent::TakeOver(id))
+                    .and_then(|shown| crate::model::controller_to_ask(&shown.devices, &id));
+                match controller {
+                    None => Some(PresenceEvent::Connect(id)),
+                    Some(controller) => dialogs::confirm_take_over(&controller)
+                        .then_some(PresenceEvent::TakeOver(id)),
                 }
             }
             Action::EndControl(id) => Some(PresenceEvent::EndControl(id)),

@@ -1572,7 +1572,6 @@ fn session_with(
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
 ) -> Result<SessionOutcome, String> {
-    let _ = viewer_id;
     let Permissions {
         clipboard: share_clipboard,
         files: receive_files,
@@ -2317,6 +2316,26 @@ fn session_with(
                         break 'session;
                     }
                     Interruption::Request(request) => {
+                        // The device in control asks again: the session here is its stale one (its window lost the
+                        // connection, or was closed, and connects again; a viewer keeps one window per device). Taken
+                        // up at once, nobody asked, as a device asking to take over (the user, 2026-12-06: a reconnect
+                        // asked to take over from itself). Its id is the server's word, not the request's.
+                        let again = request.helper.is_none() && request.from == viewer_id;
+                        if again {
+                            let notice = trf(
+                                "{device} connected to this PC again, so this session has ended.",
+                                &[("device", &request.from_name)],
+                            );
+                            peer.send_data(Message::Notice(notice).encode());
+                            lines.push(format!(
+                                "{} connected again: its earlier session here ends",
+                                request.from_name
+                            ));
+                            closed = Some(format!("connected again from {}", request.from_name));
+                            ended_here = true;
+                            signal.requeue(request);
+                            break 'session;
+                        }
                         let take_over = request.helper.is_none()
                             && check_hello(&request.body, "agent").is_ok_and(|h| h.take_over);
                         if take_over {

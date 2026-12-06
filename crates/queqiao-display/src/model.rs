@@ -193,6 +193,16 @@ pub struct MainDevice {
     pub controlled_by: String,
 }
 
+/// Who the person is asked to take control from before connecting to `id`: the device controlling it, unless none
+/// does or it is this PC (its own session there, left by a window that lost the connection: connecting again takes
+/// it up without asking, as that PC does).
+pub fn controller_to_ask(devices: &[MainDevice], id: &str) -> Option<String> {
+    let controller = &devices.iter().find(|device| device.id == id)?.controlled_by;
+    let this_pc = devices.iter().find(|device| device.this_pc);
+    (!controller.is_empty() && this_pc.is_none_or(|this_pc| this_pc.name != *controller))
+        .then(|| controller.clone())
+}
+
 /// The device page's banner while a device of the account controls that PC ("Being controlled"): its label and
 /// text.
 pub fn controlled_banner() -> (&'static str, &'static str) {
@@ -678,5 +688,43 @@ mod sign_up_tests {
         assert!(sign_up_problem(&fields("Password1", "password1"), "password1").is_some());
         // Nothing typed.
         assert!(sign_up_problem(&fields("", ""), "").is_some());
+    }
+}
+
+#[cfg(test)]
+mod take_over_tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, this_pc: bool, controlled_by: &str) -> MainDevice {
+        MainDevice {
+            id: id.into(),
+            name: name.into(),
+            online: true,
+            this_pc,
+            controlled_by: controlled_by.into(),
+        }
+    }
+
+    #[test]
+    fn only_another_device_in_control_is_asked_about() {
+        let devices = [
+            device("pc", "Office PC", true, ""),
+            device("mac", "Mac", false, "Office PC"),
+            device("lab", "Lab", false, "Phone"),
+            device("free", "Free", false, ""),
+        ];
+        // This PC's own session there (a window that lost the connection): connecting again asks nobody.
+        assert_eq!(controller_to_ask(&devices, "mac"), None);
+        assert_eq!(
+            controller_to_ask(&devices, "lab"),
+            Some("Phone".to_string())
+        );
+        assert_eq!(controller_to_ask(&devices, "free"), None);
+        assert_eq!(controller_to_ask(&devices, "gone"), None);
+        // Without this PC in the list (logged out of the list's account), a controller is asked about.
+        assert_eq!(
+            controller_to_ask(&devices[1..], "mac"),
+            Some("Office PC".to_string())
+        );
     }
 }

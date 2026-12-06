@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -85,6 +86,8 @@ pub struct Ui {
     events: Receiver<PresenceEvent>,
     thread: Option<JoinHandle<()>>,
     pub tray_shown: bool,
+    /// What the UI thread did by itself (viewers it started), for the agent's lines ([`Ui::take_lines`]).
+    done: Arc<Mutex<Vec<String>>>,
 }
 
 impl Ui {
@@ -94,6 +97,8 @@ impl Ui {
         let (event_sender, events) = mpsc::channel();
         let (ready_sender, ready) = mpsc::channel();
         let settings = settings.clone();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let done_there = done.clone();
         let thread = std::thread::Builder::new()
             .name("queqiao-ui".into())
             .spawn(move || {
@@ -103,6 +108,7 @@ impl Ui {
                     &commands,
                     &event_sender,
                     &ready_sender,
+                    &done_there,
                 )
             })
             .map_err(|e| e.to_string())?;
@@ -114,6 +120,7 @@ impl Ui {
             events,
             thread: Some(thread),
             tray_shown,
+            done,
         })
     }
 
@@ -150,6 +157,7 @@ impl Ui {
             events,
             thread: Some(thread),
             tray_shown: false,
+            done: Arc::default(),
         })
     }
 
@@ -314,6 +322,14 @@ impl Ui {
             .map_err(|_| "the UI did not answer".to_string())?
     }
 
+    /// The lines of what the UI thread did by itself since the last call (the viewers it started).
+    pub fn take_lines(&self) -> Vec<String> {
+        self.done
+            .lock()
+            .map(|mut done| std::mem::take(&mut *done))
+            .unwrap_or_default()
+    }
+
     pub fn try_event(&self) -> Option<PresenceEvent> {
         self.events.try_recv().ok()
     }
@@ -344,7 +360,11 @@ fn run(
     commands: &Receiver<Command>,
     events: &Sender<PresenceEvent>,
     ready: &Sender<Result<bool, String>>,
+    done: &Mutex<Vec<String>>,
 ) {
+    // Someone of another account holds the mouse (the settings are locked for them): the main window's actions are
+    // not started here but go to the session, which refuses them (they may be that person's clicks).
+    let mut locked = false;
     let password = Some(settings.settings_password.clone());
     let mut presence = match Presence::new(
         settings.allow_account_control,
@@ -475,7 +495,10 @@ fn run(
                 Ok(Command::TestSettings(reply)) => {
                     let _ = reply.send(presence.test_settings());
                 }
-                Ok(Command::LockSettings(locked)) => presence.set_settings_locked(locked),
+                Ok(Command::LockSettings(lock)) => {
+                    locked = lock;
+                    presence.set_settings_locked(lock);
+                }
                 Ok(Command::Account(state)) => presence.set_account_state(state),
                 Ok(Command::FixedCode(set)) => presence.set_fixed_code(set),
                 Ok(Command::PasswordHash(hash)) => {
@@ -503,9 +526,24 @@ fn run(
             banner_checked = Instant::now();
             presence.keep_banner_shown();
         }
-        if let Some(event) = presence.next(30)
-            && events.send(event).is_err()
-        {
+        let Some(event) = presence.next(30) else {
+            continue;
+        };
+        // Connect, Send files, Command line, Take control, Help someone: the person's own viewer, started at once,
+        // whatever the agent is doing (in a session, connecting to the server, asking for consent). Held there, they
+        // did nothing and then all came together: 23 viewers at once after a few minutes on a Mac, knocking each other
+        // off the server (the user, 2026-12-06: "When I clicked Connect on the Mac earlier, nothing happened, so I
+        // clicked it several more times").
+        if !locked {
+            let mut lines = Vec::new();
+            if crate::account::open_viewer_for(&event, &mut lines) {
+                if let Ok(mut done) = done.lock() {
+                    done.extend(lines);
+                }
+                continue;
+            }
+        }
+        if events.send(event).is_err() {
             return;
         }
     }

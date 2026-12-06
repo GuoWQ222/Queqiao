@@ -1706,6 +1706,18 @@ const CHINESE: &[(&str, &str)] = &[
         "本账号设备 {device} 已接管此电脑。",
     ),
     (
+        "The connection to {name} was lost and could not be made again.",
+        "与 {name} 的连接已断开，重新连接未成功。",
+    ),
+    (
+        "{name} is already open in its own window.",
+        "{name} 已在自己的窗口中打开。",
+    ),
+    (
+        "{device} connected to this PC again, so this session has ended.",
+        "{device} 已重新连接此电脑，此次会话已结束。",
+    ),
+    (
         "{device}, a device of your account, ended this remote control session.",
         "本账号设备 {device} 已断开此次远程控制。",
     ),

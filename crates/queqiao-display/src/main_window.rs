@@ -929,11 +929,12 @@ impl MainWindow {
     }
 
     /// The device controlling the chosen one now, if any.
+    /// Who to ask before connecting to the selected device: the device controlling it, unless that is this PC.
     fn selected_controller(&self) -> Option<String> {
         STATE.with_borrow(|state| {
             let state = state.as_ref()?;
             let device = state.devices.get(state.selected?)?;
-            (!device.controlled_by.is_empty()).then(|| device.controlled_by.clone())
+            crate::model::controller_to_ask(&state.devices, &device.id)
         })
     }
 

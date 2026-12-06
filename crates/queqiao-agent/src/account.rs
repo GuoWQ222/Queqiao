@@ -207,7 +207,8 @@ pub(crate) fn run_account(
                 lines.extend(ui.test_settings());
             }
         }
-        // What the person did in the tray (also during the last session).
+        // What the person did in the tray (also during the last session); the viewers the UI thread started itself.
+        lines.extend(ui.take_lines());
         deferred.extend(std::iter::from_fn(|| ui.try_event()));
         // What the service handed over by itself (Linux: the sign-in screen was used where no notice could be shown
         // there): told to the person now.
