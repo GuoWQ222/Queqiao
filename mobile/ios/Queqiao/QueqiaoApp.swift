@@ -16,6 +16,8 @@ struct QueqiaoApp: App {
             }
             .environmentObject(engine)
             .preferredColorScheme(.light)
+            // The files' notes, and files other apps share to Queqiao (FilesView.swift).
+            .filesHooks()
         }
     }
 }
