@@ -66,11 +66,12 @@ fn run(args: &[String], seconds: u64, report: &mut String) -> Result<(), String>
         if Instant::now() > deadline {
             break;
         }
-        // Said, and the next one taken.
+        // Said (on the output as each ends, the report itself being written at the end), and the next one taken.
+        let before = report.len();
         if let Err(error) = session(&mut account, deadline, report) {
             let _ = writeln!(report, "error: {error}");
         }
-        println!("{}", report.lines().last().unwrap_or(""));
+        print!("{}", &report[before..]);
     }
     Ok(())
 }

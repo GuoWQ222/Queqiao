@@ -18,7 +18,12 @@ final class PinchTest: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["QUEQIAO_TEST_LOGIN"] = login
         app.launchEnvironment["QUEQIAO_TEST_CONNECT"] = pc
+        // In English (the phone is in Chinese for its Pinyin keyboard: scripts/run_ios_ui_tests.sh), but for the
+        // Pinyin test: the keyboard follows the app's language.
         app.launchArguments = ["-queqiaoSkipGuide"]
+        if !name.contains("Pinyin") {
+            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        }
         app.launch()
     }
 
@@ -30,6 +35,7 @@ final class PinchTest: XCTestCase {
         controls.tap()
         let disconnect = app.descendants(matching: .any)["tile_disconnect"]
         if disconnect.waitForExistence(timeout: 3) {
+            sleep(1)
             disconnect.tap()
             sleep(2)
         }
@@ -70,6 +76,8 @@ final class PinchTest: XCTestCase {
         app.descendants(matching: .any)["rail_controls"].tap()
         sleep(1)
         app.descendants(matching: .any)["rail_controls"].tap()
+        // The panel still slides in: a tap now lands on what is under the tile when it stops.
+        sleep(1)
         app.descendants(matching: .any)["tile_disconnect"].tap()
         let pc = ProcessInfo.processInfo.environment["QQ_TEST_PC"] ?? ""
         let connect = app.descendants(matching: .any)["connect:\(pc)"]
@@ -102,12 +110,49 @@ final class PinchTest: XCTestCase {
         return picture
     }
 
+    /// The phone's Chinese Pinyin keyboard (the Simulator in Chinese in scripts/run_ios_ui_tests.sh, and the app with it
+    /// for this test: the keyboard follows the app's language): its letters compose on the phone, shown over the picture, and the candidate chosen is typed on the PC (the script finds 你好
+    /// in the stand-in PC's report). A user's report, 2026-12-06: a letter on the Pinyin keyboard did nothing.
+    func testPinyinTypesChinese() throws {
+        waitForPicture()
+        sleep(2)
+        app.descendants(matching: .any)["rail_keyboard"].tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "no phone keyboard")
+        sleep(1)
+        for letter in ["n", "i", "h", "a", "o"] { tapKey(letter, on: keyboard) }
+        let composing = app.descendants(matching: .any)["composing"]
+        XCTAssertEqual(composing.label.filter { $0.isLetter }, "nihao", "the composition: \(composing.label)")
+        let composingShot = XCTAttachment(screenshot: app.screenshot())
+        composingShot.name = "composing"
+        composingShot.lifetime = .keepAlways
+        add(composingShot)
+        // The keyboard's candidates are above its keys, outside the keyboard element.
+        let candidate = app.descendants(matching: .any)["你好"].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5), "no candidate 你好")
+        let frame = candidate.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        let wait = Date().addingTimeInterval(5)
+        while composing.label != "" && Date() < wait { usleep(200_000) }
+        XCTAssertEqual(composing.label, "", "the composition stayed after a candidate was chosen")
+        sleep(1)
+    }
+
+    /// A key of the phone's keyboard tapped where it shows (this iOS gives its keys no hit point of their own).
+    private func tapKey(_ name: String, on keyboard: XCUIElement) {
+        let key = keyboard.keys[name]
+        XCTAssertTrue(key.waitForExistence(timeout: 5), "no key \(name) on the keyboard")
+        let frame = key.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+    }
+
     private func openNetworkPage() {
         let controls = app.descendants(matching: .any)["rail_controls"]
         XCTAssertTrue(controls.waitForExistence(timeout: 10), "no rail")
         controls.tap()
         let tile = app.descendants(matching: .any)["tile_network"]
         XCTAssertTrue(tile.waitForExistence(timeout: 5), "no Network tile")
+        sleep(1)
         tile.tap()
     }
 

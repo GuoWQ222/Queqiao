@@ -34,6 +34,14 @@ device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]*\(([0-9
 xcrun simctl boot "$device" > /dev/null 2>&1
 xcrun simctl bootstatus "$device" -b > /dev/null 2>&1
 xcrun simctl uninstall "$device" com.queqiao.app > /dev/null 2>&1
+# The phone in Chinese, so its keyboard is Chinese Pinyin (its keyboards follow the phone's language), for the test
+# that types Chinese with it (the other tests start the app in English). Put back afterwards. Read when the phone
+# starts.
+xcrun simctl spawn "$device" defaults write -g AppleLanguages -array zh-Hans-CN en-US
+xcrun simctl spawn "$device" defaults write -g AppleLocale zh_CN
+xcrun simctl shutdown "$device" > /dev/null 2>&1
+xcrun simctl boot "$device" > /dev/null 2>&1
+xcrun simctl bootstatus "$device" -b > /dev/null 2>&1
 
 # The stand-in PC, online for as long as the tests may take (its folder absolute: it is its XDG_CONFIG_HOME), taking
 # their sessions one after another (each test connects; the relay test three times).
@@ -48,7 +56,13 @@ TEST_RUNNER_QQ_TEST_LOGIN="127.0.0.1:$port|$pin|tester|$password" TEST_RUNNER_QQ
     -only-testing:QueqiaoUITests -resultBundlePath "$out/ui.xcresult" > "$out/test.txt" 2>&1
 code=$?
 grep -E "error:|Test Case .*(passed|failed)|XCTAssert|\*\* TEST" "$out/test.txt" | head -40
+xcrun simctl spawn "$device" defaults write -g AppleLanguages -array en-US
+xcrun simctl spawn "$device" defaults write -g AppleLocale en_US
 xcrun simctl shutdown "$device" > /dev/null 2>&1
 [ "$code" -eq 0 ] && grep -q '\*\* TEST SUCCEEDED \*\*' "$out/test.txt" || finish "IOS_UI_FAIL xcodebuild test ($code)"
 grep -q "Test Case .* passed" "$out/test.txt" || finish "IOS_UI_FAIL no test ran"
+# What the Pinyin test chose reached the PC as typed text.
+if grep -q "testPinyinTypesChinese.* passed" "$out/test.txt"; then
+    grep -q "^typed: .*你好" "$out/agent.txt" || finish "IOS_UI_FAIL the Pinyin test's 你好 did not reach the PC"
+fi
 finish IOS_UI_PASS

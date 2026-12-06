@@ -87,6 +87,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
         pointer.isHidden = true
         pointer.isUserInteractionEnabled = false
         addSubview(pointer)
+        composingLabel.isHidden = true
+        addSubview(composingLabel)
         engine.$pointer.receive(on: DispatchQueue.main).sink { [weak self] shape in
             self?.shape = shape
             self?.pointer.image = shape.image ?? RemoteScreenView.arrow()
@@ -229,6 +231,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        placeComposing()
         if sized, bounds.width > 0, bounds.height > 0, let pending = pendingZoom {
             pendingZoom = nil
             zoomAt(pending.0, pending.1)
@@ -664,6 +667,62 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override var canBecomeFirstResponder: Bool { true }
+
+    /// The keyboard put away mid-composition: what it composed is kept as it stands, typed on the PC (as the Android
+    /// app's).
+    @discardableResult
+    override func resignFirstResponder() -> Bool {
+        if !composing.isEmpty {
+            let text = composed
+            inputDelegate?.textWillChange(self)
+            setComposing("", selection: NSRange(location: 0, length: 0))
+            inputDelegate?.textDidChange(self)
+            type(text)
+        }
+        return super.resignFirstResponder()
+    }
+
+    // The phone's keyboard composes here as in any text field (Pinyin and other input methods: UITextInput), and only
+    // what it commits goes to the PC, as typed text; the composition is shown over the picture just above the
+    // keyboard. Before, the view took keys only (UIKeyInput): an input method had nowhere to compose, so a letter on
+    // the Pinyin keyboard did nothing (a user's report, 2026-12-06). As the Android app's (2026-11-29): after each
+    // commit there is nothing here again, so the keyboard has nothing of its own to correct; deleting with nothing
+    // composed is the PC's Backspace.
+
+    /// What the phone's keyboard is composing (its marked text: Pinyin letters before a candidate is chosen).
+    fileprivate var composing = ""
+    /// The keyboard's selection in `composing` (UTF-16).
+    fileprivate var composingSelection = NSRange(location: 0, length: 0)
+    fileprivate let composingLabel = ComposingLabel()
+    weak var inputDelegate: UITextInputDelegate?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+
+    /// The composition as text to type: without the marks a Pinyin keyboard puts between its syllables (U+2006, "ni hao"
+    /// for nihao), which are not part of what was typed.
+    fileprivate var composed: String { composing.replacingOccurrences(of: "\u{2006}", with: "") }
+
+    fileprivate func setComposing(_ text: String, selection: NSRange) {
+        composing = text
+        let length = (text as NSString).length
+        let start = max(0, min(selection.location, length))
+        composingSelection = NSRange(location: start, length: max(0, min(selection.length, length - start)))
+        placeComposing()
+    }
+
+    /// The composition just above what covers the view's bottom (the keyboard, the keyboard panel), in its middle.
+    private func placeComposing() {
+        composingLabel.isHidden = composing.isEmpty
+        composingLabel.text = composing
+        guard !composing.isEmpty, bounds.width > 0 else { return }
+        let size = composingLabel.sizeThatFits(CGSize(width: bounds.width - 32, height: 80))
+        let width = min(size.width, bounds.width - 32)
+        let bottom = min(bounds.height - coveredBottom, keyboardLayoutGuide.layoutFrame.minY) - 8
+        composingLabel.frame = CGRect(x: (bounds.width - width) / 2, y: bottom - size.height, width: width,
+                                      height: size.height)
+        bringSubviewToFront(composingLabel)
+    }
+
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -671,10 +730,24 @@ final class RemoteScreenView: UIView, UIKeyInput {
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var keyboardType: UIKeyboardType = .default
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
 
-    func insertText(_ text: String) { type(text) }
+    /// Text the keyboard commits (a key's letter, a chosen candidate in place of what was composed): typed on the PC.
+    func insertText(_ text: String) {
+        if !composing.isEmpty { setComposing("", selection: NSRange(location: 0, length: 0)) }
+        type(text)
+    }
 
-    func deleteBackward() { tap(Keys.backspace) }
+    /// Within a composition its last character; with nothing composed, the PC's Backspace.
+    func deleteBackward() {
+        guard !composing.isEmpty else {
+            tap(Keys.backspace)
+            return
+        }
+        let text = composing as NSString
+        let last = text.rangeOfComposedCharacterSequence(at: text.length - 1)
+        setComposing(text.replacingCharacters(in: last, with: ""), selection: NSRange(location: last.location, length: 0))
+    }
 
     /// Types `text` on the PC as characters, in any language and whatever the PC's keyboard layout (the agent types them
     /// as such: TypeText).
@@ -784,4 +857,171 @@ extension RemoteScreenView: AVPictureInPictureControllerDelegate, AVPictureInPic
                                     completion completionHandler: @escaping () -> Void) {
         completionHandler()
     }
+}
+
+// MARK: Composing (UITextInput)
+
+/// A place in the text being composed (its UTF-16 offset).
+private final class ComposingPosition: UITextPosition {
+    let offset: Int
+    init(_ offset: Int) { self.offset = offset }
+}
+
+/// A stretch of the text being composed.
+private final class ComposingRange: UITextRange {
+    let from: ComposingPosition
+    let to: ComposingPosition
+    init(_ a: Int, _ b: Int) {
+        from = ComposingPosition(min(a, b))
+        to = ComposingPosition(max(a, b))
+    }
+    override var start: UITextPosition { from }
+    override var end: UITextPosition { to }
+    override var isEmpty: Bool { from.offset == to.offset }
+}
+
+/// The text the phone's keyboard is composing, over the picture.
+private final class ComposingLabel: UILabel {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        font = .systemFont(ofSize: 20)
+        textColor = .white
+        backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.23, alpha: 0.92)
+        layer.cornerRadius = 10
+        clipsToBounds = true
+        textAlignment = .center
+        lineBreakMode = .byTruncatingHead
+        isUserInteractionEnabled = false
+        accessibilityIdentifier = "composing"
+    }
+
+    required init?(coder: NSCoder) { fatalError("not from a storyboard") }
+
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.insetBy(dx: 12, dy: 6)) }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let text = super.sizeThatFits(CGSize(width: size.width - 24, height: size.height))
+        return CGSize(width: text.width + 24, height: text.height + 12)
+    }
+}
+
+/// The document the keyboard sees is only what it is composing: empty between compositions.
+extension RemoteScreenView: UITextInput {
+    private var composingLength: Int { (composing as NSString).length }
+
+    private func place(_ position: UITextPosition) -> Int {
+        max(0, min((position as? ComposingPosition)?.offset ?? 0, composingLength))
+    }
+
+    private func stretch(_ range: UITextRange) -> NSRange {
+        let a = place(range.start), b = place(range.end)
+        return NSRange(location: min(a, b), length: abs(b - a))
+    }
+
+    func text(in range: UITextRange) -> String? {
+        (composing as NSString).substring(with: stretch(range))
+    }
+
+    /// Within a composition, a change to it; with none, text to type.
+    func replace(_ range: UITextRange, withText text: String) {
+        guard !composing.isEmpty else {
+            type(text)
+            return
+        }
+        let at = stretch(range)
+        setComposing((composing as NSString).replacingCharacters(in: at, with: text),
+                     selection: NSRange(location: at.location + (text as NSString).length, length: 0))
+    }
+
+    var selectedTextRange: UITextRange? {
+        get { ComposingRange(composingSelection.location, NSMaxRange(composingSelection)) }
+        set {
+            guard let range = newValue else { return }
+            composingSelection = stretch(range)
+        }
+    }
+
+    var markedTextRange: UITextRange? {
+        composing.isEmpty ? nil : ComposingRange(0, composingLength)
+    }
+
+    func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        setComposing(markedText ?? "", selection: selectedRange)
+    }
+
+    /// The composition kept as it stands: typed on the PC.
+    func unmarkText() {
+        let text = composed
+        setComposing("", selection: NSRange(location: 0, length: 0))
+        type(text)
+    }
+
+    var beginningOfDocument: UITextPosition { ComposingPosition(0) }
+    var endOfDocument: UITextPosition { ComposingPosition(composingLength) }
+
+    func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
+        ComposingRange(place(fromPosition), place(toPosition))
+    }
+
+    func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+        let next = ((position as? ComposingPosition)?.offset ?? 0) + offset
+        return (0...composingLength).contains(next) ? ComposingPosition(next) : nil
+    }
+
+    func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
+        switch direction {
+        case .left, .up: return self.position(from: position, offset: -offset)
+        default: return self.position(from: position, offset: offset)
+        }
+    }
+
+    func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        let a = place(position), b = place(other)
+        return a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame
+    }
+
+    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        place(toPosition) - place(from)
+    }
+
+    func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        switch direction {
+        case .left, .up: return range.start
+        default: return range.end
+        }
+    }
+
+    func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
+        switch direction {
+        case .left, .up: return ComposingRange(0, place(position))
+        default: return ComposingRange(place(position), composingLength)
+        }
+    }
+
+    func baseWritingDirection(for position: UITextPosition,
+                              in direction: UITextStorageDirection) -> NSWritingDirection { .natural }
+
+    func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+
+    /// Where the composition shows (an input method may put its candidates by it).
+    func firstRect(for range: UITextRange) -> CGRect {
+        composingLabel.isHidden ? caretRect(for: endOfDocument) : composingLabel.frame
+    }
+
+    func caretRect(for position: UITextPosition) -> CGRect {
+        if !composingLabel.isHidden {
+            return CGRect(x: composingLabel.frame.maxX - 12, y: composingLabel.frame.minY + 6, width: 2,
+                          height: composingLabel.frame.height - 12)
+        }
+        let bottom = min(bounds.height - coveredBottom, keyboardLayoutGuide.layoutFrame.minY) - 8
+        return CGRect(x: bounds.midX, y: bottom - 24, width: 2, height: 24)
+    }
+
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+
+    func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
+
+    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
+
+    func characterRange(at point: CGPoint) -> UITextRange? { nil }
 }
