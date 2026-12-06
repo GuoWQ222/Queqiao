@@ -120,3 +120,5 @@
 "60 fps" = "60 帧";
 "Send the phone's clipboard" = "发送手机剪贴板";
 "Network status" = "网络状态";
+"Files" = "文件";
+"Files (without the desktop)" = "文件传输（不打开桌面）";

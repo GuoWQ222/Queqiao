@@ -139,6 +139,8 @@ struct SessionView: View {
     @AppStorage("gestureGuideSeen") private var guideSeen = false
     /// The kept choices went to the PC (once, with the first picture).
     @State private var keptSent = false
+    /// The files screen over the picture (the Files tile).
+    @State private var filesShown = false
 
     /// The input mode, the sound and this PC's picture choices as kept from the last sessions (`KeptChoices`).
     init(device: Device) {
@@ -195,6 +197,22 @@ struct SessionView: View {
     private var wide: Bool { screenSize.width > screenSize.height }
 
     var body: some View {
+        if engine.filesOnly {
+            // For files only: the files screen is the session, and leaving it ends it.
+            FilesView(device: device) { engine.disconnect() }
+                .onReceive(engine.$session) { state in
+                    // No picture and no sound from the PC while only files move.
+                    if state.stage == "picture" && !keptSent {
+                        keptSent = true
+                        engine.pause(true, sound: false)
+                    }
+                }
+        } else {
+            pictureSession
+        }
+    }
+
+    private var pictureSession: some View {
         ZStack {
             // The whole screen's size, whether the keyboard is up or not: which way the rail goes.
             GeometryReader { whole in
@@ -250,6 +268,9 @@ struct SessionView: View {
         } message: {
             Text("Type the PC's Windows password to unlock it.")
         }
+        .fullScreenCover(isPresented: $filesShown) {
+            FilesView(device: device) { filesShown = false }.environmentObject(engine)
+        }
     }
 
     /// The session's stage as it goes: when it connected (the Network page's "Connected for"), and the gesture guide
@@ -287,7 +308,7 @@ struct SessionView: View {
             isPresented: Binding(
                 get: { engine.session.stage == "busy" && engine.session.mayTakeOver }, set: { _ in }),
             onCancel: { engine.disconnect() },
-            onTakeOver: { engine.connect(device, takeOver: true) })
+            onTakeOver: { engine.connect(device, takeOver: true, filesOnly: engine.filesOnly) })
     }
 
     /// The session did not start (it failed, or another device has the PC): Back instead of the spinner.
@@ -656,6 +677,10 @@ struct SessionView: View {
                 QTile(title: "View only", icon: "eye", on: engine.viewOnly, id: "tile_view_only") {
                     engine.viewOnly.toggle()
                     if engine.viewOnly { keyboard = false }
+                }
+                QTile(title: "Files", icon: "folder", id: "tile_files") {
+                    setTools(false)
+                    filesShown = true
                 }
             }
         }

@@ -190,6 +190,8 @@ struct DevicesView: View {
     @State private var removing: Device?
     /// Connect on a PC another device of the account controls: asked first (Take Control).
     @State private var takingOver: Device?
+    /// That take-over is for its files only (Files in its menu).
+    @State private var takingOverFiles = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -216,7 +218,16 @@ struct DevicesView: View {
                     ForEach(others) { device in
                         DeviceCard(device: device,
                                    onConnect: {
+                                       takingOverFiles = false
                                        if device.controlledBy.isEmpty { engine.connect(device) } else { takingOver = device }
+                                   },
+                                   onFiles: {
+                                       takingOverFiles = true
+                                       if device.controlledBy.isEmpty {
+                                           engine.connect(device, filesOnly: true)
+                                       } else {
+                                           takingOver = device
+                                       }
                                    },
                                    onWake: { engine.wake(device) }, onRemove: { removing = device },
                                    onEndControl: { engine.endControl(device) })
@@ -230,7 +241,7 @@ struct DevicesView: View {
                 isPresented: Binding(get: { takingOver != nil }, set: { if !$0 { takingOver = nil } }),
                 onCancel: { takingOver = nil },
                 onTakeOver: {
-                    if let device = takingOver { engine.connect(device, takeOver: true) }
+                    if let device = takingOver { engine.connect(device, takeOver: true, filesOnly: takingOverFiles) }
                     takingOver = nil
                 })
         }
@@ -248,6 +259,8 @@ struct DevicesView: View {
 struct DeviceCard: View {
     let device: Device
     let onConnect: () -> Void
+    /// A session for its files only, without the desktop (the picture is not shown).
+    let onFiles: () -> Void
     let onWake: () -> Void
     let onRemove: () -> Void
     let onEndControl: () -> Void
@@ -260,6 +273,10 @@ struct DeviceCard: View {
                 Text(device.name).font(.system(size: 18, weight: .bold)).foregroundColor(.white).lineLimit(1)
                 Spacer()
                 Menu {
+                    if device.online && device.controllable {
+                        Button(action: onFiles) { Label("Files (without the desktop)", systemImage: "folder") }
+                            .accessibilityIdentifier("files_only:\(device.name)")
+                    }
                     Button("Remove from this account", role: .destructive, action: onRemove)
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 20)).foregroundColor(Q.heroMuted).padding(8)

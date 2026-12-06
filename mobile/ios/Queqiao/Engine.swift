@@ -73,6 +73,9 @@ final class Engine: ObservableObject {
     @Published var viewOnly = false
     /// A help request waits for its answer.
     @Published var helping = false
+    /// The session is for files only (the device's Files): the files screen from the start, no picture, and leaving it
+    /// ends the session (as on Android).
+    @Published private(set) var filesOnly = false
     private(set) var ownDeviceId = ""
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
@@ -150,8 +153,11 @@ final class Engine: ObservableObject {
 
     func logOut() { command(["log_out": [String: Any]()]) }
 
-    /// A session with `device`; `takeOver`: from the device of the account controlling it (the person confirmed).
-    func connect(_ device: Device, takeOver: Bool = false) {
+    /// A session with `device`; `takeOver`: from the device of the account controlling it (the person confirmed);
+    /// `filesOnly`: for its files, without the picture.
+    func connect(_ device: Device, takeOver: Bool = false, filesOnly: Bool = false) {
+        self.filesOnly = filesOnly
+        Files.shared.sessionStarting()
         session = SessionState()
         figures = Figures()
         stream = nil
@@ -221,6 +227,10 @@ final class Engine: ObservableObject {
 
     func muteSpeakers(_ mute: Bool) { command(["mute_speakers": mute]) }
 
+    /// The app left the phone's screen (`paused`) or came back: the PC makes no pictures and sends no sound meanwhile
+    /// (the sound still when `sound`); back, a keyframe at once.
+    func pause(_ paused: Bool, sound: Bool) { command(["pause": ["paused": paused, "sound": sound]]) }
+
     /// The phone's clipboard text to the PC's clipboard; false when it holds no text.
     func sendPhoneClipboard() -> Bool {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return false }
@@ -240,6 +250,8 @@ final class Engine: ObservableObject {
     }
 
     private func onEvent(_ event: [String: Any]) {
+        // The files' events (listings, transfers) are the files' own (Files.swift); it sees the others too.
+        if Files.shared.onEvent(event) { return }
         if let loggedIn = event["logged_in"] as? [String: Any] {
             ownDeviceId = loggedIn["device"] as? String ?? ""
             busy = false
@@ -317,6 +329,8 @@ final class Engine: ObservableObject {
             currentScreen = s["current"] as? Int ?? 0
         } else if let granted = event["help_granted"] as? [String: Any] {
             helping = false
+            filesOnly = false
+            Files.shared.sessionStarting()
             session = SessionState()
             figures = Figures()
             stream = nil
