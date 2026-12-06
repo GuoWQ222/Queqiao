@@ -40,6 +40,17 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Queqiao connects straight to your own PCs on this network when it can.
+        # Files from the PC go into the app's Documents folder, which the Files app shows (On My iPhone › Queqiao).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # Any file or folder in another app's share sheet ("Queqiao", "Open in"): it goes to the open session's PC
+        # (Files.openShared). Never the default app for a kind of file.
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Any file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.item]
+        NSPhotoLibraryAddUsageDescription: Queqiao saves pictures and videos from your PC to Photos when you ask it to.
         ITSAppUsesNonExemptEncryption: false
         # The server built in (QUEQIAO_DEFAULT_SERVER / _PIN when the app is built), typed in the login form otherwise.
         QueqiaoServer: $(QUEQIAO_DEFAULT_SERVER)
