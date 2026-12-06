@@ -438,6 +438,22 @@ impl Window {
         let _ = unsafe { PostMessageW(Some(self.hwnd), WM_HOTKEY, WPARAM(id as usize), LPARAM(0)) };
     }
 
+    /// Shown, out of the taskbar if minimized, in front with the keyboard: asked for by another viewer of this PC
+    /// started for the same device (one window per device), which let this program come forward first.
+    pub fn come_forward(&self) {
+        unsafe {
+            let _ = ShowWindow(
+                self.hwnd,
+                if IsIconic(self.hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
     /// Shown (in front) or hidden.
     pub fn set_visible(&self, visible: bool) {
         unsafe {

@@ -1122,6 +1122,13 @@ impl Window {
         self.events.borrow_mut().push(WindowEvent::Hotkey(id));
     }
 
+    /// Shown and in front with the keyboard (the window manager decides): asked for by another viewer of this PC
+    /// started for the same device (one window per device).
+    pub fn come_forward(&self) {
+        self.set_visible(true);
+        let _ = self.take_keyboard_from_queqiao();
+    }
+
     pub fn set_visible(&self, visible: bool) {
         self.visible.set(visible);
         let _ = if visible {

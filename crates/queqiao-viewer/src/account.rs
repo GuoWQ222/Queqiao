@@ -46,6 +46,19 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     });
     // Opened by the main window (Connect, Send files, Command line): this PC's other viewers' setups first.
+    // One window per device (window_claim.rs): started by the main window for a device whose window is open (or still
+    // connecting), this viewer hands its click to that window and ends, before it logs in.
+    let claim = match (&options.device, options.opened) {
+        (Some(device), true) => match crate::window_claim::claim(
+            device,
+            crate::window_claim::Ask::of(options.then),
+            lines,
+        ) {
+            Some(claim) => Some(claim),
+            None => return Ok(true),
+        },
+        _ => None,
+    };
     let mut turn = (options.opened && options.test_device.is_none()).then(|| setup_turn(lines));
     let Some(mut account) = log_in(
         options,
@@ -168,6 +181,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
                     target.id.clone(),
                     target.name.clone(),
                     crate::link::unlinked(),
+                    None,
                 ),
             ));
         }
@@ -202,6 +216,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &context,
             Addresses::All,
             turn.take(),
+            claim,
             lines,
         );
     }
@@ -231,6 +246,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &context,
             Addresses::RouteOnly,
             None,
+            None,
             lines,
         );
     }
@@ -249,6 +265,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             &device,
             &context,
             Addresses::RouteOnly,
+            None,
             None,
             lines,
         );
@@ -509,6 +526,7 @@ fn device_list(
                         context,
                         Addresses::RouteOnly,
                         None,
+                        None,
                         lines,
                     ) {
                         Ok(ok) => {
@@ -543,7 +561,20 @@ fn device_list(
                     // On a thread of its own: the list stays usable, for more sessions at once. The UI test takes this
                     // path too, as a person's click does (2026-11-27: it took a session on the list's own thread
                     // instead, so no test ever ran a session through its link, which carries the ICE restarts).
-                    Some(target) if target.controllable => {
+                    Some(target) if target.controllable => 'connect: {
+                        // One window per device (window_claim.rs): one open already (or still connecting) comes to
+                        // the front instead.
+                        let Some(claim) = crate::window_claim::claim(
+                            &target.id,
+                            crate::window_claim::Ask::Front,
+                            lines,
+                        ) else {
+                            list.set_status(&trf(
+                                "{name} is already open in its own window.",
+                                &[("name", &target.name)],
+                            ));
+                            break 'connect;
+                        };
                         let saved = RelayChoice::load();
                         let direct = saved.always
                             && direct_once.take().is_some_and(|(id, at)| {
@@ -581,6 +612,7 @@ fn device_list(
                                         target.id.clone(),
                                         target.name.clone(),
                                         signal,
+                                        Some(claim),
                                     ),
                                     link,
                                 ));
@@ -952,29 +984,95 @@ fn connect_to(
     context: &Context,
     addresses: Addresses,
     turn: Option<SetupTurn>,
+    claim: Option<crate::window_claim::Claim>,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
+    // This session's window is the device's one on this PC (asks of later clicks come to it).
+    let _held = crate::window_claim::hold(claim);
     let Some(id) = hello_to(account, target, options, lines)? else {
         return Ok(true);
     };
     // Answered: the next viewer of this PC may log in.
     drop(turn);
-    let mut signal = account.session(&target.id, AccountRole::Agent, &id);
-    let (began, since) = (queqiao_account::connections::local_now(), Instant::now());
-    let result = session(
-        options,
-        device,
-        context,
-        &mut signal,
-        &target.name,
-        addresses,
-        lines,
-    );
-    if result.is_ok() {
-        remember(&target.id, &target.name, began, since);
+    let mut id = id;
+    loop {
+        let mut signal = account.session(&target.id, AccountRole::Agent, &id);
+        let (began, since) = (queqiao_account::connections::local_now(), Instant::now());
+        let result = session(
+            options,
+            device,
+            context,
+            &mut signal,
+            &target.name,
+            addresses,
+            lines,
+        );
+        if result.is_ok() {
+            remember(&target.id, &target.name, began, since);
+        }
+        // The connection was lost (neither side ended it): connected again, a few times (the user, 2026-12-06:
+        // "If the original controller needs to reconnect after a connection failure"). That PC takes it up at once:
+        // its session there was this device's own. A device that took over ended it with a word, so this one never
+        // comes back by itself. Not for tests, which end with their session.
+        let Some(reason) = crate::session::take_lost() else {
+            return result;
+        };
+        if !options.may_ask() {
+            return result;
+        }
+        lines.push(format!(
+            "the connection was lost ({reason}): connecting again"
+        ));
+        match reconnect(account, target, options, lines) {
+            Reconnect::Again(again) => id = again,
+            Reconnect::Declined => return result,
+            Reconnect::Failed => {
+                queqiao_display::show_error(
+                    tr("Queqiao"),
+                    &trf(
+                        "The connection to {name} was lost and could not be made again.",
+                        &[("name", &target.name)],
+                    ),
+                );
+                return result;
+            }
+        }
     }
-    result
 }
+
+/// How a lost session's reconnection went.
+enum Reconnect {
+    /// Answered: the new session's id.
+    Again(String),
+    /// Another device controls it now, and the person let it keep it.
+    Declined,
+    /// Not answered after RECONNECT_TRIES.
+    Failed,
+}
+
+/// The session asked for again after its connection was lost: up to RECONNECT_TRIES times, waiting longer each time
+/// (that PC, or this one, may be back on the network, or Queqiao there started again).
+fn reconnect(
+    account: &mut Account,
+    target: &Device,
+    options: &Options,
+    lines: &mut Vec<String>,
+) -> Reconnect {
+    for tries in 1..=RECONNECT_TRIES {
+        std::thread::sleep(RECONNECT_AFTER * tries);
+        lines.push(format!("connecting again, {tries} of {RECONNECT_TRIES}"));
+        match hello_to(account, target, options, lines) {
+            Ok(Some(id)) => return Reconnect::Again(id),
+            Ok(None) => return Reconnect::Declined,
+            Err(error) => lines.push(format!("connecting again failed: {error}")),
+        }
+    }
+    Reconnect::Failed
+}
+
+/// How many times a lost session is connected again, and the wait before the first (each next one waits longer).
+const RECONNECT_TRIES: u32 = 5;
+const RECONNECT_AFTER: Duration = Duration::from_secs(2);
 
 /// A viewer's turn to set up a session (`setup_turn`), until it is dropped or the program ends.
 pub(crate) struct SetupTurn(#[allow(dead_code)] Option<std::fs::File>);
@@ -1089,9 +1187,12 @@ fn session_thread(
     device_id: String,
     agent: String,
     mut signal: crate::link::LinkedSignal,
+    claim: Option<crate::window_claim::Claim>,
 ) -> std::thread::JoinHandle<(Result<bool, String>, Vec<String>)> {
     let options = options.clone();
     std::thread::spawn(move || {
+        // This session's window is the device's one on this PC (asks of later clicks come to it).
+        let _held = crate::window_claim::hold(claim);
         let mut lines = Vec::new();
         let began = queqiao_account::connections::local_now();
         let result = platform::create_device().and_then(|(device, context, _)| {

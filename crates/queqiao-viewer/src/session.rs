@@ -440,6 +440,18 @@ impl TitleStatus {
     }
 }
 
+thread_local! {
+    /// Why this thread's last session ended when its connection was lost (not ended by either side): [`take_lost`].
+    static LOST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Why the session that last ended on this thread lost its connection (that PC was not reached again in
+/// `RESTART_LIMIT`): None when either side ended it (the person, that PC's person, a device taking over), when it never
+/// connected, or when it is still asked for again.
+pub(crate) fn take_lost() -> Option<String> {
+    LOST.with_borrow_mut(Option::take)
+}
+
 /// Delay samples kept for a session's report at most (a long session, or a side that floods them).
 pub(crate) const MAX_SAMPLES: usize = 200_000;
 
@@ -739,7 +751,8 @@ pub(crate) fn run_session(
     // never shown, the file transfer or command line window comes at once (that PC's side once it is connected), the
     // other PC makes no pictures and sends no sound (Pause, its first command after the codec), and the session ends
     // with the last of those windows (and the last file on its way).
-    let side_only = options.then.is_some();
+    // Connect clicked for this device meanwhile makes it the whole session (window_claim.rs).
+    let mut side_only = options.then.is_some();
     if side_only {
         peer.send_data(Message::Command(Command::Pause(true)).encode());
     }
@@ -893,7 +906,7 @@ pub(crate) fn run_session(
     // This PC's Caps Lock told to that PC (caps_lock.rs): what was told (shared with the screens' own windows), the
     // state here at each of the session window's events, and a window of this viewer coming to the front. Not for files
     // or a command line only, nor the input test: their keys do not go.
-    let tells_caps_lock = !side_only && !options.input_test;
+    let mut tells_caps_lock = !side_only && !options.input_test;
     let caps_told = crate::caps_lock::CapsLockTold::default();
     let mut caps_here = crate::caps_lock::CapsLockHere::default();
     let mut caps_front = crate::caps_lock::FrontWatch::new();
@@ -1634,6 +1647,7 @@ pub(crate) fn run_session(
     window.set_full_screen(options.full_screen || window_kept.is_some_and(|kept| kept.full_screen));
     window.check_menu_item(MENU_SOUND, sound_on);
     let mut closed = None;
+    LOST.with_borrow_mut(|lost| *lost = None);
     // The agent's last notice and when it came (shown if the agent ends the session right after it).
     let mut last_notice: Option<(String, Instant)> = None;
 
@@ -2114,6 +2128,46 @@ pub(crate) fn run_session(
             && let Some(message) = caps_told.again(queqiao_input::caps_lock_state())
         {
             peer.send_data(message.encode());
+        }
+        // What another viewer of this PC was started for, handed to this window, the device's one here
+        // (window_claim.rs; the user, 2026-12-06: "each remote device can have at most one connection window open"):
+        // Connect brings it to the front, and makes a files or command line only session the whole one (that PC
+        // sends pictures again, a keyframe first); Send files and Command line open here.
+        for ask in crate::window_claim::asks() {
+            match ask {
+                crate::window_claim::Ask::Front if side_only => {
+                    side_only = false;
+                    tells_caps_lock = !options.input_test;
+                    peer.send_data(Message::Command(Command::Pause(false)).encode());
+                    window.come_forward();
+                    lines.push(
+                        "Connect clicked for this device: the files or command line only session shows its desktop now"
+                            .into(),
+                    );
+                }
+                crate::window_claim::Ask::Front => {
+                    // Hidden by the boss key: shown again with its sound, as by the key.
+                    if boss_hidden {
+                        later_events.push(WindowEvent::Hotkey(BOSS_HOTKEY));
+                    }
+                    window.come_forward();
+                    lines.push(
+                        "Connect clicked for this device: its window brought to the front".into(),
+                    );
+                }
+                crate::window_claim::Ask::Files => {
+                    lines.push("Send files clicked for this device: in this window".into());
+                    files_ui.open(&mut transfers, lines);
+                }
+                crate::window_claim::Ask::Terminal => {
+                    lines.push("Command line clicked for this device: from this window".into());
+                    if channel_open {
+                        terminals.open(&peer, agent, false, lines);
+                    } else {
+                        terminals.open_early(agent, lines);
+                    }
+                }
+            }
         }
         let events = window.take_events();
         // Caps Lock here at each of them, read only when a key goes down among them.
@@ -4390,6 +4444,10 @@ pub(crate) fn run_session(
                 PeerEvent::Bitrate(_) => {}
                 PeerEvent::Audio { data, time_48khz } => player.push(data, time_48khz),
                 PeerEvent::Closed(reason) => {
+                    // The connection is gone (no way back to that PC in RESTART_LIMIT): the caller may connect again.
+                    if connected_after.is_some() {
+                        LOST.with_borrow_mut(|lost| *lost = Some(reason.clone()));
+                    }
                     closed = Some(reason);
                     break 'session;
                 }

@@ -42,6 +42,8 @@ mod recover;
 mod session;
 mod system_keys;
 mod watchdog;
+/// One window per device on this PC: a viewer started for a device whose window is open hands over to it.
+mod window_claim;
 
 #[cfg(windows)]
 mod win;

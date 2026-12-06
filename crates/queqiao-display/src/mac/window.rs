@@ -33,11 +33,11 @@ use objc2::{
     msg_send,
 };
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSCursor, NSDragOperation, NSDraggingDestination, NSDraggingInfo,
-    NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSFloatingWindowLevel,
-    NSNormalWindowLevel, NSPasteboardTypeFileURL, NSResponder, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSColor, NSCursor, NSDragOperation, NSDraggingDestination,
+    NSDraggingInfo, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType,
+    NSFloatingWindowLevel, NSNormalWindowLevel, NSPasteboardTypeFileURL, NSResponder,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
@@ -1329,6 +1329,22 @@ impl Window {
             if window.isZoomed() != on {
                 window.zoom(None);
             }
+        });
+    }
+
+    /// Shown, out of the Dock if minimized, in front with the keyboard, the viewer the active app: asked for by
+    /// another viewer of this PC started for the same device (one window per device).
+    pub fn come_forward(&self) {
+        self.set_visible(true);
+        self.with_window(move |window, _| {
+            if window.isMiniaturized() {
+                window.deminiaturize(None);
+            }
+            if let Some(mtm) = MainThreadMarker::new() {
+                #[allow(deprecated)]
+                NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+            }
+            window.makeKeyAndOrderFront(None);
         });
     }
 
