@@ -15,15 +15,20 @@ final class AudioPlayer {
     private var queued = 0
     var muted = false
     private var observers: [NSObjectProtocol] = []
+    /// The audio session and the engine are started and stopped here, in order: activating the session may take a
+    /// while, which iOS warns against on the main thread.
+    private let setup = DispatchQueue(label: "queqiao-audio-session")
 
     init() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, options: [.mixWithOthers])
-        try? session.setActive(true)
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
-        try? engine.start()
-        node.play()
+        setup.async { [engine, node] in
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, options: [.mixWithOthers])
+            try? session.setActive(true)
+            try? engine.start()
+            node.play()
+        }
         let thread = Thread { [weak self] in self?.run() }
         thread.name = "queqiao-audio"
         thread.qualityOfService = .userInteractive
@@ -42,18 +47,22 @@ final class AudioPlayer {
 
     /// The engine running again (after an interruption or a change of output), while the session lasts.
     private func restart() {
-        guard running else { return }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        if !engine.isRunning { try? engine.start() }
-        node.play()
+        setup.async { [self] in
+            guard running else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if !engine.isRunning { try? engine.start() }
+            node.play()
+        }
     }
 
     func stop() {
         running = false
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
-        node.stop()
-        engine.stop()
+        setup.async { [engine, node] in
+            node.stop()
+            engine.stop()
+        }
     }
 
     private func run() {

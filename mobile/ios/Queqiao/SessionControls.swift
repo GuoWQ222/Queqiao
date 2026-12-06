@@ -27,6 +27,8 @@ struct QSegmented: View {
                         .font(.system(size: 14, weight: on ? .semibold : .regular))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
+                        // A long title ("By quality" of five) shrinks rather than touch the edges.
+                        .padding(.horizontal, 4)
                         .foregroundColor(on ? Q.onGold : Q.nightText)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background(on ? Q.gold : Color.clear)

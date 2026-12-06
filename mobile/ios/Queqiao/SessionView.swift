@@ -323,6 +323,11 @@ struct SessionView: View {
 
     /// UI tests start the app with this argument: the gesture guide never shows.
     private static let skipGuide = ProcessInfo.processInfo.arguments.contains("-queqiaoSkipGuide")
+    /// The Simulator test's views, by ";" (QUEQIAO_TEST_SHOW; nothing sets it on a phone): one every 4 s from 3 s after
+    /// the first picture, each pictured by the test: "tools:<page>" (main, display, super, peripherals, shortcuts),
+    /// "keyboard:<page>" (input, shortcuts, pc), "mouse" (mouse mode with its buttons), "virtual" (the virtual mouse).
+    private static let testViews = ProcessInfo.processInfo.environment["QUEQIAO_TEST_SHOW"]?
+        .split(separator: ";").map(String.init) ?? []
 
     /// A shortcut of the keyboard panel or the Shortcuts page: its keys, or the PC's command (none while view only).
     private func send(_ shortcut: Shortcut) {
@@ -458,6 +463,9 @@ struct SessionView: View {
         if state.stage == "picture" && !keptSent {
             keptSent = true
             sendKept()
+            for (i, view) in SessionView.testViews.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3 + 4 * Double(i)) { showForTest(view) }
+            }
         }
         if state.stage == "picture" && !guideSeen && !SessionView.skipGuide && !guideShown {
             withAnimation(.easeOut(duration: 0.2)) { guideShown = true }
@@ -677,6 +685,37 @@ struct SessionView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .trailing : .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: wide ? Edge.Set.all : Edge.Set())
+    }
+
+    /// One of the Simulator test's views (`testViews`), on its own.
+    private func showForTest(_ view: String) {
+        let parts = view.split(separator: ":").map(String.init)
+        let arg = parts.count > 1 ? parts[1] : ""
+        // The test pictures the screen once this is on its output (simctl launch --console).
+        defer { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            // Standard error: unbuffered (standard output to a pipe would keep it until the app ends).
+            FileHandle.standardError.write(Data("QQTEST view \(view)\n".utf8))
+        } }
+        setTools(false)
+        keyboardPanel = false
+        switch parts.first ?? "" {
+        case "tools":
+            setTools(true)
+            let pages: [String: ToolsPage] = ["display": .display, "super": .superScreen, "peripherals": .peripherals,
+                                              "shortcuts": .shortcuts, "network": .network, "more": .more]
+            page = pages[arg] ?? .main
+        case "keyboard":
+            keyboardTab = KeyboardTab(rawValue: arg) ?? .pc
+            keyboardPanel = true
+        case "mouse":
+            mode = .mouse
+            mouseButtonsChoice = true
+        case "virtual":
+            mode = .touch
+            virtualMouseChoice = true
+        default:
+            break
+        }
     }
 
     private func setTools(_ open: Bool) {

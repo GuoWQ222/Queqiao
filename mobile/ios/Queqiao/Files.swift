@@ -380,6 +380,8 @@ final class Files: ObservableObject {
             moving = now
             if !now { tellFinished() }
         }
+        // In the background, a files-only session has no sound engine to keep the app running: silence does.
+        KeepAlive.shared.hold(now && Engine.shared.filesOnly)
         if now {
             if backgroundTask == .invalid {
                 backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Queqiao files") { [weak self] in
