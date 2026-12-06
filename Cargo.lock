@@ -2931,7 +2931,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "queqiao-account"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -2950,7 +2950,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-agent"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -2980,7 +2980,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-audio"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3000,7 +3000,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-capture"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3025,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-codec"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32fast",
  "hmac",
@@ -3057,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-display"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ab_glyph",
  "block2 0.6.2",
@@ -3091,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-files"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "lz4_flex",
@@ -3102,7 +3102,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-input"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -3124,7 +3124,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-local"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "queqiao-core",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-mobile"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "jni 0.21.1",
  "openh264",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-portal"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ashpd",
  "async-io",
@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "argon2",
  "futures-util",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-service"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "queqiao-capture",
@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-setup"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "queqiao-core",
  "queqiao-display",
@@ -3209,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-svtav1"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cc",
  "cmake",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-terminal"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "queqiao-core",
@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-transport"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "getrandom 0.3.4",
@@ -3246,11 +3246,11 @@ dependencies = [
 
 [[package]]
 name = "queqiao-tunnel"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "queqiao-update"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ring",
  "serde",
@@ -3261,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-vdisplay"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "queqiao-viewer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "queqiao-account",
  "queqiao-audio",
