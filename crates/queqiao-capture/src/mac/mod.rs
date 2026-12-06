@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 
-pub use displays::{Display, display, displays, on_screens_changed, screens_generation};
+pub use displays::{
+    Display, display, displays, on_screens_changed, screens_generation, set_picture_size,
+};
 pub use pointer::pointer_position;
 pub use shared::DirtyRect;
 pub use surface::{

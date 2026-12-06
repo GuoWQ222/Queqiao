@@ -833,19 +833,35 @@ fn screens() -> Vec<Screen> {
 }
 
 /// The screen `rect` stands for, in points: as given when it is a screen's bounds in points, else the screen whose
-/// pixel size (and place, in points or in pixels) it has.
+/// pixel size (and place, in points or in pixels) it has, else one it shows evenly scaled at its place scaled the same
+/// (a screen captured at another size than its own pixels: a Super Screen macOS draws larger than the viewer's size).
 fn in_points(rect: ScreenRect) -> ScreenRect {
     let near = |a: f64, b: i64| (a - b as f64).abs() < 1.0;
-    let found = screens().into_iter().find(|screen| {
-        let (x, y, w, h) = screen.bounds;
-        let (pw, ph) = screen.pixels;
-        let scale = if w > 0.0 { pw as f64 / w } else { 1.0 };
-        let place = (near(x, rect.left.into()) && near(y, rect.top.into()))
-            || (near(x * scale, rect.left.into()) && near(y * scale, rect.top.into()));
-        let size = (near(w, rect.width.into()) && near(h, rect.height.into()))
-            || (pw == rect.width as usize && ph == rect.height as usize);
-        place && size
-    });
+    let list = screens();
+    let found = list
+        .iter()
+        .find(|screen| {
+            let (x, y, w, h) = screen.bounds;
+            let (pw, ph) = screen.pixels;
+            let scale = if w > 0.0 { pw as f64 / w } else { 1.0 };
+            let place = (near(x, rect.left.into()) && near(y, rect.top.into()))
+                || (near(x * scale, rect.left.into()) && near(y * scale, rect.top.into()));
+            let size = (near(w, rect.width.into()) && near(h, rect.height.into()))
+                || (pw == rect.width as usize && ph == rect.height as usize);
+            place && size
+        })
+        .or_else(|| {
+            list.iter().find(|screen| {
+                let (x, y, w, h) = screen.bounds;
+                if w <= 0.0 || h <= 0.0 {
+                    return false;
+                }
+                let per_point = f64::from(rect.width) / w;
+                near(h * per_point, rect.height.into())
+                    && near(x * per_point, rect.left.into())
+                    && near(y * per_point, rect.top.into())
+            })
+        });
     match found {
         Some(Screen {
             bounds: (x, y, w, h),

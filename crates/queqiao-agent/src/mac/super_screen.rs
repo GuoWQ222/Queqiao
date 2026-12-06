@@ -5,6 +5,12 @@
 //! does not see. The layout before is kept in a file: off, at the session's end, or at the next start after a crash
 //! ([`pending_restore`]), the screens go back to their places.
 //!
+//! Its scale: 100 % and 200 % (HiDPI) at the viewer's size; a scale between (or above) as macOS makes its scaled
+//! resolutions on a 4K monitor: the screen also gets a HiDPI mode of the points that scale gives (150 % of 3840 x
+//! 2034: 2560 x 1356 points, drawn at 5120 x 2712), and the capture takes it at the viewer's size ([`drawn_at`]).
+//! Before, 150 % was taken as 200 %, which left the desktop as small as this Mac's own 1080p screen (found with a 4K
+//! viewer, 2026-12-06).
+//!
 //! The virtual screen lives as long as this process holds it: should the agent end however it ends, macOS removes it
 //! and the screens' colours come back by themselves; their places come back at the next start.
 
@@ -56,14 +62,34 @@ fn size_mm(size: (u32, u32), scale: u16) -> (u32, u32) {
     (mm(size.0), mm(size.1))
 }
 
-/// The report's line for a scale asked and the one macOS took (it has 100 % and HiDPI's 200 %).
+/// The report's line for a scale asked and the one taken.
 fn scale_line(asked: u16, taken: u16) -> String {
-    format!("Super Screen: scale {taken} % (asked {asked} %; macOS offers 100 % and 200 %)")
+    format!("Super Screen: scale {taken} % (asked {asked} %)")
 }
 
 /// The virtual screen's size in pixels (the size the viewer asked for).
 fn pixels(info: &MonitorInfo) -> (u32, u32) {
     (info.preferred.width, info.preferred.height)
+}
+
+/// The size macOS draws a Super Screen of `size` at for `scale` %, when not `size` itself (100 % and 200 %): twice the
+/// points that scale gives (`size` * 200 / scale, even), as macOS draws a scaled resolution; None past MAX_SIDE (the
+/// nearest of 100 % and 200 % then) or below MIN_SIDE.
+fn drawn_at(size: (u32, u32), scale: u16) -> Option<(u32, u32)> {
+    if scale == 100 || scale == 200 || scale == 0 {
+        return None;
+    }
+    let side = |pixels: u32| {
+        let points = (f64::from(pixels) * 100.0 / f64::from(scale)).round() as u32;
+        points * 2
+    };
+    let drawn = (side(size.0), side(size.1));
+    (drawn != size
+        && drawn.0 <= MAX_SIDE
+        && drawn.1 <= MAX_SIDE
+        && drawn.0 >= MIN_SIDE
+        && drawn.1 >= MIN_SIDE)
+        .then_some(drawn)
 }
 
 /// Polls `found` every 100 ms for up to 8 s.
@@ -106,19 +132,26 @@ pub(crate) fn enter(
         .map_err(|_| "the Super Screen lock broke".to_string())?;
     let (width, height, refresh) = mode;
     let (width_mm, height_mm) = size_mm((width, height), scale);
-    let config = MonitorConfig::new(MONITOR_ID, Mode::new(width, height, refresh))
+    let mut config = MonitorConfig::new(MONITOR_ID, Mode::new(width, height, refresh))
         .physical_size_mm(width_mm, height_mm)
         .hidpi(true);
-    // On already at another size: the same virtual screen takes the new size (made anew if larger).
+    if let Some((drawn_width, drawn_height)) = drawn_at((width, height), scale) {
+        config = config.extra_modes(&[Mode::new(drawn_width, drawn_height, refresh)]);
+    }
+    // On already at another size or scale: the same virtual screen takes the new modes (made anew if larger); the
+    // size it was captured at goes (its display id may be another's after).
     let made = match on.take() {
-        Some(previous) => previous
-            .driver
-            .update_modes(&config)
-            .map(|info| On {
-                driver: previous.driver,
-                info,
-            })
-            .map_err(|error| error.message()),
+        Some(previous) => {
+            queqiao_capture::set_picture_size(previous.info.display_id, None);
+            previous
+                .driver
+                .update_modes(&config)
+                .map(|info| On {
+                    driver: previous.driver,
+                    info,
+                })
+                .map_err(|error| error.message())
+        }
         None => VirtualDisplay::open()
             .and_then(|driver| {
                 let info = driver.add_monitor(&config)?;
@@ -182,12 +215,7 @@ fn arrange(info: &MonitorInfo, scale: u16, lines: &mut Vec<String>) -> Result<us
             "Super Screen: macOS showed this Mac's own screens again {again} time(s) as it set the virtual one up; it was made the only screen again"
         ));
     }
-    lines.push(
-        match queqiao_capture::display_mode::set_scale(info.display_id, pixels(info), scale) {
-            Ok(taken) => scale_line(scale, taken),
-            Err(error) => format!("Super Screen: the scale of {scale} % was not taken ({error})"),
-        },
-    );
+    lines.push(set_scale(info, scale));
     lines.push(match topology::set_dark(info, true) {
         Ok(()) => "Super Screen: this Mac's own screens are dark".into(),
         Err(error) => format!(
@@ -200,15 +228,29 @@ fn arrange(info: &MonitorInfo, scale: u16, lines: &mut Vec<String>) -> Result<us
     })
 }
 
-/// Only the scale of the Super Screen that is on changes: a line for the report.
-pub(crate) fn rescale(scale: u16) -> Result<String, String> {
-    let info = SUPER
-        .lock()
-        .ok()
-        .and_then(|on| on.as_ref().map(|on| on.info))
-        .ok_or("Super Screen is not on")?;
-    queqiao_capture::display_mode::set_scale(info.display_id, pixels(&info), scale)
-        .map(|taken| scale_line(scale, taken))
+/// The Super Screen's scale set, and the size it is captured at (the viewer's, also when macOS draws it larger): a
+/// line for the report.
+fn set_scale(info: &MonitorInfo, scale: u16) -> String {
+    let size = pixels(info);
+    match queqiao_capture::display_mode::set_scale(info.display_id, size, scale) {
+        Ok((taken, drawn)) => {
+            let larger = drawn != size;
+            queqiao_capture::set_picture_size(info.display_id, larger.then_some(size));
+            let line = scale_line(scale, taken);
+            if larger {
+                format!(
+                    "{line}; drawn at {}x{} and captured at {}x{}",
+                    drawn.0, drawn.1, size.0, size.1
+                )
+            } else {
+                line
+            }
+        }
+        Err(error) => {
+            queqiao_capture::set_picture_size(info.display_id, None);
+            format!("Super Screen: the scale of {scale} % was not taken ({error})")
+        }
+    }
 }
 
 /// Super Screen off (or the session's end; nothing if it is not on and no layout waits): this Mac's screens bright
@@ -220,6 +262,7 @@ pub(crate) fn leave(lines: &mut Vec<String>) {
         return;
     }
     if let Some(on) = &on {
+        queqiao_capture::set_picture_size(on.info.display_id, None);
         let _ = topology::set_dark(&on.info, false);
     }
     // First the layout (the virtual screen moved aside), so that the person's own main screen is the main one again
@@ -296,4 +339,26 @@ pub(crate) fn display_off(lines: &mut Vec<String>) -> Result<usize, String> {
 /// At start-up: the layout a crashed session left (Super Screen was on) put back. Lines for the log.
 pub(crate) fn pending_restore() -> Vec<String> {
     topology::pending_restore()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_between_is_drawn_at_twice_its_points() {
+        // A 4K viewer's window at 150 %: 2560 x 1356 points, drawn at 5120 x 2712.
+        assert_eq!(drawn_at((3840, 2034), 150), Some((5120, 2712)));
+        assert_eq!(drawn_at((3840, 2160), 125), Some((6144, 3456)));
+        // 175 %: 2194 x 1234 points.
+        assert_eq!(drawn_at((3840, 2160), 175), Some((4388, 2468)));
+        // Above 200 %: drawn smaller than asked.
+        assert_eq!(drawn_at((3840, 2160), 300), Some((2560, 1440)));
+        // 100 % and 200 % are the screen's own size; 0 is no scale asked.
+        assert_eq!(drawn_at((3840, 2160), 100), None);
+        assert_eq!(drawn_at((3840, 2160), 200), None);
+        assert_eq!(drawn_at((3840, 2160), 0), None);
+        // Past what macOS makes: the nearest of 100 % and 200 % instead.
+        assert_eq!(drawn_at((7680, 4320), 150), None);
+    }
 }

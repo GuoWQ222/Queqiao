@@ -102,10 +102,20 @@ pub fn display(id: CGDirectDisplayID) -> Option<Display> {
     };
     // Built-in panels report no refresh rate (0); 60 is what they run at unless they say otherwise.
     let refresh = CGDisplayMode::refresh_rate(mode);
+    let (mut width, mut height) = (
+        (bounds.size.width * scale).round() as u32,
+        (bounds.size.height * scale).round() as u32,
+    );
+    // Captured at another size (set_picture_size): its pixels per point are the pictures'.
+    let mut scale = scale;
+    if let Some(size) = picture_size(id, (bounds.size.width, bounds.size.height)) {
+        (width, height) = size;
+        scale = f64::from(size.0) / bounds.size.width;
+    }
     Some(Display {
         id,
-        width: (bounds.size.width * scale).round() as u32,
-        height: (bounds.size.height * scale).round() as u32,
+        width,
+        height,
         x: bounds.origin.x,
         y: bounds.origin.y,
         points_width: bounds.size.width,
@@ -116,6 +126,43 @@ pub fn display(id: CGDirectDisplayID) -> Option<Display> {
         primary: CGDisplayIsMain(id),
         builtin: CGDisplayIsBuiltin(id),
     })
+}
+
+/// The screens captured at another size than their own pixels, by display id: a Super Screen that macOS draws larger
+/// than the viewer's size, as it draws a scaled resolution on a 4K monitor ("looks like 2560 x 1440": drawn at
+/// 5120 x 2880, shown at 3840 x 2160), is captured at the viewer's size.
+static PICTURE_SIZES: Mutex<Vec<(CGDirectDisplayID, (u32, u32))>> = Mutex::new(Vec::new());
+
+/// Display `id` captured at `size` pixels from now on (by the captures opened after), or at its own (None). A size
+/// of another shape than the screen's is not taken.
+pub fn set_picture_size(id: CGDirectDisplayID, size: Option<(u32, u32)>) {
+    if let Ok(mut sizes) = PICTURE_SIZES.lock() {
+        sizes.retain(|(display, _)| *display != id);
+        if let Some(size) = size.filter(|size| size.0 > 0 && size.1 > 0) {
+            sizes.push((id, size));
+        }
+    }
+}
+
+/// The size display `id` is captured at, if another than its own: when it has the shape of `points` (the screen's
+/// size in points; a size left from before a change of shape is not used).
+fn picture_size(id: CGDirectDisplayID, points: (f64, f64)) -> Option<(u32, u32)> {
+    let size = PICTURE_SIZES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(display, _)| *display == id)?
+        .1;
+    same_shape(size, points).then_some(size)
+}
+
+/// Whether a picture of `size` pixels shows a screen of `points` evenly (within a pixel each way).
+fn same_shape(size: (u32, u32), points: (f64, f64)) -> bool {
+    if points.0 <= 0.0 || points.1 <= 0.0 {
+        return false;
+    }
+    let per_point = f64::from(size.0) / points.0;
+    (points.1 * per_point - f64::from(size.1)).abs() <= 1.0
 }
 
 /// Counts the screen changes macOS told of (a screen added, removed, moved, mirrored or set to another mode).
@@ -165,5 +212,22 @@ pub fn on_screens_changed(listener: impl Fn() + Send + Sync + 'static) {
     register();
     if let Ok(mut listeners) = LISTENERS.lock() {
         listeners.push(Box::new(listener));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_shape;
+
+    #[test]
+    fn a_picture_size_counts_only_for_a_screen_of_its_shape() {
+        // A Super Screen asked at 3840 x 2034 and drawn at 150 %: 2560 x 1356 points.
+        assert!(same_shape((3840, 2034), (2560.0, 1356.0)));
+        // Rounded sizes: within a pixel.
+        assert!(same_shape((3840, 2035), (2560.0, 1356.0)));
+        // The screen turned or set to another shape: not that size.
+        assert!(!same_shape((3840, 2034), (1356.0, 2560.0)));
+        assert!(!same_shape((3840, 2034), (2560.0, 1600.0)));
+        assert!(!same_shape((3840, 2034), (0.0, 0.0)));
     }
 }

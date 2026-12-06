@@ -90,27 +90,48 @@ pub fn closest_mode(modes: &[ScreenMode], wanted: (u32, u32), now: &ScreenMode) 
         .map(|(index, _)| index)
 }
 
-/// Which of `modes` gives the screen at `pixels` the scale nearest to `scale` percent (points = pixels * 100 / scale:
-/// 200 % is HiDPI, 100 % one point a pixel); the refresh rate as `now`'s where it can, else the highest.
+/// Which of `modes` gives a picture of `pixels` the scale nearest to `scale` percent (points = pixels * 100 / scale:
+/// 200 % is HiDPI, 100 % one point a pixel); the refresh rate as `now`'s where it can, else the highest. Besides the
+/// modes of those pixels, a HiDPI mode of their shape drawn at another size counts, as macOS' scaled resolutions do
+/// (150 % of 3840 x 2160: 2560 x 1440 points drawn at 5120 x 2880, the picture taken at 3840 x 2160); of two as near,
+/// the one of those pixels. None when the screen has no mode of those pixels.
 pub fn scaled_mode(
     modes: &[ScreenMode],
     pixels: (u32, u32),
     scale: u16,
     now: &ScreenMode,
 ) -> Option<usize> {
+    if !modes.iter().any(|m| m.pixels == pixels) {
+        return None;
+    }
     let wanted = f64::from(pixels.0) * 100.0 / f64::from(scale.max(1));
+    let drawn_larger = |m: &ScreenMode| {
+        m.pixels.0 == 2 * m.points.0
+            && m.pixels.1 == 2 * m.points.1
+            && m.points.0 > 0
+            && (f64::from(m.points.1) * f64::from(pixels.0) / f64::from(m.points.0)
+                - f64::from(pixels.1))
+            .abs()
+                <= 2.0
+    };
     modes
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.pixels == pixels)
+        .filter(|(_, m)| m.pixels == pixels || drawn_larger(m))
         .min_by(|(_, a), (_, b)| {
             let off = |m: &ScreenMode| (f64::from(m.points.0) - wanted).abs();
             off(a)
                 .total_cmp(&off(b))
+                .then_with(|| (b.pixels == pixels).cmp(&(a.pixels == pixels)))
                 .then_with(|| b.same_refresh(now).cmp(&a.same_refresh(now)))
                 .then_with(|| b.refresh_key().cmp(&a.refresh_key()))
         })
         .map(|(index, _)| index)
+}
+
+/// The scale in percent of pictures of `pixels` taken of a screen in `mode` (their pixels over its points).
+pub fn picture_scale(pixels: (u32, u32), mode: &ScreenMode) -> u16 {
+    (u64::from(pixels.0) * 100 / u64::from(mode.points.0.max(1))).min(u64::from(u16::MAX)) as u16
 }
 
 /// A mode's scale in percent (its pixels over its points).
@@ -247,11 +268,12 @@ pub fn screen_mode(id: u32) -> Option<ScreenMode> {
     platform::current(id).ok().map(|(mode, _)| mode)
 }
 
-/// macOS: display `id` (a Super Screen) at `pixels` (its size: macOS may have taken another of its modes when it was
-/// made or given new ones) and the scale nearest `scale` percent (HiDPI for 200 %), for this process; the scale it has
-/// then.
+/// macOS: display `id` (a Super Screen) pictured at `pixels` (its size: macOS may have taken another of its modes when
+/// it was made or given new ones) at the scale nearest `scale` percent ([`scaled_mode`]: HiDPI for 200 %, a scaled
+/// resolution drawn at another size for a scale between), for this process; the scale the pictures have then, and the
+/// pixels macOS draws the screen at (`pixels`, or the larger size of a scaled resolution: to be captured at `pixels`).
 #[cfg(target_os = "macos")]
-pub fn set_scale(id: u32, pixels: (u32, u32), scale: u16) -> Result<u16, String> {
+pub fn set_scale(id: u32, pixels: (u32, u32), scale: u16) -> Result<(u16, (u32, u32)), String> {
     platform::set_scale(id, pixels, scale)
 }
 
@@ -635,7 +657,7 @@ mod platform {
         kCGNullDirectDisplay,
     };
 
-    use super::{DisplayModes, ScreenMode, closest_mode, scale_of, scaled_mode, tidy};
+    use super::{DisplayModes, ScreenMode, closest_mode, picture_scale, scaled_mode, tidy};
 
     /// Each changed screen's own mode (its name, the mode's number and description), to go back to exactly that
     /// one: of two modes of a size, the person's (HiDPI or not, its refresh rate).
@@ -829,7 +851,7 @@ mod platform {
         display: CGDirectDisplayID,
         pixels: (u32, u32),
         scale: u16,
-    ) -> Result<u16, String> {
+    ) -> Result<(u16, (u32, u32)), String> {
         let (now, _) = current(display)?;
         let modes = all(display);
         let described: Vec<ScreenMode> = modes.iter().map(|(m, _)| *m).collect();
@@ -838,7 +860,8 @@ mod platform {
         if modes[chosen].0 != now {
             apply(display, &modes[chosen].1)?;
         }
-        Ok(scale_of(&modes[chosen].0))
+        let mode = modes[chosen].0;
+        Ok((picture_scale(pixels, &mode), mode.pixels))
     }
 }
 
@@ -918,6 +941,33 @@ mod tests {
         assert_eq!(scale_of(&modes[1]), 200);
         assert_eq!(scale_of(&modes[0]), 100);
         assert_eq!(scaled_mode(&modes, (1920, 1080), 100, &now), None);
+    }
+
+    #[test]
+    fn a_scale_between_takes_the_mode_drawn_larger() {
+        // A Super Screen of 3840 x 2034 made for 150 %: its own size at 1x and HiDPI, and 5120 x 2712 (HiDPI: 2560 x
+        // 1356 points), with the halves macOS lists too.
+        let modes = vec![
+            mode((3840, 2034), (3840, 2034), 60.0),
+            mode((3840, 2034), (1920, 1017), 60.0),
+            mode((5120, 2712), (2560, 1356), 60.0),
+            mode((5120, 2712), (5120, 2712), 60.0),
+            mode((2560, 1356), (2560, 1356), 60.0),
+            mode((1920, 1017), (1920, 1017), 60.0),
+        ];
+        let now = modes[0];
+        let pixels = (3840, 2034);
+        assert_eq!(scaled_mode(&modes, pixels, 150, &now), Some(2));
+        assert_eq!(picture_scale(pixels, &modes[2]), 150);
+        // 100 % and 200 % stay at the screen's own pixels.
+        assert_eq!(scaled_mode(&modes, pixels, 100, &now), Some(0));
+        assert_eq!(scaled_mode(&modes, pixels, 200, &now), Some(1));
+        assert_eq!(picture_scale(pixels, &modes[1]), 200);
+        // 175 %: 1920 points is nearer than 2560.
+        assert_eq!(scaled_mode(&modes, pixels, 175, &now), Some(1));
+        // A mode of another shape is not taken.
+        let other = vec![modes[0], mode((5120, 2880), (2560, 1440), 60.0)];
+        assert_eq!(scaled_mode(&other, pixels, 150, &now), Some(0));
     }
 
     #[test]

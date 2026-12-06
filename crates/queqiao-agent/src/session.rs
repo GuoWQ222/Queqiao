@@ -2980,16 +2980,19 @@ fn session_with(
                             && asked_scale > 0
                             && (info.width, info.height) == (mode.0, mode.1)
                             && super_refresh == mode.2
+                            // macOS draws a scale between 100 % and 200 % at another size (super_screen::drawn_at):
+                            // made again for it there, and captured anew.
+                            && !cfg!(target_os = "macos")
                         {
                             // On at this size and refresh rate already: only the scale changes (the virtual screen
                             // stays). Another refresh rate (the viewer's frame rate changed) makes it again.
                             #[cfg(windows)]
                             let changed = rescale_super_screen(scale, links.desktop.as_mut());
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
+                            #[cfg(target_os = "linux")]
                             let changed = crate::super_screen::rescale(scale);
-                            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                            #[cfg(not(any(windows, target_os = "linux")))]
                             let changed: Result<String, String> =
-                                Err("Super Screen is on Windows, Linux and macOS only".into());
+                                Err("Super Screen's scale changes alone on Windows and Linux only".into());
                             changed.map(|line| {
                                 lines.push(line);
                                 None
