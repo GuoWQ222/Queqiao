@@ -359,6 +359,11 @@ pub(crate) trait Pieces {
     fn move_to(&mut self, which: Which, x: i32, y: i32);
     /// A button's command to the session window (as its menu would give it).
     fn send(&self, id: u16);
+    /// The same, with where the button ends (its bottom right, in the session window): macOS opens the control
+    /// center's menu under it.
+    fn send_from(&self, id: u16, _anchor: (i32, i32)) {
+        self.send(id);
+    }
 }
 
 /// The overlays' state: what shows where, the pointer, the bar out or tucked, the card and its drag, the figures.
@@ -494,7 +499,7 @@ impl Bar {
         if let Some(index) = at.filter(|index| Some(*index) == self.pressed)
             && let Some((_, id)) = self.places.get(index)
         {
-            pieces.send(*id);
+            pieces.send_from(*id, self.anchor_of(*id).unwrap_or((0, 0)));
         }
         self.pressed = None;
     }
@@ -586,7 +591,7 @@ impl Bar {
         if !self.places.iter().any(|(_, place_id)| *place_id == id) {
             return false;
         }
-        pieces.send(id);
+        pieces.send_from(id, self.anchor_of(id).unwrap_or((0, 0)));
         true
     }
 

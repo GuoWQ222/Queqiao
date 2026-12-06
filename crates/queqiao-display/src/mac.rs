@@ -11,6 +11,8 @@
 
 pub(crate) mod annotation;
 pub(crate) mod app_events;
+/// The control center as a native menu, its groups cascading.
+mod control_menu;
 mod cursor;
 mod event_tap;
 mod forms;

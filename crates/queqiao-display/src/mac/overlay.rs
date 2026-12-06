@@ -253,6 +253,10 @@ impl Pieces for MacPieces {
     fn send(&self, id: u16) {
         self.shared.bar_command(id);
     }
+
+    fn send_from(&self, id: u16, anchor: (i32, i32)) {
+        self.shared.bar_command_at(id, anchor);
+    }
 }
 
 /// Where (x, y, width, height) in the session window's drawing area (points from its top left) lies on the screen

@@ -23,7 +23,9 @@ use crate::session::{
 
 /// The groups' places in the column (tests open one by its place).
 pub(crate) const GROUP_PICTURE: usize = 3;
-// Opened only by the tests' options (--ui-panel-network), which a shipping build has not.
+// Opened only by the tests' options (--ui-panel-sound, --ui-panel-network), which a shipping build has not.
+#[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
+pub(crate) const GROUP_SOUND: usize = 5;
 #[cfg_attr(not(feature = "test-switches"), allow(dead_code))]
 pub(crate) const GROUP_NETWORK: usize = 9;
 
@@ -652,6 +654,15 @@ mod tests {
             items[super::GROUP_PICTURE],
             PanelItem::Group { .. }
         ));
+        // Sound: the volume's slider in it.
+        let PanelItem::Group { items: sound, .. } = &items[super::GROUP_SOUND] else {
+            panic!()
+        };
+        assert!(
+            sound
+                .iter()
+                .any(|item| matches!(item, PanelItem::Slider { .. }))
+        );
         // That PC's sizes are in "Other resolutions", Super Screen's fixed scales in "Other scaling rates": menus
         // inside Screen.
         let PanelItem::Group { items: screen, .. } = &items[0] else {

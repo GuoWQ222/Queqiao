@@ -57,7 +57,8 @@ pub(crate) struct Options {
     /// Tests: the control center's picture with Screen and a menu inside it open (else the Picture group): the first,
     /// "Other resolutions" (--ui-panel-resolutions), or the second, "Other scaling rates" (--ui-panel-scales).
     pub(crate) ui_panel_inner: Option<usize>,
-    /// Tests: the control center's picture with this group open instead of Picture (--ui-panel-network: Network).
+    /// Tests: the control center's picture with this group open instead of Picture (--ui-panel-sound: Sound, its
+    /// volume slider; --ui-panel-network: Network).
     pub(crate) ui_panel_group: Option<usize>,
     /// For tests: send a clipboard text once the data channel is open.
     pub(crate) clipboard_test: bool,
@@ -300,6 +301,7 @@ pub(crate) fn test_switch(
         "--ui-pictures" => options.ui_pictures = Some(PathBuf::from(args.next()?)),
         "--ui-panel-resolutions" => options.ui_panel_inner = Some(0),
         "--ui-panel-scales" => options.ui_panel_inner = Some(1),
+        "--ui-panel-sound" => options.ui_panel_group = Some(crate::control::GROUP_SOUND),
         "--ui-panel-network" => options.ui_panel_group = Some(crate::control::GROUP_NETWORK),
         "--relay-test" => options.relay_test = true,
         "--relay-test-server" => options.relay_test_server = Some(args.next()?),
@@ -465,6 +467,7 @@ mod option_tests {
             "--frame-times",
             "--relay-test",
             "--relay-test-server",
+            "--ui-panel-sound",
             "--ui-panel-network",
         ] {
             assert!(

@@ -18,7 +18,8 @@
 //!   black beside it) and used here: the state is the window's (`State`), the main thread follows the mouse over them
 //!   (a thumb dragged, the track clicked, the wheel or a trackpad over a bar; none of it reaches that PC) and asks for
 //!   the picture again, the session's loop places it (`placement`) and the pointer maps through the part shown.
-//! - The control center opens from the session bar (overlay.rs) as on Linux, a window of the GUI (desktop).
+//! - The control center opens from the session bar (overlay.rs) as a native menu under its button, each group a submenu
+//!   that opens beside it (control_menu.rs).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -82,8 +83,11 @@ struct State {
     send_shortcuts: bool,
     /// The pointer over the drawing area, in pixels (None: outside), for the session bar.
     pointer: Option<(i32, i32)>,
-    /// The session bar's commands not yet taken (`pump`).
-    bar: Vec<u16>,
+    /// The session bar's commands not yet taken (`pump`), each with where its button ends when known (its bottom
+    /// right, in points from the drawing area's top left: the control center opens under it).
+    bar: Vec<(u16, Option<(i32, i32)>)>,
+    /// The control center's menu is up: the keys are the menu's (the event tap stands aside).
+    menu_open: bool,
     /// How the picture fills the drawing area (crate::view), the picture's size as last placed, the part shown's top
     /// left (at its own size), a scroll bar's thumb being dragged (its bar, how far into the thumb), the bar under the
     /// pointer, and whether the pointer is over the bars (the arrow there, not that PC's pointer).
@@ -337,7 +341,7 @@ impl Shared {
     /// Whether the event tap should take the keys for this window now.
     pub(super) fn wants_shortcuts(&self) -> bool {
         let state = self.lock();
-        state.send_shortcuts && state.focused && state.visible
+        state.send_shortcuts && state.focused && state.visible && !state.menu_open
     }
 
     /// The pointer over the drawing area (pixels), for the session bar.
@@ -360,7 +364,12 @@ impl Shared {
 
     /// A command of the session bar (overlay.rs), as the menu gives it (`pump` takes it).
     pub(super) fn bar_command(&self, id: u16) {
-        self.lock().bar.push(id);
+        self.lock().bar.push((id, None));
+    }
+
+    /// A command of the session bar with where its button ends (the control center opens under it).
+    pub(super) fn bar_command_at(&self, id: u16, anchor: (i32, i32)) {
+        self.lock().bar.push((id, Some(anchor)));
     }
 
     /// Where a picture of `picture` pixels is drawn now (fitted, or a part at its own size beside the scroll bars).
@@ -921,7 +930,7 @@ pub struct Window {
     menu: RefCell<Vec<(u16, String, bool)>>,
     panel: RefCell<Vec<PanelItem>>,
     checks: RefCell<HashMap<u16, bool>>,
-    center: RefCell<Option<crate::desktop::control_center::ControlCenter>>,
+    center: RefCell<Option<super::control_menu::ControlMenu>>,
 }
 
 impl Window {
@@ -966,6 +975,7 @@ impl Window {
                 send_shortcuts: false,
                 pointer: None,
                 bar: Vec::new(),
+                menu_open: false,
                 picture_scale: PictureScale::Fit,
                 picture: (0, 0),
                 scroll: (0, 0),
@@ -1097,43 +1107,37 @@ impl Window {
         change(&mut self.panel.borrow_mut());
     }
 
-    /// Opens the control center (tests: with `groups` open), or closes it when it is open. `_anchor`: where Windows
-    /// puts it; here it opens at the window's top right, under the bar (in the GUI's points).
-    pub fn open_panel(&self, _anchor: (i32, i32), groups: &[usize]) {
+    /// Opens the control center (a native menu, control_menu.rs) under the bar's button that ends at `anchor` (its
+    /// bottom right, in points from the drawing area's top left; (0, 0): under the bar at the window's top right), or
+    /// closes it when it is open. `groups` (tests): a group of the column, then one inside it, shown by itself.
+    pub fn open_panel(&self, anchor: (i32, i32), groups: &[usize]) {
         if self.panel_open() {
+            // Closed as it goes (ControlMenu's Drop).
             *self.center.borrow_mut() = None;
             return;
         }
-        let position = self
-            .top_right()
-            .map(|(right, top)| [(right - 610.0) as f32, (top + 52.0) as f32]);
-        let center = crate::desktop::control_center::ControlCenter::open(
-            self.panel.borrow().clone(),
-            self.checks.borrow().clone(),
-            position,
-            groups,
-        );
-        *self.center.borrow_mut() = center.ok();
-    }
-
-    /// The drawing area's top right on the screen, in points from the main screen's top left (where the GUI places
-    /// its windows).
-    fn top_right(&self) -> Option<(f64, f64)> {
-        let native = self.native.clone();
-        on_main_sync(move |mtm| {
-            let native = native.get(mtm);
-            let frame = native
-                .window
-                .convertRectToScreen(native.view.convertRect_toView(native.view.bounds(), None));
-            let top = objc2_core_graphics::CGDisplayBounds(objc2_core_graphics::CGMainDisplayID())
-                .size
-                .height;
-            (
-                frame.origin.x + frame.size.width,
-                top - (frame.origin.y + frame.size.height),
+        let items = self.panel.borrow().clone();
+        let checks = self.checks.borrow().clone();
+        let anchor = (anchor != (0, 0)).then(|| (f64::from(anchor.0), f64::from(anchor.1)));
+        let groups = groups.to_vec();
+        let (native, shared) = (self.native.clone(), self.shared.clone());
+        let menu = on_main_sync(move |mtm| {
+            // The keys are the menu's while it is up (arrows, Return, Esc), not the other PC's.
+            let showing = Box::new(move |shown: bool| {
+                shared.lock().menu_open = shown;
+                super::event_tap::follow(&shared);
+            });
+            super::control_menu::ControlMenu::open(
+                &items,
+                &checks,
+                &native.get(mtm).view,
+                anchor,
+                &groups,
+                showing,
+                mtm,
             )
-        })
-        .ok()
+        });
+        *self.center.borrow_mut() = menu.ok();
     }
 
     /// The control center is open.
@@ -1141,15 +1145,18 @@ impl Window {
         self.center
             .borrow()
             .as_ref()
-            .is_some_and(crate::desktop::control_center::ControlCenter::is_open)
+            .is_some_and(super::control_menu::ControlMenu::is_open)
     }
 
-    /// Tests: a picture of the open control center (a window of its own here).
+    /// Tests: a picture of the open control center (the menu's window, in front).
     pub fn save_panel_picture(&self, path: &std::path::Path) -> std::io::Result<()> {
-        match self.center.borrow().as_ref() {
-            Some(center) => super::forms::save_screen_picture(center.hwnd(), path),
-            None => Err(std::io::Error::other("the control center is not open")),
+        if !self.panel_open() {
+            return Err(std::io::Error::other("the control center is not open"));
         }
+        let number = super::control_menu::menu_window().ok_or_else(|| {
+            std::io::Error::other("the control center's menu window was not found")
+        })?;
+        super::forms::save_screen_picture(Hwnd(number as _), path)
     }
 
     /// The control center's choices as menu commands and values.
@@ -1160,8 +1167,8 @@ impl Window {
         };
         for choice in choices {
             let event = match choice {
-                crate::desktop::control_center::Choice::Menu(id) => WindowEvent::Menu(id),
-                crate::desktop::control_center::Choice::Value(id, value) => {
+                super::control_menu::Choice::Menu(id) => WindowEvent::Menu(id),
+                super::control_menu::Choice::Value(id, value) => {
                     crate::panel::set_value(&mut self.panel.borrow_mut(), id, value);
                     WindowEvent::Value { id, value }
                 }
@@ -1507,10 +1514,10 @@ impl Window {
         // The session bar's buttons: End closes the window, More opens the control center, the others are the
         // menu's commands.
         let commands = std::mem::take(&mut self.shared.lock().bar);
-        for id in commands {
+        for (id, anchor) in commands {
             match id {
                 crate::model::BAR_END => self.shared.lock().closed = true,
-                crate::model::BAR_MORE => self.open_panel((0, 0), &[]),
+                crate::model::BAR_MORE => self.open_panel(anchor.unwrap_or((0, 0)), &[]),
                 id => self.shared.push(WindowEvent::Menu(id)),
             }
         }

@@ -4,7 +4,9 @@
 # recording permission is needed), and the viewer connecting to it by name, twice: with Metal, then with the CPU
 # presenter (QUEQIAO_PRESENTER=cpu). Each run must show pictures, take a picture of its session window
 # (viewer_session.bmp: the test picture, not black), and end by itself after its seconds; the viewer's main thread
-# runs AppKit (run_main_loop), its session window and bar are AppKit windows. Then "Actual size (1:1)" twice (Metal,
+# runs AppKit (run_main_loop), its session window and bar are AppKit windows. In each, the bar kept out (--figures),
+# its "Control center" clicked as the mouse does: the control center (a native menu) must open, be pictured
+# (viewer_panel_column.bmp, then viewer_panel.bmp with the Picture group by itself) and close again. Then "Actual size (1:1)" twice (Metal,
 # then the CPU): the viewer's --actual-size-test makes its window smaller than the test picture, shows the picture at
 # its own size (cropped, scroll bars along the bottom and the right), drags the bottom bar's thumb and clicks its
 # track as the mouse does (the part shown moves, nothing goes to the stand-in PC), then fits the picture again; its
@@ -96,7 +98,7 @@ seconds=15
 run() {
     local name=$1; shift
     local dir=$out/$name
-    local test_args=(--ui-pictures "$dir")
+    local test_args=(--ui-pictures "$dir" --figures)
     [ -n "$actual_test" ] && test_args=(--actual-size-test "$dir")
     mkdir -p "$dir" "$dir/agent_home" "$dir/viewer_home"
     HOME="$dir/agent_home" "$bin/examples/test_agent" "$dir/agent" "127.0.0.1:$port" "$pin" tester "$password" \
@@ -123,6 +125,12 @@ run() {
     [ -n "$actual_test" ] && return
     [ -s "$dir/viewer_session.bmp" ] || finish "MACOS_VIEWER_SMOKE_FAIL $name: no picture of the session window"
     not_flat "$dir/viewer_session.bmp" || finish "MACOS_VIEWER_SMOKE_FAIL $name: the session window shows no picture"
+    grep -q '^control center open after the click: true' "$dir/viewer_report.txt" \
+        || finish "MACOS_VIEWER_SMOKE_FAIL $name: the control center did not open from the bar"
+    grep -q '^control center picture: /' "$dir/viewer_report.txt" \
+        || finish "MACOS_VIEWER_SMOKE_FAIL $name: no picture of the control center"
+    grep -q '^control center closed: true' "$dir/viewer_report.txt" \
+        || finish "MACOS_VIEWER_SMOKE_FAIL $name: the control center did not close"
 }
 
 run metal QUEQIAO_PRESENTER=metal

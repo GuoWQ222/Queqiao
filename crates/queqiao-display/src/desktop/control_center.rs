@@ -1,4 +1,5 @@
-//! The session window's control center on Linux and macOS (Windows: control_center.rs; what it shows: panel.rs), drawn
+//! The session window's control center on Linux (Windows: control_center.rs; macOS: a native menu, mac/control_menu.rs;
+//! what it shows: panel.rs), drawn
 //! by the GUI thread (egui) as a small frameless window under the session bar: the groups in a column on the left, the
 //! one pointed at opening its choices on the right (check marks, dots, a line of explanation, the keys, the volume as a
 //! slider), in Queqiao's night ink and gold. It closes when a choice is made, on Esc, or when it loses the keyboard (a

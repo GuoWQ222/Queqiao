@@ -1787,9 +1787,15 @@ pub(crate) fn run_session(
                     "control center open after the click: {}",
                     window.panel_open()
                 ));
-                // Closed, then opened again with the Picture group beside it (or a menu inside Screen: its first,
-                // "Other resolutions", or its second, "Other scaling rates").
+                // A picture of it as the click opened it (the column), closed, then opened again with the Picture group
+                // beside it (or a menu inside Screen: its first, "Other resolutions", or its second, "Other scaling
+                // rates").
                 if window.panel_open() {
+                    let path = folder.join("viewer_panel_column.bmp");
+                    match window.save_panel_picture(&path) {
+                        Ok(()) => lines.push(format!("control center column: {}", path.display())),
+                        Err(error) => lines.push(format!("control center column: {error}")),
+                    }
                     window.open_panel(anchor.unwrap_or((0, 0)), &[]);
                 }
                 let groups: Vec<usize> = match options.ui_panel_inner {

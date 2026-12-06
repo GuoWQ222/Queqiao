@@ -1,10 +1,12 @@
 //! Queqiao's own windows on Linux and macOS, drawn the same way on both (docs/LINUX.md step 5): egui,
 //! one GUI loop per process (gui.rs), each window a viewport of its own. The forms, the main window, the tray's
-//! model, the banner and consent prompt, the dialogs, the control center and the file window are this one code; only
+//! model, the banner and consent prompt, the dialogs, the control center (Linux'; macOS shows it as a native menu) and the file window are this one code; only
 //! where the loop runs differs (Linux: a thread of its own; macOS: the program's main thread, which AppKit needs) and
 //! what each system adds around it (the tray icon, notices, the session window), in `crate::linux` and `crate::mac`.
 
 pub(crate) mod banner;
+/// Linux' control center (macOS: a native menu, mac/control_menu.rs).
+#[cfg(not(target_os = "macos"))]
 pub(crate) mod control_center;
 pub(crate) mod dialogs;
 pub(crate) mod file_window;

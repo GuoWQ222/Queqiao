@@ -1,5 +1,6 @@
 //! The session window's control center (the bar's "Control center" button), on every system: what it shows, apart
-//! from the windows that show it (Windows: control_center.rs; Linux: linux/control_center.rs). A column
+//! from the windows that show it (Windows: control_center.rs; Linux: desktop/control_center.rs; macOS: a native menu,
+//! mac/control_menu.rs, each group a submenu). A column
 //! of groups (Screen, Picture, Window, Sound, Security, Input, Tools, Network, More), each opening its choices beside
 //! it, then Full screen and End session. Choosing an item gives the window's menu command with its id (as the system
 //! menu's items do); a slider gives `WindowEvent::Value`. Check marks follow the window's `check_menu_item`.
