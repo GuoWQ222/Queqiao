@@ -12,7 +12,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::{RUNTIME, STATE, log, system};
 
@@ -129,14 +129,31 @@ fn status_value(text: &str, name: &str) -> Option<String> {
 }
 
 /// Whether the service of `version` runs.
-fn runs(version: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(Path::new(RUNTIME).join("status")) else {
-        return false;
-    };
+fn running_since(since: SystemTime) -> Option<String> {
+    let status = Path::new(RUNTIME).join("status");
+    // Written when a service starts: one written before is an earlier service's (its process number maybe another's).
+    if std::fs::metadata(&status).and_then(|m| m.modified()).ok()? < since {
+        return None;
+    }
+    let text = std::fs::read_to_string(status).ok()?;
     let alive = status_value(&text, "pid")
         .and_then(|pid| pid.parse::<i32>().ok())
         .is_some_and(|pid| unsafe { libc::kill(pid, 0) } == 0);
-    alive && status_value(&text, "version").as_deref() == Some(version)
+    alive.then(|| status_value(&text, "version")).flatten()
+}
+
+/// Waits up to three minutes for a service started since `since` whose version `wanted`; that version.
+fn wait_for_service(since: SystemTime, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    let until = Instant::now() + Duration::from_secs(180);
+    loop {
+        if let Some(running) = running_since(since).filter(|running| wanted(running)) {
+            return Some(running);
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 /// `install-update <package> <version>`: installs, waits up to three minutes for the new service to run, and puts back
@@ -167,19 +184,10 @@ pub fn install(args: &[String]) -> Result<(), String> {
         "update: installing {} ({version})",
         path.display()
     ));
+    let since = SystemTime::now();
     let installed = install_package(&path);
-    let works = installed.is_ok() && {
-        let until = Instant::now() + Duration::from_secs(180);
-        loop {
-            if runs(version) {
-                break true;
-            }
-            if Instant::now() >= until {
-                break false;
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    };
+    let works = installed.is_ok()
+        && wait_for_service(since, |running| running == version.as_str()).is_some();
     if works {
         // Kept for putting it back after a later update that fails: moved there, so that one copy stays, not two.
         if std::fs::rename(&path, &kept).is_err() {
@@ -194,11 +202,17 @@ pub fn install(args: &[String]) -> Result<(), String> {
         Ok(()) => format!("{version} did not keep running"),
     };
     if kept.is_file() {
-        let back = install_package(&kept);
+        // Seen running, not only installed: the installer left an earlier app out without an error when the failed
+        // version's app was newer (found on a Mac with macOS 27, 2026-12-06; the package now allows that).
+        let since = SystemTime::now();
+        let back = install_package(&kept).and_then(|()| {
+            wait_for_service(since, |running| running != version.as_str())
+                .ok_or_else(|| "it was installed, but no earlier service has run since".to_string())
+        });
         log::line(&format!(
             "update: {why}; the earlier package {}",
             match back {
-                Ok(()) => "was put back".to_string(),
+                Ok(running) => format!("was put back: {running} runs"),
                 Err(error) => format!("could not be put back: {error}"),
             }
         ));

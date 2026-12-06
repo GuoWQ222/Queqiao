@@ -288,6 +288,11 @@ pkgbuild --analyze --root "$root" "$component_plist" > /dev/null || fail "pkgbui
 /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$component_plist" 2> /dev/null \
     || /usr/libexec/PlistBuddy -c "Add :0:BundleIsRelocatable bool false" "$component_plist" \
     || fail "component plist"
+# An earlier version installed over a later one too (Installer otherwise leaves the app out, without an error): an
+# update that does not run is put back so (found on a Mac with macOS 27, 2026-12-06), and a person may go back.
+/usr/libexec/PlistBuddy -c "Set :0:BundleIsVersionChecked false" "$component_plist" 2> /dev/null \
+    || /usr/libexec/PlistBuddy -c "Add :0:BundleIsVersionChecked bool false" "$component_plist" \
+    || fail "component plist"
 pkgbuild --root "$root" --component-plist "$component_plist" --identifier com.queqiao.mac.pkg --version "$version" \
     --scripts "$ws/packaging/macos/scripts" --install-location / --ownership recommended \
     "$stage/queqiao-component.pkg" > /dev/null || fail pkgbuild
