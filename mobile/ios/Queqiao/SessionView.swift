@@ -325,7 +325,8 @@ struct SessionView: View {
     private static let skipGuide = ProcessInfo.processInfo.arguments.contains("-queqiaoSkipGuide")
     /// The Simulator test's views, by ";" (QUEQIAO_TEST_SHOW; nothing sets it on a phone): one every 4 s from 3 s after
     /// the first picture, each pictured by the test: "tools:<page>" (main, display, super, peripherals, shortcuts),
-    /// "keyboard:<page>" (input, shortcuts, pc), "mouse" (mouse mode with its buttons), "virtual" (the virtual mouse).
+    /// "keyboard:<page>" (input, shortcuts, pc), "mouse" (mouse mode with its buttons), "virtual" (the virtual mouse),
+    /// "files" (the files screen).
     private static let testViews = ProcessInfo.processInfo.environment["QUEQIAO_TEST_SHOW"]?
         .split(separator: ";").map(String.init) ?? []
 
@@ -698,7 +699,10 @@ struct SessionView: View {
         } }
         setTools(false)
         keyboardPanel = false
+        filesShown = false
         switch parts.first ?? "" {
+        case "files":
+            filesShown = true
         case "tools":
             setTools(true)
             let pages: [String: ToolsPage] = ["display": .display, "super": .superScreen, "peripherals": .peripherals,
