@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import Network
 import UIKit
 import VideoToolbox
 
@@ -44,6 +45,35 @@ struct Figures: Equatable {
     var relayed = false
 }
 
+/// What the PC takes besides a mouse and keys: touch (the tablet touch mode) and up to `gamepads` game controllers.
+/// `told`: the PC said (its Queqiao from 2026-12-03 on); before, neither.
+struct InputKinds: Equatable {
+    var told = false
+    var touch = false
+    var gamepads = 0
+}
+
+/// Super Screen as the PC last told it: on (a virtual screen of that size) or off; `note`: why it did not change.
+struct SuperScreen: Equatable {
+    var on = false
+    var width = 0
+    var height = 0
+    var note = ""
+}
+
+/// The PC's pointer as it last showed it: its picture and the point in it that points (nil image: none yet).
+struct RemotePointer {
+    var image: UIImage?
+    var hotX: CGFloat = 0
+    var hotY: CGFloat = 0
+}
+
+/// Something said once over the picture (or on the device list): `at` tells two alike apart.
+struct Note: Equatable {
+    let text: String
+    let at = Date()
+}
+
 /// The picture as the decoder reads it from the stream: its codec ("H.264", "H.265") and size in pixels.
 struct StreamInfo: Equatable {
     var codec: String
@@ -64,9 +94,22 @@ final class Engine: ObservableObject {
     @Published var session = SessionState()
     @Published var notice = ""
     @Published var figures = Figures()
-    /// The PC's screens: how many, which one is shown.
+    /// The PC's screens: how many, which one is shown, their sizes (width, height; empty until the PC says).
     @Published var screenCount = 1
     @Published var currentScreen = 0
+    @Published var screenSizes: [CGSize] = []
+    /// What the PC takes besides a mouse and keys ("input_kinds", once the channel opens).
+    @Published var inputKinds = InputKinds()
+    @Published var superScreen = SuperScreen()
+    /// The PC's pointer shape (drawn where the phone's pointer is in mouse mode and for the virtual mouse).
+    @Published var pointer = RemotePointer()
+    /// False while the PC hides its pointer (a game, a video): moves go as movement then (the game mouse).
+    @Published var pointerVisible = true
+    /// The picture's short side the phone's decoder holds it to (0: none), for the Display page to say so.
+    @Published var decoderLimit = 0
+    /// What the PC (or the account server) says, shown over the picture during a session and on the device list
+    /// otherwise: why its sound does not come, a screen that cannot be shown, a size that failed.
+    @Published var pcNotice: Note?
     /// The session's picture as decoded (VideoDecoder sets it), nil until its first format.
     @Published var stream: StreamInfo?
     /// View only (the session's tile, for that session): no input reaches the PC, no pointer, wheel, keys or typing.
@@ -80,6 +123,11 @@ final class Engine: ObservableObject {
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
     private var testType = ProcessInfo.processInfo.environment["QUEQIAO_TEST_TYPE"]
+    /// The phone's networks watched: a change during a session makes the core look at its network at once (not at
+    /// its next check, up to 2 s later), as Wi-Fi giving way to mobile data does.
+    private let pathMonitor = NWPathMonitor()
+    /// The networks as last seen (their interfaces and the path's status), nil before the first look.
+    private var lastPath: String?
 
     private init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -91,6 +139,11 @@ final class Engine: ObservableObject {
         thread.start()
         // What this phone decodes in hardware: with H.265 the PC's "Automatic" may send it.
         command(["decoders": ["hevc": VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)]])
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let seen = path.availableInterfaces.map(\.name).joined(separator: ",") + "|\(path.status)"
+            DispatchQueue.main.async { self?.pathChanged(seen) }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "queqiao-networks"))
         // The saved login, if there is one.
         command(["resume": [String: Any]()])
         // Tests in the Simulator (.github/workflows/ios.yml): a login given as "server|pin|user|password" (simctl passes
@@ -158,12 +211,26 @@ final class Engine: ObservableObject {
     func connect(_ device: Device, takeOver: Bool = false, filesOnly: Bool = false) {
         self.filesOnly = filesOnly
         Files.shared.sessionStarting()
+        resetSessionState()
         session = SessionState()
         figures = Figures()
         stream = nil
         viewOnly = false
         screen = .session(device)
         command(["connect": ["device": device.id, "take_over": takeOver]])
+    }
+
+    /// What the last session's PC said and showed, forgotten (a new session or help begins).
+    private func resetSessionState() {
+        pcNotice = nil
+        screenCount = 1
+        currentScreen = 0
+        screenSizes = []
+        inputKinds = InputKinds()
+        superScreen = SuperScreen()
+        pointer = RemotePointer()
+        pointerVisible = true
+        decoderLimit = 0
     }
 
     /// Ends another device's session with `device` (the being-controlled banner's Disconnect).
@@ -198,6 +265,47 @@ final class Engine: ObservableObject {
     }
 
     func remote(_ name: String) { command(["command": name]) }
+
+    /// A relative pointer move in mouse counts (the PC's pointer hidden: games read movement, not positions).
+    func delta(_ dx: Int, _ dy: Int) {
+        guard !viewOnly, dx != 0 || dy != 0 else { return }
+        command(["delta": ["dx": dx, "dy": dy]])
+    }
+
+    /// Tablet touch mode: the fingers now, each (id, x, y) with x and y 0..1 on the PC's screen; empty: all up.
+    /// `cancel`: they were taken off without effect (the gesture went elsewhere).
+    func touch(_ points: [(Int, CGFloat, CGFloat)], cancel: Bool = false) {
+        guard !viewOnly else { return }
+        let list = points.map { [$0.0, Double($0.1), Double($0.2)] as [Any] }
+        command(["touch": ["points": list, "cancel": cancel]])
+    }
+
+    /// A game controller's state (Controllers.swift): XInput's button bits, triggers 0..1, sticks -1..1 (up positive).
+    func gamepad(_ index: Int, _ state: GamepadState) {
+        command(["gamepad": ["index": index, "buttons": state.buttons, "lt": Double(state.lt), "rt": Double(state.rt),
+                             "lx": Double(state.lx), "ly": Double(state.ly), "rx": Double(state.rx),
+                             "ry": Double(state.ry)]])
+    }
+
+    func gamepadGone(_ index: Int) { command(["gamepad_gone": index]) }
+
+    /// Super Screen: the PC shows a virtual screen of `width` x `height` at `refresh` Hz and Windows' `scale` (%)
+    /// instead of its own screens (they go dark), until it is turned off (0 x 0) or the session ends.
+    func superScreen(width: Int, height: Int, refresh: Int, scale: Int) {
+        command(["super_screen": ["width": width, "height": height, "refresh": refresh, "scale": scale]])
+    }
+
+    /// The highest bitrate in kbit/s instead of the quality's; 0: the quality's own.
+    func maxBitrate(_ kbit: Int) { command(["max_bitrate": kbit]) }
+
+    /// `text` said once: over the picture during a session, on the device list otherwise.
+    func say(_ text: String) {
+        let note = Note(text: text)
+        pcNotice = note
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            if self?.pcNotice == note { self?.pcNotice = nil }
+        }
+    }
 
     func password(_ text: String) { command(["password": text]) }
 
@@ -236,6 +344,68 @@ final class Engine: ObservableObject {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return false }
         sendClipboard(text)
         return true
+    }
+
+    /// The PC's notices in the phone's language when they are ones the app knows (the core's protocol.rs
+    /// NO_SCREEN_STAND_IN, the agent's words about screens and picture sizes); others as they came.
+    static func noticeText(_ said: String) -> String {
+        if said == "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): "
+            + "Queqiao shows a virtual screen instead during this session." {
+            return NSLocalizedString(said, comment: "")
+        }
+        if said == "the screen can be changed once this PC's own desktop takes input again" {
+            return NSLocalizedString(
+                "The screen can be changed once that PC shows its own desktop again (not while its sign-in, lock or administrator screen is up).",
+                comment: "")
+        }
+        if let n = numbers(said, #"^screen (\d{1,3}) cannot be shown; screen (\d{1,3}) again$"#) {
+            return String(format: NSLocalizedString(
+                "That screen (%lld) cannot be shown: the one before (%lld) is shown again.", comment: ""), n.0, n.1)
+        }
+        if let n = numbers(said, #"^that picture size failed on this PC: (\d{1,5})x(\d{1,5}) again$"#) {
+            return String(format: NSLocalizedString(
+                "That picture size did not work on that PC: it is back to %lld × %lld.", comment: ""), n.0, n.1)
+        }
+        return said
+    }
+
+    /// The two numbers `pattern`'s groups find in `text`, or nil.
+    private static func numbers(_ text: String, _ pattern: String) -> (Int, Int)? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges == 3,
+              let a = Range(match.range(at: 1), in: text), let b = Range(match.range(at: 2), in: text),
+              let first = Int(text[a]), let second = Int(text[b]) else { return nil }
+        return (first, second)
+    }
+
+    /// A pointer event's picture: straight ARGB pixels (little-endian: B, G, R, A bytes; base64) into an image.
+    static func pointerOf(_ p: [String: Any]) -> RemotePointer? {
+        guard let width = p["width"] as? Int, let height = p["height"] as? Int, width > 0, height > 0,
+              width <= 256, height <= 256,
+              let text = p["argb"] as? String, var bytes = Data(base64Encoded: text).map({ [UInt8]($0) }),
+              bytes.count >= width * height * 4 else { return nil }
+        // Premultiplied, as a CGImage with alpha wants.
+        for i in 0..<(width * height) {
+            let a = UInt16(bytes[4 * i + 3])
+            for c in 0..<3 { bytes[4 * i + c] = UInt8(UInt16(bytes[4 * i + c]) * a / 255) }
+        }
+        let info = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue
+            | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard let provider = CGDataProvider(data: Data(bytes[0..<(width * height * 4)]) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info,
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return RemotePointer(image: UIImage(cgImage: image), hotX: CGFloat(p["hot_x"] as? Int ?? 0),
+                             hotY: CGFloat(p["hot_y"] as? Int ?? 0))
+    }
+
+    /// The phone's networks changed (`seen`): told to the core during a session.
+    private func pathChanged(_ seen: String) {
+        defer { lastPath = seen }
+        guard let last = lastPath, last != seen, case .session = screen else { return }
+        command(["network_changed": [String: Any]()])
     }
 
     private func readEvents() {
@@ -315,8 +485,10 @@ final class Engine: ObservableObject {
         } else if let text = event["clipboard"] as? String {
             // The PC's clipboard on the phone.
             UIPasteboard.general.string = text
-        } else if let text = event["notice"] as? String {
-            notice = text
+        } else if let said = event["notice"] as? String {
+            notice = said
+            let text = Engine.noticeText(said)
+            if !text.isEmpty { say(text) }
         } else if let s = event["stats"] as? [String: Any] {
             figures = Figures(
                 fps: s["fps"] as? Double ?? 0,
@@ -325,12 +497,29 @@ final class Engine: ObservableObject {
                 relayed: s["relayed"] as? Bool ?? false
             )
         } else if let s = event["screens"] as? [String: Any] {
+            let sizes = (s["sizes"] as? [[Any]] ?? []).map { size -> CGSize in
+                CGSize(width: (size.first as? Int) ?? 0, height: (size.count > 1 ? size[1] as? Int : nil) ?? 0)
+            }
+            screenSizes = sizes
             screenCount = max(1, (s["sizes"] as? [Any])?.count ?? 1)
             currentScreen = s["current"] as? Int ?? 0
+        } else if let kinds = event["input_kinds"] as? [String: Any] {
+            inputKinds = InputKinds(told: true, touch: kinds["touch"] as? Bool ?? false,
+                                    gamepads: kinds["gamepads"] as? Int ?? 0)
+        } else if let s = event["super_screen"] as? [String: Any] {
+            superScreen = SuperScreen(on: s["on"] as? Bool ?? false, width: s["width"] as? Int ?? 0,
+                                      height: s["height"] as? Int ?? 0, note: s["note"] as? String ?? "")
+        } else if let p = event["pointer"] as? [String: Any] {
+            if let shape = Engine.pointerOf(p) { pointer = shape }
+        } else if let visible = event["pointer_visible"] as? Bool {
+            pointerVisible = visible
+        } else if let limit = event["decoder_limit"] as? Int {
+            decoderLimit = limit
         } else if let granted = event["help_granted"] as? [String: Any] {
             helping = false
             filesOnly = false
             Files.shared.sessionStarting()
+            resetSessionState()
             session = SessionState()
             figures = Figures()
             stream = nil

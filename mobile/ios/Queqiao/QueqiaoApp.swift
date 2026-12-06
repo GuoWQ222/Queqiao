@@ -207,6 +207,12 @@ struct DevicesView: View {
                 Text(engine.error).font(.system(size: 13)).foregroundColor(Q.danger).padding(.horizontal, 20)
                     .padding(.vertical, 8)
             }
+            // What the PC or the server said after a session, for a moment (`Engine.say`).
+            if let note = engine.pcNotice {
+                Text(note.text).font(.system(size: 13)).foregroundColor(Q.secondary).padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("notice")
+            }
             let others = engine.devices.filter { $0.id != engine.ownDeviceId }
             ScrollView {
                 LazyVStack(spacing: 12) {

@@ -40,6 +40,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Queqiao connects straight to your own PCs on this network when it can.
+        # A session goes on with the app in the background: its sound engine runs all the while (AudioPlayer.swift).
+        UIBackgroundModes: [audio]
         ITSAppUsesNonExemptEncryption: false
         # The server built in (QUEQIAO_DEFAULT_SERVER / _PIN when the app is built), typed in the login form otherwise.
         QueqiaoServer: $(QUEQIAO_DEFAULT_SERVER)

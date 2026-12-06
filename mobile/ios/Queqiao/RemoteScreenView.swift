@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import UIKit
 
 /// The view the picture is shown in: its layer decodes and shows the frames.
@@ -10,18 +11,53 @@ final class PictureView: UIView {
 /// The remote screen: the picture fitted into the view (zoomed with two fingers, moved with two, or in touch mode with
 /// one while zoomed in), and the touches and typing turned into the PC's mouse and keys. Two ways to use the mouse:
 /// touch (a finger is the pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a pointer
-/// drawn here).
+/// drawn here). In touch mode with tablet touch on (`tabletTouch`, a PC that takes touch), every finger goes to the
+/// PC as a finger on a touch screen instead.
 final class RemoteScreenView: UIView, UIKeyInput {
     enum Mode { case touch, mouse }
 
     var mode: Mode = .touch {
-        didSet { pointer.isHidden = mode != .mouse; placePointer() }
+        didSet { showPointer() }
     }
+
+    /// Tablet touch mode (touch mode, a PC that takes touch): every finger on the picture goes to the PC as a finger
+    /// on a touch screen (`Engine.touch`), so its programs get taps, pinches and swipes of their own; nothing is
+    /// zoomed here then.
+    var tabletTouch = false {
+        didSet { if oldValue && !tabletTouch { liftTouches() } }
+    }
+
+    /// The virtual mouse is out (touch mode): the PC's pointer is drawn here, as its small touchpad moves it.
+    var virtualMouse = false {
+        didSet { showPointer() }
+    }
+
+    /// Movement instead of positions while the PC hides its pointer (the game mouse; on by default).
+    var gameMouse = true
+
+    /// Mouse counts per point of finger movement, times this, while moves go as movement (0.5 to 2.5).
+    var sensitivity: CGFloat = 1
+
+    /// How much of the view's bottom the keyboard panel covers (points): the picture may move up as far, and as the
+    /// cover grows the place last pointed at moves above it.
+    var coveredBottom: CGFloat = 0 {
+        didSet {
+            guard coveredBottom != oldValue else { return }
+            if coveredBottom > oldValue { bringIntoSight() }
+            setNeedsLayout()
+        }
+    }
+
+    /// While moves go as movement: the PC hides its pointer (a game, a video) and the game mouse is on.
+    private var relative: Bool { !engine.pointerVisible && gameMouse }
 
     private let engine = Engine.shared
     private let picture = PictureView()
     private let pointer = UIImageView()
     private var decoder: VideoDecoder?
+    /// The PC's pointer shape and whether it shows one (the engine's), followed while the view is there.
+    private var shape = RemotePointer()
+    private var watching = Set<AnyCancellable>()
     private var pictureSize = CGSize(width: 16, height: 9)
     private var zoom: CGFloat = 1
     private var pan = CGPoint.zero
@@ -44,7 +80,16 @@ final class RemoteScreenView: UIView, UIKeyInput {
         addSubview(picture)
         pointer.image = RemoteScreenView.arrow()
         pointer.isHidden = true
+        pointer.isUserInteractionEnabled = false
         addSubview(pointer)
+        engine.$pointer.receive(on: DispatchQueue.main).sink { [weak self] shape in
+            self?.shape = shape
+            self?.pointer.image = shape.image ?? RemoteScreenView.arrow()
+            self?.placePointer()
+        }.store(in: &watching)
+        engine.$pointerVisible.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.showPointer() }
+        }.store(in: &watching)
         accessibilityIdentifier = "picture"
         isAccessibilityElement = true
         decoder = VideoDecoder(layer: picture.displayLayer) { [weak self] size in
@@ -80,12 +125,29 @@ final class RemoteScreenView: UIView, UIKeyInput {
         return CGRect(x: f.minX - (w - f.width) / 2 + pan.x, y: f.minY - (h - f.height) / 2 + pan.y, width: w, height: h)
     }
 
+    /// The picture kept in view: moved at most until its edges meet the view's; up further by what the keyboard
+    /// panel covers of its bottom (`coveredBottom`), so that part can be brought above it.
     private func clampPan() {
         let f = fitted()
+        let h = f.height * zoom
         let limitX = max(0, (f.width * zoom - bounds.width) / 2)
-        let limitY = max(0, (f.height * zoom - bounds.height) / 2)
+        let limitY = max(0, (h - bounds.height) / 2)
+        // The picture's bottom with it moved up as far as without a cover, and what of it the cover hides then.
+        let bottom = f.midY + h / 2 - limitY
+        let hidden = max(0, bottom - (bounds.height - coveredBottom))
         pan.x = min(max(pan.x, -limitX), limitX)
-        pan.y = min(max(pan.y, -limitY), limitY)
+        pan.y = min(max(pan.y, -limitY - hidden), limitY)
+    }
+
+    /// The place last pointed at (`sentY`) moved above the keyboard panel's cover, as far as the picture may move.
+    private func bringIntoSight() {
+        let s = shown()
+        let y = s.minY + sentY * s.height
+        let limit = bounds.height - coveredBottom - 48
+        if y > limit {
+            pan.y -= y - limit
+            clampPan()
+        }
     }
 
     /// The point of the picture at the view's centre, 0..1 each way: with `zoom`, where the picture is, in a form that
@@ -125,10 +187,93 @@ final class RemoteScreenView: UIView, UIKeyInput {
         placePointer()
     }
 
+    /// The pointer drawn at its place: the PC's own shape (a PC pixel `pointerScale` points, its hot spot at the
+    /// place), or an arrow of our own until the PC sends one.
     private func placePointer() {
         let s = shown()
-        pointer.frame = CGRect(x: s.minX + pointerAt.x * s.width, y: s.minY + pointerAt.y * s.height, width: 14, height: 22)
+        let at = CGPoint(x: s.minX + pointerAt.x * s.width, y: s.minY + pointerAt.y * s.height)
+        if let image = shape.image {
+            let k = RemoteScreenView.pointerScale
+            pointer.frame = CGRect(x: at.x - shape.hotX * k, y: at.y - shape.hotY * k,
+                                   width: image.size.width * k, height: image.size.height * k)
+        } else {
+            pointer.frame = CGRect(x: at.x - 1, y: at.y - 1, width: 14, height: 22)
+        }
     }
+
+    /// The pointer drawn in mouse mode and with the virtual mouse, while the PC shows one.
+    private func showPointer() {
+        pointer.isHidden = !(mode == .mouse || virtualMouse) || !engine.pointerVisible
+        placePointer()
+    }
+
+    /// The PC's pointer to `r` (0..1 on its screen), drawn there too.
+    private func moveTo(_ r: CGPoint) {
+        pointerAt = r
+        sentY = r.y
+        engine.move(r.x, r.y)
+        placePointer()
+    }
+
+    /// The height last pointed at (0..1 on the PC's screen): kept above the keyboard panel.
+    private var sentY: CGFloat = 0.5
+
+    /// Relative movement in mouse counts, the fractions kept for the next move.
+    private var deltaRest = CGPoint.zero
+
+    private func delta(_ dx: CGFloat, _ dy: CGFloat) {
+        guard !engine.viewOnly else { return }
+        deltaRest.x += dx
+        deltaRest.y += dy
+        let x = Int(deltaRest.x)
+        let y = Int(deltaRest.y)
+        if x != 0 || y != 0 {
+            deltaRest.x -= CGFloat(x)
+            deltaRest.y -= CGFloat(y)
+            engine.delta(x, y)
+        }
+    }
+
+    /// A touchpad's finger moved by `dx`, `dy` points over `ms` milliseconds (the virtual mouse's pad): the PC's
+    /// pointer moves as in mouse mode (faster for a faster finger; as movement while the PC hides its pointer).
+    func nudgePointer(_ dx: CGFloat, _ dy: CGFloat, ms: Double) {
+        guard !engine.viewOnly else { return }
+        if relative {
+            delta(dx * RemoteScreenView.countsPerPoint * sensitivity, dy * RemoteScreenView.countsPerPoint * sensitivity)
+            return
+        }
+        let s = shown()
+        guard s.width > 0, s.height > 0 else { return }
+        let gain = RemoteScreenView.touchpadGain(hypot(dx, dy) / CGFloat(max(1, ms)))
+        moveTo(CGPoint(x: min(max(pointerAt.x + dx / s.width * gain, 0), 1),
+                       y: min(max(pointerAt.y + dy / s.height * gain, 0), 1)))
+        followPointer()
+    }
+
+    /// Keeps the pointer in view while zoomed in or partly covered (mouse mode, the virtual mouse).
+    private func followPointer() {
+        let s = shown()
+        let at = CGPoint(x: s.minX + pointerAt.x * s.width, y: s.minY + pointerAt.y * s.height)
+        let margin: CGFloat = 40
+        let bottom = bounds.height - coveredBottom - margin
+        var moved = false
+        if at.x < margin { pan.x += margin - at.x; moved = true }
+        if at.x > bounds.width - margin { pan.x -= at.x - (bounds.width - margin); moved = true }
+        if at.y < margin { pan.y += margin - at.y; moved = true }
+        if at.y > bottom { pan.y -= at.y - bottom; moved = true }
+        if moved {
+            clampPan()
+            setNeedsLayout()
+        }
+    }
+
+    /// Mouse counts per point of finger movement at sensitivity 1, while moves go as movement.
+    static let countsPerPoint: CGFloat = 3
+    /// A PC pointer's pixel drawn this many points (a 32-pixel pointer about 19 points).
+    static let pointerScale: CGFloat = 0.6
+
+    /// The touchpad's gain for a finger moving `speed` points per millisecond: 1.2 slow, up to 3.2 for a fling.
+    static func touchpadGain(_ speed: CGFloat) -> CGFloat { 1.2 + min(2, speed * 1.6) }
 
     private func toRemote(_ p: CGPoint) -> CGPoint {
         let s = shown()
@@ -145,6 +290,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
     private var moved = false
     private var leftDown = false
     private var lastTap = Date.distantPast
+    /// When the finger last moved (its touch's timestamp): the touchpad's speed.
+    private var lastTime: TimeInterval = 0
     private var pinchStart: CGFloat = 1
     private var zoomStart: CGFloat = 1
     private var twoStart = CGPoint.zero
@@ -165,7 +312,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
 
     /// A finger's move would move the picture (`zoomedTouch`): touch mode, zoomed in, a finger (not a mouse).
     private func pansPicture(_ touch: UITouch) -> Bool {
-        mode == .touch && zoom > 1 && touch.type != .indirectPointer
+        mode == .touch && !relative && zoom > 1 && touch.type != .indirectPointer
     }
 
     /// The fingers on the picture now. The event lists every finger on the screen: one on the rail's tab or a button
@@ -177,6 +324,11 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if tabletTouch && mode == .touch {
+            becomeFirstResponderIfKeyboard()
+            fingersOnPc(event)
+            return
+        }
         let now = active(event)
         if fingers == 0, let touch = touches.first {
             becomeFirstResponderIfKeyboard()
@@ -185,6 +337,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
             downTime = Date()
             downAt = p
             last = p
+            lastTime = touch.timestamp
             moved = false
             mostFingers = 1
             zoomedTouch = pansPicture(touch)
@@ -197,11 +350,10 @@ final class RemoteScreenView: UIView, UIKeyInput {
                 longPress = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
             }
-            // Touch mode: the pointer to the finger (not in a zoomed picture, where the finger may only move the
-            // picture: the pointer goes there on a tap or a hold).
-            if mode == .touch && !zoomedTouch {
-                let r = toRemote(p)
-                engine.move(r.x, r.y)
+            // Touch mode: the pointer to the finger (not while the PC hides it: a game's view would jump; nor in a
+            // zoomed picture, where the finger may only move the picture: the pointer goes there on a tap or a hold).
+            if mode == .touch && !zoomedTouch && !relative {
+                moveTo(toRemote(p))
             }
         }
         fingers = now.count
@@ -223,6 +375,10 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if tabletTouch && mode == .touch {
+            fingersOnPc(event)
+            return
+        }
         let now = active(event)
         if now.count >= 2 {
             twoFingers(now[0].location(in: self), now[1].location(in: self))
@@ -253,31 +409,39 @@ final class RemoteScreenView: UIView, UIKeyInput {
             longPress?.cancel()
             if zoomedTouch {
                 // After the hold: the left button down where the finger came down, then the drag.
-                let r = toRemote(downAt)
-                engine.move(r.x, r.y)
+                moveTo(toRemote(downAt))
                 press(true)
-            } else if mode == .touch && !leftDown {
+            } else if mode == .touch && !leftDown && !relative {
+                // Touch mode drags with the button down; while the PC hides its pointer a drag only moves (looks).
                 press(true)
             }
         }
         if moved {
-            if mode == .touch {
-                let r = toRemote(p)
-                engine.move(r.x, r.y)
+            if relative {
+                delta((p.x - last.x) * RemoteScreenView.countsPerPoint * sensitivity,
+                      (p.y - last.y) * RemoteScreenView.countsPerPoint * sensitivity)
+            } else if mode == .touch {
+                moveTo(toRemote(p))
             } else {
+                // Touchpad: the pointer moves by the finger's movement, faster for faster fingers (points per
+                // millisecond, so the same at 60 and 120 Hz).
                 let s = shown()
-                let speed = hypot(p.x - last.x, p.y - last.y)
-                let gain = 1.2 + min(2, speed / 12)
-                pointerAt.x = min(max(pointerAt.x + (p.x - last.x) / s.width * gain, 0), 1)
-                pointerAt.y = min(max(pointerAt.y + (p.y - last.y) / s.height * gain, 0), 1)
-                engine.move(pointerAt.x, pointerAt.y)
-                placePointer()
+                let ms = max(1, (touch.timestamp - lastTime) * 1000)
+                let gain = RemoteScreenView.touchpadGain(hypot(p.x - last.x, p.y - last.y) / CGFloat(ms))
+                moveTo(CGPoint(x: min(max(pointerAt.x + (p.x - last.x) / s.width * gain, 0), 1),
+                               y: min(max(pointerAt.y + (p.y - last.y) / s.height * gain, 0), 1)))
+                followPointer()
             }
         }
         last = p
+        lastTime = touch.timestamp
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if tabletTouch && mode == .touch {
+            fingersOnPc(event)
+            return
+        }
         let still = active(event)
         let remaining = still.count
         if remaining == 1 && fingers >= 2, let stays = still.first {
@@ -298,9 +462,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
             if leftDown {
                 press(false)
             } else if !moved {
-                if mode == .touch, let touch = touches.first {
-                    let r = toRemote(touch.location(in: self))
-                    engine.move(r.x, r.y)
+                if mode == .touch && !relative, let touch = touches.first {
+                    moveTo(toRemote(touch.location(in: self)))
                 }
                 if held {
                     // A hold in a zoomed picture, lifted where it was: a right click there.
@@ -320,8 +483,68 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if tabletTouch && mode == .touch {
+            liftTouches()
+            return
+        }
         touchesEnded(touches, with: event)
     }
+
+    // MARK: Tablet touch
+
+    /// Each finger's number for the PC (the lowest free one when it came down), while it is on the screen.
+    private var touchIds: [ObjectIdentifier: Int] = [:]
+    /// The fingers as last sent (number, x, y; 0..1 on the PC's screen).
+    private var touchesSent: [(Int, CGFloat, CGFloat)] = []
+    private var touchAgain: DispatchWorkItem?
+
+    /// Each finger on the picture as a finger on the PC's screen: the list of all of them after each change (a finger
+    /// lifted is left out of it). A finger off the picture (on the bars beside it) is not the PC's.
+    private func fingersOnPc(_ event: UIEvent?) {
+        let s = shown()
+        let on = active(event)
+        let keys = Set(on.map { ObjectIdentifier($0) })
+        touchIds = touchIds.filter { keys.contains($0.key) }
+        var now: [(Int, CGFloat, CGFloat)] = []
+        for touch in on {
+            let key = ObjectIdentifier(touch)
+            let id = touchIds[key] ?? (0...).first { n in !touchIds.values.contains(n) }!
+            touchIds[key] = id
+            guard s.width > 0, s.height > 0 else { continue }
+            let p = touch.location(in: self)
+            let x = (p.x - s.minX) / s.width
+            let y = (p.y - s.minY) / s.height
+            if (0...1).contains(x) && (0...1).contains(y) { now.append((id, x, y)) }
+        }
+        now.sort { $0.0 < $1.0 }
+        if now.isEmpty && touchesSent.isEmpty { return }
+        if now.count == touchesSent.count
+            && zip(now, touchesSent).allSatisfy({ $0.0 == $1.0 && $0.1 == $1.1 && $0.2 == $1.2 }) { return }
+        sendTouches(now)
+    }
+
+    /// The fingers to the PC, and again every `touchAgainMs` while they rest (Windows lets go of still ones).
+    private func sendTouches(_ now: [(Int, CGFloat, CGFloat)], cancel: Bool = false) {
+        touchesSent = now
+        touchAgain?.cancel()
+        engine.touch(now, cancel: cancel)
+        guard !now.isEmpty else { return }
+        let again = DispatchWorkItem { [weak self] in
+            guard let self, !self.touchesSent.isEmpty else { return }
+            self.sendTouches(self.touchesSent)
+        }
+        touchAgain = again
+        DispatchQueue.main.asyncAfter(deadline: .now() + RemoteScreenView.touchAgainMs / 1000, execute: again)
+    }
+
+    /// Every finger taken off the PC's screen without effect (the gesture went to the phone, the mode changed).
+    private func liftTouches() {
+        touchIds = [:]
+        if !touchesSent.isEmpty { sendTouches([], cancel: true) }
+    }
+
+    /// Resting fingers sent again this often (the protocol's TOUCH_AGAIN_MS).
+    private static let touchAgainMs = 100.0
 
     /// Two fingers: pinch zooms, moving together scrolls (or moves the zoomed picture).
     private func twoFingers(_ a: CGPoint, _ b: CGPoint) {
@@ -356,9 +579,10 @@ final class RemoteScreenView: UIView, UIKeyInput {
             return
         }
         moved = true
-        if mode == .touch {
+        if mode == .touch && !relative {
             click("right")
         } else {
+            // The left button down, a drag with the finger (while the PC hides its pointer, in touch mode too).
             press(true)
         }
     }

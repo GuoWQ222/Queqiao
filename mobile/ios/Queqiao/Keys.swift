@@ -20,13 +20,19 @@ enum Keys {
     static let end = 0x4F
     static let pageUp = 0x49
     static let pageDown = 0x51
+    static let insert = 0x52
+    static let printScreen = 0x37
+    static let menu = 0x5D
+    static let capsLock = 0x3A
+    static let scrollLock = 0x46
     static let f: [Int] = [0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58]
     static let v = 0x2F
     static let c = 0x2E
     static let z = 0x2C
     static let d = 0x20
 
-    private static let extendedKeys: Set<Int> = [win, delete, up, down, left, right, home, end, pageUp, pageDown]
+    private static let extendedKeys: Set<Int> = [win, delete, up, down, left, right, home, end, pageUp, pageDown, insert,
+                                                 printScreen, menu]
 
     static func extended(_ code: Int) -> Bool { extendedKeys.contains(code) }
 
@@ -81,6 +87,10 @@ enum Keys {
         case 0x38: return 0x35
         case 0x39: return 0x3A
         case 0x3A...0x45: return f[usage - 0x3A]
+        case 0x46: return printScreen
+        case 0x47: return scrollLock
+        case 0x49: return insert
+        case 0x65: return menu
         case 0x4A: return home
         case 0x4B: return pageUp
         case 0x4C: return delete

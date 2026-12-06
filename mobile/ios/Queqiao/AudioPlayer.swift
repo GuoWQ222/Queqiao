@@ -2,6 +2,10 @@ import AVFoundation
 
 /// The PC's sound: the core decodes each Opus packet (libopus, qq_next_audio_pcm); AVAudioEngine plays the samples.
 /// At most about 200 ms waits to be played: later packets are dropped rather than let the delay grow.
+///
+/// The engine runs for the whole session, sound or not (silence when there is none): with the audio background mode
+/// (project.yml) that keeps the app, and so the session, running while it is in the background. An interruption (a
+/// call, Siri) or a new output (headphones) stops it: it starts again after.
 final class AudioPlayer {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
@@ -10,6 +14,7 @@ final class AudioPlayer {
     private let lock = NSLock()
     private var queued = 0
     var muted = false
+    private var observers: [NSObjectProtocol] = []
 
     init() {
         let session = AVAudioSession.sharedInstance()
@@ -23,10 +28,30 @@ final class AudioPlayer {
         thread.name = "queqiao-audio"
         thread.qualityOfService = .userInteractive
         thread.start()
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                            queue: .main) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if raw.flatMap(AVAudioSession.InterruptionType.init) == .ended { self?.restart() }
+        })
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                            queue: .main) { [weak self] _ in self?.restart() })
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
+                                            queue: .main) { [weak self] _ in self?.restart() })
+    }
+
+    /// The engine running again (after an interruption or a change of output), while the session lasts.
+    private func restart() {
+        guard running else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if !engine.isRunning { try? engine.start() }
+        node.play()
     }
 
     func stop() {
         running = false
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         node.stop()
         engine.stop()
     }

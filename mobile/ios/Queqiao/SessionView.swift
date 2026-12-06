@@ -1,9 +1,15 @@
+import GameController
 import SwiftUI
 
 /// The remote screen in SwiftUI: the UIKit view that shows the picture and takes the touches.
 struct RemoteScreen: UIViewRepresentable {
     let mode: RemoteScreenView.Mode
     let keyboard: Bool
+    let tabletTouch: Bool
+    let virtualMouse: Bool
+    let gameMouse: Bool
+    let sensitivity: CGFloat
+    let coveredBottom: CGFloat
     let made: (RemoteScreenView) -> Void
 
     func makeUIView(context: Context) -> RemoteScreenView {
@@ -15,6 +21,11 @@ struct RemoteScreen: UIViewRepresentable {
     func updateUIView(_ view: RemoteScreenView, context: Context) {
         if view.mode != mode { view.mode = mode }
         if view.keyboardShown != keyboard { view.keyboardShown = keyboard }
+        if view.tabletTouch != tabletTouch { view.tabletTouch = tabletTouch }
+        if view.virtualMouse != virtualMouse { view.virtualMouse = virtualMouse }
+        view.gameMouse = gameMouse
+        view.sensitivity = sensitivity
+        if view.coveredBottom != coveredBottom { view.coveredBottom = coveredBottom }
     }
 
     static func dismantleUIView(_ view: RemoteScreenView, coordinator: ()) {
@@ -42,6 +53,28 @@ struct KeptChoices {
     var quality: String { store.string(forKey: mine("quality")) ?? store.string(forKey: "quality") ?? "balanced" }
     var fps: Int { int(mine("fps")) ?? int("fps") ?? 60 }
     var resolution: Int { int(mine("resolution")) ?? int("resolution") ?? 0 }
+    /// The highest bitrate, kbit/s, instead of the quality's (a custom bitrate); 0: the quality's.
+    var maxBitrate: Int { int(mine("maxBitrate")) ?? int("maxBitrate") ?? 0 }
+    /// Windows' scale (%) chosen for a Super Screen; nil: from its size (`superScaleFor`).
+    var superScale: Int? { int(mine("superScale")).flatMap { $0 > 0 ? $0 : nil } }
+    /// Super Screen was on when this PC's last session ended: on again once its picture is here.
+    var superOn: Bool { store.bool(forKey: mine("superOn")) }
+
+    func superScale(_ scale: Int) { store.set(scale, forKey: mine("superScale")) }
+
+    func superOn(_ on: Bool) { store.set(on, forKey: mine("superOn")) }
+
+    /// A picture size asked for and not yet seen working (its short side; 0: none). A session that ends, or an app
+    /// that dies, before the pictures went on for a while at that size leaves it here, and the next session starts at
+    /// the PC's own size instead of asking for it again (as the Android app: a size that made the app die at every
+    /// Connect until it was set back).
+    var sizeTrial: Int { int(mine("sizeTrial")) ?? 0 }
+
+    func sizeTrial(_ shortSide: Int) {
+        store.set(shortSide, forKey: mine("sizeTrial"))
+        // On the disk at once: the app may die right after.
+        store.synchronize()
+    }
     /// This PC's zoom as last left: the zoom (1 = the whole picture) and the picture's point at the view's centre.
     var zoom: (CGFloat, CGPoint) {
         (CGFloat(double(mine("zoom")) ?? 1),
@@ -50,7 +83,8 @@ struct KeptChoices {
 
     /// The kept choices written as they are now: the picture's for this PC, and as the phone's last ones.
     func keep(mode: RemoteScreenView.Mode, phoneMuted: Bool, speakersMuted: Bool, quality: String, fps: Int,
-              resolution: Int) {
+              resolution: Int, maxBitrate: Int) {
+        for key in [mine("maxBitrate"), "maxBitrate"] { store.set(maxBitrate, forKey: key) }
         store.set(mode == .mouse ? "mouse" : "touch", forKey: "mode")
         store.set(phoneMuted, forKey: "phoneMuted")
         store.set(speakersMuted, forKey: "speakersMuted")
@@ -68,7 +102,7 @@ struct KeptChoices {
 
 /// The control center's pages: the main page, its four sub-pages, and the network status (opened from More).
 private enum ToolsPage {
-    case main, display, security, more, shortcuts, network
+    case main, display, security, more, shortcuts, network, superScreen, peripherals
 
     var title: LocalizedStringKey {
         switch self {
@@ -78,6 +112,8 @@ private enum ToolsPage {
         case .more: return "More"
         case .shortcuts: return "Shortcuts"
         case .network: return "Network status"
+        case .superScreen: return "Super Screen"
+        case .peripherals: return "Peripherals"
         }
     }
 
@@ -85,12 +121,6 @@ private enum ToolsPage {
     var parent: ToolsPage {
         self == .network ? .more : .main
     }
-}
-
-/// A key or key combination of the Shortcut keys page.
-private struct ShortcutKey {
-    let label: String
-    let codes: [Int]
 }
 
 /// The session: the PC's picture filling the screen, the quick rail over its edge (on the right with the phone on its
@@ -103,7 +133,33 @@ struct SessionView: View {
     /// The control center is open, and the page it shows.
     @State private var tools = false
     @State private var page = ToolsPage.main
-    @State private var keyboard = false
+    /// The keyboard panel is open (the rail's keyboard button), on its kept page (`keyboardTab`).
+    @State private var keyboardPanel = false
+    @AppStorage("keyboardTab") private var keyboardTab = KeyboardTab.input
+    /// The PC keyboard's Ctrl, Shift, Alt and Win stay down until the next key once tapped (kept; off).
+    @AppStorage("combineKeys") private var combineKeys = false
+    @StateObject private var presses = PcKeyPresses { code, down in Engine.shared.key(code, down: down) }
+    /// How much of the screen's bottom the keyboard panel (and the phone's keyboard under it) covers.
+    @State private var coveredBottom: CGFloat = 0
+    /// Screen touch: the fingers go to the PC as touch, where it takes it (kept; off).
+    @AppStorage("tabletTouch") private var tabletTouchChoice = false
+    /// A small touchpad with the mouse's buttons over the picture in touch mode (kept; off).
+    @AppStorage("virtualMouse") private var virtualMouseChoice = false
+    /// The mouse's buttons and wheel on the screen in mouse mode (kept; on).
+    @AppStorage("mouseButtons") private var mouseButtonsChoice = true
+    /// Moves go as movement while the PC hides its pointer (kept; on), times the sensitivity.
+    @AppStorage("gameMouse") private var gameMouse = true
+    @AppStorage("sensitivity") private var sensitivity = 1.0
+    @StateObject private var controllers = Controllers()
+    /// The highest bitrate in kbit/s (0: the quality's), kept for this PC.
+    @State private var maxBitrate = 0
+    /// Super Screen asked to turn on: the question first (the PC's monitors go dark).
+    @State private var askingSuper = false
+    /// A notice of the PC's shown over the picture (10 s, or until tapped).
+    @State private var shownNotice: Note?
+    /// A picture size on trial: its check's number (a newer trial or its end makes an older check do nothing).
+    @State private var trialCheck = 0
+    @Environment(\.scenePhase) private var scenePhase
     @State private var mode = RemoteScreenView.Mode.touch
     /// The PC's sound is not played on the phone.
     @State private var muted = false
@@ -152,46 +208,133 @@ struct SessionView: View {
         _quality = State(initialValue: kept.quality)
         _fps = State(initialValue: kept.fps)
         _resolution = State(initialValue: kept.resolution)
+        _maxBitrate = State(initialValue: kept.maxBitrate)
     }
 
     /// The kept choices written as they are now.
     private func keepChoices() {
         KeptChoices(pc: device.id).keep(mode: mode, phoneMuted: muted, speakersMuted: speakersMuted, quality: quality,
-                                        fps: fps, resolution: resolution)
+                                        fps: fps, resolution: resolution, maxBitrate: maxBitrate)
     }
 
     /// The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
-    /// session starts with (the PC's own size, 60 fps, balanced, its speakers on, the whole picture).
+    /// session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on, no Super
+    /// Screen, the whole picture). A picture size whose last trial failed (`KeptChoices.sizeTrial`) is not asked for
+    /// again: the PC's own size, and the person is told why.
     private func sendKept() {
+        let kept = KeptChoices(pc: device.id)
         audio?.muted = muted
         if fps != 60 || quality != "balanced" { engine.picture(fps: fps, quality: quality) }
-        if resolution != 0 { engine.resolution(resolution) }
+        let failed = kept.sizeTrial
+        if failed != 0 {
+            kept.sizeTrial(0)
+            resolution = 0
+            keepChoices()
+            engine.say(String(format: NSLocalizedString(
+                "The last session ended soon after the picture was set to %lldp, so this one uses the PC's own size. You can choose it again on the Display page.",
+                comment: ""), failed))
+        } else if resolution != 0 {
+            // On trial first: written before the app may die of it.
+            startTrial(resolution)
+            engine.resolution(resolution)
+        }
+        if maxBitrate != 0 { engine.maxBitrate(maxBitrate) }
         if speakersMuted { engine.muteSpeakers(true) }
-        let (zoom, at) = KeptChoices(pc: device.id).zoom
+        // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
+        if kept.superOn { superScreen(true) }
+        let (zoom, at) = kept.zoom
         if zoom > 1 { screenView?.restoreZoom(zoom, at) }
+    }
+
+    /// `shortSide` on trial until the session has gone on with pictures for 8 s with it.
+    private func startTrial(_ shortSide: Int) {
+        KeptChoices(pc: device.id).sizeTrial(shortSide)
+        trialCheck += 1
+        checkTrial(trialCheck)
+    }
+
+    private func checkTrial(_ check: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            guard check == trialCheck else { return }
+            let stage = engine.session.stage
+            if stage == "picture" && engine.figures.fps > 0 {
+                endTrial()
+            } else if ["picture", "connecting", "connected"].contains(stage) {
+                // Not seen working yet (connecting again, the app out of sight): later.
+                checkTrial(check)
+            }
+        }
+    }
+
+    private func endTrial() {
+        trialCheck += 1
+        let kept = KeptChoices(pc: device.id)
+        if kept.sizeTrial != 0 { kept.sizeTrial(0) }
+    }
+
+    /// The scales offered for a Super Screen.
+    static let superScales = [100, 125, 150, 200]
+
+    /// The scale (%) for a Super Screen `lines` high, shown on a phone: things as large as on a laptop's 720 lines at
+    /// 100 % (720: 100 %, 1080: 150 %, 1440: 200 %), the nearest offered.
+    static func superScaleFor(_ lines: Int) -> Int {
+        superScales.min { abs($0 - lines * 100 / 720) < abs($1 - lines * 100 / 720) } ?? 100
+    }
+
+    /// Super Screen on: a virtual screen on the PC of this phone's own resolution, held on its side (long side x
+    /// short side; even numbers, as encoders want), at the session's frame rate and the chosen scale or one from its
+    /// size. Off: the PC's own screens again.
+    private func superScreen(_ on: Bool) {
+        let kept = KeptChoices(pc: device.id)
+        kept.superOn(on)
+        guard on else {
+            engine.superScreen(width: 0, height: 0, refresh: 0, scale: 0)
+            return
+        }
+        let pixels = UIScreen.main.nativeBounds.size
+        let long = Int(max(pixels.width, pixels.height)) & ~1
+        let short = Int(min(pixels.width, pixels.height)) & ~1
+        let width = min(max(long, 640), 7680)
+        let height = min(max(short, 480), 4320)
+        engine.superScreen(width: width, height: height, refresh: fps,
+                           scale: kept.superScale ?? SessionView.superScaleFor(height))
+    }
+
+    /// A new scale: at once on the Super Screen that is on (the virtual screen stays).
+    private func superScale(_ scale: Int) {
+        KeptChoices(pc: device.id).superScale(scale)
+        let now = engine.superScreen
+        if now.on { engine.superScreen(width: now.width, height: now.height, refresh: fps, scale: scale) }
+    }
+
+    /// The frame rate or quality chosen: kept, to the PC, and a Super Screen that is on refreshes at the new rate.
+    private func setPicture(fps newFps: Int? = nil, quality newQuality: String? = nil) {
+        let fpsChanged = newFps != nil && newFps != fps
+        if let newFps { fps = newFps }
+        if let newQuality { quality = newQuality }
+        engine.picture(fps: fps, quality: quality)
+        keepChoices()
+        let now = engine.superScreen
+        if fpsChanged && now.on {
+            engine.superScreen(width: now.width, height: now.height, refresh: fps,
+                               scale: KeptChoices(pc: device.id).superScale ?? SessionView.superScaleFor(now.height))
+        }
     }
 
     /// UI tests start the app with this argument: the gesture guide never shows.
     private static let skipGuide = ProcessInfo.processInfo.arguments.contains("-queqiaoSkipGuide")
 
-    private static let shortcutKeys: [ShortcutKey] = [
-        ShortcutKey(label: "Esc", codes: [Keys.esc]),
-        ShortcutKey(label: "Tab", codes: [Keys.tab]),
-        ShortcutKey(label: "Win", codes: [Keys.win]),
-        ShortcutKey(label: "Ctrl+C", codes: [Keys.ctrl, Keys.c]),
-        ShortcutKey(label: "Ctrl+V", codes: [Keys.ctrl, Keys.v]),
-        ShortcutKey(label: "Ctrl+Z", codes: [Keys.ctrl, Keys.z]),
-        ShortcutKey(label: "Alt+Tab", codes: [Keys.alt, Keys.tab]),
-        ShortcutKey(label: "Alt+F4", codes: [Keys.alt, Keys.f[3]]),
-        ShortcutKey(label: "Win+D", codes: [Keys.win, Keys.d]),
-        ShortcutKey(label: "Win+Tab", codes: [Keys.win, Keys.tab]),
-        ShortcutKey(label: "←", codes: [Keys.left]),
-        ShortcutKey(label: "↑", codes: [Keys.up]),
-        ShortcutKey(label: "↓", codes: [Keys.down]),
-        ShortcutKey(label: "→", codes: [Keys.right]),
-        ShortcutKey(label: "Del", codes: [Keys.delete]),
-        ShortcutKey(label: "F5", codes: [Keys.f[4]]),
-    ]
+    /// A shortcut of the keyboard panel or the Shortcuts page: its keys, or the PC's command (none while view only).
+    private func send(_ shortcut: Shortcut) {
+        guard !engine.viewOnly else { return }
+        if shortcut.command.isEmpty { screenView?.combo(shortcut.codes) } else { engine.remote(shortcut.command) }
+    }
+
+    /// Screen touch in effect: touch mode, the switch on, and a PC that takes touch.
+    private var tabletTouch: Bool { mode == .touch && tabletTouchChoice && engine.inputKinds.touch }
+
+    /// The phone's own keyboard is up: the keyboard panel open on its first page.
+    private var phoneKeyboard: Bool { keyboardPanel && keyboardTab == .input }
 
     /// The phone on its side (or a wide window): the rail stands at the right edge, else it lies along the bottom.
     private var wide: Bool { screenSize.width > screenSize.height }
@@ -222,7 +365,9 @@ struct SessionView: View {
             }
             .ignoresSafeArea()
             .onPreferenceChange(ScreenSize.self) { screenSize = $0 }
-            RemoteScreen(mode: mode, keyboard: keyboard) { [device] view in
+            RemoteScreen(mode: mode, keyboard: phoneKeyboard, tabletTouch: tabletTouch,
+                         virtualMouse: mode == .touch && virtualMouseChoice, gameMouse: gameMouse,
+                         sensitivity: CGFloat(sensitivity), coveredBottom: coveredBottom) { [device] view in
                 // Zoomed or moved by the fingers: kept for the next session with this PC.
                 view.onZoomed = { zoom, at in KeptChoices(pc: device.id).zoomed(zoom, at) }
                 DispatchQueue.main.async { screenView = view }
@@ -233,6 +378,11 @@ struct SessionView: View {
             }
             if figuresOverlay && engine.session.stage == "picture" {
                 figuresLabel
+            }
+            mouseOverlay
+            noticeCard
+            if keyboardPanel {
+                keyboardLayer
             }
             controls
             if guideShown {
@@ -249,14 +399,33 @@ struct SessionView: View {
             audio = AudioPlayer()
             audio?.muted = muted
             turning.apply()
+            controllers.limit = engine.inputKinds.gamepads
+            controllers.start()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             Turning.auto.apply()
             audio?.stop()
             audio = nil
+            controllers.stop()
+            presses.releaseAll()
+            // A size on trial that had its pictures counts as working; one without them stays on trial.
+            if engine.figures.fps > 0 { endTrial() }
         }
         .onReceive(engine.$session) { state in sessionChanged(state) }
+        .onReceive(engine.$inputKinds) { kinds in controllers.limit = kinds.gamepads }
+        .onReceive(engine.$viewOnly) { on in controllers.viewOnly = on }
+        .onReceive(engine.$pcNotice) { note in showNotice(note) }
+        .onChange(of: scenePhase) { phase in phaseChanged(phase) }
+        .onChange(of: keyboardPanel) { open in
+            if !open {
+                presses.releaseAll()
+                coveredBottom = 0
+            }
+        }
+        .onPreferenceChange(PanelTop.self) { top in
+            coveredBottom = keyboardPanel && top > 0 ? max(0, screenSize.height - top) : 0
+        }
         .alert("The PC is locked", isPresented: Binding(
             get: { engine.session.passwordNeeded }, set: { _ in })) {
             SecureField("Password", text: $password)
@@ -267,6 +436,13 @@ struct SessionView: View {
             Button("Disconnect", role: .cancel) { engine.disconnect() }
         } message: {
             Text("Type the PC's Windows password to unlock it.")
+        }
+        .alert("Use Super Screen?", isPresented: $askingSuper) {
+            Button("Turn on") { superScreen(true) }
+                .accessibilityIdentifier("super_confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The PC's own monitors go dark and its windows move to a screen shaped like this phone. Turning it off or leaving the session brings them back.")
         }
         .fullScreenCover(isPresented: $filesShown) {
             FilesView(device: device) { filesShown = false }.environmentObject(engine)
@@ -285,6 +461,32 @@ struct SessionView: View {
         }
         if state.stage == "picture" && !guideSeen && !SessionView.skipGuide && !guideShown {
             withAnimation(.easeOut(duration: 0.2)) { guideShown = true }
+        }
+    }
+
+    /// The app left the phone's screen (another app, the home screen, the screen off): the PC makes no pictures and
+    /// sends its sound only when it plays here, until the app is back; then a keyframe at once. The session itself
+    /// goes on in the background (the audio background mode keeps the app running while its sound engine runs).
+    /// Nothing stays held on the PC meanwhile: controllers at rest, the keyboard panel's keys up.
+    private func phaseChanged(_ phase: ScenePhase) {
+        guard engine.session.stage == "picture" || engine.session.stage == "connected" else { return }
+        switch phase {
+        case .background:
+            engine.pause(true, sound: !muted)
+            controllers.release(gone: false)
+            presses.releaseAll()
+        case .active:
+            engine.pause(false, sound: !muted)
+        default:
+            break
+        }
+    }
+
+    private func showNotice(_ note: Note?) {
+        guard let note else { return }
+        withAnimation(.easeOut(duration: 0.2)) { shownNotice = note }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            if shownNotice == note { withAnimation(.easeOut(duration: 0.2)) { shownNotice = nil } }
         }
     }
 
@@ -329,6 +531,70 @@ struct SessionView: View {
         default:
             return String(format: NSLocalizedString("Connecting to %@…", comment: ""), device.name)
         }
+    }
+
+    /// What the PC said, whole, at the top over the picture: gone after 10 s or when tapped.
+    @ViewBuilder private var noticeCard: some View {
+        if let note = shownNotice {
+            VStack {
+                Text(note.text)
+                    .font(.system(size: 14))
+                    .foregroundColor(Q.nightText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: 520)
+                    .background(Q.night.opacity(0.92))
+                    .cornerRadius(12)
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { shownNotice = nil } }
+                    .accessibilityIdentifier("pc_notice")
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .transition(.opacity)
+        }
+    }
+
+    /// The mouse on the screen, once the picture shows and input goes to the PC (not over the keyboard panel): its
+    /// buttons and wheel in mouse mode, the virtual mouse in touch mode, as switched.
+    @ViewBuilder private var mouseOverlay: some View {
+        if engine.session.stage == "picture" && !engine.viewOnly && !keyboardPanel && !tools {
+            if mode == .mouse && mouseButtonsChoice {
+                MouseButtons(engine: engine, wide: wide)
+            } else if mode == .touch && virtualMouseChoice {
+                VirtualMouse(engine: engine, wide: wide) { dx, dy, ms in screenView?.nudgePointer(dx, dy, ms: ms) }
+            }
+        }
+    }
+
+    /// The keyboard panel at the bottom, above the phone's keyboard when it is up: upright above the rail, on the
+    /// phone's side left of it. Its top is measured (`PanelTop`): the picture may move above it.
+    private var keyboardLayer: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            KeyboardPanel(
+                wide: wide, tab: keyboardTab, presses: presses,
+                onTab: { tab in
+                    presses.releaseAll()
+                    keyboardTab = tab
+                },
+                onClose: { keyboardPanel = false },
+                onCombine: { on in
+                    combineKeys = on
+                    presses.combining(on)
+                    if on { engine.say(NSLocalizedString("Combine: tap Ctrl, Shift, Alt or Win, then a key", comment: "")) }
+                },
+                onShortcut: { send($0) },
+                screenHeight: screenSize.height)
+                .background(GeometryReader { panel in
+                    Color.clear.preference(key: PanelTop.self, value: panel.frame(in: .global).minY)
+                })
+        }
+        .padding(.trailing, wide && !railHidden ? 68 : 0)
+        .padding(.bottom, !wide && !railHidden ? 64 : 0)
+        .transition(.move(edge: .bottom))
+        .onAppear { presses.combining(combineKeys) }
     }
 
     /// The small label of figures in the top-left corner, over the picture (it takes no touches).
@@ -416,17 +682,18 @@ struct SessionView: View {
     private func setTools(_ open: Bool) {
         if open {
             page = .main
-            // The panel and the phone's keyboard do not fit together: the keyboard goes down.
-            keyboard = false
+            // The control center and the keyboard panel do not fit together: the keyboard panel goes.
+            keyboardPanel = false
         } else {
             clipboardNote = nil
         }
         withAnimation(.easeOut(duration: 0.2)) { tools = open }
     }
 
+    /// The keyboard panel opened (on its kept page: the phone's keyboard comes up with it on the first) or closed.
     private func toggleKeyboard() {
-        keyboard.toggle()
-        if keyboard && tools { setTools(false) }
+        withAnimation(.easeOut(duration: 0.2)) { keyboardPanel.toggle() }
+        if keyboardPanel && tools { setTools(false) }
     }
 
     /// The quick rail: the magpie (the control center), the keyboard, the desktop (Win+D), the windows (Win+Tab), and
@@ -460,7 +727,7 @@ struct SessionView: View {
         let input = !engine.viewOnly
         QRailButton(title: "Controls", image: Image("Magpie"), symbol: false, on: tools, width: width,
                     id: "rail_controls") { setTools(!tools) }
-        QRailButton(title: "Keyboard", image: Image(systemName: "keyboard"), symbol: true, on: keyboard,
+        QRailButton(title: "Keyboard", image: Image(systemName: "keyboard"), symbol: true, on: keyboardPanel,
                     width: width, id: "rail_keyboard") { toggleKeyboard() }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
@@ -604,6 +871,8 @@ struct SessionView: View {
         case .more: morePage
         case .shortcuts: shortcutsPage
         case .network: networkPage
+        case .superScreen: superScreenPage
+        case .peripherals: peripheralsPage
         }
     }
 
@@ -616,6 +885,20 @@ struct SessionView: View {
     private var mainPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             tiles
+            // The game mouse's sensitivity, right under the tiles (as the Android app's, the user, 2026-12-05).
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle("Sensitivity")
+                QSegmented(choices: [
+                    QChoice(value: "0.5", title: "Low", id: "sensitivity_0"),
+                    QChoice(value: "1.0", title: "Normal", id: "sensitivity_1"),
+                    QChoice(value: "1.6", title: "High", id: "sensitivity_2"),
+                    QChoice(value: "2.5", title: "Max", id: "sensitivity_3"),
+                ], selected: String(format: "%.1f", sensitivity)) { value in sensitivity = Double(value) ?? 1 }
+                Text("For the game mouse: how far the PC's pointer moves for a finger's move")
+                    .font(.system(size: 12))
+                    .foregroundColor(Q.nightMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 sectionTitle("Input")
                 QSegmented(choices: [
@@ -641,6 +924,7 @@ struct SessionView: View {
                 .buttonStyle(PlainButtonStyle())
                 .accessibilityIdentifier("guide_open")
             }
+            inputSwitches
             VStack(spacing: 0) {
                 QNavRow(title: "Display", icon: "display", summary: pictureSummary, id: "page_display") {
                     page = .display
@@ -660,6 +944,41 @@ struct SessionView: View {
         }
     }
 
+    /// Each input mode's own choices, and the game mouse: in touch mode real touch on the PC (where it takes it:
+    /// until the PC said, or where it does not, the switch says why and stays off in effect) and the virtual mouse;
+    /// in mouse mode the buttons and wheel on the screen.
+    private var inputSwitches: some View {
+        VStack(spacing: 0) {
+            if mode == .touch {
+                let kinds = engine.inputKinds
+                QSwitchRow(title: "Tablet touch mode",
+                           caption: kinds.touch
+                               ? "Your fingers go to that PC as touch, as on a touch screen: its programs get taps, pinches and swipes of their own. The picture is not zoomed on the phone meanwhile."
+                               : kinds.told
+                               ? "That PC does not take touch input from Queqiao: Windows 8 or later takes it; Queqiao on macOS and Linux does not yet."
+                               : "That PC's Queqiao does not take touch yet: update Queqiao on that PC (Windows) to use this.",
+                           isOn: Binding(get: { tabletTouchChoice && kinds.touch }, set: { tabletTouchChoice = $0 }),
+                           id: "tablet_touch_switch")
+                    .disabled(!kinds.touch)
+                    .opacity(kinds.touch ? 1 : 0.6)
+                QRowDivider()
+                QSwitchRow(title: "Virtual mouse",
+                           caption: "A small touchpad over the picture with left, middle and right buttons and a wheel: it moves the PC's pointer while your fingers still touch where they land. Fold it with \"–\".",
+                           isOn: $virtualMouseChoice, id: "virtual_mouse_switch")
+            } else {
+                QSwitchRow(title: "Show mouse buttons",
+                           caption: "Round left and right buttons at the bottom; the middle button and a wheel strip at the side (drag it, or tap its upper or lower half). Hold a button while a finger drags.",
+                           isOn: $mouseButtonsChoice, id: "mouse_buttons_switch")
+            }
+            QRowDivider()
+            QSwitchRow(title: "Game mouse",
+                       caption: "When the PC hides its pointer (games, videos), moving goes as movement, not to a spot",
+                       isOn: $gameMouse, id: "game_mouse_switch")
+        }
+        .background(Q.nightChip)
+        .cornerRadius(12)
+    }
+
     /// The quick tiles, one row that scrolls sideways when it needs to.
     private var tiles: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -676,12 +995,16 @@ struct SessionView: View {
                 }
                 QTile(title: "View only", icon: "eye", on: engine.viewOnly, id: "tile_view_only") {
                     engine.viewOnly.toggle()
-                    if engine.viewOnly { keyboard = false }
+                    if engine.viewOnly { keyboardPanel = false }
+                }
+                QTile(title: "Super Screen", icon: "rectangle.on.rectangle", on: engine.superScreen.on, id: "tile_super") {
+                    page = .superScreen
                 }
                 QTile(title: "Files", icon: "folder", id: "tile_files") {
                     setTools(false)
                     filesShown = true
                 }
+                QTile(title: "Peripherals", icon: "gamecontroller", id: "tile_peripherals") { page = .peripherals }
             }
         }
     }
@@ -713,7 +1036,10 @@ struct SessionView: View {
     }
 
     private var modeCaption: LocalizedStringKey {
-        mode == .touch
+        if tabletTouch {
+            return "Every finger is a finger on that PC's touch screen: tap, hold, pinch and swipe as on a tablet"
+        }
+        return mode == .touch
             ? "Tap to click where you touch · hold for a right click · drag to drag (zoomed in: to move the picture; hold, then drag, to drag)"
             : "Move the pointer like a touchpad · tap to click · hold to drag"
     }
@@ -736,24 +1062,32 @@ struct SessionView: View {
     private var displayPage: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("Frame rate & quality")
-            QSegmented(choices: [
-                QChoice(value: "30", title: "30 fps", id: "fps_30"),
-                QChoice(value: "60", title: "60 fps", id: "fps_60"),
-            ], selected: String(fps)) { value in
-                fps = Int(value) ?? 60
-                engine.picture(fps: fps, quality: quality)
-                keepChoices()
-            }
+            QSegmented(choices: SessionView.frameRates.map {
+                QChoice(value: String($0), title: "\($0) fps", id: "fps_\($0)")
+            }, selected: String(fps)) { value in setPicture(fps: Int(value) ?? 60) }
             QSegmented(choices: [
                 QChoice(value: "smooth", title: "Smooth", id: "quality_smooth"),
                 QChoice(value: "balanced", title: "Balanced", id: "quality_balanced"),
                 QChoice(value: "sharp", title: "Sharp", id: "quality_sharp"),
-            ], selected: quality) { value in
-                quality = value
-                engine.picture(fps: fps, quality: quality)
+            ], selected: quality) { value in setPicture(quality: value) }
+            Text(qualityCaption).font(.system(size: 12)).foregroundColor(Q.nightMuted)
+            Text("Bitrate cap").font(.system(size: 12)).foregroundColor(Q.nightMuted)
+            QSegmented(choices: SessionView.bitrateCaps.map { kbit in
+                QChoice(value: String(kbit), title: kbit == 0 ? "By quality" : LocalizedStringKey("\(kbit / 1000)M"),
+                        id: "bitrate_\(kbit)")
+            }, selected: String(maxBitrate)) { value in
+                maxBitrate = Int(value) ?? 0
+                engine.maxBitrate(maxBitrate)
                 keepChoices()
             }
-            Text(qualityCaption).font(.system(size: 12)).foregroundColor(Q.nightMuted)
+            if engine.decoderLimit > 0 {
+                Text(String(format: NSLocalizedString(
+                    "This phone decodes up to %lld lines at this frame rate, so the picture is kept to that", comment: ""),
+                    engine.decoderLimit))
+                    .font(.system(size: 12))
+                    .foregroundColor(Q.nightMuted)
+                    .accessibilityIdentifier("decoder_limit")
+            }
             if dataPerMinute > 0 {
                 Text(String(format: NSLocalizedString("Data now: about %lld MB a minute", comment: ""), dataPerMinute))
                     .font(.system(size: 12))
@@ -770,10 +1104,123 @@ struct SessionView: View {
                 QChoice(value: "720", title: "720p", id: "res_720"),
             ], selected: String(resolution)) { value in
                 resolution = Int(value) ?? 0
-                engine.resolution(resolution)
                 keepChoices()
+                // On trial first: written before the app may die of it.
+                if resolution == 0 { endTrial() } else { startTrial(resolution) }
+                engine.resolution(resolution)
             }
         }
+    }
+
+    /// The bitrate caps offered, kbit/s (0: the quality's own).
+    static let bitrateCaps = [0, 5_000, 10_000, 20_000, 40_000]
+
+    /// The frame rates offered: 30 and 60, and 90 and 120 where the phone's screen shows them (ProMotion). The PC
+    /// sends at most what its own screen (or the Super Screen) shows.
+    static var frameRates: [Int] {
+        let most = UIScreen.main.maximumFramesPerSecond
+        return [30, 60] + [90, 120].filter { most >= $0 - 1 }
+    }
+
+    /// Super Screen: a switch (it asks first: the PC's monitors go dark), the size and scale while on, the PC's note.
+    private var superScreenPage: some View {
+        let state = engine.superScreen
+        return VStack(alignment: .leading, spacing: 10) {
+            QSwitchRow(title: "Super Screen",
+                       caption: "The PC shows a virtual screen shaped like this phone; its own monitors go dark until you turn it off or leave",
+                       isOn: Binding(get: { state.on }, set: { on in if on { askingSuper = true } else { superScreen(false) } }),
+                       id: "super_switch")
+                .background(Q.nightChip)
+                .cornerRadius(12)
+            if state.on {
+                Text(String(format: NSLocalizedString("On the PC: %lld × %lld", comment: ""), state.width, state.height))
+                    .font(.system(size: 13))
+                    .foregroundColor(Q.nightText)
+                    .accessibilityIdentifier("super_size")
+                Text("Scale").font(.system(size: 12)).foregroundColor(Q.nightMuted)
+                let scale = KeptChoices(pc: device.id).superScale ?? SessionView.superScaleFor(state.height)
+                QSegmented(choices: SessionView.superScales.map {
+                    QChoice(value: String($0), title: LocalizedStringKey("\($0)%"), id: "super_scale_\($0)")
+                }, selected: String(scale)) { value in superScale(Int(value) ?? 100) }
+            }
+            if !state.note.isEmpty {
+                Text(SessionView.superNote(state.note))
+                    .font(.system(size: 12))
+                    .foregroundColor(Q.gold)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("super_note")
+            }
+        }
+    }
+
+    /// A note of the PC's about Super Screen, in the phone's language when it is one of the display driver's (the
+    /// core's protocol.rs SUPER_DRIVER_*, sent in English by a PC set to English); others as the PC said them.
+    static func superNote(_ note: String) -> String {
+        let known = [
+            "Super Screen needs Queqiao's display driver, which is not on that PC: install Queqiao on it again, with the Queqiao service (Windows asks for an administrator's approval).",
+            "Queqiao's display driver did not start on that PC: restart that PC and try again; if it still fails, install Queqiao on it again.",
+            "Queqiao's display driver was set up again on that PC: restart that PC once, then try again.",
+        ]
+        return known.contains(note) ? NSLocalizedString(note, comment: "") : note
+    }
+
+    /// The game controllers, keyboards and mice attached to the phone: which controller is which on the PC, and
+    /// whether the PC plays them.
+    private var peripheralsPage: some View {
+        let kinds = engine.inputKinds
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("Controllers")
+            VStack(spacing: 0) {
+                if controllers.attached.isEmpty {
+                    QValueRow(title: "None attached to this phone", value: "", id: "controllers_none")
+                }
+                ForEach(Array(controllers.attached.enumerated()), id: \.offset) { i, controller in
+                    if i > 0 { QRowDivider() }
+                    QValueRow(title: LocalizedStringKey(controller.vendorName ?? "Controller"),
+                              value: controllerNote(controller, kinds), id: "controller_\(i + 1)")
+                }
+            }
+            .background(Q.nightChip)
+            .cornerRadius(12)
+            sectionTitle("On that PC")
+            Text(kinds.gamepads > 0
+                 ? String(format: NSLocalizedString("That PC plays this phone's controllers, each as a virtual Xbox controller (at most %lld).", comment: ""), kinds.gamepads)
+                 : kinds.told
+                 ? NSLocalizedString("That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam's controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.", comment: "")
+                 : NSLocalizedString("That PC's Queqiao does not play controllers yet: update Queqiao on that PC.", comment: ""))
+                .font(.system(size: 13))
+                .foregroundColor(Q.nightMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC's controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.")
+                .font(.system(size: 13))
+                .foregroundColor(Q.nightMuted)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 0) {
+                QValueRow(title: "Keyboards", value: attachedText(GCKeyboard.coalesced == nil ? 0 : 1), id: "keyboards_attached")
+                QRowDivider()
+                QValueRow(title: "Mice", value: attachedText(GCMouse.mice().count), id: "mice_attached")
+            }
+            .background(Q.nightChip)
+            .cornerRadius(12)
+            Text("A controller, keyboard or mouse attached to this phone (Bluetooth, USB, a tablet's keyboard cover) works on the PC during the session.")
+                .font(.system(size: 12))
+                .foregroundColor(Q.nightMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Which of the PC's controllers `controller` is, or how to make it one.
+    private func controllerNote(_ controller: GCController, _ kinds: InputKinds) -> String {
+        guard kinds.gamepads > 0 else { return "" }
+        if let n = controllers.assigned[ObjectIdentifier(controller)] {
+            return String(format: NSLocalizedString("Controller %lld on the PC", comment: ""), n + 1)
+        }
+        return NSLocalizedString("Press a button to use it", comment: "")
+    }
+
+    private func attachedText(_ n: Int) -> String {
+        n == 0 ? NSLocalizedString("None attached to this phone", comment: "")
+            : String(format: NSLocalizedString("%lld attached", comment: ""), n)
     }
 
     private var qualityCaption: LocalizedStringKey {
@@ -794,14 +1241,21 @@ struct SessionView: View {
         VStack(spacing: 0) {
             ForEach(0..<engine.screenCount, id: \.self) { n in
                 if n > 0 { QRowDivider() }
-                QRadioRow(title: String(format: NSLocalizedString("Screen %lld", comment: ""), n + 1),
-                          selected: engine.currentScreen == n, id: "screen_\(n + 1)") {
+                QRadioRow(title: screenTitle(n), selected: engine.currentScreen == n, id: "screen_\(n + 1)") {
                     engine.showScreen(n)
                 }
             }
         }
         .background(Q.nightChip)
         .cornerRadius(12)
+    }
+
+    /// "Screen 2", and its size where the PC said it.
+    private func screenTitle(_ n: Int) -> String {
+        let name = String(format: NSLocalizedString("Screen %lld", comment: ""), n + 1)
+        guard n < engine.screenSizes.count, engine.screenSizes[n].width > 0 else { return name }
+        let size = engine.screenSizes[n]
+        return "\(name)  \(Int(size.width))×\(Int(size.height))"
     }
 
     private var securityPage: some View {
@@ -847,38 +1301,12 @@ struct SessionView: View {
         }
     }
 
-    /// The keys in rows of `perRow`.
-    private static func keyRows(_ perRow: Int) -> [[ShortcutKey]] {
-        stride(from: 0, to: shortcutKeys.count, by: perRow).map { start in
-            Array(shortcutKeys[start..<min(start + perRow, shortcutKeys.count)])
-        }
-    }
-
-    /// Ctrl+Alt+Del, then the shortcut keys: four a row on the phone's side, three upright. Dimmed while view only.
+    /// The shortcuts (the keyboard panel's own): three a row. Dimmed while view only.
     private var shortcutsPage: some View {
-        let perRow = wide ? 4 : 3
-        let rows = SessionView.keyRows(perRow)
         let input = !engine.viewOnly
-        return VStack(alignment: .leading, spacing: 12) {
-            QActionRow(title: "Send Ctrl+Alt+Del", icon: "keyboard", id: "cad_row") { engine.remote("ctrl_alt_del") }
-                .background(Q.nightChip)
-                .cornerRadius(12)
-            VStack(spacing: 8) {
-                ForEach(0..<rows.count, id: \.self) { r in
-                    HStack(spacing: 8) {
-                        ForEach(rows[r], id: \.label) { key in
-                            ToolChip(title: LocalizedStringKey(key.label)) { screenView?.combo(key.codes) }
-                                .accessibilityIdentifier("key_\(key.label)")
-                        }
-                        ForEach(0..<(perRow - rows[r].count), id: \.self) { _ in
-                            Color.clear.frame(maxWidth: .infinity, minHeight: 40)
-                        }
-                    }
-                }
-            }
-        }
-        .disabled(!input)
-        .opacity(input ? 1 : 0.4)
+        return ShortcutGrid(columns: 3, tileHeight: 54) { send($0) }
+            .disabled(!input)
+            .opacity(input ? 1 : 0.4)
     }
 
     private var networkPage: some View {
@@ -939,6 +1367,12 @@ struct SessionView: View {
         if hours > 0 { return String(format: "%ld:%02ld:%02ld", hours, minutes, seconds) }
         return String(format: "%ld:%02ld", minutes, seconds)
     }
+}
+
+/// The keyboard panel's top in the window (0: none measured).
+private struct PanelTop: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// The control center's page height, measured inside its scroll view.
