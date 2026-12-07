@@ -415,6 +415,19 @@ Status (this file records what is done as it lands):
   HarmonyOS kept none of these before. The size trial above is each PC's too (one left by an app before is settled
   by the next session). iOS has no Super Screen or bitrate cap. Unit test: `PictureLayoutTest` (a zoomed place holds
   for another view and picture size); the emulator test checks the size trial's choice kept for the PC.
+- 2026-12-07: a session the app left behind when it was swiped away is ended when it starts again, on Android and
+  HarmonyOS (a user's report: after swiping Queqiao away from the recent apps and opening it again, "the previous
+  connection is still active"). On a Xiaomi phone the swipe kills the app at once, foreground service and all, so
+  nothing told the PC: it waited for the phone as for a lost network (64 s in the probe below), and its card said
+  "being controlled by" this phone, whose Connect asked whether to take control from itself. Now the app keeps the
+  PC of the session going on (its id, in the app's preferences) until the session ends; found at the next start, that
+  PC's session is ended (end_control) on the first device list, if its card still names this phone (not another
+  device that took it meanwhile), and a Connect to it then takes it over without asking. iOS does not yet (its app
+  compiles only in CI). The same day, a PC that fails before the connection is made (its banner, the screen's first
+  picture, the encoder) tells the viewer why (an "error" signal) instead of leaving it to "no answer from the other
+  side within 30 s" (a phone to a Mac). `scripts/run_session_end_probe.sh` checks both with the mobile core: a PC on a
+  16-bit screen (its capture refuses it) is reported at once with its reason; a probe killed during its session leaves
+  the session, its next run ends it (127 ms after asking) and connects again. Unit test: `LeftSessionTest`.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

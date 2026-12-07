@@ -71,13 +71,14 @@ struct DeviceCard {
   @State asked: boolean = false;
 
   private async connect(): Promise<void> {
-    // On a PC another device of the account controls: asked first.
-    if (this.device.controlledBy.length > 0) {
+    // On a PC another device of the account controls: asked first (not for this phone's own session that the app's
+    // last run left behind: taken over unasked).
+    if (this.device.controlledBy.length > 0 && !Engine.get().heldByLastRun(this.device)) {
       if (await askTakeOver(this.device.controlledBy)) {
         Engine.get().connect(this.device, true);
       }
     } else {
-      Engine.get().connect(this.device);
+      Engine.get().connect(this.device, this.device.controlledBy.length > 0);
     }
   }
 

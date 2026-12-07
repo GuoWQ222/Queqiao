@@ -14,6 +14,9 @@
 //! QQ_PROBE_LOCK non-empty (never on CI: nobody there unlocks it), that PC is locked after the pause ("lock now"), then
 //! three letters are typed at its lock screen and taken back with Backspace, never Return: the frame each step came
 //! at is printed, for a test to look at the pictures after it (the lock screen, then its password field's dots).
+//! With QQ_PROBE_LEFT (scripts/run_session_end_probe.sh), the probe's run before was killed during its session: that PC
+//! must still list this device as its controller, and the probe ends that session first (as the Android app does when
+//! it starts again), then connects as always.
 //! Usage: core_probe <folder> <server> <pin> <user> <password> <device name, or help:<help ID>:<code>> [seconds, default 10]
 //! Prints CORE_PROBE_PASS frames=N keyframes=K audio=A or CORE_PROBE_FAIL <why>.
 
@@ -58,6 +61,7 @@ fn main() {
         (id.to_string(), code.to_string())
     });
     let mut device_id = String::new();
+    let mut controller = String::new();
     let listed = help.is_some()
         || events(
             &core,
@@ -67,6 +71,7 @@ fn main() {
                     for device in list {
                         if device["name"] == args[6] && device["online"] == true {
                             device_id = device["id"].as_str().unwrap_or("").to_string();
+                            controller = device["controlled_by"].as_str().unwrap_or("").to_string();
                             return true;
                         }
                     }
@@ -117,6 +122,41 @@ fn main() {
         }
         println!(
             "probe: logged in again by itself after the connection ended, the device listed again"
+        );
+    }
+    // QQ_PROBE_LEFT: the probe's run before was killed during its session (as a phone's app swiped away is on MIUI,
+    // 2026-12-07): that PC must still say this device controls it, and the session is ended from here as the Android app
+    // ends it when it starts again (end_control); then the session as always.
+    if std::env::var_os("QQ_PROBE_LEFT").is_some() && help.is_none() {
+        if controller != "core probe" {
+            println!(
+                "CORE_PROBE_FAIL that PC does not show the session left behind (controlled by \"{controller}\")"
+            );
+            return;
+        }
+        let asked = Instant::now();
+        core.command(&json!({ "end_control": device_id }).to_string());
+        let ended = events(
+            &core,
+            Instant::now() + Duration::from_secs(20),
+            &mut |value| {
+                value
+                    .get("devices")
+                    .and_then(Value::as_array)
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|device| device["id"] == device_id.as_str())
+                    })
+                    .is_some_and(|device| device["controlled_by"] == "")
+            },
+        );
+        if !ended {
+            println!("CORE_PROBE_FAIL the session left behind was not ended within 20 s");
+            return;
+        }
+        println!(
+            "probe: the session left behind ended {} ms after asking",
+            asked.elapsed().as_millis()
         );
     }
     match &help {

@@ -18,6 +18,23 @@ import {
 const SYNC_CLIPBOARD = 'sync_clipboard';
 const RELAY_ALWAYS = 'relay_always';
 const RELAY_SERVER = 'relay_server';
+/** The PC of the session going on now (its id), kept while it lasts (Engine.leftSession). */
+const LIVE_SESSION = 'live_session';
+
+/**
+ * Of `devices`, the one whose session the app's last run left behind (`left`, its id) if its card still says this
+ * phone (`ownId`) controls it; null otherwise (that PC ended it already, or another device controls it now). A device is
+ * named by the account server's name for it, the same in the list and as a PC's controller.
+ */
+export function leftBehind(left: string, ownId: string, devices: Array<Device>): Device | null {
+  const own = devices.find((d: Device) => d.id === ownId);
+  if (own === undefined) {
+    return null;
+  }
+  const device = devices.find((d: Device) => d.id === left && d.id !== ownId && d.controlledBy.length > 0 &&
+    d.controlledBy === own.name);
+  return device ?? null;
+}
 
 /**
  * The app's side of the core (the Android app's Engine.kt): starts it (through the native module), turns its events
@@ -36,12 +53,25 @@ export class Engine {
   private currentNet: number = -1;
   private keepingAlive: boolean = false;
   ownDeviceId: string = '';
+  /**
+   * The PC whose session the app's last run had when it was cut off (swiped away from the recent tasks, or closed by
+   * the system): its id, taken once at the start. That PC still holds the session until it gives up waiting for the
+   * phone (about a minute), and its card says this phone controls it (a user's Android phone, 2026-12-07): the app
+   * ends it once the device list comes (endLeftSession).
+   */
+  private leftSession: string = '';
+  /** The PC whose left-behind session the app ended (endLeftSession): a Connect to it takes it over unasked. */
+  private endedLeft: string = '';
   /** Where files from the PC go: the app's own folder (Save puts one where the Files app shows it). */
   receiveFolder: string = '';
 
   private constructor(context: common.UIAbilityContext) {
     this.context = context;
     this.prefs = preferences.getPreferencesSync(context, { name: 'engine' });
+    this.leftSession = this.prefs.getSync(LIVE_SESSION, '') as string;
+    if (this.leftSession.length > 0) {
+      this.forgetLiveSession();
+    }
     this.receiveFolder = context.filesDir + '/Download';
     AppStorage.setOrCreate<string>(K.screen, AppScreen.Login);
     AppStorage.setOrCreate<Device>(K.sessionDevice, new Device());
@@ -176,6 +206,9 @@ export class Engine {
     this.set<number>(K.decoderLimit, 0);
     this.set<Device>(K.sessionDevice, device);
     this.set<string>(K.screen, AppScreen.Session);
+    // Kept until the session ends here: a run cut off before (swiped away) leaves it for the next (leftSession).
+    this.prefs.putSync(LIVE_SESSION, device.id);
+    this.prefs.flush();
     this.command(Json.of('connect', new Json().put('device', device.id).put('take_over', takeOver)
       .put('direct_once', directOnce)));
   }
@@ -187,7 +220,42 @@ export class Engine {
 
   disconnect(): void {
     this.command(Json.of('disconnect', new Json()));
+    this.forgetLiveSession();
     this.set<string>(K.screen, AppScreen.Devices);
+  }
+
+  /**
+   * `device`'s card says this phone controls it, and it is the session the app's last run left behind: a Connect takes
+   * it over without asking (the person would be asked whether to disconnect their own phone).
+   */
+  heldByLastRun(device: Device): boolean {
+    const devices = AppStorage.get<Array<Device>>(K.devices) ?? [];
+    const own = devices.find((d: Device) => d.id === this.ownDeviceId);
+    return device.id === this.endedLeft && device.controlledBy.length > 0 && own !== undefined &&
+      device.controlledBy === own.name;
+  }
+
+  private forgetLiveSession(): void {
+    this.prefs.deleteSync(LIVE_SESSION);
+    this.prefs.flush();
+  }
+
+  /**
+   * The session the app's last run left behind (leftSession), ended on the first device list that has this phone in
+   * it: only while that PC's card says this phone controls it (not another device that took it meanwhile).
+   */
+  private endLeftSession(devices: Array<Device>): void {
+    const left = this.leftSession;
+    if (left.length === 0 || this.ownDeviceId.length === 0 ||
+      devices.find((d: Device) => d.id === this.ownDeviceId) === undefined) {
+      return;
+    }
+    this.leftSession = '';
+    const device = leftBehind(left, this.ownDeviceId, devices);
+    if (device !== null) {
+      this.endedLeft = device.id;
+      this.endControl(device);
+    }
   }
 
   removeDevice(device: Device): void {
@@ -473,7 +541,9 @@ export class Engine {
       this.set<boolean>(K.busy, false);
       this.set<string>(K.screen, AppScreen.Login);
     } else if (event.has('devices')) {
-      this.set<Array<Device>>(K.devices, event.list('devices').map((d: Fields) => Device.of(d)));
+      const devices = event.list('devices').map((d: Fields) => Device.of(d));
+      this.set<Array<Device>>(K.devices, devices);
+      this.endLeftSession(devices);
     } else if (event.has('error')) {
       const error = event.obj('error');
       this.set<boolean>(K.busy, false);
@@ -598,6 +668,9 @@ export class Engine {
   private onSession(s: Fields): void {
     const state = this.sessionState().copy();
     const stage = s.str('state');
+    if (stage === 'ended' || stage === 'failed' || stage === 'busy') {
+      this.forgetLiveSession();
+    }
     switch (stage) {
       case 'path':
         state.relayed = s.bool('relayed');

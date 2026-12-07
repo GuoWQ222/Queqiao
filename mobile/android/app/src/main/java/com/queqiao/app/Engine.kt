@@ -211,6 +211,27 @@ class Engine private constructor(context: Context) {
     var ownDeviceId = ""
         private set
 
+    /**
+     * The PC whose session the app's last run had when it was cut off (swiped away from the recent apps on a phone
+     * that kills the app then, as MIUI does, or closed by Android): its id, taken once at the start. That PC still
+     * holds the session until it gives up waiting for the phone (about a minute), and its card says this phone controls
+     * it (a user, 2026-12-07: "after closing the app and reopening it, the previous connection is still active"): the
+     * app ends it once the device list comes ([endLeftSession]).
+     */
+    @Volatile private var leftSession: String? =
+        prefs.getString(LIVE_SESSION, null).also { if (it != null) prefs.edit().remove(LIVE_SESSION).apply() }
+
+    /** The PC whose left-behind session the app ended ([endLeftSession]): a Connect to it takes it over unasked. */
+    @Volatile private var endedLeft: String? = null
+
+    /**
+     * [device]'s card says this phone controls it, and it is the session the app's last run left behind: a Connect
+     * takes it over without asking (the person would be asked whether to disconnect their own phone).
+     */
+    fun heldByLastRun(device: Device): Boolean =
+        device.id == endedLeft && device.controlledBy.isNotEmpty() &&
+            device.controlledBy == _devices.value.firstOrNull { it.id == ownDeviceId }?.name
+
     init {
         thread(name = "queqiao-events", isDaemon = true) {
             while (true) {
@@ -331,6 +352,8 @@ class Engine private constructor(context: Context) {
         _pointerVisible.value = true
         _decoderLimit.value = 0
         _screen.value = Screen.Session(device)
+        // Kept until the session ends here: a run cut off before (swiped away) leaves it for the next ([leftSession]).
+        prefs.edit().putString(LIVE_SESSION, device.id).apply()
         SessionService.start(app, device.name)
         command(
             JSONObject().put(
@@ -345,6 +368,7 @@ class Engine private constructor(context: Context) {
 
     fun disconnect() {
         command(JSONObject().put("disconnect", JSONObject()))
+        prefs.edit().remove(LIVE_SESSION).apply()
         _screen.value = Screen.Devices
         SessionService.stop(app)
     }
@@ -644,6 +668,20 @@ class Engine private constructor(context: Context) {
         return true
     }
 
+    /**
+     * The session the app's last run left behind ([leftSession]), ended on the first device list that has this phone
+     * in it: only while that PC's card says this phone controls it (not another device that took it meanwhile).
+     */
+    private fun endLeftSession(devices: List<Device>) {
+        val left = leftSession ?: return
+        if (ownDeviceId.isEmpty() || devices.none { it.id == ownDeviceId }) return
+        leftSession = null
+        leftBehind(left, ownDeviceId, devices)?.let { device ->
+            endedLeft = device.id
+            endControl(device)
+        }
+    }
+
     private fun onEvent(event: JSONObject) {
         when {
             event.has("logged_in") -> {
@@ -666,6 +704,7 @@ class Engine private constructor(context: Context) {
                         d.optString("controlled_by"),
                     )
                 }
+                endLeftSession(_devices.value)
             }
             event.has("error") -> {
                 val error = event.getJSONObject("error")
@@ -682,7 +721,10 @@ class Engine private constructor(context: Context) {
                 val stage = s.optString("state")
                 if (stage == "ended" && connectPending) return
                 if (stage == "connecting" || stage == "failed" || stage == "busy") connectPending = false
-                if (stage == "ended" || stage == "failed" || stage == "busy") SessionService.stop(app)
+                if (stage == "ended" || stage == "failed" || stage == "busy") {
+                    SessionService.stop(app)
+                    prefs.edit().remove(LIVE_SESSION).apply()
+                }
                 _session.value = when (stage) {
                     "path" -> state.copy(
                         relayed = s.optBoolean("relayed"),
@@ -868,6 +910,8 @@ class Engine private constructor(context: Context) {
         private val SIZE_FAILED = Regex("that picture size failed on this PC: (\\d{1,5})x(\\d{1,5}) again")
         private const val RELAY_ALWAYS = "relay_always"
         private const val RELAY_SERVER = "relay_server"
+        /** The PC of the session going on now (its id), kept while it lasts ([leftSession]). */
+        private const val LIVE_SESSION = "live_session"
         /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13+), by its value so older SDK levels compile the same. */
         private const val SENSITIVE_CLIP = "android.content.extra.IS_SENSITIVE"
 
@@ -902,5 +946,17 @@ class Engine private constructor(context: Context) {
             val maker = Build.MANUFACTURER ?: ""
             return if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model".trim()
         }
+    }
+}
+
+/**
+ * Of [devices], the one whose session the app's last run left behind ([left], its id) if its card still says this
+ * phone ([ownId]) controls it; null otherwise (that PC ended it already, or another device controls it now). A device
+ * is named by the account server's name for it, the same in the list and as a PC's controller.
+ */
+internal fun leftBehind(left: String, ownId: String, devices: List<Device>): Device? {
+    val own = devices.firstOrNull { it.id == ownId } ?: return null
+    return devices.firstOrNull {
+        it.id == left && it.id != ownId && it.controlledBy.isNotEmpty() && it.controlledBy == own.name
     }
 }

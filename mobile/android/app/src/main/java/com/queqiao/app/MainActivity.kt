@@ -359,16 +359,21 @@ fun DevicesScreen(engine: Engine) {
             items(others, key = { it.id }) { device ->
                 DeviceCard(
                     device,
+                    // This phone's own session that the app's last run left behind is taken over unasked.
                     onConnect = {
                         takingOverFiles = false
-                        if (device.controlledBy.isNotEmpty()) takingOver = device else engine.connect(device)
+                        if (device.controlledBy.isNotEmpty() && !engine.heldByLastRun(device)) {
+                            takingOver = device
+                        } else {
+                            engine.connect(device, takeOver = device.controlledBy.isNotEmpty())
+                        }
                     },
                     onFiles = {
                         takingOverFiles = true
-                        if (device.controlledBy.isNotEmpty()) {
+                        if (device.controlledBy.isNotEmpty() && !engine.heldByLastRun(device)) {
                             takingOver = device
                         } else {
-                            engine.connect(device, filesOnly = true)
+                            engine.connect(device, takeOver = device.controlledBy.isNotEmpty(), filesOnly = true)
                         }
                     },
                     onWake = { engine.wake(device) },
