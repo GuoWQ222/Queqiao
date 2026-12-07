@@ -1,6 +1,8 @@
 //! What capture's callbacks (on a dispatch queue of their own) hand to the session's thread: the newest picture not yet
-//! taken, how many were merged into it, the newest picture of all (for snapshots), and why the stream stopped.
+//! taken, how many were merged into it, the newest picture of all (for snapshots), why the stream stopped, and what
+//! else the stream sent (frames without a new picture, by kind: what a capture that gives no picture is asked about).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,10 @@ struct State {
     last: Option<Surface>,
     /// Why the stream stopped, and whether capturing should start again.
     stopped: Option<(String, bool)>,
+    /// Pictures delivered so far.
+    delivered: u32,
+    /// Frames the stream sent that were not delivered, by why (e.g. "idle": nothing changed).
+    passed_over: BTreeMap<&'static str, u32>,
 }
 
 #[derive(Default)]
@@ -60,9 +66,44 @@ impl Shared {
             picture.dirty = merge_dirty(earlier.dirty, picture.dirty);
         }
         state.merged += 1;
+        state.delivered = state.delivered.saturating_add(1);
         state.last = Some(picture.surface.clone());
         state.latest = Some(picture);
         self.arrived.notify_all();
+    }
+
+    /// A frame the stream sent that is not delivered (`why`: its kind, e.g. "idle").
+    pub(crate) fn pass_over(&self, why: &'static str) {
+        if let Ok(mut state) = self.state.lock() {
+            let count = state.passed_over.entry(why).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// What the stream sent so far, for a capture that gave no picture: "nothing", or the frames by kind (e.g.
+    /// "5 frames: 4 idle, 1 without a picture"), and why it stopped if it did.
+    pub(crate) fn heard(&self) -> String {
+        let Ok(state) = self.state.lock() else {
+            return "a callback panicked".into();
+        };
+        let frames = state.delivered + state.passed_over.values().sum::<u32>();
+        let mut kinds: Vec<String> = state
+            .passed_over
+            .iter()
+            .map(|(why, count)| format!("{count} {why}"))
+            .collect();
+        if state.delivered > 0 {
+            kinds.insert(0, format!("{} with a picture", state.delivered));
+        }
+        let mut text = match frames {
+            0 => "nothing".to_string(),
+            1 => format!("1 frame: {}", kinds.join(", ")),
+            _ => format!("{frames} frames: {}", kinds.join(", ")),
+        };
+        if let Some((why, _)) = &state.stopped {
+            text.push_str(&format!("; it stopped: {why}"));
+        }
+        text
     }
 
     /// The stream stopped (`restart`: capturing may start again).
@@ -140,6 +181,22 @@ mod tests {
             width: 10,
             height: 10,
         }
+    }
+
+    #[test]
+    fn what_the_stream_sent_is_told() {
+        let shared = Shared::new();
+        assert_eq!(shared.heard(), "nothing");
+        shared.pass_over("idle");
+        assert_eq!(shared.heard(), "1 frame: 1 idle");
+        shared.pass_over("idle");
+        shared.pass_over("without a picture");
+        assert_eq!(shared.heard(), "3 frames: 2 idle, 1 without a picture");
+        shared.stop("ScreenCaptureKit stopped: no (code -3805)".into(), true);
+        assert_eq!(
+            shared.heard(),
+            "3 frames: 2 idle, 1 without a picture; it stopped: ScreenCaptureKit stopped: no (code -3805)"
+        );
     }
 
     #[test]

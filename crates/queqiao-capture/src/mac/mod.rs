@@ -1,7 +1,10 @@
 //! Screen capture on macOS, with the API of Windows' and Linux's `Duplicator` (docs/LINUX.md):
 //! - the pictures through ScreenCaptureKit (macOS 12.3 and later, sck.rs), else CGDisplayStream (macOS 11 to 12.2,
 //!   display_stream.rs): NV12 (BT.709, limited range) or BGRA in IOSurface-backed pixel buffers ([`Surface`]), which
-//!   the video encoder takes without a copy;
+//!   the video encoder takes without a copy. On macOS 12 and 13 a ScreenCaptureKit that gives no first picture is
+//!   left for CGDisplayStream, for the rest of the run once CGDisplayStream gave one (a MacBook Air of 2019 on macOS
+//!   12.7.4, 2026-12-07: every session ended with "no picture of the screen within 3 s", permission given, the Mac
+//!   unlocked);
 //! - the screens and their changes from Quartz Display Services (displays.rs);
 //! - the pointer apart from the pictures (pointer.rs);
 //! - windows left out of the picture by number ([`exclude_windows`]: the privacy screen's covers, the agent's banner);
@@ -239,10 +242,16 @@ pub fn set_screen_locked(locked: bool) {
     SCREEN_LOCKED.store(locked, Ordering::Relaxed);
 }
 
+/// Set once ScreenCaptureKit gave no first picture on macOS 13 or earlier and CGDisplayStream then gave one: how
+/// captures are made for the rest of the run (CGDisplayStream), with why, as [`OutputInfo::method`] says it.
+static KIT_SILENT: OnceLock<String> = OnceLock::new();
+
 /// Whether a capture opened now goes through ScreenCaptureKit: where it is there, except at the lock screen of macOS
-/// 13 and earlier.
+/// 13 and earlier, and on macOS 12 and 13 once it gave no picture.
 fn screen_capture_kit_now() -> bool {
-    sck::available() && !(SCREEN_LOCKED.load(Ordering::Relaxed) && !macos_14_or_later())
+    sck::available()
+        && KIT_SILENT.get().is_none()
+        && !(SCREEN_LOCKED.load(Ordering::Relaxed) && !macos_14_or_later())
 }
 
 fn macos_14_or_later() -> bool {
@@ -315,13 +324,48 @@ impl Duplicator {
             shows_cursor: !pointer_apart,
         };
         let (excluded_generation, excluded) = excluded_now();
-        let shared = Shared::new();
+        let mut shared = Shared::new();
         let (stream, method) = if screen_capture_kit_now() {
             let stream = sck::SckStream::start(settings, &excluded, shared.clone())?;
-            (Stream::ScreenCaptureKit(stream), "ScreenCaptureKit")
+            // macOS 12 and 13: its first picture is waited for here, so that a ScreenCaptureKit that gives none is
+            // left for CGDisplayStream at once (macOS 14 and later: CGDisplayStream is deprecated there).
+            if macos_14_or_later() || shared.last(FIRST_PICTURE).is_some() {
+                (Stream::ScreenCaptureKit(stream), "ScreenCaptureKit")
+            } else {
+                drop(stream);
+                let seconds = FIRST_PICTURE.as_secs();
+                let kit_sent = shared.heard();
+                shared = Shared::new();
+                let stream = display_stream::DisplayStream::start(settings, shared.clone())
+                    .map_err(|error| {
+                        Error::restart(format!(
+                            "no picture of the screen within {seconds} s (ScreenCaptureKit sent \
+                             {kit_sent}; CGDisplayStream: {error})"
+                        ))
+                    })?;
+                // Only a CGDisplayStream that gives a picture tells ScreenCaptureKit is what fails here: when neither
+                // does (the screen asleep, say), ScreenCaptureKit is tried again next time.
+                if shared.last(FIRST_PICTURE).is_none() {
+                    return Err(Error::restart(format!(
+                        "no picture of the screen within {seconds} s (ScreenCaptureKit sent {kit_sent}; \
+                         CGDisplayStream then sent {})",
+                        shared.heard()
+                    )));
+                }
+                let method = KIT_SILENT.get_or_init(|| {
+                    format!(
+                        "CGDisplayStream (ScreenCaptureKit gave no picture within {seconds} s: it sent {kit_sent})"
+                    )
+                });
+                (Stream::DisplayStream { _stream: stream }, method.as_str())
+            }
         } else {
             let stream = display_stream::DisplayStream::start(settings, shared.clone())?;
-            (Stream::DisplayStream { _stream: stream }, "CGDisplayStream")
+            let method = match KIT_SILENT.get() {
+                Some(method) if sck::available() => method.as_str(),
+                _ => "CGDisplayStream",
+            };
+            (Stream::DisplayStream { _stream: stream }, method)
         };
         Ok(Duplicator {
             info: output_info(&display, method),
@@ -426,14 +470,26 @@ impl Duplicator {
     }
 
     /// The screen now, as a BGRA image (not counted as a frame): capture's newest picture, waiting for the first.
+    /// Without one, the error says what the stream sent instead, and why it stopped if it did (before 2026-12-07 a
+    /// stream that stopped at once was reported as "no picture of the screen within 3 s" too).
     pub fn snapshot_image(&self) -> Result<BgraImage> {
         let surface = self.shared.last(FIRST_PICTURE).ok_or_else(|| {
             Error::restart(format!(
-                "no picture of the screen within {} s",
-                FIRST_PICTURE.as_secs()
+                "no picture of the screen within {} s ({} sent {})",
+                FIRST_PICTURE.as_secs(),
+                self.method_name(),
+                self.shared.heard()
             ))
         })?;
         surface.to_bgra()
+    }
+
+    /// The way this capture is made: ScreenCaptureKit or CGDisplayStream.
+    fn method_name(&self) -> &'static str {
+        match self.stream {
+            Stream::ScreenCaptureKit(_) => "ScreenCaptureKit",
+            Stream::DisplayStream { .. } => "CGDisplayStream",
+        }
     }
 
     /// A new pointer shape since it was last taken (None where the pointer is in the pictures).

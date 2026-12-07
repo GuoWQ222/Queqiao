@@ -1,8 +1,9 @@
 //! Capture through ScreenCaptureKit (macOS 12.3 and later): one `SCStream` per captured screen, its pictures NV12
 //! (or BGRA) in IOSurface-backed pixel buffers at the screen's pixel size, at most `fps` a second, few of them queued.
 //! - The pointer is left out of the pictures (`showsCursor` off): it travels apart, as on Windows and Linux.
-//! - Each picture's frame info says whether it is new (`Complete`) or nothing changed (`Idle`, `Blank`, `Suspended`):
-//!   only new ones are delivered, with the areas that changed (`SCStreamFrameInfoDirtyRects`).
+//! - Each picture's frame info says whether it is new (`Complete`, or `Started`: the first after the stream started)
+//!   or nothing changed (`Idle`, `Blank`, `Suspended`): only new ones are delivered, with the areas that changed
+//!   (`SCStreamFrameInfoDirtyRects`). The others are counted, for the reason a capture that gave no picture reports.
 //! - Windows can be left out of the picture by their window numbers (the privacy screen's covers, the agent's banner):
 //!   the content filter is made again with them (`updateContentFilter`).
 //! - When the stream stops (`stream:didStopWithError:`), capture reports it; the session opens it again.
@@ -173,13 +174,25 @@ fn on_sample(ivars: &OutputIvars, sample: &CMSampleBuffer) {
         unsafe { first.as_ref() }?.downcast_ref::<CFDictionary>()
     });
     let Some(info) = info else {
+        ivars.shared.pass_over("without frame info");
         return;
     };
+    // A picture that is new: `Complete`, or `Started` (the first one after the stream started) where it carries one.
     let status = info_number(info, ivars.keys.status);
-    if status.is_some_and(|status| status != SCFrameStatus::Complete.0 as i64) {
+    if let Some(status) = status
+        && status != SCFrameStatus::Complete.0 as i64
+        && status != SCFrameStatus::Started.0 as i64
+    {
+        ivars.shared.pass_over(status_name(status));
         return;
     }
     let Some(image) = (unsafe { sample.image_buffer() }) else {
+        ivars.shared.pass_over(match status {
+            Some(status) if status == SCFrameStatus::Started.0 as i64 => {
+                "started without a picture"
+            }
+            _ => "without a picture",
+        });
         return;
     };
     // When the window server showed it (mach time), on this crate's clock.
@@ -193,6 +206,17 @@ fn on_sample(ivars: &OutputIvars, sample: &CMSampleBuffer) {
         present_qpc,
         dirty: info_dirty(info, ivars.keys.dirty_rects),
     });
+}
+
+/// A frame status that brings no new picture, by name (`SCFrameStatus`).
+fn status_name(status: i64) -> &'static str {
+    match status {
+        s if s == SCFrameStatus::Idle.0 as i64 => "idle",
+        s if s == SCFrameStatus::Blank.0 as i64 => "blank",
+        s if s == SCFrameStatus::Suspended.0 as i64 => "suspended",
+        s if s == SCFrameStatus::Stopped.0 as i64 => "stopped",
+        _ => "of another status",
+    }
 }
 
 /// An NSError as text: its description and code.

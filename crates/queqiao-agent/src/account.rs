@@ -1064,12 +1064,18 @@ pub(crate) fn run_account(
                     Ok(outcome) => {
                         passed &= outcome.passed;
                         ui::record_session(&from_name, &from, started_at, &outcome.ended);
-                        lock_after(options, &settings, outcome.lock_after, lines);
+                        lock_after(
+                            options,
+                            &settings,
+                            outcome.connected,
+                            outcome.lock_after,
+                            lines,
+                        );
                         ui.lock_settings(false);
                     }
                     Err(error) => {
                         ui.lock_settings(false);
-                        lock_after(options, &settings, false, lines);
+                        lock_after(options, &settings, error.connected, false, lines);
                         lines.push(format!("session {sessions} failed: {error}"));
                         ui::record_session(
                             &from_name,
@@ -1553,9 +1559,22 @@ fn ask_consent(ui: &ui::Ui, question: &str, answer: Option<bool>) -> Result<bool
     }
 }
 
-/// Locks the PC after a session when the person chose so, the viewer asked for it (`asked`), or a test did.
-fn lock_after(options: &Options, settings: &ui::Settings, asked: bool, lines: &mut Vec<String>) {
+/// Locks the PC after a session when the person chose so, the viewer asked for it (`asked`), or a test did; not after
+/// a session no viewer was connected in (`connected` false), which never had the screen or the input. Before
+/// 2026-12-07 those locked too: a Mac whose capture gave no picture ended each session before it connected, then
+/// locked, then its display slept, so the next viewer found no screen at all.
+fn lock_after(
+    options: &Options,
+    settings: &ui::Settings,
+    connected: bool,
+    asked: bool,
+    lines: &mut Vec<String>,
+) {
     if !(settings.lock_after_session || options.lock_after_session || asked) {
+        return;
+    }
+    if !connected {
+        lines.push("after the session: not locked (no viewer was connected)".into());
         return;
     }
     if options.dry_run_commands {

@@ -1013,6 +1013,27 @@ pub(crate) struct SessionOutcome {
     /// The viewer asked for this PC to be locked when the session ends (its control center's Security).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) lock_after: bool,
+    /// A viewer was connected (and so had this PC's screen and input) at some time in the session.
+    pub(crate) connected: bool,
+}
+
+/// A session that an error ended: the error, and whether a viewer was connected before it.
+pub(crate) struct SessionFailed {
+    pub(crate) error: String,
+    /// A viewer was connected (and so had this PC's screen and input) before the error.
+    pub(crate) connected: bool,
+}
+
+impl std::fmt::Display for SessionFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl From<SessionFailed> for String {
+    fn from(failed: SessionFailed) -> String {
+        failed.error
+    }
 }
 
 /// Tells the viewer the session ended here (its Leave) when dropped, unless the session ended there. Every way out
@@ -1040,6 +1061,8 @@ impl Drop for LeaveOnDrop {
 #[derive(Default)]
 struct Connection {
     connecting: bool,
+    /// The viewer was connected at some time (its first `Connected`).
+    connected: bool,
     // Dropped in this order: the Leave goes out before the peer closes.
     leave: Option<LeaveOnDrop>,
     peer: Option<Peer>,
@@ -1069,7 +1092,7 @@ pub(crate) fn session(
     links: &mut Links,
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
-) -> Result<SessionOutcome, String> {
+) -> Result<SessionOutcome, SessionFailed> {
     let first = lines.len();
     let local_time = queqiao_core::local_time_minutes();
     let mut connection = Connection::default();
@@ -1101,6 +1124,7 @@ pub(crate) fn session(
                 .send_data(Message::Notice(ended_reason(error)).encode());
         }
     }
+    let connected = connection.connected;
     // The viewer hears of the end now (the Leave), then the connection closes.
     drop(connection);
     // Super Screen ends with the session, however it ended: the virtual monitor goes (Windows shows the PC's own
@@ -1110,7 +1134,7 @@ pub(crate) fn session(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     crate::super_screen::leave(lines);
     ui::record_session_details(viewer, &local_time, &lines[first.min(lines.len())..]);
-    outcome
+    outcome.map_err(|error| SessionFailed { error, connected })
 }
 
 /// What a viewer reads when the session failed here before the connection was being made: this PC's reason.
@@ -1759,6 +1783,10 @@ fn session_with(
     // Wayland: which portal session (and whether the person's earlier answer was kept).
     if info.adapter == "Wayland" {
         lines.push(format!("captured through the {}", info.output));
+    }
+    // macOS: ScreenCaptureKit, or CGDisplayStream (and why, where ScreenCaptureKit gave no picture).
+    if info.adapter == "macOS" {
+        lines.push(format!("captured through {}", info.method));
     }
     // Discrete before integrated: the screen's GPU captures, and encodes too (moving each picture to another GPU is
     // not built), so a screen on the integrated GPU is said.
@@ -2583,6 +2611,7 @@ fn session_with(
             match event {
                 PeerEvent::Connected => {
                     connected_after = Some(started.elapsed());
+                    connection.connected = true;
                     // The account's devices are shown who controls this PC now.
                     if !controller_told {
                         signal.set_controller(Some(&controller));
@@ -5648,6 +5677,7 @@ fn session_with(
         passed,
         ended,
         lock_after: lock_requested,
+        connected: connected_after.is_some(),
     })
 }
 

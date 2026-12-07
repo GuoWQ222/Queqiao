@@ -62,7 +62,7 @@ pub struct OutputInfo {
     /// Clockwise rotation of the display in degrees (0, 90, 180, 270).
     pub rotation: u32,
     /// `DuplicateOutput1` (we choose the pixel format) or the older `DuplicateOutput`; Linux: "MIT-SHM"; macOS:
-    /// "ScreenCaptureKit" or "CGDisplayStream".
+    /// "ScreenCaptureKit" or "CGDisplayStream" (where ScreenCaptureKit gave no picture: with why, mac/mod.rs).
     pub method: &'static str,
     /// Top-left corner of the screen on the desktop (physical pixels; on macOS the screen's place in points times its
     /// own scale, see mac/displays.rs).

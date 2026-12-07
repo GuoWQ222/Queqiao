@@ -1,4 +1,5 @@
-//! Capture through CGDisplayStream, for macOS 11 to 12.2 (no ScreenCaptureKit): the window server writes the screen's
+//! Capture through CGDisplayStream, for macOS 11 to 12.2 (no ScreenCaptureKit), the lock screen of macOS 13 and
+//! earlier, and macOS 12 and 13 where ScreenCaptureKit gave no picture (mod.rs): the window server writes the screen's
 //! changes into IOSurfaces at up to `fps` a second, with the areas that changed. Its functions are looked up while
 //! running (Apple deprecated them in macOS 14 and may remove them; ScreenCaptureKit is used wherever it exists). It
 //! cannot leave single windows out of the picture.
@@ -137,9 +138,16 @@ impl DisplayStream {
         let handler = RcBlock::new(
             move |status: i32, display_time: u64, surface: *mut c_void, update: *const c_void| {
                 if status != FRAME_COMPLETE {
+                    shared.pass_over(match status {
+                        1 => "idle",
+                        2 => "blank",
+                        3 => "stopped",
+                        _ => "of another status",
+                    });
                     return;
                 }
                 let Some(surface) = picture(surface) else {
+                    shared.pass_over("without a picture");
                     return;
                 };
                 let now = qpc_now();
