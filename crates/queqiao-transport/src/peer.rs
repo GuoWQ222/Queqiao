@@ -519,6 +519,34 @@ impl Peer {
                     .collect::<String>()
             ));
         }
+        let sandwich_active = role == Role::Viewer
+            && !relay_only
+            && local.is_ipv4()
+            && crate::gather::has_public_v4(&servers)
+            && !local_nats.is_empty()
+            && !remote_nats.is_empty()
+            && local_nats
+                .iter()
+                .all(|n| matches!(n.nat, punch::Nat::Linear(1)))
+            && remote_nats.iter().any(|n| n.nat.exact());
+        let sandwich_probes: Vec<crate::gather::Binding> = if sandwich_active {
+            crate::gather::SANDWICH_STUN
+                .into_iter()
+                .map(crate::gather::Binding::new)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let initial_sweep_range: Option<(IpAddr, u16, u16)> = if sandwich_active {
+            local_nats.first().map(|n| {
+                let start_port = n.public.port().saturating_add(1);
+                (n.public.ip(), start_port, start_port.saturating_add(199))
+            })
+        } else {
+            None
+        };
+        let direct_hold_until: Option<Instant> =
+            sandwich_active.then(|| Instant::now() + Duration::from_millis(520));
         let puncher = match punch_key {
             // Tests: QUEQIAO_FORCE=punch:off (ICE alone, to compare).
             Some(key)
@@ -530,7 +558,10 @@ impl Peer {
             {
                 let controlling = role == Role::Viewer;
                 let mut pairs = Vec::new();
-                for local in &local_nats {
+                for (i, local) in local_nats.iter().enumerate() {
+                    if local_nats[..i].iter().any(|prev| prev.base == local.base) {
+                        continue;
+                    }
                     for remote in &remote_nats {
                         pairs.push((local.clone(), remote.clone()));
                     }
@@ -691,6 +722,11 @@ impl Peer {
             files_on_quic: files_on_quic.clone(),
             deadlines: (None, None),
             runaway_notes: 0,
+            sandwich_probes,
+            sandwich_restarted: false,
+            initial_sweep_range,
+            direct_hold_until,
+            sandwich_stage: 0,
         };
         let thread = std::thread::Builder::new()
             .name("queqiao-net".into())
@@ -1585,7 +1621,9 @@ fn gather_all(
         (gathered, found, probed)
     });
     let gathered = gathered?;
-    let main_public = gathered.nat.as_ref().map(|nat| nat.public);
+    let main_public = gathered
+        .base_public
+        .or_else(|| gathered.nat.as_ref().map(|nat| nat.public));
     let mut notes = gathered.notes;
     notes.extend(network_notes);
     // The candidates added first are preferred (str0m's local preference goes down by the order of each kind).
@@ -1594,7 +1632,11 @@ fn gather_all(
     // and the tunnel is the fallback (a VPN's network counts as costlier).
     let mut uplink_candidates = Vec::new();
     // What each IPv4 socket's NAT does, for the other side (in the SDP) and for punching.
-    let mut nats: Vec<NatInfo> = gathered.nat.into_iter().collect();
+    let mut nats: Vec<NatInfo> = if gathered.extra_nats.is_empty() {
+        gathered.nat.into_iter().collect()
+    } else {
+        gathered.extra_nats
+    };
     for (candidates, extra_notes, nat) in found {
         uplink_candidates.extend(candidates);
         notes.extend(extra_notes);
@@ -1813,6 +1855,13 @@ struct Network {
     /// The last deadlines asked for (str0m's, QUIC's), and notes on runaway loops so far.
     deadlines: (Option<Instant>, Option<Instant>),
     runaway_notes: u32,
+    /// Two China Telecom STUN probes sent right before and right after the first `punch_tick()` packet, bracketing the
+    /// CGNAT port allocated for the peer's public address within a few hundred microseconds.
+    sandwich_probes: Vec<crate::gather::Binding>,
+    sandwich_restarted: bool,
+    initial_sweep_range: Option<(IpAddr, u16, u16)>,
+    direct_hold_until: Option<Instant>,
+    sandwich_stage: u8,
 }
 
 impl Drop for Network {
@@ -1830,11 +1879,16 @@ impl Network {
         // viewer's checks wake it; through TURN they are dropped until we have sent something ourselves
         // (permissions), so nothing would move. Hence a timeout input at once, and short waits until
         // connected (tests/relay_ice.rs).
-        // Punching first: its packet to the other side's public address leaves before ICE's checks, so on a NAT that
-        // counts its ports up it gets the next one, the one the other side predicts.
-        self.punch_tick()?;
-        let start = self.clock(Instant::now());
         let started = Instant::now();
+        if self.direct_hold_until.is_some() {
+            // Hold off sending direct UDP packets from `self.socket` to the agent's public address for 500 ms so the
+            // agent's 50-step (500 ms) parallel port sweep opens outbound `nf_conntrack` entries on its home router
+            // FIRST, preventing an unreplied inbound conntrack collision.
+            self.direct_hold_until = Some(started + Duration::from_millis(500));
+        } else {
+            self.punch_tick()?;
+        }
+        let start = self.clock(Instant::now());
         self.rtc.handle_input(Input::Timeout(start)).map_err(err)?;
         let mut immediate = 0u32;
         loop {
@@ -1842,6 +1896,125 @@ impl Network {
                 return Ok(());
             };
             self.measure_backlog();
+            if !self.sandwich_probes.is_empty() && self.sandwich_stage < 10 {
+                let now = Instant::now();
+                let is_direct = self
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("direct"));
+                if is_direct || started.elapsed() >= Duration::from_secs(6) {
+                    self.direct_hold_until = None;
+                    self.sandwich_restarted = true;
+                    self.sandwich_stage = 10;
+                } else {
+                    match self.sandwich_stage {
+                        0 => {
+                            let probe_at = started + Duration::from_millis(450);
+                            if now >= probe_at {
+                                if let Some(first) = self.sandwich_probes.first_mut() {
+                                    first.send_if_due(&self.socket, now);
+                                }
+                                self.sandwich_stage = 1;
+                                deadline = deadline.min(started + Duration::from_millis(500));
+                            } else {
+                                deadline = deadline.min(probe_at);
+                            }
+                        }
+                        1 => {
+                            let release_at = started + Duration::from_millis(500);
+                            let wait_max = started + Duration::from_millis(540);
+                            let has_before = self
+                                .sandwich_probes
+                                .first()
+                                .is_some_and(|p| p.mapped.is_some());
+                            if now >= release_at && (has_before || now >= wait_max) {
+                                let before = self
+                                    .sandwich_probes
+                                    .first()
+                                    .and_then(|p| p.mapped)
+                                    .filter(SocketAddr::is_ipv4);
+                                let in_initial = match (before, self.initial_sweep_range) {
+                                    (Some(b), Some((ip, low, high))) => {
+                                        b.ip() == ip
+                                            && b.port() >= low.saturating_sub(1)
+                                            && b.port() < high.saturating_sub(3)
+                                    }
+                                    (None, _) => true,
+                                    _ => false,
+                                };
+                                if in_initial {
+                                    self.direct_hold_until = None;
+                                    self.sandwich_stage = 2;
+                                    let _ = self.punch_tick()?;
+                                    if let Some(second) = self.sandwich_probes.get_mut(1) {
+                                        second.send_if_due(&self.socket, Instant::now());
+                                    }
+                                } else if self.connected
+                                    && self.restart.disconnected_since.is_none()
+                                    && self.restart.pending.is_none()
+                                {
+                                    self.direct_hold_until =
+                                        Some(now + Duration::from_millis(1500));
+                                    self.sandwich_restarted = true;
+                                    self.sandwich_stage = 3;
+                                    self.trigger_sandwich_restart();
+                                } else {
+                                    deadline = deadline.min(now + Duration::from_millis(20));
+                                }
+                            } else {
+                                deadline = deadline.min(if !has_before {
+                                    release_at.max(now + Duration::from_millis(10)).min(wait_max)
+                                } else {
+                                    release_at
+                                });
+                            }
+                        }
+                        2 => {
+                            let fallback_at = started + Duration::from_millis(1300);
+                            if now >= fallback_at {
+                                if !self.sandwich_restarted
+                                    && self.connected
+                                    && self.restart.disconnected_since.is_none()
+                                    && self.restart.pending.is_none()
+                                    && self.sandwich_probes.iter().any(|p| p.mapped.is_some())
+                                {
+                                    self.sandwich_restarted = true;
+                                    self.sandwich_stage = 10;
+                                    self.trigger_sandwich_restart();
+                                }
+                            } else {
+                                deadline = deadline.min(fallback_at);
+                            }
+                        }
+                        3 => {
+                            let give_up = started + Duration::from_millis(2200);
+                            if now >= give_up {
+                                self.direct_hold_until = None;
+                                self.sandwich_stage = 10;
+                            } else {
+                                deadline = deadline.min(give_up);
+                            }
+                        }
+                        4 => {
+                            if let Some(hold) = self.direct_hold_until {
+                                if now >= hold {
+                                    self.direct_hold_until = None;
+                                    self.sandwich_stage = 10;
+                                    let _ = self.punch_tick()?;
+                                    if let Some(second) = self.sandwich_probes.get_mut(1) {
+                                        second.send_if_due(&self.socket, Instant::now());
+                                    }
+                                } else {
+                                    deadline = deadline.min(hold);
+                                }
+                            } else {
+                                self.sandwich_stage = 10;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if let Some(at) = self.punch_tick()? {
                 deadline = deadline.min(at);
             }
@@ -1980,6 +2153,15 @@ impl Network {
                     continue;
                 }
                 Ok((_, source)) if self.cut_off(source) => continue,
+                Ok((length, source))
+                    if !self.sandwich_probes.is_empty()
+                        && self
+                            .sandwich_probes
+                            .iter_mut()
+                            .any(|p| p.accept(source, &buffer[..length])) =>
+                {
+                    continue;
+                }
                 Ok((length, source)) if punch::is_punch(&buffer[..length]) => {
                     let (local, datagram) = (self.local, buffer[..length].to_vec());
                     self.on_punch(local, source, &datagram);
@@ -3019,17 +3201,28 @@ impl Network {
                     && self.restart.servers.punch.enabled
                     && queqiao_core::forced("punch").as_deref() != Some("off") =>
             {
+                let controlling = self.restart.role == Role::Viewer;
                 let mut pairs = Vec::new();
-                for local in &self.restart.local_nats {
+                for (i, local) in self.restart.local_nats.iter().enumerate() {
+                    if self.restart.local_nats[..i]
+                        .iter()
+                        .any(|prev| prev.base == local.base)
+                    {
+                        continue;
+                    }
                     for remote in &remote_nats {
                         pairs.push((local.clone(), remote.clone()));
                     }
+                }
+                if self.sandwich_stage == 3 {
+                    self.direct_hold_until = Some(Instant::now() + Duration::from_millis(460));
+                    self.sandwich_stage = 4;
                 }
                 Some(
                     Puncher::rounds(
                         key,
                         pairs,
-                        self.restart.role == Role::Viewer,
+                        controlling,
                         Instant::now(),
                     )
                     .limit_rounds(self.restart.servers.punch.rounds),
@@ -3037,6 +3230,107 @@ impl Network {
             }
             _ => None,
         };
+    }
+
+    /// Sends a single non-regathering ICE restart offer using the exact China Telecom CGNAT ports measured immediately
+    /// before and after the first direct punch packet left `self.socket`.
+    fn trigger_sandwich_restart(&mut self) {
+        let before = self
+            .sandwich_probes
+            .first()
+            .and_then(|p| p.mapped)
+            .filter(SocketAddr::is_ipv4);
+        let after = self
+            .sandwich_probes
+            .get(1)
+            .and_then(|p| p.mapped)
+            .filter(SocketAddr::is_ipv4);
+        let Some(primary) = before.or(after) else {
+            return;
+        };
+        for mapped in [before, after].into_iter().flatten() {
+            if mapped != self.local
+                && !self
+                    .restart
+                    .local_candidates
+                    .iter()
+                    .any(|c| c.addr() == mapped)
+                && let Ok(candidate) = Candidate::server_reflexive(mapped, self.local, "udp")
+            {
+                self.rtc.add_local_candidate(candidate.clone());
+                self.restart.local_candidates.push(candidate);
+            }
+        }
+        let local_base = self.local;
+        let mut nats = Vec::with_capacity(4);
+        let mut push_linear = |ip: IpAddr, port: u16| {
+            let public = SocketAddr::new(ip, port.max(1024));
+            if nats.len() < 4 && !nats.iter().any(|n: &NatInfo| n.public == public) {
+                nats.push(NatInfo {
+                    base: local_base,
+                    nat: punch::Nat::Linear(1),
+                    public,
+                    others: Vec::new(),
+                });
+            }
+        };
+        match (before, after) {
+            (Some(b), None) => {
+                let p = b.port();
+                push_linear(b.ip(), p.saturating_sub(1));
+                push_linear(b.ip(), p.saturating_add(49));
+                push_linear(b.ip(), p.saturating_add(99));
+                push_linear(b.ip(), p.saturating_add(149));
+            }
+            (Some(b), Some(a))
+                if b.ip() == a.ip()
+                    && a.port() >= b.port()
+                    && a.port() - b.port() <= 45 =>
+            {
+                let start_port = b.port().saturating_sub(2);
+                push_linear(b.ip(), start_port);
+                if let IpAddr::V4(v4) = b.ip() {
+                    let base_u32 = u32::from(v4) & !3;
+                    for offset in 0..4 {
+                        let sibling = IpAddr::V4(std::net::Ipv4Addr::from(base_u32 | offset));
+                        push_linear(sibling, start_port);
+                    }
+                }
+            }
+            (Some(b), Some(a)) => {
+                push_linear(b.ip(), b.port().saturating_sub(1));
+                push_linear(a.ip(), a.port().saturating_sub(50));
+                push_linear(b.ip(), b.port().saturating_add(49));
+                push_linear(a.ip(), a.port().saturating_sub(100));
+            }
+            _ => {
+                let start_port = primary.port().saturating_sub(48);
+                push_linear(primary.ip(), start_port);
+                push_linear(primary.ip(), start_port.saturating_add(50));
+                if let IpAddr::V4(v4) = primary.ip() {
+                    let base_u32 = u32::from(v4) & !3;
+                    for offset in 0..4 {
+                        let sibling = IpAddr::V4(std::net::Ipv4Addr::from(base_u32 | offset));
+                        push_linear(sibling, start_port);
+                    }
+                }
+            }
+        }
+        if !nats.is_empty() {
+            self.restart.local_nats = nats;
+        }
+        let mut api = self.rtc.sdp_api();
+        api.ice_restart(true);
+        if let Some((offer, pending)) = api.apply() {
+            let offer = offered(&offer.to_sdp_string(), self.restart.relay_only);
+            let offer = punch::add_to_sdp(&offer, &self.restart.local_nats);
+            self.restart.pending = Some((pending, offer.clone()));
+            self.note(format!(
+                "ICE restart: sandwich offer made (before={:?}, after={:?})",
+                before, after
+            ));
+            let _ = self.events.send(PeerEvent::RestartSdp(offer));
+        }
     }
 
     /// The socket a datagram from `local` leaves by: an extra socket's, else the main one.
@@ -3050,6 +3344,12 @@ impl Network {
     /// Punching's turn: what is due leaves, what its new sockets received is handled; when to come back (none while the
     /// session is direct: punching waits, and goes on with a new round if the path is relayed again).
     fn punch_tick(&mut self) -> Result<Option<Instant>, Error> {
+        if let Some(hold) = self.direct_hold_until {
+            if Instant::now() < hold {
+                return Ok(Some(hold));
+            }
+            self.direct_hold_until = None;
+        }
         let direct = self
             .path
             .as_deref()
@@ -3124,6 +3424,7 @@ impl Network {
         remote: SocketAddr,
         socket: Option<Arc<UdpSocket>>,
     ) {
+        self.direct_hold_until = None;
         if let Some(socket) = socket {
             self.report.sockets.insert(local);
             self.adopt(local, socket);
@@ -3226,7 +3527,12 @@ impl Network {
                 Some(turn.remote)
             }
             _ => {
-                if self.cut_off(destination) {
+                if self.cut_off(destination)
+                    || (self
+                        .direct_hold_until
+                        .is_some_and(|until| Instant::now() < until)
+                        && !self.remote_relays.contains(&destination))
+                {
                     return None;
                 }
                 // From one of this side's sockets: the main one, or an uplink's or punching's. Not from another (found

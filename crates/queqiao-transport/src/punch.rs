@@ -111,7 +111,7 @@ impl Nat {
 
     /// Whether the other side can be let in at this side's public address once this side has sent there: one
     /// mapping (or none) whatever the destination.
-    fn exact(self) -> bool {
+    pub(crate) fn exact(self) -> bool {
         matches!(self, Nat::Open | Nat::Cone | Nat::Unknown)
     }
 
@@ -688,8 +688,21 @@ impl Puncher {
         controlling: bool,
         started: Instant,
     ) -> Puncher {
+        let mut deduped: Vec<(NatInfo, NatInfo)> = Vec::with_capacity(pairs.len());
+        for (local, remote) in pairs {
+            if let Some(existing) = deduped.iter_mut().find(|(l, r)| {
+                l.base == local.base
+                    && r.base == remote.base
+                    && r.nat == remote.nat
+                    && r.public == remote.public
+            }) {
+                *existing = (local, remote);
+            } else {
+                deduped.push((local, remote));
+            }
+        }
         let mut puncher = Puncher::new(key, Vec::new(), started);
-        puncher.pairs = pairs;
+        puncher.pairs = deduped;
         puncher.controlling = controlling;
         puncher.running = running(puncher.plans(), false);
         puncher
@@ -867,10 +880,10 @@ impl Puncher {
             if !round_due(&mut running.round_started, running.next, now, round) {
                 continue;
             }
-            // The first round all at once: every socket's mapping exists before the other side's sweep reaches it
-            // (`SWEEP_AFTER`); later rounds keep them alive at `per_tick`.
+            // The first round paced at 15 sockets per tick (100 ms for 150 sockets): every socket's mapping exists
+            // well before the other side's sweep reaches it (`SWEEP_AFTER`), without dropping packets in a Wi-Fi burst.
             let per_tick = if running.next < round {
-                round
+                plan.per_tick.max(15)
             } else {
                 plan.per_tick
             };
