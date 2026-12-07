@@ -470,6 +470,26 @@ pub fn set_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
     moved.map(|()| false)
 }
 
+/// Ends a session's mute but leaves the speakers muted the person's own way (`set-sink-mute`, which their volume
+/// control undoes): while muted from a session the sound only went to a null sink, for its capture, and that sink,
+/// the moved streams and the changed default output must not outlive the session. The real sink is muted first, so
+/// nothing is heard while the streams move back.
+pub fn leave_muted(device: Option<&str>) -> Result<(), String> {
+    let routed = MUTED
+        .lock()
+        .map_err(|_| "the mute state is poisoned".to_string())?
+        .as_ref()
+        .map(|state| state.sink.clone());
+    let sink = match (routed, device) {
+        (Some(sink), _) => sink,
+        (None, Some(wanted)) => find("sinks", wanted)?,
+        (None, None) => default_sink()?,
+    };
+    let muted = pactl(&["set-sink-mute", &sink, "1"]).map(|_| ());
+    set_mute(device, false)?;
+    muted
+}
+
 /// The default output's name (`pactl info`: every PulseAudio and PipeWire version has it).
 fn default_sink() -> Result<String, String> {
     pactl(&["info"])?

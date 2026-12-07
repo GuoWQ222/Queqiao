@@ -93,6 +93,13 @@ export class SessionActions {
     this.choices.keep();
   }
 
+  /** Whether the PC's speakers, muted from here, go back to how they were when the session ends (kept). */
+  restorePcSound(on: boolean): void {
+    this.choices.restorePcSound = on;
+    Engine.get().restoreSpeakers(on);
+    this.choices.keep();
+  }
+
   /** The input mode (touch or mouse), kept. */
   mode(mode: InputMode): void {
     this.choices.mode = mode;
@@ -116,6 +123,10 @@ export class SessionActions {
     }
     if (this.choices.pcMuted) {
       Engine.get().muteSpeakers(true);
+    }
+    // The PC puts its speakers back unless told otherwise (also when they are muted later on).
+    if (!this.choices.restorePcSound) {
+      Engine.get().restoreSpeakers(false);
     }
     // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
     if (this.choices.superScreenOn) {
@@ -728,6 +739,13 @@ export struct ControlCenter {
       title: Res.s('mute_pc_speakers'), caption: Res.s('caption_mute'), on: this.choices.pcMuted,
       onChange: (on: boolean) => this.actions?.mutePc(on)
     })
+    // Only while muted: it says what happens to that mute when the session ends.
+    if (this.choices.pcMuted) {
+      SwitchRow({
+        title: Res.s('restore_pc_sound'), caption: Res.s('caption_restore_pc_sound'), on: this.choices.restorePcSound,
+        onChange: (on: boolean) => this.actions?.restorePcSound(on)
+      })
+    }
     ActionRow({ icon: Icons.Lock, title: Res.s('lock_now'), onTap: () => this.actions?.lock() })
   }
 

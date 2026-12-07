@@ -547,8 +547,8 @@ impl Core {
     /// {"rename_device": {"id", "name"}} (the server keeps it; "" gives the device its own name back),
     /// {"help": {"id", "code"}}, {"wake": id}, {"picture": {"fps", "quality": "smooth"|"balanced"|"sharp"}},
     /// {"resolution": short side or 0}, {"super_screen": {"width", "height", "refresh", "scale"}} (0 x 0: off), {"screen":
-    /// n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool},
-    /// {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one).
+    /// n}, {"max_bitrate": kbit/s or 0}, {"mute_speakers": bool}, {"restore_speakers": bool} (false: speakers muted
+    /// from here stay muted after the session), {"lock_after": bool}, {"keyframe": {}} (the app's decoder needs one).
     /// Files (files.rs): {"files_folder": path} (where they go), {"send_files": {"files": [{"fd", "name"} or {"path"}],
     /// "folder": the PC's folder or ""}} (an "fd" detached by the app: the core owns it from here), {"list_folder":
     /// the PC's path or ""}, {"fetch": {"paths": [...]}}, {"pause_transfer": {"id", "paused"}}, {"cancel_transfer":
@@ -811,6 +811,7 @@ fn parse(json: &str) -> Option<Request> {
             body.as_u64()?.min(1_000_000) as u32
         )),
         "mute_speakers" => Request::Remote(RemoteCommand::MuteSpeakers(body.as_bool()?)),
+        "restore_speakers" => Request::Remote(RemoteCommand::RestoreSpeakersAfter(body.as_bool()?)),
         "lock_after" => Request::Remote(RemoteCommand::LockAfter(body.as_bool()?)),
         "keyframe" => Request::Keyframe,
         "files_folder" => Request::FilesFolder(

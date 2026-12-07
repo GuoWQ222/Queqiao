@@ -153,6 +153,8 @@ class SessionChoices(context: Context, private val pc: String) {
     var phoneSound by mutableStateOf(prefs.getBoolean(PHONE_SOUND, true))
     /** The PC's own speakers are muted for the session (kept: muted again in the next one). */
     var pcMuted by mutableStateOf(prefs.getBoolean(PC_MUTED, false))
+    /** When the session ends the PC's speakers go back to how they were (kept); off, they stay muted. */
+    var restorePcSound by mutableStateOf(prefs.getBoolean(RESTORE_PC_SOUND, true))
     /**
      * The PC's monitors are dark for anyone there (the privacy screen). Kept for this PC only, as the desktop viewer
      * keeps it: dark again from its next session's first picture, and never carried to another PC (a user's report,
@@ -205,6 +207,7 @@ class SessionChoices(context: Context, private val pc: String) {
             .putString(MODE, if (mode == SessionView.Mode.Mouse) "mouse" else "touch")
             .putBoolean(PHONE_SOUND, phoneSound)
             .putBoolean(PC_MUTED, pcMuted)
+            .putBoolean(RESTORE_PC_SOUND, restorePcSound)
             .putString(mine(QUALITY), quality)
             .putInt(mine(FPS), fps)
             .putInt(mine(RESOLUTION), resolution)
@@ -343,6 +346,7 @@ class SessionChoices(context: Context, private val pc: String) {
         private const val VIRTUAL_MOUSE = "virtual_mouse"
         private const val PHONE_SOUND = "phone_sound"
         private const val PC_MUTED = "pc_muted"
+        private const val RESTORE_PC_SOUND = "restore_pc_sound"
         private const val PRIVACY = "privacy"
         private const val QUALITY = "quality"
         private const val FPS = "fps"
@@ -451,6 +455,13 @@ class SessionActions(
         choices.keep()
     }
 
+    /** Whether the PC's speakers, muted from here, go back to how they were when the session ends (kept). */
+    fun restorePcSound(on: Boolean) {
+        choices.restorePcSound = on
+        engine.restoreSpeakers(on)
+        choices.keep()
+    }
+
     /** The input mode (touch or mouse), kept. */
     fun mode(mode: SessionView.Mode) {
         choices.mode = mode
@@ -483,6 +494,8 @@ class SessionActions(
         }
         if (choices.maxBitrate != 0) engine.command(org.json.JSONObject().put("max_bitrate", choices.maxBitrate))
         if (choices.pcMuted) engine.muteSpeakers(true)
+        // The PC puts its speakers back unless told otherwise (also when they are muted later on).
+        if (!choices.restorePcSound) engine.restoreSpeakers(false)
         if (choices.privacy) engine.remote("privacy_on")
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if (choices.superScreenOn) superScreen(true)
@@ -1596,6 +1609,13 @@ private fun SecurityPage(engine: Engine, choices: SessionChoices, actions: Sessi
     SwitchRow(
         stringResource(R.string.mute_pc_speakers), stringResource(R.string.caption_mute), choices.pcMuted, "mute_switch",
     ) { actions.mutePc(it) }
+    // Only while muted: it says what happens to that mute when the session ends.
+    if (choices.pcMuted) {
+        SwitchRow(
+            stringResource(R.string.restore_pc_sound), stringResource(R.string.caption_restore_pc_sound),
+            choices.restorePcSound, "restore_sound_switch",
+        ) { actions.restorePcSound(it) }
+    }
     ActionRow(QIcons.Lock, stringResource(R.string.lock_now), "lock_row") { actions.lock() }
 }
 

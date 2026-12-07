@@ -373,6 +373,14 @@
       "value": "Its sound still plays here"
     },
     {
+      "name": "restore_pc_sound",
+      "value": "Restore the PC's sound settings when the session ends"
+    },
+    {
+      "name": "caption_restore_pc_sound",
+      "value": "Off: the PC stays muted after you leave"
+    },
+    {
       "name": "lock_now",
       "value": "Lock the PC now"
     },

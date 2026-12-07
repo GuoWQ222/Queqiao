@@ -519,6 +519,11 @@ export class Engine {
     this.command(Json.of('mute_speakers', mute));
   }
 
+  /** Off: the PC's speakers muted from here stay muted after the session. */
+  restoreSpeakers(on: boolean): void {
+    this.command(Json.of('restore_speakers', on));
+  }
+
   maxBitrate(kbit: number): void {
     this.command(Json.of('max_bitrate', kbit));
   }

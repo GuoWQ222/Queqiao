@@ -58,6 +58,10 @@ struct KeptChoices {
     var privacy: Bool { store.bool(forKey: mine("privacy")) }
 
     func privacy(_ on: Bool) { store.set(on, forKey: mine("privacy")) }
+    /// When the session ends, the PC's speakers muted from here go back to how they were (on unless chosen off);
+    /// kept beside the mute, as the phone's choice.
+    var restoreSpeakers: Bool { store.object(forKey: "restoreSpeakers") as? Bool ?? true }
+    func restoreSpeakers(_ on: Bool) { store.set(on, forKey: "restoreSpeakers") }
     var quality: String { store.string(forKey: mine("quality")) ?? store.string(forKey: "quality") ?? "balanced" }
     var fps: Int { int(mine("fps")) ?? int("fps") ?? 60 }
     var resolution: Int { int(mine("resolution")) ?? int("resolution") ?? 0 }
@@ -181,6 +185,7 @@ struct SessionView: View {
     @State private var speakersMuted = false
     /// The PC's monitors dark for the session (starts off).
     @State private var privacy = false
+    @State private var restoreSpeakers = true
     @State private var clipboardNote: LocalizedStringKey?
     @State private var toolsHeight: CGFloat = 0
     /// The whole screen's size, keyboard or not.
@@ -215,6 +220,7 @@ struct SessionView: View {
         _muted = State(initialValue: kept.phoneMuted)
         _speakersMuted = State(initialValue: kept.speakersMuted)
         _privacy = State(initialValue: kept.privacy)
+        _restoreSpeakers = State(initialValue: kept.restoreSpeakers)
         _quality = State(initialValue: kept.quality)
         _fps = State(initialValue: kept.fps)
         _resolution = State(initialValue: kept.resolution)
@@ -250,6 +256,8 @@ struct SessionView: View {
         }
         if maxBitrate != 0 { engine.maxBitrate(maxBitrate) }
         if speakersMuted { engine.muteSpeakers(true) }
+        // The PC puts its speakers back unless told otherwise (also when they are muted later on).
+        if !restoreSpeakers { engine.restoreSpeakers(false) }
         if privacy { engine.remote("privacy_on") }
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if kept.superOn { superScreen(true) }
@@ -1393,6 +1401,18 @@ struct SessionView: View {
             QSwitchRow(title: "Mute the PC's speakers", caption: "Its sound still plays here",
                        isOn: Binding(get: { speakersMuted }, set: { on in setSpeakersMuted(on) }),
                        id: "mute_switch")
+            // Only while muted: it says what happens to that mute when the session ends.
+            if speakersMuted {
+                QRowDivider()
+                QSwitchRow(title: "Restore the PC's sound settings when the session ends",
+                           caption: "Off: the PC stays muted after you leave",
+                           isOn: Binding(get: { restoreSpeakers }, set: { on in
+                               restoreSpeakers = on
+                               KeptChoices(pc: device.id).restoreSpeakers(on)
+                               engine.restoreSpeakers(on)
+                           }),
+                           id: "restore_sound_switch")
+            }
             QRowDivider()
             QActionRow(title: "Lock the PC now", icon: "lock.fill", id: "lock_row") { engine.remote("lock") }
         }

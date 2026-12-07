@@ -213,6 +213,8 @@
     <string name="caption_privacy">The PC\'s monitors go dark for anyone there; you still see the picture. Kept for this PC</string>
     <string name="mute_pc_speakers">Mute the PC\'s speakers</string>
     <string name="caption_mute">Its sound still plays here</string>
+    <string name="restore_pc_sound">Restore the PC\'s sound settings when the session ends</string>
+    <string name="caption_restore_pc_sound">Off: the PC stays muted after you leave</string>
     <string name="lock_now">Lock the PC now</string>
     <string name="net_path">Path</string>
     <string name="net_direct">Direct</string>

@@ -87,6 +87,8 @@
 "The PC's monitors go dark for anyone there; you still see the picture. Kept for this PC" = "电脑本地显示器变黑，你仍能看到画面。这台电脑下次连接时仍会开启";
 "Mute the PC's speakers" = "电脑扬声器静音";
 "Its sound still plays here" = "声音仍在手机上播放";
+"Restore the PC's sound settings when the session ends" = "远程结束后，恢复电脑声音设置";
+"Off: the PC stays muted after you leave" = "关闭后，你离开后电脑仍保持静音";
 "Lock the PC now" = "立即锁定电脑";
 "Send Ctrl+Alt+Del" = "发送 Ctrl+Alt+Del";
 "Path" = "线路";

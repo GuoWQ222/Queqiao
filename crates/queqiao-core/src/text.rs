@@ -1415,6 +1415,14 @@ const CHINESE: &[(&str, &str)] = &[
         "Its sound still comes to you; the room there stays quiet.",
         "你仍能听到它的声音，那边保持安静。",
     ),
+    (
+        "Restore that PC's sound settings when the session ends",
+        "远程结束后，恢复那台电脑的声音设置",
+    ),
+    (
+        "Off: speakers muted from here stay muted after you leave.",
+        "关闭后，从这里静音的扬声器在你离开后仍保持静音。",
+    ),
     ("Lock that PC now", "立即锁定那台电脑"),
     ("Keyboard", "键盘"),
     (

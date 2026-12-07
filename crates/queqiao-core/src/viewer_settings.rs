@@ -120,6 +120,10 @@ pub struct SessionChoices {
     pub volume: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mute_speakers: Option<bool>,
+    /// When the session ends, that PC's speakers go back to how they were before it muted them (None: yes); false:
+    /// they stay muted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_speakers: Option<bool>,
     /// Lock that PC when the session ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock_after: Option<bool>,
@@ -297,11 +301,12 @@ impl SessionChoices {
         change(|stored| stored.keep_session(device, own, chosen))
     }
 
-    /// Without the choices that act on the other PC (its speakers muted, locked when the session ends, its screen
-    /// darkened, which of its screens, its resolution) or reach it (this PC's microphone): those never go to a PC they
-    /// were not made for.
+    /// Without the choices that act on the other PC (its speakers muted and left so after the session, locked when
+    /// the session ends, its screen darkened, which of its screens, its resolution) or reach it (this PC's
+    /// microphone): those never go to a PC they were not made for.
     pub fn for_another_pc(mut self) -> SessionChoices {
         self.mute_speakers = None;
+        self.restore_speakers = None;
         self.lock_after = None;
         self.privacy = None;
         self.microphone = None;
@@ -323,6 +328,7 @@ impl SessionChoices {
             sound: self.sound.or(under.sound),
             volume: self.volume.or(under.volume),
             mute_speakers: self.mute_speakers.or(under.mute_speakers),
+            restore_speakers: self.restore_speakers.or(under.restore_speakers),
             lock_after: self.lock_after.or(under.lock_after),
             opacity: self.opacity.or(under.opacity),
             on_top: self.on_top.or(under.on_top),
@@ -374,6 +380,11 @@ impl SessionChoices {
                 &kept.mute_speakers,
                 &start.mute_speakers,
                 &now.mute_speakers,
+            ),
+            restore_speakers: pick(
+                &kept.restore_speakers,
+                &start.restore_speakers,
+                &now.restore_speakers,
             ),
             lock_after: pick(&kept.lock_after, &start.lock_after, &now.lock_after),
             opacity: pick(&kept.opacity, &start.opacity, &now.opacity),
@@ -866,12 +877,14 @@ mod tests {
         let chosen = SessionChoices {
             volume: Some(30),
             mute_speakers: Some(true),
+            restore_speakers: Some(false),
             ..Default::default()
         };
         stored.keep_session(None, &chosen.over(&help), &chosen);
         assert_eq!(stored.devices.len(), 2);
         assert_eq!(stored.session.volume, Some(30));
         assert_eq!(stored.session.mute_speakers, None);
+        assert_eq!(stored.session.restore_speakers, None);
         assert_eq!(stored.session_for(Some("pc-a")).0.volume, None);
         // Written and read back with the rest.
         let text = serde_json::to_string(&stored).unwrap();

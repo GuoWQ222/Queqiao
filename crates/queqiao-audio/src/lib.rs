@@ -43,7 +43,7 @@ pub use coreaudio::{
     MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID, SoundRound,
     mac_default_output, mac_sound_round,
 };
-pub use device::{render_devices, set_mute};
+pub use device::{leave_muted, render_devices, set_mute};
 #[cfg(target_os = "macos")]
 pub use sck_sound::SoundCounts;
 

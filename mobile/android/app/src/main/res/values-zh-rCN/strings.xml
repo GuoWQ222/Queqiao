@@ -210,6 +210,8 @@
     <string name="caption_privacy">电脑本地显示器变黑，你仍能看到画面。这台电脑下次连接时仍会开启</string>
     <string name="mute_pc_speakers">电脑扬声器静音</string>
     <string name="caption_mute">声音仍在手机上播放</string>
+    <string name="restore_pc_sound">远程结束后，恢复电脑声音设置</string>
+    <string name="caption_restore_pc_sound">关闭后，你离开后电脑仍保持静音</string>
     <string name="lock_now">立即锁定电脑</string>
     <string name="net_path">线路</string>
     <string name="net_direct">直连</string>

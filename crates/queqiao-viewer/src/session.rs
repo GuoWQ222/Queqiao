@@ -110,6 +110,10 @@ pub(crate) const MENU_END: u16 = 0x1750;
 /// Lock that PC when the session ends (the control center's Security).
 pub(crate) const MENU_LOCK_AFTER: u16 = 0x1760;
 
+/// Restore that PC's sound settings when the session ends (the control center's Security, under muting its
+/// speakers); off, speakers muted from here stay muted.
+pub(crate) const MENU_RESTORE_SPEAKERS: u16 = 0x17E0;
+
 /// Port mapping: a port on this PC that leads to one on that PC (or a computer it reaches).
 pub(crate) const MENU_PORT_MAPPING: u16 = 0x1770;
 
@@ -956,6 +960,10 @@ pub(crate) fn run_session(
         (MENU_RESTART_QUEQIAO, tr("Restart Queqiao on that PC")),
         (MENU_SOUND, tr("Play that PC's sound")),
         (MENU_MUTE_SPEAKERS, tr("Mute that PC's speakers")),
+        (
+            MENU_RESTORE_SPEAKERS,
+            tr("Restore that PC's sound settings when the session ends"),
+        ),
         (MENU_PRIVACY, tr("Darken that PC's screen")),
         (MENU_TERMINAL, tr("Open a command line on that PC")),
         (MENU_COMMAND_LINES, tr("Command lines...")),
@@ -1033,6 +1041,10 @@ pub(crate) fn run_session(
     let mut text_test: (Option<Instant>, bool) = (None, false);
     let mut speakers_muted = options.mute_speakers || saved.mute_speakers == Some(true);
     window.check_menu_item(MENU_MUTE_SPEAKERS, speakers_muted);
+    // On unless chosen off for that PC: what an agent does without being told.
+    let mut restore_speakers =
+        !options.keep_speakers_muted && saved.restore_speakers != Some(false);
+    window.check_menu_item(MENU_RESTORE_SPEAKERS, restore_speakers);
     // This PC's monitor: rates above it are not offered (the picture could not show them).
     let local_hz = window.refresh_hz();
     lines.push(format!(
@@ -1666,6 +1678,7 @@ pub(crate) fn run_session(
                 sound: Some(sound_on),
                 volume: Some(volume),
                 mute_speakers: Some(speakers_muted),
+                restore_speakers: Some(restore_speakers),
                 lock_after: Some(lock_after),
                 opacity: Some(window.opacity()),
                 on_top: Some(on_top),
@@ -2632,6 +2645,11 @@ pub(crate) fn run_session(
                         window.check_menu_item(MENU_MUTE_SPEAKERS, speakers_muted);
                         Some(Command::MuteSpeakers(speakers_muted))
                     }
+                    MENU_RESTORE_SPEAKERS => {
+                        restore_speakers = !restore_speakers;
+                        window.check_menu_item(MENU_RESTORE_SPEAKERS, restore_speakers);
+                        Some(Command::RestoreSpeakersAfter(restore_speakers))
+                    }
                     MENU_GAME_MOUSE => {
                         let on = !window.is_game_mouse();
                         window.set_game_mouse(on);
@@ -3527,6 +3545,12 @@ pub(crate) fn run_session(
                     }
                     if speakers_muted {
                         peer.send_data(Message::Command(Command::MuteSpeakers(true)).encode());
+                    }
+                    // The agent puts them back unless told otherwise (also when they are muted later on).
+                    if !restore_speakers {
+                        peer.send_data(
+                            Message::Command(Command::RestoreSpeakersAfter(false)).encode(),
+                        );
                     }
                     if resolution != 0 {
                         peer.send_data(Message::Command(Command::Resolution(resolution)).encode());
@@ -5521,6 +5545,7 @@ mod tests {
             MENU_TERMINAL,
             MENU_GAME_MOUSE,
             MENU_MUTE_SPEAKERS,
+            MENU_RESTORE_SPEAKERS,
             MENU_SHORTCUTS,
             MENU_ON_TOP,
             MENU_CUSTOM_BITRATE,

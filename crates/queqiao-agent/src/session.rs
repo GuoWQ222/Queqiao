@@ -676,6 +676,7 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::PrivacyOn
         | Command::PrivacyOff
         | Command::MuteSpeakers(_)
+        | Command::RestoreSpeakersAfter(_)
         | Command::Resolution(_)
         | Command::DisplayMode { .. }
         | Command::SuperScreen { .. }
@@ -1928,6 +1929,9 @@ fn session_with(
     let mut local_block: Option<queqiao_input::LocalInputBlock> = None;
     // Muted speakers: whether they were muted before, to put back when the session ends.
     let mut speakers_before: Option<bool> = None;
+    // The viewer's "restore that PC's sound settings when the session ends" (on unless it says otherwise): off, the
+    // speakers this session muted stay muted after it.
+    let mut restore_speakers_after = true;
     // The viewer's "lock that PC when the session ends".
     let mut lock_requested = false;
     // The viewer's drawing on this PC's screen (annotate.rs), while drawing mode is on there.
@@ -4092,6 +4096,24 @@ fn session_with(
                             ));
                         }
                     }
+                    // Not behind the lock gate: it changes nothing now, and only a mute this session made (which
+                    // waits there) can stay.
+                    Some(Message::Command(Command::RestoreSpeakersAfter(on))) => {
+                        restore_speakers_after = on;
+                        lines.push(format!(
+                            "command from the viewer: restore the speakers after the session: {on}"
+                        ));
+                        // Told only while this session has them muted: otherwise it changes nothing the person
+                        // would notice (a viewer with it off sends it at every start).
+                        if speakers_before.is_some() {
+                            let notice = if on {
+                                "that PC's speakers play again when this session ends"
+                            } else {
+                                "that PC's speakers stay muted after this session"
+                            };
+                            peer.send_data(Message::Notice(notice.to_string()).encode());
+                        }
+                    }
                     Some(Message::Command(Command::LockAfter(on))) => {
                         lock_requested = on;
                         lines.push(format!(
@@ -5503,13 +5525,27 @@ fn session_with(
         "clipboard images: {images_received} received, {images_sent} sent; test image from the other side received: {}",
         if image_test_received { "yes" } else { "no" }
     ));
-    // The speakers go back to how the person left them, however the session ended.
+    // The speakers go back to how the person left them, however the session ended; unless the viewer asked that
+    // they stay muted.
     if let Some(before) = speakers_before.take() {
-        let restored = queqiao_audio::set_mute(options.sound_device.as_deref(), before);
-        lines.push(format!(
-            "speakers: put back (muted: {before}){}",
-            if restored.is_ok() { "" } else { " - failed" }
-        ));
+        if restore_speakers_after {
+            let restored = queqiao_audio::set_mute(options.sound_device.as_deref(), before);
+            lines.push(format!(
+                "speakers: put back (muted: {before}){}",
+                if restored.is_ok() { "" } else { " - failed" }
+            ));
+        } else {
+            // Muted the way the person's own volume control undoes (on Linux the session's mute is a routing, which
+            // must not outlive it).
+            let left = queqiao_audio::leave_muted(options.sound_device.as_deref());
+            lines.push(format!(
+                "speakers: left muted, as the viewer asked (muted before the session: {before}){}",
+                match left {
+                    Ok(()) => String::new(),
+                    Err(error) => format!(" - failed: {error}"),
+                }
+            ));
+        }
     }
     if !terminals.is_empty() {
         lines.push(format!(

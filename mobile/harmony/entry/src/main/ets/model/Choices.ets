@@ -14,6 +14,7 @@ const TURNING = 'turning';
 const MODE = 'mode';
 const PHONE_SOUND = 'phone_sound';
 const PC_MUTED = 'pc_muted';
+const RESTORE_PC_SOUND = 'restore_pc_sound';
 const QUALITY = 'quality';
 const FPS = 'fps';
 const RESOLUTION = 'resolution';
@@ -93,6 +94,8 @@ export class SessionChoices {
   phoneSound: boolean = true;
   /** The PC's own speakers are muted for the session. */
   pcMuted: boolean = false;
+  /** When the session ends the PC's speakers go back to how they were; off, they stay muted. */
+  restorePcSound: boolean = true;
   /** The PC's monitors are dark for anyone there. */
   privacy: boolean = false;
   quality: string = 'balanced';
@@ -129,6 +132,7 @@ export class SessionChoices {
     this.mode = (this.prefs.getSync(MODE, 'touch') as string) === 'mouse' ? InputMode.Mouse : InputMode.Touch;
     this.phoneSound = this.prefs.getSync(PHONE_SOUND, true) as boolean;
     this.pcMuted = this.prefs.getSync(PC_MUTED, false) as boolean;
+    this.restorePcSound = this.prefs.getSync(RESTORE_PC_SOUND, true) as boolean;
   }
 
   /** The session's PC (its device id): its own picture choices, Super Screen and scale, else the phone's last ones. */
@@ -148,6 +152,7 @@ export class SessionChoices {
       this.prefs.putSync(MODE, this.mode === InputMode.Mouse ? 'mouse' : 'touch');
       this.prefs.putSync(PHONE_SOUND, this.phoneSound);
       this.prefs.putSync(PC_MUTED, this.pcMuted);
+      this.prefs.putSync(RESTORE_PC_SOUND, this.restorePcSound);
       for (const pc of [this.pc, '']) {
         const key = (name: string): string => pc === '' ? name : pcKey(pc, name);
         this.prefs.putSync(key(QUALITY), this.quality);

@@ -373,6 +373,14 @@
       "value": "声音仍在手机上播放"
     },
     {
+      "name": "restore_pc_sound",
+      "value": "远程结束后，恢复电脑声音设置"
+    },
+    {
+      "name": "caption_restore_pc_sound",
+      "value": "关闭后，你离开后电脑仍保持静音"
+    },
+    {
       "name": "lock_now",
       "value": "立即锁定电脑"
     },

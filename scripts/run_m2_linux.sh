@@ -7,7 +7,8 @@
 # the agent). Sound: PulseAudio with two null sinks, qq_agent_out and qq_viewer_out (nothing is heard). Prints both
 # reports and M2_LINUX_PASS or M2_LINUX_FAIL <why>. Needs Xvfb, xclock, xterm, PulseAudio (pulseaudio, pactl).
 # Usage: scripts/run_m2_linux.sh (from anywhere; CARGO_TARGET_DIR, SECONDS_RUN and MUTE_ARG= are taken from the
-# environment; MUTE_ARG= leaves the speakers alone).
+# environment; MUTE_ARG= leaves the speakers alone; MUTE_ARG="--mute-speakers --keep-speakers-muted" checks that they
+# stay muted after the session).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
@@ -59,4 +60,18 @@ grep -q "RESULT PASS" "$out/viewer.txt" 2> /dev/null || why="$why viewer"
 for side in agent viewer; do
     grep -q "test text from the other side received: yes" "$out/$side.txt" 2> /dev/null || why="$why $side-clipboard"
 done
+# The speakers the viewer muted: put back when the session ends, or left muted when it asked (--keep-speakers-muted;
+# the agent's sink is this test's own, unmuted again here).
+case " ${MUTE_ARG---mute-speakers} " in
+    *" --keep-speakers-muted "*)
+        grep -q "^speakers: left muted, as the viewer asked" "$out/agent.txt" 2> /dev/null || why="$why speakers-left-muted"
+        pactl get-sink-mute qq_agent_out 2> /dev/null | grep -q "yes" || why="$why sink-not-muted"
+        grep -q "^speakers: left muted.* - failed" "$out/agent.txt" 2> /dev/null && why="$why leave-muted-failed"
+        pactl set-sink-mute qq_agent_out 0 2> /dev/null ;;
+    *" --mute-speakers "*)
+        grep -q "^speakers: put back (muted: false)" "$out/agent.txt" 2> /dev/null || why="$why speakers-put-back"
+        pactl get-sink-mute qq_agent_out 2> /dev/null | grep -q "no" || why="$why sink-still-muted" ;;
+esac
+# The session's mute is a routing through a null sink of its own: gone after the session, either way.
+pactl list short sinks 2> /dev/null | grep -q "queqiao_muted" && why="$why muted-sink-left"
 if [ -z "$why" ]; then echo M2_LINUX_PASS; else echo "M2_LINUX_FAIL$why"; fi

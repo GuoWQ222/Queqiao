@@ -82,6 +82,9 @@ pub(crate) struct Options {
     pub(crate) game_mouse_test: bool,
     /// Mute that PC's speakers from the start.
     pub(crate) mute_speakers: bool,
+    /// Leave them muted after the session (the control center's "Restore that PC's sound settings when the session
+    /// ends" off).
+    pub(crate) keep_speakers_muted: bool,
     /// Cancel a file this side sends once its first piece went out (tests).
     pub(crate) cancel_test: bool,
     /// Tests of the sign-in screens through the service: Ctrl+Alt+Del 3 s after the data channel opens, Escape
@@ -328,6 +331,7 @@ pub(crate) fn test_switch(
         "--terminal-test" => options.terminal_test = true,
         "--game-mouse-test" => options.game_mouse_test = true,
         "--mute-speakers" => options.mute_speakers = true,
+        "--keep-speakers-muted" => options.keep_speakers_muted = true,
         "--cancel-test" => options.cancel_test = true,
         "--secure-test" => options.secure_test = true,
         "--type-test" => options.type_test = Some(args.next()?),

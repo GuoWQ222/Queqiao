@@ -560,6 +560,10 @@ pub enum Command {
     },
     /// Mute that PC's speakers for the session (its sound still comes to the viewer), or not.
     MuteSpeakers(bool),
+    /// When this session ends, put that PC's speakers back as they were before this session muted them (true, also
+    /// what an agent does without this command), or leave them muted (false). Only a mute from this session; an agent
+    /// before 2026-12-07 does not know it and always puts them back.
+    RestoreSpeakersAfter(bool),
     /// The picture's size: its short side at most this many pixels (e.g. 720, 1080), or 0 for the screen's own.
     Resolution(u16),
     /// The shown screen of that PC to this resolution for the session (one of `Message::DisplayModes`' sizes);
@@ -865,6 +869,7 @@ impl Message {
                     Command::PrivacyOn => out.push(6),
                     Command::PrivacyOff => out.push(7),
                     Command::MuteSpeakers(on) => out.extend([9, u8::from(on)]),
+                    Command::RestoreSpeakersAfter(on) => out.extend([25, u8::from(on)]),
                     Command::Resolution(short) => {
                         out.push(10);
                         out.extend_from_slice(&short.to_le_bytes());
@@ -1170,6 +1175,11 @@ impl Message {
                     _ => return None,
                 }),
                 19 => Command::Pause(match rest.get(1)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                }),
+                25 => Command::RestoreSpeakersAfter(match rest.get(1)? {
                     0 => false,
                     1 => true,
                     _ => return None,
@@ -1848,6 +1858,8 @@ mod tests {
             Message::Command(Command::Microphone(true)),
             Message::Command(Command::Microphone(false)),
             Message::Command(Command::LockAfter(true)),
+            Message::Command(Command::RestoreSpeakersAfter(true)),
+            Message::Command(Command::RestoreSpeakersAfter(false)),
             Message::Command(Command::Pause(true)),
             Message::Command(Command::Pause(false)),
             Message::Command(Command::DisplayMode {

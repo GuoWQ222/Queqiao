@@ -658,6 +658,8 @@ class Engine private constructor(context: Context) {
     fun resolution(shortSide: Int) = command(JSONObject().put("resolution", shortSide))
 
     fun muteSpeakers(mute: Boolean) = command(JSONObject().put("mute_speakers", mute))
+    /** Off: the PC's speakers muted from here stay muted after the session. */
+    fun restoreSpeakers(on: Boolean) = command(JSONObject().put("restore_speakers", on))
 
     /** The phone's clipboard text to the PC's clipboard. */
     fun sendPhoneClipboard(): Boolean {

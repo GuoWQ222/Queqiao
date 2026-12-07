@@ -373,6 +373,8 @@ final class Engine: ObservableObject {
     func showScreen(_ n: Int) { command(["screen": n]) }
 
     func muteSpeakers(_ mute: Bool) { command(["mute_speakers": mute]) }
+    /// Off: the PC's speakers muted from here stay muted after the session.
+    func restoreSpeakers(_ on: Bool) { command(["restore_speakers": on]) }
 
     /// The app left the phone's screen (`paused`) or came back: the PC makes no pictures and sends no sound meanwhile
     /// (the sound still when `sound`); back, a keyframe at once.

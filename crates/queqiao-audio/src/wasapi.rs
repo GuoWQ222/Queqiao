@@ -196,6 +196,12 @@ pub fn set_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
     Ok(before)
 }
 
+/// Ends a session's mute but leaves the speakers muted: the mute switch, which the session's mute already is (the
+/// person's volume control undoes it).
+pub fn leave_muted(device: Option<&str>) -> Result<(), String> {
+    set_mute(device, true).map(|_| ())
+}
+
 fn enumerator() -> Result<IMMDeviceEnumerator, String> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(|e| e.message())
 }
