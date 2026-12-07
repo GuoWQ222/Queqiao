@@ -433,6 +433,20 @@ Status (this file records what is done as it lands):
   replace, another device that took over), the mobile core gives it as the reason: "the PC ended the session: encode:
   ..." (`pc_left`), as the desktop viewer shows it, instead of "the PC ended the session" alone. The agent now sends
   that word for every error that ends a connected session (DESIGN.md, principle 12).
+- 2026-12-08: Wi-Fi and mobile data both up on the iPhone too (the user: "yes, add the mobile data standby on
+  iPhone"), as on Android since 2026-12-04. Before, the iPhone went only as the system's routes said: a session
+  reached mobile data only after Wi-Fi had gone, by gathering anew there. Now the app names its networks to the core
+  (`PhoneNetworks.swift`: Wi-Fi, a cable and one mobile network from NWPathMonitor, one monitor per kind, never a VPN;
+  the addresses from getifaddrs; the handle is the interface's index). Those that reach the internet come first, each
+  in the system's order; mobile data only while the system lets the app use it (Settings › Mobile Data › Queqiao). A
+  socket on one of their addresses, the server connection's too, is bound to that interface (`IP_BOUND_IF` /
+  `IPV6_BOUND_IF`: with Wi-Fi up, the routes would send a mobile-data socket out of Wi-Fi), and each network's IPv6
+  address is the one the system sends from there. The rest is Android's: the session on Wi-Fi with mobile data a
+  standby that ICE checks every 3 s (about 1-3 MB an hour), the move without a restart, the server connection moved
+  off a Wi-Fi without the internet, and the "On mobile data" notice following the session's network. Tested: the
+  binding and the address choice in `interfaces.rs` (on a Mac), the list from the system's monitors in
+  `mobile/ios/tests/PhoneNetworksTest.swift` (on a Mac: no mobile data there, as on an iPad without a SIM; the
+  system lists an interface twice, the app once).
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

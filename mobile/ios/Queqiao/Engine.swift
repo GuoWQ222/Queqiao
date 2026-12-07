@@ -37,6 +37,11 @@ struct SessionState: Equatable {
     var mayTakeOver = false
     /// "failed": no relay server could carry it while "always through a relay server" is on (the direct way offered).
     var noRelay = false
+    /// Whether the network the session's packets leave from is paid by the byte (mobile data, a hotspot), as its path
+    /// says; nil: not known.
+    var metered: Bool?
+    /// "On mobile data" was said for the stretch the session is on it now.
+    var dataTold = false
 }
 
 /// How sessions reach the PC (the Network page; kept): always through a relay server, and the relay server asked for
@@ -148,6 +153,8 @@ final class Engine: ObservableObject {
     /// The phone's networks watched: a change during a session makes the core look at its network at once (not at
     /// its next check, up to 2 s later), as Wi-Fi giving way to mobile data does.
     private let pathMonitor = NWPathMonitor()
+    /// The phone's Wi-Fi, mobile data and cable, named to the core (PhoneNetworks.swift): mobile data a standby.
+    private var phoneNetworks: PhoneNetworks?
     /// The networks as last seen (their interfaces and the path's status), nil before the first look.
     private var lastPath: String?
 
@@ -166,6 +173,7 @@ final class Engine: ObservableObject {
             DispatchQueue.main.async { self?.pathChanged(seen) }
         }
         pathMonitor.start(queue: DispatchQueue(label: "queqiao-networks"))
+        phoneNetworks = PhoneNetworks { [weak self] list in self?.command(["networks": list]) }
         sendRelayChoice()
         // The saved login, if there is one.
         command(["resume": [String: Any]()])
@@ -507,6 +515,7 @@ final class Engine: ObservableObject {
                 state.path = s["path"] as? String ?? ""
                 state.relay = s["relay"] as? String ?? ""
                 state.relayZh = s["relay_zh"] as? String ?? ""
+                state.metered = s["metered"] as? Bool
             case "picture":
                 state.stage = "picture"
                 if let text = testType {
@@ -528,6 +537,14 @@ final class Engine: ObservableObject {
                 if case .session = screen { screen = .devices }
             case let other:
                 state.stage = other
+            }
+            // Mobile data (as the Android app): said when the picture comes on it, again after it was on Wi-Fi in
+            // between (with Wi-Fi and mobile data both up, the session moves there when Wi-Fi stops).
+            if state.metered != true {
+                state.dataTold = false
+            } else if state.stage == "picture" && !state.dataTold {
+                state.dataTold = true
+                say(NSLocalizedString("On mobile data: watch your data use", comment: ""))
             }
             session = state
         } else if event["password_needed"] != nil {

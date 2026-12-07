@@ -14,8 +14,12 @@
 //! tablet on the same Wi-Fi as the PC, its proxy app on, offered only the proxy's tunnel address, and the session
 //! went through a relay (a user, 2026-12-04).
 //!
-//! iOS and macOS have no IPv4 uplinks of this program's own (the session goes as the routes say) but offer the public
-//! IPv6 address the system sends from ([`ipv6_uplinks`]).
+//! The iPhone app names its networks too (2026-12-08, the user: "yes, add the mobile data standby on iPhone"): Wi-Fi,
+//! a cable and mobile data, so that a session goes on Wi-Fi with mobile data as its standby, as on Android. A socket on
+//! one of their addresses is bound to that network's interface ([`keep_on_network`]: `IP_BOUND_IF`), and each one's
+//! IPv6 address is the one the system itself sends from there. Before the app has named them, and on macOS, there
+//! are no IPv4 uplinks of this program's own (the session goes as the routes say) and the public IPv6 address offered
+//! is the one the system sends from ([`ipv6_uplinks`]).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -51,8 +55,9 @@ pub fn ipv6_uplinks(any: bool) -> Vec<Ipv6Addr> {
     }
 }
 
-/// One of this device's own networks as its system lists it (Android: Wi-Fi, Ethernet, mobile data; never a VPN):
-/// `handle` binds a socket to it (`Network.getNetworkHandle`), `addresses` are its own, the preferred first; `kind`
+/// One of this device's own networks as its system lists it (Android, iOS: Wi-Fi, Ethernet, mobile data; never a VPN):
+/// `handle` binds a socket to it (Android: `Network.getNetworkHandle`; iOS: the interface's index), `addresses` are
+/// its own, the preferred first; `kind`
 /// "wifi", "ethernet" or "mobile", and whether it is `metered` (paid by the byte), for the app to say which network a
 /// session is on ([`network_of`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,8 +72,8 @@ pub struct GivenNetwork {
 static GIVEN: std::sync::Mutex<Option<Vec<GivenNetwork>>> = std::sync::Mutex::new(None);
 
 /// The app's list of this device's own networks, in the order sessions prefer them: from now on they are its uplinks
-/// (Android, where an app cannot read the kernel's tables), and a socket on one of their addresses is bound to that
-/// network. Elsewhere the list is kept and not used.
+/// (Android, where an app cannot read the kernel's tables; iOS), and a socket on one of their addresses is bound to
+/// that network. Elsewhere the list is kept and not used.
 pub fn set_networks(networks: Vec<GivenNetwork>) {
     if let Ok(mut given) = GIVEN.lock() {
         *given = Some(networks);
@@ -105,11 +110,30 @@ fn given_v4(networks: &[GivenNetwork]) -> Vec<Ipv4Addr> {
 /// picks); `any` (tests): private (fc00::/7) ones too.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn given_v6(networks: &[GivenNetwork], any: bool) -> Vec<Ipv6Addr> {
+    choose_v6(networks, any, |_| None)
+}
+
+/// As [`given_v6`], each network's address being the one `sends_from` names for its handle when that is one of its
+/// own (iOS: the one the system sends from on that interface, a temporary one when there is one), else its first.
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", test)),
+    allow(dead_code)
+)]
+fn choose_v6(
+    networks: &[GivenNetwork],
+    any: bool,
+    sends_from: impl Fn(u64) -> Option<Ipv6Addr>,
+) -> Vec<Ipv6Addr> {
+    let wanted = |ip: Ipv6Addr| public_ipv6(ip) || (any && private_ipv6(ip));
     let mut found: Vec<Ipv6Addr> = Vec::new();
     for network in networks {
-        let first = network.addresses.iter().find_map(|ip| match ip {
-            IpAddr::V6(ip) if public_ipv6(*ip) || (any && private_ipv6(*ip)) => Some(*ip),
-            _ => None,
+        let routed = sends_from(network.handle)
+            .filter(|ip| wanted(*ip) && network.addresses.contains(&IpAddr::V6(*ip)));
+        let first = routed.or_else(|| {
+            network.addresses.iter().find_map(|ip| match ip {
+                IpAddr::V6(ip) if wanted(*ip) => Some(*ip),
+                _ => None,
+            })
         });
         if let Some(ip) = first
             && !found.contains(&ip)
@@ -118,6 +142,69 @@ fn given_v6(networks: &[GivenNetwork], any: bool) -> Vec<Ipv6Addr> {
         }
     }
     found
+}
+
+/// The interface (iOS: the named network's handle is its index) whose network has `ip`, if any.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn interface_of(networks: &[GivenNetwork], ip: IpAddr) -> Option<std::num::NonZeroU32> {
+    let network = networks
+        .iter()
+        .find(|network| network.addresses.contains(&ip))?;
+    std::num::NonZeroU32::new(u32::try_from(network.handle).ok()?)
+}
+
+/// Apple: `socket` sends and receives on interface `index` alone (`IP_BOUND_IF` / `IPV6_BOUND_IF`), whatever the
+/// routes say (with Wi-Fi up, the default route is Wi-Fi's: a socket on the mobile network's address would otherwise
+/// leave by Wi-Fi with an address Wi-Fi does not have).
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn bind_to_interface(
+    socket: &impl std::os::fd::AsFd,
+    index: std::num::NonZeroU32,
+    ipv6: bool,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (level, name) = if ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_BOUND_IF)
+    };
+    let value: libc::c_uint = index.get();
+    // SAFETY: a valid descriptor, and a pointer to a value of the length given, read during the call only.
+    let done = unsafe {
+        libc::setsockopt(
+            socket.as_fd().as_raw_fd(),
+            level,
+            name,
+            (&raw const value).cast(),
+            std::mem::size_of_val(&value) as libc::socklen_t,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Apple: the IPv6 address the system sends from on interface `index` (RFC 6724, as [`system_ipv6_source`]), None
+/// without an IPv6 route there or with only a link-local address (a Mac's awdl0). Nothing is sent.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+fn ipv6_source_on(index: std::num::NonZeroU32) -> Option<Ipv6Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    bind_to_interface(&socket, index, true).ok()?;
+    socket
+        .connect((Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1), 9))
+        .ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V6(address)
+            if !address.ip().is_unspecified() && !address.ip().is_unicast_link_local() =>
+        {
+            Some(*address.ip())
+        }
+        _ => None,
+    }
 }
 
 /// Android: binds `socket` to the named network that has `ip`, so it goes out of that network past a VPN or a proxy
@@ -151,16 +238,50 @@ pub(crate) fn keep_on_network(
     }
 }
 
+/// iOS: binds `socket` to the interface of the named network that has `ip`, so it goes out of that network whatever
+/// the routes say (mobile data while Wi-Fi is up). Nothing to do (Ok) when no named network has `ip`.
+#[cfg(target_os = "ios")]
+pub(crate) fn keep_on_network(socket: &impl std::os::fd::AsFd, ip: IpAddr) -> std::io::Result<()> {
+    match given().and_then(|networks| interface_of(&networks, ip)) {
+        Some(index) => bind_to_interface(socket, index, ip.is_ipv6()),
+        None => Ok(()),
+    }
+}
+
 /// Elsewhere: a socket bound to an address leaves through the card that has it.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn keep_on_network<S>(_socket: &S, _ip: IpAddr) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Elsewhere (iOS, macOS): no IPv4 uplinks of this program's own; the session goes as the routes say.
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+/// Elsewhere (macOS): no IPv4 uplinks of this program's own; the session goes as the routes say.
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "ios")))]
 pub fn uplinks() -> Vec<Ipv4Addr> {
     Vec::new()
+}
+
+/// iOS: the networks the app named (Wi-Fi, a cable, mobile data, in that order while Wi-Fi works); before it has,
+/// none: the session goes as the routes say.
+#[cfg(target_os = "ios")]
+pub fn uplinks() -> Vec<Ipv4Addr> {
+    given()
+        .map(|networks| given_v4(&networks))
+        .unwrap_or_default()
+}
+
+/// iOS: each named network's public IPv6 address, the one the system sends from there; before the app has named
+/// them, the one the system sends from on its default route.
+#[cfg(target_os = "ios")]
+pub fn ipv6_uplinks(any: bool) -> Vec<Ipv6Addr> {
+    match given() {
+        Some(networks) => choose_v6(&networks, any, |handle| {
+            ipv6_source_on(std::num::NonZeroU32::new(u32::try_from(handle).ok()?)?)
+        }),
+        None => system_ipv6_source()
+            .filter(|ip| public_ipv6(*ip) || (any && private_ipv6(*ip)))
+            .into_iter()
+            .collect(),
+    }
 }
 
 /// iOS and macOS (2026-12-07): the public IPv6 address the system itself sends from, on the network its IPv6 default
@@ -168,8 +289,8 @@ pub fn uplinks() -> Vec<Ipv4Addr> {
 /// deprecated; its temporary one when there is one). A phone on Wi-Fi offers its Wi-Fi's address, not its mobile
 /// data's, as its IPv4 does. Before, these offered none: an iPhone and a PC that both had public IPv6, their IPv4
 /// behind NATs, went through a relay while another program met directly over IPv6 (a user's report). `any` (tests):
-/// a private (fc00::/7) one too.
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+/// a private (fc00::/7) one too. (iOS: below, from the networks the app names.)
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "ios")))]
 pub fn ipv6_uplinks(any: bool) -> Vec<Ipv6Addr> {
     system_ipv6_source()
         .filter(|ip| public_ipv6(*ip) || (any && private_ipv6(*ip)))
@@ -459,6 +580,107 @@ mod tests {
             super::offered(tunnel, &uplinks, false),
             [Ipv4Addr::new(192, 168, 1, 7)]
         );
+    }
+
+    #[test]
+    fn an_iphone_s_networks_give_their_interfaces_and_sending_addresses() {
+        use super::GivenNetwork;
+        use std::net::{IpAddr, Ipv6Addr};
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let v6 = |text: &str| text.parse::<Ipv6Addr>().unwrap();
+        // As the iPhone app names them (PhoneNetworks.swift): the handle is the interface's index (en0 Wi-Fi 14,
+        // pdp_ip0 mobile data 2); getifaddrs lists the stable IPv6 address before the temporary one.
+        let wifi = GivenNetwork {
+            handle: 14,
+            addresses: vec![
+                ip("192.168.1.7"),
+                ip("2408:8207:2430:1a20:a8bb:ccff:fedd:eeff"),
+                ip("2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11"),
+            ],
+            kind: "wifi".into(),
+            metered: false,
+        };
+        let mobile = GivenNetwork {
+            handle: 2,
+            addresses: vec![ip("10.141.20.9"), ip("2409:8900::17")],
+            kind: "mobile".into(),
+            metered: true,
+        };
+        let networks = [wifi, mobile];
+        assert_eq!(
+            super::interface_of(&networks, ip("10.141.20.9")).map(|index| index.get()),
+            Some(2)
+        );
+        assert_eq!(
+            super::interface_of(&networks, ip("2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11"))
+                .map(|index| index.get()),
+            Some(14)
+        );
+        // Not one of theirs (a VPN's), or a handle that is no index: not bound.
+        assert_eq!(super::interface_of(&networks, ip("172.19.0.1")), None);
+        let odd = GivenNetwork {
+            handle: 0,
+            addresses: vec![ip("192.168.9.9")],
+            ..Default::default()
+        };
+        assert_eq!(super::interface_of(&[odd], ip("192.168.9.9")), None);
+        // The address the system sends from on each one (the temporary one on Wi-Fi), when it is one of its own.
+        let sends_from = |handle: u64| match handle {
+            14 => Some(v6("2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11")),
+            2 => Some(v6("2001:db8::1")),
+            _ => None,
+        };
+        assert_eq!(
+            super::choose_v6(&networks, false, sends_from),
+            [
+                v6("2408:8207:2430:1a20:91d4:2c1e:6f0a:3b11"),
+                v6("2409:8900::17")
+            ]
+        );
+        // Without it: each one's first public address.
+        assert_eq!(
+            super::choose_v6(&networks, false, |_| None),
+            [
+                v6("2408:8207:2430:1a20:a8bb:ccff:fedd:eeff"),
+                v6("2409:8900::17")
+            ]
+        );
+    }
+
+    /// Apple: a socket bound to an interface (IP_BOUND_IF, the iPhone's mobile data standby) sends there: on the
+    /// loopback, to a loopback address. The system's IPv6 source on each interface is an address of this machine, and
+    /// the one it sends from on its default route is among them.
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
+    #[test]
+    fn a_socket_bound_to_an_interface_sends_there() {
+        use std::num::NonZeroU32;
+        use std::time::Duration;
+        // SAFETY: a NUL-terminated name.
+        let lo0 = NonZeroU32::new(unsafe { libc::if_nametoindex(c"lo0".as_ptr()) }).unwrap();
+        let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let sender = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        super::bind_to_interface(&sender, lo0, false).unwrap();
+        sender
+            .send_to(b"q", receiver.local_addr().unwrap())
+            .unwrap();
+        let mut buffer = [0; 4];
+        assert_eq!(receiver.recv(&mut buffer).unwrap(), 1);
+        let ipv6 = std::net::UdpSocket::bind("[::]:0").unwrap();
+        super::bind_to_interface(&ipv6, lo0, true).unwrap();
+        let mut sources = Vec::new();
+        for index in (1..64).filter_map(NonZeroU32::new) {
+            if let Some(ip) = super::ipv6_source_on(index) {
+                std::net::UdpSocket::bind((ip, 0)).unwrap_or_else(|error| panic!("{ip}: {error}"));
+                println!("interface {index} sends IPv6 from {ip}");
+                sources.push(ip);
+            }
+        }
+        if let Some(ip) = super::system_ipv6_source() {
+            assert!(sources.contains(&ip), "{ip} not in {sources:?}");
+        }
     }
 
     #[test]
