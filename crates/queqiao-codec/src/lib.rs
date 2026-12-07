@@ -329,7 +329,8 @@ pub fn hevc_decode_caps(
 #[cfg(windows)]
 /// What H.265 this PC decodes (`hevc_decode_caps`), and in which codecs the decoders a session makes take recovery
 /// frames (`protocol::recovery` bits; `takes_recovery_frames`): H.264 through Windows' decoder on the GPU (unless a test
-/// forces another decoder), H.265 through Intel's, NVIDIA's or AMD's own (a session's first choices, in that order).
+/// forces another decoder), H.265 through Intel's or NVIDIA's own (a session's first choices, in that order, before
+/// AMD's, which does not take them).
 pub fn decode_caps(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
@@ -343,12 +344,15 @@ pub fn decode_caps(
         DecoderChoice::Auto | DecoderChoice::Hardware
     ) && decodes_profile(device, D3D11_DECODER_PROFILE_H264_VLD_NOFGT);
     let h264 = if h264 { recovery::H264 } else { 0 };
-    // Intel's, NVIDIA's or AMD's decoder, whichever this GPU has.
-    let caps = vpl_decode::hevc_caps(device, context)
-        | nvdec::hevc_caps(device)
-        | amf_decode::hevc_caps(device, context);
-    if caps != 0 {
-        return (caps, h264 | recovery::H265);
+    // Intel's, NVIDIA's or AMD's decoder, whichever this GPU has (tried in that order); recovery frames in H.265 only
+    // through the first two (recovery.rs).
+    let ours = vpl_decode::hevc_caps(device, context) | nvdec::hevc_caps(device);
+    if ours != 0 {
+        return (ours, h264 | recovery::H265);
+    }
+    let amd = amf_decode::hevc_caps(device, context);
+    if amd != 0 {
+        return (amd, h264);
     }
     let windows = decodes_profile(device, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN)
         && mf_decode::has_decoder(VideoCodec::H265);
