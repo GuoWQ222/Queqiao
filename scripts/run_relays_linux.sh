@@ -155,10 +155,12 @@ check "$out/viewer_choice.txt" "only the relay is offered (always through a rela
 check "$out/viewer_choice.txt" "relayed through 127.0.0.1:$turn2 (r2) to " "choice: relayed through r2"
 check "$out/viewer_choice.txt" "RESULT PASS" "choice: the session passed"
 
-# 3. r1 frozen: both ends fall back to r2 while gathering (the agent's report, written when it ends, is checked last).
+# 3. r1 frozen: neither end gets an answer from it when they measure the relays, so the account server gives r2 first
+# and r1 after it (relays.rs pair_rtt, since 2026-12-01; the ends no longer need to fall back to r2 while gathering).
+# The agent's report, written when it ends, is checked last.
 kill -STOP "$pid_r1"
 session 2
-check "$out/viewer2.txt" "asking 127.0.0.1:$turn2 too" "session 2: the viewer asked r2 when r1 did not answer"
+check "$out/server.txt" "relays for a viewer session: r2 ([0-9]*+? ms), r1 (?+? ms)" "session 2: r2 first, r1 (no answer) after it"
 check "$out/viewer2.txt" "relayed through 127.0.0.1:$turn2" "session 2: the viewer relayed through r2"
 kill -CONT "$pid_r1"
 
@@ -173,7 +175,9 @@ absent "$out/viewer3.txt" "asking 127.0.0.1:$turn2 too" "session 3: r1 is not as
 # The agent ends after its three sessions: the same relays at its end (r1 only in the first session).
 for _ in $(seq 60); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
 check "$out/agent.txt" "relayed through 127.0.0.1:$turn1" "the agent relayed session 1 through r1"
-check "$out/agent.txt" "asking 127.0.0.1:$turn2 too" "the agent asked r2 when r1 did not answer"
+[ "$(grep -c "relayed through 127.0.0.1:$turn1" "$out/agent.txt")" -eq 1 ] \
+    && echo "STEP_PASS the agent used r1 only in session 1" \
+    || { echo "STEP_FAIL the agent used r1 only in session 1"; failed="$failed agent-r1"; }
 [ "$(grep -c "relayed through 127.0.0.1:$turn2" "$out/agent.txt")" -ge 2 ] \
     && echo "STEP_PASS the agent relayed sessions 2 and 3 through r2" \
     || { echo "STEP_FAIL the agent relayed sessions 2 and 3 through r2"; failed="$failed agent-r2"; }
