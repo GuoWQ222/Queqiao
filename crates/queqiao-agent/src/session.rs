@@ -3055,7 +3055,7 @@ fn session_with(
                             // a locked one too).
                             match speakers_before.take() {
                                 Some(before) => {
-                                    let _ = queqiao_audio::set_mute(device, before);
+                                    let _ = queqiao_audio::restore_mute(device, before);
                                     "that PC's speakers play again".to_string()
                                 }
                                 None => {
@@ -5529,7 +5529,7 @@ fn session_with(
     // they stay muted.
     if let Some(before) = speakers_before.take() {
         if restore_speakers_after {
-            let restored = queqiao_audio::set_mute(options.sound_device.as_deref(), before);
+            let restored = queqiao_audio::restore_mute(options.sound_device.as_deref(), before);
             lines.push(format!(
                 "speakers: put back (muted: {before}){}",
                 if restored.is_ok() { "" } else { " - failed" }

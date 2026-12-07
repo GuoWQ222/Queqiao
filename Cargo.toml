@@ -19,6 +19,8 @@ queqiao-display = { path = "crates/queqiao-display" }
 queqiao-input = { path = "crates/queqiao-input" }
 queqiao-transport = { path = "crates/queqiao-transport" }
 windows = "0.62"
+# #[implement] (COM objects of our own, such as an audio activation handler) expands to windows_core paths.
+windows-core = "0.62"
 queqiao-account = { path = "crates/queqiao-account" }
 queqiao-audio = { path = "crates/queqiao-audio" }
 queqiao-files = { path = "crates/queqiao-files" }

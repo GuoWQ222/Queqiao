@@ -347,6 +347,11 @@ pub fn leave_muted(device: Option<&str>) -> Result<(), String> {
     set_mute(device, true).map(|_| ())
 }
 
+/// Ends a session's mute: the output back to `muted`, how it was before the session muted it.
+pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
+    set_mute(device, muted).map(|_| ())
+}
+
 /// Queqiao's own virtual microphone (drivers/queqiao-mac-mic), when installed: what is played into its hidden feed
 /// (by UID) comes out of the microphone programs see.
 pub fn virtual_microphone() -> Option<VirtualMicrophone> {

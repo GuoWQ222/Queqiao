@@ -43,7 +43,7 @@ pub use coreaudio::{
     MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID, SoundRound,
     mac_default_output, mac_sound_round,
 };
-pub use device::{leave_muted, render_devices, set_mute};
+pub use device::{leave_muted, render_devices, restore_mute, set_mute};
 #[cfg(target_os = "macos")]
 pub use sck_sound::SoundCounts;
 
@@ -869,5 +869,73 @@ mod mute_measurement {
         device::set_mute(Some(&device), false).expect("unmute");
         let after = loudness(&device, 1.0);
         println!("MUTE_MEASUREMENT before {before:.4} muted {muted:.4} after {after:.4}");
+    }
+
+    /// The level (RMS) of what `stream` captures for `seconds`, and how many samples came.
+    #[cfg(windows)]
+    fn level(stream: &device::Stream, seconds: f32) -> (f32, usize) {
+        let (mut sum, mut count) = (0f64, 0usize);
+        let mut fresh = Vec::new();
+        let until = Instant::now() + Duration::from_secs_f32(seconds);
+        while Instant::now() < until {
+            stream.read(&mut fresh).expect("read");
+            for sample in &fresh {
+                sum += f64::from(*sample) * f64::from(*sample);
+            }
+            count += fresh.len();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rms = if count == 0 {
+            0.0
+        } else {
+            (sum / count as f64).sqrt() as f32
+        };
+        (rms, count)
+    }
+
+    /// Measurement on a real PC, run by hand in its person's session (`cargo test -p queqiao-audio --release --
+    /// --ignored --nocapture programs_while_muted`; nothing is heard): the default output muted, the test tone
+    /// played into it, what its own loopback and the programs' sound (process loopback) get, and what a capture of
+    /// the default output takes while muted here (all but this process: no tone). The mute is put back however it
+    /// ends. 2026-12-07 on a laptop's Realtek speakers: output loopback 0.0000, programs 0.17 (the tone's level).
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn programs_while_muted() {
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                let _ = device::restore_mute(None, self.0);
+            }
+        }
+        let _com = device::Com::init();
+        let before = device::set_mute(None, true).expect("mute");
+        let _put_back = PutBack(before);
+        let tone = Tone::start(None, TEST_TONE_HZ).expect("tone");
+        std::thread::sleep(Duration::from_millis(300));
+        let output = device::Stream::output_loopback(None).expect("output loopback");
+        let (own, own_count) = level(&output, 1.0);
+        drop(output);
+        let only_me =
+            device::Stream::programs(std::process::id(), true).map(|stream| level(&stream, 1.0));
+        let mut other = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 6 127.0.0.1 > nul"])
+            .spawn()
+            .expect("a process that plays nothing");
+        let all_but = device::Stream::programs(other.id(), false).map(|stream| level(&stream, 1.0));
+        let _ = other.kill();
+        let _ = other.wait();
+        let capture = device::Stream::loopback(None).expect("capture");
+        let (taken, taken_count) = level(&capture, 1.0);
+        let name = capture.name.clone();
+        drop(capture);
+        drop(tone);
+        println!("PROBE muted before: {before}");
+        println!("PROBE output loopback: {own:.4} ({own_count} samples)");
+        println!("PROBE programs, this process only: {only_me:?}");
+        println!("PROBE programs, all but another process: {all_but:?}");
+        println!(
+            "PROBE capture while muted here: {taken:.4} ({taken_count} samples) from '{name}'"
+        );
     }
 }

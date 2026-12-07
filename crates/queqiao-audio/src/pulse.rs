@@ -470,6 +470,11 @@ pub fn set_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
     moved.map(|()| false)
 }
 
+/// Ends a session's mute: the output back to `muted`, how it was before the session muted it.
+pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
+    set_mute(device, muted).map(|_| ())
+}
+
 /// Ends a session's mute but leaves the speakers muted the person's own way (`set-sink-mute`, which their volume
 /// control undoes): while muted from a session the sound only went to a null sink, for its capture, and that sink,
 /// the moved streams and the changed default output must not outlive the session. The real sink is muted first, so
