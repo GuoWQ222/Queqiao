@@ -302,6 +302,12 @@ object QIcons {
         lineTo(18f, 9.5f)
     }
 
+    val ChevronUp = icon("chevron_up") {
+        moveTo(6f, 14.5f)
+        lineTo(12f, 8.5f)
+        lineTo(18f, 14.5f)
+    }
+
     val Close = icon("close") {
         moveTo(6.5f, 6.5f)
         lineTo(17.5f, 17.5f)

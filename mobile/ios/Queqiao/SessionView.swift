@@ -52,6 +52,12 @@ struct KeptChoices {
     var mode: RemoteScreenView.Mode { store.string(forKey: "mode") == "mouse" ? .mouse : .touch }
     var phoneMuted: Bool { store.bool(forKey: "phoneMuted") }
     var speakersMuted: Bool { store.bool(forKey: "speakersMuted") }
+    /// The PC's monitors dark for anyone there (the privacy screen), kept for this PC only, as the desktop viewer keeps
+    /// it: dark again from its next session's first picture, never carried to another PC (a user's report,
+    /// 2026-12-07: it had to be turned on again at every session).
+    var privacy: Bool { store.bool(forKey: mine("privacy")) }
+
+    func privacy(_ on: Bool) { store.set(on, forKey: mine("privacy")) }
     var quality: String { store.string(forKey: mine("quality")) ?? store.string(forKey: "quality") ?? "balanced" }
     var fps: Int { int(mine("fps")) ?? int("fps") ?? 60 }
     var resolution: Int { int(mine("resolution")) ?? int("resolution") ?? 0 }
@@ -208,6 +214,7 @@ struct SessionView: View {
         _mode = State(initialValue: kept.mode)
         _muted = State(initialValue: kept.phoneMuted)
         _speakersMuted = State(initialValue: kept.speakersMuted)
+        _privacy = State(initialValue: kept.privacy)
         _quality = State(initialValue: kept.quality)
         _fps = State(initialValue: kept.fps)
         _resolution = State(initialValue: kept.resolution)
@@ -243,6 +250,7 @@ struct SessionView: View {
         }
         if maxBitrate != 0 { engine.maxBitrate(maxBitrate) }
         if speakersMuted { engine.muteSpeakers(true) }
+        if privacy { engine.remote("privacy_on") }
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if kept.superOn { superScreen(true) }
         let (zoom, at) = kept.zoom
@@ -1374,9 +1382,10 @@ struct SessionView: View {
     private var securityPage: some View {
         VStack(spacing: 0) {
             QSwitchRow(title: "Privacy screen",
-                       caption: "The PC's monitors go dark for anyone there; you still see the picture",
+                       caption: "The PC's monitors go dark for anyone there; you still see the picture. Kept for this PC",
                        isOn: Binding(get: { privacy }, set: { on in
                            privacy = on
+                           KeptChoices(pc: device.id).privacy(on)
                            engine.remote(on ? "privacy_on" : "privacy_off")
                        }),
                        id: "privacy_switch")

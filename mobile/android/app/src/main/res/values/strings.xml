@@ -132,6 +132,10 @@
     <string name="balanced">Balanced</string>
     <string name="sharp">Sharp</string>
     <string name="screen_n">Screen %1$d</string>
+    <string name="screen_of">Screen %1$d of %2$d</string>
+    <string name="next_screen">Next screen</string>
+    <string name="previous_screen">Previous screen</string>
+    <string name="rail_swipe_hint">Swipe here to switch screens</string>
     <!-- One device controls a PC at a time (the user, 2026-11-26). -->
     <string name="being_controlled">Being controlled</string>
     <string name="controlled_text">A device on your account is currently controlling this computer.</string>
@@ -206,7 +210,7 @@
     <string name="exit_memory">was closed by Android for lack of memory</string>
     <string name="data_now">Data now: about %1$d MB a minute</string>
     <string name="screens_label">Screens</string>
-    <string name="caption_privacy">The PC\'s monitors go dark for anyone there; you still see the picture</string>
+    <string name="caption_privacy">The PC\'s monitors go dark for anyone there; you still see the picture. Kept for this PC</string>
     <string name="mute_pc_speakers">Mute the PC\'s speakers</string>
     <string name="caption_mute">Its sound still plays here</string>
     <string name="lock_now">Lock the PC now</string>
@@ -246,6 +250,7 @@
     <string name="guide_two_fingers">Two fingers - scroll, pinch to zoom</string>
     <string name="guide_zoomed">Zoomed in - drag to move the picture; hold, then drag, to drag</string>
     <string name="guide_mouse">Mouse mode - move the pointer like a touchpad, tap to click, hold to drag</string>
+    <string name="guide_rail_swipe">Several screens - on its side, swipe the bar up for the next screen, down for the one before</string>
     <string name="guide_next">Next</string>
     <string name="guide_done">Got it</string>
     <string name="page_display">Image quality</string>

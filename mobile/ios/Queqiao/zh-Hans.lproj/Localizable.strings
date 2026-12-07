@@ -84,7 +84,7 @@
 "PC's own" = "电脑原始";
 "Data now: about %lld MB a minute" = "当前流量：约每分钟 %lld MB";
 "Screens" = "屏幕";
-"The PC's monitors go dark for anyone there; you still see the picture" = "电脑本地显示器变黑，你仍能看到画面";
+"The PC's monitors go dark for anyone there; you still see the picture. Kept for this PC" = "电脑本地显示器变黑，你仍能看到画面。这台电脑下次连接时仍会开启";
 "Mute the PC's speakers" = "电脑扬声器静音";
 "Its sound still plays here" = "声音仍在手机上播放";
 "Lock the PC now" = "立即锁定电脑";

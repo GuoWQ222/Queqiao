@@ -74,6 +74,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /*
@@ -149,8 +153,18 @@ class SessionChoices(context: Context, private val pc: String) {
     var phoneSound by mutableStateOf(prefs.getBoolean(PHONE_SOUND, true))
     /** The PC's own speakers are muted for the session (kept: muted again in the next one). */
     var pcMuted by mutableStateOf(prefs.getBoolean(PC_MUTED, false))
-    /** The PC's monitors are dark for anyone there. */
-    var privacy by mutableStateOf(false)
+    /**
+     * The PC's monitors are dark for anyone there (the privacy screen). Kept for this PC only, as the desktop viewer
+     * keeps it: dark again from its next session's first picture, and never carried to another PC (a user's report,
+     * 2026-12-07: it had to be turned on again at every session).
+     */
+    var privacy by mutableStateOf(prefs.getBoolean(mine(PRIVACY), false))
+        private set
+
+    fun privacy(on: Boolean) {
+        privacy = on
+        prefs.edit().putBoolean(mine(PRIVACY), on).apply()
+    }
     // The picture's choices, kept for the next sessions (the user, 2026-12-02: "Queqiao should retain the values the
     // user selected next time when they connect"); sent to the PC with the first picture ([SessionActions.sendKept]).
     var quality by mutableStateOf(prefs.getString(mine(QUALITY), null) ?: prefs.getString(QUALITY, null) ?: "balanced")
@@ -288,6 +302,9 @@ class SessionChoices(context: Context, private val pc: String) {
     var showFigures by mutableStateOf(prefs.getBoolean(SHOW_FIGURES, false))
         private set
     val guideSeen: Boolean get() = prefs.getBoolean(GUIDE_SEEN, false)
+    /** Whether the hint that a swipe along the landscape rail switches screens was shown (once, or swiped already). */
+    var railSwipeSeen by mutableStateOf(prefs.getBoolean(RAIL_SWIPE_SEEN, false))
+        private set
 
     fun hideRail(hidden: Boolean) {
         railHidden = hidden
@@ -308,6 +325,12 @@ class SessionChoices(context: Context, private val pc: String) {
 
     fun guideDone() = prefs.edit().putBoolean(GUIDE_SEEN, true).apply()
 
+    fun railSwipeDone() {
+        if (railSwipeSeen) return
+        railSwipeSeen = true
+        prefs.edit().putBoolean(RAIL_SWIPE_SEEN, true).apply()
+    }
+
     companion object {
         private const val RAIL_HIDDEN = "rail_hidden"
         private const val SHOW_FIGURES = "show_figures"
@@ -320,6 +343,7 @@ class SessionChoices(context: Context, private val pc: String) {
         private const val VIRTUAL_MOUSE = "virtual_mouse"
         private const val PHONE_SOUND = "phone_sound"
         private const val PC_MUTED = "pc_muted"
+        private const val PRIVACY = "privacy"
         private const val QUALITY = "quality"
         private const val FPS = "fps"
         const val RESOLUTION = "resolution"
@@ -341,6 +365,8 @@ class SessionChoices(context: Context, private val pc: String) {
         val SENSITIVITIES = listOf(0.5f, 1f, 1.6f, 2.5f)
         /** Set by the session test too, so the guide never covers what it checks. */
         const val GUIDE_SEEN = "guide_seen"
+        /** The rail's swipe hint shown ([railSwipeSeen]); set by the session test too. */
+        const val RAIL_SWIPE_SEEN = "rail_swipe_seen"
         /** The tab's places ([TabPlace.saved]); the session test starts from the default ones. */
         const val TAB_PORTRAIT = "rail_tab_portrait"
         const val TAB_LANDSCAPE = "rail_tab_landscape"
@@ -433,8 +459,8 @@ class SessionActions(
 
     /**
      * The choices kept from the last sessions, sent once the first picture is here: those that differ from what a
-     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on, no Super
-     * Screen, the whole picture). A picture size whose last trial failed ([SessionChoices.sizeTrial]) is not asked for
+     * session starts with (the PC's own size, 60 fps, balanced, the quality's bitrate, its speakers on, its screens
+     * lit, no Super Screen, the whole picture). A picture size whose last trial failed ([SessionChoices.sizeTrial]) is not asked for
      * again: the PC's own size, and the person is told why (with how the app ended, when Android says).
      */
     fun sendKept() {
@@ -457,6 +483,7 @@ class SessionActions(
         }
         if (choices.maxBitrate != 0) engine.command(org.json.JSONObject().put("max_bitrate", choices.maxBitrate))
         if (choices.pcMuted) engine.muteSpeakers(true)
+        if (choices.privacy) engine.remote("privacy_on")
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if (choices.superScreenOn) superScreen(true)
         val (zoom, cx, cy) = choices.zoom
@@ -464,7 +491,7 @@ class SessionActions(
     }
 
     fun privacy(on: Boolean) {
-        choices.privacy = on
+        choices.privacy(on)
         engine.remote(if (on) "privacy_on" else "privacy_off")
     }
 
@@ -548,6 +575,9 @@ class SessionActions(
     }
 
     fun screen(n: Int) = engine.showScreen(n)
+
+    /** That PC's screens as it last told them (the one shown among them). */
+    val screens: StateFlow<Screens> get() = engine.screens
 
     /**
      * Super Screen on: a virtual screen on the PC of this phone's own resolution as it is now, held on its side (long
@@ -641,9 +671,11 @@ fun QuickRail(
         }
     }
     if (landscape) {
-        LandscapeRail(modifier) {
-            items()
-            hide()
+        SwipingRail(choices, actions, modifier) { railModifier ->
+            LandscapeRail(railModifier) {
+                items()
+                hide()
+            }
         }
     } else {
         Row(
@@ -661,6 +693,108 @@ fun QuickRail(
         }
     }
 }
+
+/**
+ * The landscape rail switching that PC's screens with a swipe along it ([RailSwipe]; a user's request, 2026-12-07),
+ * whatever the input mode. While the finger moves, a label beside the rail names the screen it would show; gold once the
+ * swipe is far enough. Let go there, or flicked, that screen shows and the label stays a moment. With one screen the rail
+ * is as before. The first time the rail shows with several screens, a hint says so (once). TalkBack offers the same as
+ * the rail's actions (next and previous screen).
+ */
+@Composable
+private fun SwipingRail(
+    choices: SessionChoices,
+    actions: SessionActions,
+    modifier: Modifier,
+    rail: @Composable (Modifier) -> Unit,
+) {
+    val screens by actions.screens.collectAsState()
+    val count = screens.count
+    // The screen asked for and not yet told back by that PC: the next swipe goes on from it.
+    var asked by remember { mutableStateOf<Int?>(null) }
+    androidx.compose.runtime.LaunchedEffect(screens) { asked = null }
+    val current = asked ?: screens.current
+    // The swipe going on (how far), and the label left after one (the screen shown, until it goes).
+    var swipe by remember { mutableStateOf<Float?>(null) }
+    var shown by remember { mutableStateOf<Int?>(null) }
+    var shownAt by remember { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(shownAt) {
+        if (shownAt != 0L) {
+            kotlinx.coroutines.delay(LABEL_STAYS_MS)
+            shown = null
+        }
+    }
+    var hint by remember { mutableStateOf(false) }
+    val several = count > 1
+    androidx.compose.runtime.LaunchedEffect(several, choices.railSwipeSeen) {
+        if (several && !choices.railSwipeSeen) {
+            hint = true
+            kotlinx.coroutines.delay(HINT_STAYS_MS)
+            hint = false
+            choices.railSwipeDone()
+        }
+    }
+    val density = LocalDensity.current
+    val distance = with(density) { RailSwipe.DISTANCE.toPx() }
+    val fling = with(density) { RailSwipe.FLING.toPx() }
+    fun show(target: Int) {
+        asked = target
+        actions.screen(target)
+        shown = target
+        shownAt = System.nanoTime()
+        hint = false
+        choices.railSwipeDone()
+    }
+    val next = stringResource(R.string.next_screen)
+    val previous = stringResource(R.string.previous_screen)
+    // Read by the swipe as it is now (its callbacks are made once).
+    val ended by rememberUpdatedState { dy: Float, velocity: Float ->
+        swipe = null
+        RailSwipe.target(current, count, dy, velocity, distance, fling)?.let(::show)
+    }
+    val railModifier = Modifier
+        .screenSwipe(
+            enabled = several,
+            onDrag = { swipe = it },
+            onEnd = { dy, velocity -> ended(dy, velocity) },
+        )
+        .semantics {
+            if (several) {
+                customActions = listOf(
+                    CustomAccessibilityAction(next) { show(Math.floorMod(current + 1, count)); true },
+                    CustomAccessibilityAction(previous) { show(Math.floorMod(current - 1, count)); true },
+                )
+            }
+        }
+    androidx.compose.runtime.LaunchedEffect(several) { if (!several) swipe = null }
+    Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+        val moving = swipe
+        when {
+            moving != null && several -> {
+                val target = RailSwipe.target(current, count, moving, 0f, distance, fling)
+                val up = moving < 0
+                val named = target ?: Math.floorMod(current + if (up) 1 else -1, count)
+                RailSwipeLabel(
+                    stringResource(R.string.screen_of, named + 1, count), strong = target != null, up = up,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
+            shown != null -> RailSwipeLabel(
+                stringResource(R.string.screen_of, (shown ?: 0) + 1, count), strong = true, up = null,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            hint -> RailSwipeLabel(
+                stringResource(R.string.rail_swipe_hint), strong = false, up = null,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+        }
+        rail(railModifier)
+    }
+}
+
+/** How long the label stays after a swipe switched screens, and the one-time hint. */
+private const val LABEL_STAYS_MS = 1200L
+private const val HINT_STAYS_MS = 4000L
 
 /**
  * The rail on the screen's right in landscape: its buttons RAIL wide, inside the safe area of its own edge (the right,
@@ -1681,7 +1815,7 @@ fun GestureGuide(onDone: () -> Unit) {
                 val lines = if (step == 0) {
                     listOf(R.string.guide_tap, R.string.guide_hold, R.string.guide_drag, R.string.guide_two_tap)
                 } else {
-                    listOf(R.string.guide_two_fingers, R.string.guide_zoomed, R.string.guide_mouse)
+                    listOf(R.string.guide_two_fingers, R.string.guide_zoomed, R.string.guide_mouse, R.string.guide_rail_swipe)
                 }
                 lines.forEach { line ->
                     Row {
