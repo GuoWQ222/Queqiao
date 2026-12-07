@@ -38,7 +38,7 @@ use objc2_core_foundation::{CFRetained, CFString};
 
 use crate::ring::{Resampler, Ring};
 use crate::sck_sound::{SoundCounts, SystemSound};
-use crate::{CHANNELS, SAMPLE_RATE, VirtualMicrophone};
+use crate::{CHANNELS, DefaultMicrophone, MicrophoneUsers, SAMPLE_RATE, VirtualMicrophone};
 
 /// The UID of the virtual microphone's feed (an output device hidden from every list): what is played into it comes
 /// out of the microphone (drivers/queqiao-mac-mic).
@@ -71,6 +71,7 @@ const DEFAULT_OUTPUT: u32 = code(b"dOut");
 const DEFAULT_INPUT: u32 = code(b"dIn ");
 const UID_TO_DEVICE: u32 = code(b"uidd");
 const NAME: u32 = code(b"lnam");
+const DEVICE_UID: u32 = code(b"uid ");
 const STREAMS: u32 = code(b"stm#");
 const ALIVE: u32 = code(b"livn");
 const MUTE: u32 = code(b"mute");
@@ -182,7 +183,17 @@ fn read_ids(object: AudioObjectID, at: AudioObjectPropertyAddress) -> Vec<AudioO
 
 /// An object's name.
 fn name_of(object: AudioObjectID) -> Option<String> {
-    let at = address(NAME, GLOBAL, MAIN);
+    string_of(object, NAME)
+}
+
+/// A device's UID: the same after a restart, unlike its id.
+fn uid_of(device: AudioObjectID) -> Option<String> {
+    string_of(device, DEVICE_UID)
+}
+
+/// A property that is a string.
+fn string_of(object: AudioObjectID, selector: u32) -> Option<String> {
+    let at = address(selector, GLOBAL, MAIN);
     let mut name: *const CFString = std::ptr::null();
     let mut size = size_of::<*const CFString>() as u32;
     let status = unsafe {
@@ -360,6 +371,56 @@ pub fn virtual_microphone() -> Option<VirtualMicrophone> {
     Some(VirtualMicrophone {
         speaker: MICROPHONE_FEED_UID.to_string(),
         microphone: name_of(microphone).unwrap_or_else(|| MICROPHONE_NAME.to_string()),
+    })
+}
+
+/// Makes the input named like `name` (the virtual microphone) the default microphone; returns what it changed (one
+/// role, 0, by the devices' UIDs).
+pub fn make_default_microphone(name: &str) -> Result<DefaultMicrophone, String> {
+    let (device, found) = find(name, INPUT)?;
+    let ours = uid_of(device).ok_or_else(|| format!("{found} has no UID"))?;
+    let before = default_device(INPUT).ok().map(|(device, _)| device);
+    let mut made = DefaultMicrophone {
+        ours,
+        before: Vec::new(),
+    };
+    if before == Some(device) {
+        return Ok(made);
+    }
+    write(SYSTEM, address(DEFAULT_INPUT, GLOBAL, MAIN), &device)?;
+    made.before
+        .extend(before.and_then(uid_of).map(|before| (0, before)));
+    Ok(made)
+}
+
+/// Puts the default microphone back as it was before [`make_default_microphone`], if ours is still the default (one
+/// the person chose since stays); returns how many roles went back (0 or 1).
+pub fn put_back_default_microphone(made: &DefaultMicrophone) -> Result<usize, String> {
+    let Some((_, before)) = made.before.first() else {
+        return Ok(0);
+    };
+    let now = default_device(INPUT)
+        .ok()
+        .and_then(|(device, _)| uid_of(device));
+    if now.as_deref() != Some(made.ours.as_str()) {
+        return Ok(0);
+    }
+    let device = device_by_uid(before).ok_or_else(|| format!("no microphone {before}"))?;
+    write(SYSTEM, address(DEFAULT_INPUT, GLOBAL, MAIN), &device).map(|()| 1)
+}
+
+/// Who records: macOS says only whether a device records somewhere, not who (so a program's name is empty), and on
+/// other microphones not even that reliably for people (Siri and the system listen there too), so only ours is told.
+pub fn microphone_users(ours: &str) -> Result<MicrophoneUsers, String> {
+    let (device, _) = find(ours, INPUT)?;
+    let running = read::<u32>(device, address(RUNNING_SOMEWHERE, GLOBAL, MAIN)).unwrap_or(0) != 0;
+    Ok(MicrophoneUsers {
+        listening: if running {
+            vec![String::new()]
+        } else {
+            Vec::new()
+        },
+        elsewhere: Vec::new(),
     })
 }
 

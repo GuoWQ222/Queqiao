@@ -19,22 +19,30 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, DEVICE_STATE_ACTIVE,
-    EDataFlow, IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-    IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateActive,
+    DEVICE_STATE_ACTIVE, EDataFlow, ERole, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, IAudioRenderClient, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-    WAVEFORMATEX, eCapture, eConsole, eRender,
+    WAVEFORMATEX, eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{
     BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, STGM_READ,
 };
-use windows::Win32::System::Threading::CreateEventW;
+use windows::Win32::System::Threading::{
+    CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{HRESULT, IUnknown, Interface, implement};
+use windows::core::{
+    GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, implement, interface,
+};
+
+use crate::{DefaultMicrophone, MicrophoneUsers};
 
 use crate::{CHANNELS, SAMPLE_RATE};
 
@@ -476,5 +484,375 @@ fn device_id(device: &IMMDevice) -> String {
             text
         }
         Err(_) => String::new(),
+    }
+}
+
+// The viewer's microphone as this PC's default microphone, and who records (microphone_use.rs).
+
+/// Windows' audio policy: the interface its own sound settings choose a default device with. It is in no SDK header
+/// (its place and methods have been the same since Windows 7, as every program that sets a default device uses it).
+/// Only `SetDefaultEndpoint` is called; the others hold their places in it.
+// Its methods keep Windows' names (as the SDK's interfaces do); only SetDefaultEndpoint is called, the others keep
+// their places.
+#[allow(non_snake_case, dead_code)]
+mod policy {
+    use super::{ERole, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, WAVEFORMATEX, interface};
+
+    #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+    pub unsafe trait IPolicyConfig: IUnknown {
+        fn GetMixFormat(&self, device: PCWSTR, format: *mut *mut WAVEFORMATEX) -> HRESULT;
+        fn GetDeviceFormat(
+            &self,
+            device: PCWSTR,
+            default: i32,
+            format: *mut *mut WAVEFORMATEX,
+        ) -> HRESULT;
+        fn ResetDeviceFormat(&self, device: PCWSTR) -> HRESULT;
+        fn SetDeviceFormat(
+            &self,
+            device: PCWSTR,
+            endpoint: *const WAVEFORMATEX,
+            mix: *const WAVEFORMATEX,
+        ) -> HRESULT;
+        fn GetProcessingPeriod(
+            &self,
+            device: PCWSTR,
+            default: i32,
+            period: *mut i64,
+            minimum: *mut i64,
+        ) -> HRESULT;
+        fn SetProcessingPeriod(&self, device: PCWSTR, period: *const i64) -> HRESULT;
+        fn GetShareMode(&self, device: PCWSTR, mode: *mut std::ffi::c_void) -> HRESULT;
+        fn SetShareMode(&self, device: PCWSTR, mode: *const std::ffi::c_void) -> HRESULT;
+        fn GetPropertyValue(
+            &self,
+            device: PCWSTR,
+            effects: i32,
+            key: *const std::ffi::c_void,
+            value: *mut std::ffi::c_void,
+        ) -> HRESULT;
+        fn SetPropertyValue(
+            &self,
+            device: PCWSTR,
+            effects: i32,
+            key: *const std::ffi::c_void,
+            value: *const std::ffi::c_void,
+        ) -> HRESULT;
+        pub fn SetDefaultEndpoint(&self, device: PCWSTR, role: ERole) -> HRESULT;
+        fn SetEndpointVisibility(&self, device: PCWSTR, visible: i32) -> HRESULT;
+    }
+}
+use policy::IPolicyConfig;
+
+/// The class that gives `IPolicyConfig`.
+const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// Windows keeps a default microphone for each role: programs in general, media, and calls (Teams, Zoom, WeChat
+/// often take the one for calls). The index is the role's number in a `DefaultMicrophone`.
+const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
+
+fn policy_config() -> Result<IPolicyConfig, String> {
+    unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }.map_err(|e| {
+        format!(
+            "Windows' default devices cannot be changed ({})",
+            e.message()
+        )
+    })
+}
+
+fn set_default(policy: &IPolicyConfig, id: &str, role: ERole) -> Result<(), String> {
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { policy.SetDefaultEndpoint(PCWSTR(wide.as_ptr()), role) }
+        .ok()
+        .map_err(|e| e.message())
+}
+
+fn default_capture_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> Option<String> {
+    unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, role) }
+        .ok()
+        .map(|device| device_id(&device))
+}
+
+/// Makes the microphone `name` (the virtual microphone) this PC's default microphone in each of Windows' roles;
+/// returns what it changed, to put back. Nothing is left half done: on a failure the roles already changed go back.
+pub fn make_default_microphone(name: &str) -> Result<DefaultMicrophone, String> {
+    let _com = Com::init();
+    let (device, found) = find_device(eCapture, Some(name))?;
+    let ours = device_id(&device);
+    let enumerator = enumerator()?;
+    let policy = policy_config()?;
+    let mut made = DefaultMicrophone {
+        ours: ours.clone(),
+        before: Vec::new(),
+    };
+    // Every role's default read before any is changed: Windows moves the multimedia role along with the console one
+    // (seen on Windows 11, 2026-12-07), which read after it would already be ours and never go back.
+    let before: Vec<Option<String>> = ROLES
+        .iter()
+        .map(|role| default_capture_id(&enumerator, *role))
+        .collect();
+    for (index, (role, before)) in ROLES.into_iter().zip(before).enumerate() {
+        if before.as_deref() == Some(ours.as_str()) {
+            continue;
+        }
+        // A role without a default before (no microphone at all) has nothing to go back to.
+        if let Some(before) = before {
+            made.before.push((index as u8, before));
+        }
+        if let Err(error) = set_default(&policy, &ours, role) {
+            let _ = put_back_default_microphone(&made);
+            return Err(format!("{found}: {error}"));
+        }
+    }
+    Ok(made)
+}
+
+/// Puts back what [`make_default_microphone`] changed, in each role where the virtual microphone is still the default
+/// (a microphone the person chose since stays); returns how many roles went back.
+pub fn put_back_default_microphone(made: &DefaultMicrophone) -> Result<usize, String> {
+    let _com = Com::init();
+    let enumerator = enumerator()?;
+    let policy = policy_config()?;
+    let mut back = 0;
+    let mut failed = None;
+    for (index, before) in &made.before {
+        let Some(&role) = ROLES.get(usize::from(*index)) else {
+            continue;
+        };
+        if default_capture_id(&enumerator, role).as_deref() != Some(made.ours.as_str()) {
+            continue;
+        }
+        match set_default(&policy, before, role) {
+            Ok(()) => back += 1,
+            Err(error) => failed = Some(error),
+        }
+    }
+    match failed {
+        Some(error) if back == 0 => Err(error),
+        _ => Ok(back),
+    }
+}
+
+/// The programs recording now, other than this one: on the microphone named like `ours` (the virtual microphone),
+/// and on each other microphone. Windows keeps an audio session for each program on each device (its volume mixer
+/// shows those of the speakers); an active one on a microphone is a program recording there.
+pub fn microphone_users(ours: &str) -> Result<MicrophoneUsers, String> {
+    let _com = Com::init();
+    let enumerator = enumerator()?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }
+        .map_err(|e| e.message())?;
+    let count = unsafe { devices.GetCount() }.map_err(|e| e.message())?;
+    let own = std::process::id();
+    let ours = ours.to_lowercase();
+    let mut users = MicrophoneUsers::default();
+    for index in 0..count {
+        let Ok(device) = (unsafe { devices.Item(index) }) else {
+            continue;
+        };
+        let name = friendly_name(&device);
+        let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) })
+        else {
+            continue;
+        };
+        let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else {
+            continue;
+        };
+        for at in 0..unsafe { sessions.GetCount() }.unwrap_or(0) {
+            let Ok(session) = (unsafe { sessions.GetSession(at) }) else {
+                continue;
+            };
+            if unsafe { session.GetState() }.ok() != Some(AudioSessionStateActive) {
+                continue;
+            }
+            let Ok(session) = session.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let pid = unsafe { session.GetProcessId() }.unwrap_or(0);
+            if pid == 0 || pid == own {
+                continue;
+            }
+            let program = program_name(&session, pid);
+            if name.to_lowercase().contains(&ours) {
+                users.listening.push(program);
+            } else {
+                users.elsewhere.push((program, name.clone()));
+            }
+        }
+    }
+    Ok(users)
+}
+
+/// A program's name for people: the one its sound session gives, else its file's name without ".exe".
+fn program_name(session: &IAudioSessionControl2, pid: u32) -> String {
+    if let Ok(name) = unsafe { session.GetDisplayName() } {
+        let text = unsafe { name.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(name.0 as *const _)) };
+        // "@%SystemRoot%\..." points at a resource string: no name to show.
+        if !text.trim().is_empty() && !text.starts_with('@') {
+            return text;
+        }
+    }
+    process_file_name(pid).unwrap_or_else(|| format!("process {pid}"))
+}
+
+fn process_file_name(pid: u32) -> Option<String> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut path = [0u16; 1024];
+    let mut size = path.len() as u32;
+    let found = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut size,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    found.ok()?;
+    let path = String::from_utf16_lossy(&path[..size as usize]);
+    let file = path.rsplit('\\').next()?;
+    let stem = match file.len().checked_sub(4) {
+        Some(at) if file.is_char_boundary(at) && file[at..].eq_ignore_ascii_case(".exe") => {
+            &file[..at]
+        }
+        _ => file,
+    };
+    Some(stem.to_string())
+}
+
+/// Run by hand on a Windows PC with two microphones (it changes the default microphone for a few seconds):
+/// `QQ_PROBE_MIC=<part of the virtual one's name> cargo test -p queqiao-audio --lib -- --ignored --exact
+/// wasapi::default_microphone_probe::the_default_microphone_switches_and_recorders_are_seen --nocapture`. The other
+/// microphone is the default one before it. Recorders are this test program again, in processes of their own.
+#[cfg(test)]
+mod default_microphone_probe {
+    use super::{
+        Com, ROLES, default_capture_id, enumerator, make_default_microphone, microphone_users,
+        put_back_default_microphone,
+    };
+    use crate::MicrophoneUsers;
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::Audio::{eCapture, eConsole};
+
+    fn defaults() -> Vec<Option<String>> {
+        let _com = Com::init();
+        let enumerator = enumerator().expect("no device enumerator");
+        ROLES
+            .iter()
+            .map(|role| default_capture_id(&enumerator, *role))
+            .collect()
+    }
+
+    /// This test program recording `microphone` (empty: the default one, followed) for `seconds`.
+    fn recorder(microphone: &str, seconds: u64) -> Child {
+        Command::new(std::env::current_exe().expect("no test program"))
+            .args([
+                "--ignored",
+                "--exact",
+                "wasapi::default_microphone_probe::records_for_the_probe",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("QQ_PROBE_CHILD_MIC", microphone)
+            .env("QQ_PROBE_CHILD_SECONDS", seconds.to_string())
+            .spawn()
+            .expect("no recorder")
+    }
+
+    fn users_until(ours: &str, done: impl Fn(&MicrophoneUsers) -> bool) -> MicrophoneUsers {
+        let started = Instant::now();
+        loop {
+            let users = microphone_users(ours).expect("who records: failed");
+            if done(&users) || started.elapsed() > Duration::from_secs(8) {
+                return users;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn the_default_microphone_switches_and_recorders_are_seen() {
+        let ours =
+            std::env::var("QQ_PROBE_MIC").expect("QQ_PROBE_MIC names the virtual microphone");
+        let before = defaults();
+        let other = {
+            let _com = Com::init();
+            let device = unsafe {
+                enumerator()
+                    .expect("no device enumerator")
+                    .GetDefaultAudioEndpoint(eCapture, eConsole)
+            }
+            .expect("no default microphone");
+            super::friendly_name(&device)
+        };
+        println!("defaults before: {before:?} (\"{other}\")");
+        assert!(
+            !other.to_lowercase().contains(&ours.to_lowercase()),
+            "the virtual microphone is the default already"
+        );
+        // A program recording on the other microphone, opened before the switch: it keeps that one.
+        let mut first = recorder(&other, 14);
+        let users = users_until(&ours, |users| !users.elsewhere.is_empty());
+        println!("before the switch: {users:?}");
+        let found_elsewhere = !users.elsewhere.is_empty();
+        let made = make_default_microphone(&ours).expect("not made the default");
+        println!("made: {made:?}");
+        let after = defaults();
+        println!("defaults after: {after:?}");
+        let all_ours = after
+            .iter()
+            .all(|id| id.as_deref() == Some(made.ours.as_str()));
+        let again_empty = make_default_microphone(&ours).is_ok_and(|again| again.is_empty());
+        let every_role = made.before.len() == before.iter().flatten().count();
+        // A program opened after it, on the default: it records on ours.
+        let mut second = recorder("", 5);
+        let users = users_until(&ours, |users| !users.listening.is_empty());
+        println!("after the switch: {users:?}");
+        let _ = second.wait();
+        let _ = first.wait();
+        let back = put_back_default_microphone(&made);
+        let now = defaults();
+        println!("put back: {back:?}; defaults now: {now:?}");
+        let gone = users_until(&ours, |users| {
+            users.listening.is_empty() && users.elsewhere.is_empty()
+        });
+        println!("after the recorders ended: {gone:?}");
+        assert!(
+            found_elsewhere,
+            "the recorder on the other microphone was not seen"
+        );
+        assert!(all_ours, "not the default in every role");
+        assert!(again_empty, "made the default twice");
+        assert!(every_role, "a role's default before it not kept");
+        assert!(!users.listening.is_empty(), "no recorder seen on ours");
+        assert!(
+            !users.elsewhere.is_empty(),
+            "the first recorder moved to ours"
+        );
+        assert_eq!(now, before, "not put back");
+        println!("PROBE_PASS");
+    }
+
+    /// The recorder of the probe (does nothing when not started by it).
+    #[test]
+    #[ignore]
+    fn records_for_the_probe() {
+        let Ok(microphone) = std::env::var("QQ_PROBE_CHILD_MIC") else {
+            return;
+        };
+        let seconds = std::env::var("QQ_PROBE_CHILD_SECONDS")
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(5);
+        let capture = crate::Capture::from_source(
+            crate::Source::Microphone((!microphone.is_empty()).then_some(microphone)),
+            Box::new(|_, _| {}),
+        );
+        std::thread::sleep(Duration::from_secs(seconds));
+        println!("recorder: {:?}", capture.stats());
     }
 }

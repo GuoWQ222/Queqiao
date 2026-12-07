@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::{CHANNELS, FRAME, SAMPLE_RATE, VirtualMicrophone};
+use crate::{CHANNELS, DefaultMicrophone, FRAME, MicrophoneUsers, SAMPLE_RATE, VirtualMicrophone};
 
 /// No COM on Linux: kept so the shared code reads the same.
 pub struct Com;
@@ -497,11 +497,183 @@ pub fn leave_muted(device: Option<&str>) -> Result<(), String> {
 
 /// The default output's name (`pactl info`: every PulseAudio and PipeWire version has it).
 fn default_sink() -> Result<String, String> {
-    pactl(&["info"])?
+    default_of("Default Sink: ").ok_or_else(|| "no default output".to_string())
+}
+
+/// The default microphone's name (a source; `pactl info`, as the default output).
+fn default_source() -> Option<String> {
+    default_of("Default Source: ")
+}
+
+fn default_of(label: &str) -> Option<String> {
+    pactl(&["info"])
+        .ok()?
         .lines()
-        .find_map(|line| line.strip_prefix("Default Sink: "))
+        .find_map(|line| line.strip_prefix(label))
         .map(|name| name.trim().to_string())
-        .ok_or_else(|| "no default output".to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Makes the source named like `name` (the virtual microphone, the monitor of our null sink) the default microphone;
+/// returns what it changed (one role, 0). PulseAudio moves the recording streams that follow the default along with it.
+pub fn make_default_microphone(name: &str) -> Result<DefaultMicrophone, String> {
+    let ours = find("sources", name)?;
+    let before = default_source();
+    let mut made = DefaultMicrophone {
+        ours: ours.clone(),
+        before: Vec::new(),
+    };
+    if before.as_deref() == Some(ours.as_str()) {
+        return Ok(made);
+    }
+    pactl(&["set-default-source", &ours])?;
+    made.before.extend(before.map(|before| (0, before)));
+    Ok(made)
+}
+
+/// Puts the default microphone back as it was before [`make_default_microphone`], if ours is still the default (one
+/// the person chose since stays); returns how many roles went back (0 or 1).
+pub fn put_back_default_microphone(made: &DefaultMicrophone) -> Result<usize, String> {
+    let Some((_, before)) = made.before.first() else {
+        return Ok(0);
+    };
+    if default_source().as_deref() != Some(made.ours.as_str()) {
+        return Ok(0);
+    }
+    pactl(&["set-default-source", before]).map(|_| 1)
+}
+
+/// The programs recording now, other than this one (`pactl list source-outputs`, paused ones aside): on the source
+/// named like `ours`, and on another microphone. Recordings of an output's monitor (what the speakers play, as
+/// screen recorders take it) are no microphone and not counted.
+pub fn microphone_users(ours: &str) -> Result<MicrophoneUsers, String> {
+    let sources = parse_sources(&pactl(&["list", "sources"])?);
+    let outputs = parse_source_outputs(&pactl(&["list", "source-outputs"])?);
+    Ok(sort_microphone_users(
+        &sources,
+        &outputs,
+        ours,
+        std::process::id(),
+    ))
+}
+
+/// A source of `pactl list sources`: its index, name and description.
+#[derive(Debug, PartialEq)]
+struct Source {
+    index: u32,
+    name: String,
+    description: String,
+}
+
+/// A recording stream of `pactl list source-outputs`: the source's index, whether it is paused, and the program's
+/// name and process.
+#[derive(Debug, Default, PartialEq)]
+struct SourceOutput {
+    source: u32,
+    corked: bool,
+    program: String,
+    binary: String,
+    pid: u32,
+}
+
+/// `pactl list` blocks: a line without a tab ("Source #3") starts one; its lines are "\tLabel: value", and in
+/// Properties "\t\tkey = \"value\"".
+fn blocks(text: &str, starts: &str) -> Vec<Vec<(String, String)>> {
+    let mut found: Vec<Vec<(String, String)>> = Vec::new();
+    for line in text.lines() {
+        if let Some(index) = line.strip_prefix(starts) {
+            found.push(vec![("#".to_string(), index.trim().to_string())]);
+            continue;
+        }
+        let Some(block) = found.last_mut() else {
+            continue;
+        };
+        let line = line.trim();
+        let pair = line
+            .split_once(" = ")
+            .map(|(key, value)| (key, value.trim_matches('"')))
+            .or_else(|| line.split_once(": "))
+            .or_else(|| line.strip_suffix(':').map(|label| (label, "")));
+        if let Some((key, value)) = pair {
+            block.push((key.trim().to_string(), value.to_string()));
+        }
+    }
+    found
+}
+
+fn field<'a>(block: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    block
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+fn parse_sources(text: &str) -> Vec<Source> {
+    blocks(text, "Source #")
+        .iter()
+        .filter_map(|block| {
+            Some(Source {
+                index: field(block, "#")?.parse().ok()?,
+                name: field(block, "Name")?.to_string(),
+                description: field(block, "Description").unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+fn parse_source_outputs(text: &str) -> Vec<SourceOutput> {
+    blocks(text, "Source Output #")
+        .iter()
+        .filter_map(|block| {
+            Some(SourceOutput {
+                source: field(block, "Source")?.parse().ok()?,
+                corked: field(block, "Corked") == Some("yes"),
+                program: field(block, "application.name")
+                    .unwrap_or_default()
+                    .to_string(),
+                binary: field(block, "application.process.binary")
+                    .unwrap_or_default()
+                    .to_string(),
+                pid: field(block, "application.process.id")
+                    .and_then(|pid| pid.parse().ok())
+                    .unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn sort_microphone_users(
+    sources: &[Source],
+    outputs: &[SourceOutput],
+    ours: &str,
+    own: u32,
+) -> MicrophoneUsers {
+    let ours = ours.to_lowercase();
+    let mut users = MicrophoneUsers::default();
+    for output in outputs {
+        if output.corked || (output.pid != 0 && output.pid == own) {
+            continue;
+        }
+        let Some(source) = sources.iter().find(|source| source.index == output.source) else {
+            continue;
+        };
+        let program = [&output.program, &output.binary]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("process {}", output.pid));
+        if source.name.to_lowercase().contains(&ours) {
+            users.listening.push(program);
+        } else if !source.name.ends_with(".monitor") {
+            let shown = if source.description.is_empty() {
+                &source.name
+            } else {
+                &source.description
+            };
+            users.elsewhere.push((program, shown.clone()));
+        }
+    }
+    users
 }
 
 /// Moves every stream playing into sink `from` to sink `to`.
@@ -581,9 +753,12 @@ pub fn virtual_microphone() -> Option<VirtualMicrophone> {
         })
 }
 
+/// Runs pactl, its words in English whatever the language here (the answers are read by their labels: "Default
+/// Sink:", "Source:", "Mute: yes").
 fn pactl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("pactl")
         .args(args)
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("pactl: {error}"))?;
@@ -595,5 +770,110 @@ fn pactl(args: &[&str]) -> Result<String, String> {
             args.first().unwrap_or(&""),
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod microphone_use_tests {
+    use super::{Source, SourceOutput, parse_source_outputs, parse_sources, sort_microphone_users};
+
+    /// As pactl 13 (Ubuntu 20.04) and pipewire-pulse print them, with LC_ALL=C.
+    const SOURCES: &str = "Source #0
+\tState: SUSPENDED
+\tName: alsa_output.pci-0000_00_1f.3.analog-stereo.monitor
+\tDescription: Monitor of Built-in Audio Analog Stereo
+\tDriver: module-alsa-card.c
+Source #1
+\tState: RUNNING
+\tName: alsa_input.pci-0000_00_1f.3.analog-stereo
+\tDescription: Built-in Audio Analog Stereo
+\tProperties:
+\t\tdevice.description = \"Built-in Audio Analog Stereo\"
+Source #7
+\tState: RUNNING
+\tName: queqiao_microphone.monitor
+\tDescription: Monitor of Queqiao microphone
+";
+
+    const OUTPUTS: &str = "Source Output #11
+\tDriver: protocol-native.c
+\tOwner Module: 9
+\tClient: 30
+\tSource: 1
+\tCorked: no
+\tProperties:
+\t\tmedia.name = \"Recording\"
+\t\tapplication.name = \"Zoom\"
+\t\tapplication.process.id = \"4100\"
+\t\tapplication.process.binary = \"zoom\"
+Source Output #12
+\tSource: 7
+\tCorked: no
+\tProperties:
+\t\tapplication.process.id = \"4200\"
+\t\tapplication.process.binary = \"audacity\"
+Source Output #13
+\tSource: 1
+\tCorked: yes
+\tProperties:
+\t\tapplication.name = \"Paused recorder\"
+Source Output #14
+\tSource: 0
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"OBS\"
+Source Output #15
+\tSource: 7
+\tCorked: no
+\tProperties:
+\t\tapplication.name = \"queqiao-agent\"
+\t\tapplication.process.id = \"999\"
+";
+
+    #[test]
+    fn pactl_lists_are_read() {
+        let sources = parse_sources(SOURCES);
+        assert_eq!(sources.len(), 3);
+        assert_eq!(
+            sources[1],
+            Source {
+                index: 1,
+                name: "alsa_input.pci-0000_00_1f.3.analog-stereo".into(),
+                description: "Built-in Audio Analog Stereo".into(),
+            }
+        );
+        let outputs = parse_source_outputs(OUTPUTS);
+        assert_eq!(outputs.len(), 5);
+        assert_eq!(
+            outputs[0],
+            SourceOutput {
+                source: 1,
+                corked: false,
+                program: "Zoom".into(),
+                binary: "zoom".into(),
+                pid: 4100,
+            }
+        );
+        assert!(outputs[2].corked);
+    }
+
+    /// On ours: by the program's name, else its file's; elsewhere: with the microphone's description. Paused
+    /// streams, monitors of outputs and this program's own streams are not counted.
+    #[test]
+    fn recordings_are_sorted_by_microphone() {
+        let users = sort_microphone_users(
+            &parse_sources(SOURCES),
+            &parse_source_outputs(OUTPUTS),
+            "queqiao_microphone.monitor",
+            999,
+        );
+        assert_eq!(users.listening, vec!["audacity"]);
+        assert_eq!(
+            users.elsewhere,
+            vec![(
+                "Zoom".to_string(),
+                "Built-in Audio Analog Stereo".to_string()
+            )]
+        );
     }
 }

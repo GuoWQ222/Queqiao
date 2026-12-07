@@ -25,7 +25,7 @@ use objc2_quartz_core::CATransaction;
 use super::main_loop::{on_main, on_main_sync};
 use super::window::{Native, Shared, find};
 use super::{Error, Hwnd, Result};
-use crate::model::{BarButton, Figures};
+use crate::model::{BarButton, ButtonLook, Figures};
 use crate::session_bar::{Bar, Canvas, Pieces, Which};
 
 /// What the pointer did over one of the overlay windows (positions in its points, the screen's from its top left).
@@ -427,6 +427,13 @@ impl SessionOverlay {
     /// New figures (once a second): the card is drawn again.
     pub fn set_figures(&mut self, figures: Figures) {
         self.bar.set_figures(&mut self.pieces, figures);
+    }
+
+    /// The bar's button `id` with a new label and look (the microphone's), drawn again at once.
+    pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
+        if self.bar.set_button(id, label, look) {
+            self.bar.tick(&mut self.pieces);
+        }
     }
 
     /// Where the bar's button `id` ends (its bottom right, in the session window), while it shows.

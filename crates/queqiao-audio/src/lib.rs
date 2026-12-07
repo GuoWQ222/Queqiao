@@ -7,6 +7,9 @@
 //!   packet is concealed by Opus, a late one dropped, and the queue is cut when it grows past 200 ms.
 //! - [`Tone`]: a test tone into a render device (tests capture it again from a virtual device, so nothing is
 //!   heard on real speakers).
+//! - The viewer's microphone beyond playing it into a [`VirtualMicrophone`] (microphone_use.rs): the virtual
+//!   microphone as the default microphone for the session ([`make_default_microphone`]), and who records
+//!   ([`MicrophoneWatch`]).
 //!
 //! Each runs on its own thread with its own COM apartment.
 //!
@@ -15,6 +18,7 @@
 
 #[cfg(target_os = "macos")]
 mod coreaudio;
+mod microphone_use;
 mod opus;
 #[cfg(target_os = "linux")]
 mod pulse;
@@ -43,7 +47,11 @@ pub use coreaudio::{
     MICROPHONE_FEED_UID, MICROPHONE_NAME, MICROPHONE_SETTINGS, MICROPHONE_UID, SoundRound,
     mac_default_output, mac_sound_round,
 };
-pub use device::{leave_muted, render_devices, restore_mute, set_mute};
+pub use device::{
+    leave_muted, make_default_microphone, microphone_users, put_back_default_microphone,
+    render_devices, restore_mute, set_mute,
+};
+pub use microphone_use::{DefaultMicrophone, MicrophoneUsers, MicrophoneWatch};
 #[cfg(target_os = "macos")]
 pub use sck_sound::SoundCounts;
 

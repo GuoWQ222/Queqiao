@@ -60,6 +60,12 @@ pub(crate) enum ToWindow {
     Pointer(Option<PointerShape>),
     /// The session's figures, for the bar (the delay's dot and the session's time).
     Figures(Figures),
+    /// A bar button's label and look as the session window's (the microphone's).
+    Button {
+        id: u16,
+        label: String,
+        look: queqiao_display::ButtonLook,
+    },
     /// The session window's control center as it is now: its items and check marks.
     Panel {
         items: Vec<PanelItem>,
@@ -162,6 +168,11 @@ impl Detached {
     pub(crate) fn set_tab(&mut self, tab: ScreenTab) {
         self.screen = tab.screen;
         let _ = self.to.send(ToWindow::Tab(tab));
+    }
+
+    /// A bar button's label and look, as the session window's bar shows it.
+    pub(crate) fn set_button(&mut self, id: u16, label: String, look: queqiao_display::ButtonLook) {
+        let _ = self.to.send(ToWindow::Button { id, label, look });
     }
 
     /// That PC's pointer shape (None: the usual arrow).
@@ -836,6 +847,11 @@ fn show(
                 ToWindow::Figures(figures) => {
                     if let Some(overlay) = overlay.as_mut() {
                         overlay.set_figures(figures);
+                    }
+                }
+                ToWindow::Button { id, label, look } => {
+                    if let Some(overlay) = overlay.as_mut() {
+                        overlay.set_button(id, &label, look);
                     }
                 }
                 ToWindow::Panel { items, checks } => {

@@ -6,7 +6,7 @@
 //! other programs; they are drawn with GDI into a 32-bit bitmap given per-pixel alpha (rounded, translucent). The bar
 //! sends its commands to the session window as its menu items do (WM_SYSCOMMAND), "More" opens that same menu.
 
-use crate::model::{BAR_END, BAR_MORE, BarButton, Figures, bar_place};
+use crate::model::{BAR_END, BAR_MORE, BarButton, ButtonLook, Figures, bar_place};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Once;
@@ -603,6 +603,31 @@ impl SessionOverlay {
         });
     }
 
+    /// The bar's button `id` with a new label and look (the microphone's, as it goes on and off and a program there
+    /// listens): measured and drawn again at once (the next tick fits as much of the bar as there is room for).
+    pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
+        let Some(button) = self.buttons.iter_mut().find(|button| button.id == id) else {
+            return;
+        };
+        if button.label == label && button.look == look {
+            return;
+        }
+        button.label = label.to_string();
+        button.look = look;
+        self.measure();
+        if self.bar_out && self.placed.0.right > self.placed.0.left {
+            self.draw_bar(self.placed.0);
+        }
+    }
+
+    /// The bar's button `id`: its label and look now (tests).
+    pub fn button_for_test(&self, id: u16) -> Option<(String, ButtonLook)> {
+        self.buttons
+            .iter()
+            .find(|button| button.id == id)
+            .map(|button| (button.label.clone(), button.look))
+    }
+
     /// New figures (once a second): the card is drawn again.
     pub fn set_figures(&mut self, figures: Figures) {
         self.figures = figures;
@@ -867,14 +892,41 @@ impl SessionOverlay {
                 }
                 let color = if end { 0x00FF_FFFF } else { TEXT };
                 let mut cx = x + px(12, s);
+                let glyph_color = match button.look {
+                    _ if end => color,
+                    ButtonLook::Off => MUTED,
+                    ButtonLook::InUse => GOOD,
+                    ButtonLook::Plain | ButtonLook::On => GOLD,
+                };
                 text(
                     dc,
                     button.glyph,
                     rect(cx, 0, px(16, s), h),
                     fonts.2,
-                    if end { color } else { GOLD },
+                    glyph_color,
                     DT_CENTER.0,
                 );
+                // A switch off: struck through; on and in use there: a dot at its top right.
+                let glyph_top = h / 2 - px(8, s);
+                match button.look {
+                    ButtonLook::Off => stroke(
+                        dc,
+                        (cx + px(1, s), glyph_top + px(1, s)),
+                        (cx + px(15, s), glyph_top + px(15, s)),
+                        px(2, s),
+                        glyph_color,
+                    ),
+                    ButtonLook::InUse => {
+                        let size = px(6, s);
+                        fill_round(
+                            dc,
+                            &rect(cx + px(17, s) - size, glyph_top - px(1, s), size, size),
+                            size,
+                            glyph_color,
+                        );
+                    }
+                    ButtonLook::Plain | ButtonLook::On => {}
+                }
                 cx += px(16, s);
                 if level == 0 && !button.label.is_empty() {
                     cx += px(6, s);
@@ -1171,6 +1223,19 @@ pub(crate) fn fill(dc: HDC, x: i32, y: i32, width: i32, height: i32, rgb: u32) {
         let brush = CreateSolidBrush(colorref(rgb));
         FillRect(dc, &rect(x, y, width, height), brush);
         let _ = DeleteObject(brush.into());
+    }
+}
+
+/// A straight line `width` pixels wide from `from` to `to`.
+fn stroke(dc: HDC, from: (i32, i32), to: (i32, i32), width: i32, rgb: u32) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width.max(1), colorref(rgb));
+        let old = SelectObject(dc, pen.into());
+        let _ = MoveToEx(dc, from.0, from.1, None);
+        let _ = LineTo(dc, to.0, to.1);
+        SelectObject(dc, old);
+        let _ = DeleteObject(pen.into());
     }
 }
 

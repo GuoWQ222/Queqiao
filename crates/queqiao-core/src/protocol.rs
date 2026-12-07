@@ -239,6 +239,43 @@ pub enum Message {
     /// it already is). An agent before it drops it (an unknown tag) and goes on as before; later viewers may say more
     /// after its byte.
     CapsLock(bool),
+    /// Agent -> viewer, while the viewer's microphone comes (`Command::Microphone`): the programs there recording on
+    /// the virtual microphone it plays into (`listening`), and those recording on another microphone (`elsewhere`:
+    /// the program and that microphone's name), which do not hear it until they record on the virtual one (opened
+    /// before it became the default, they keep theirs: restarted, they take it). A name is empty where that PC's
+    /// system does not say who records. Said at once and on each change; both empty when the microphone stops. At most
+    /// 8 of each, names cut to 64 bytes (a whole character). A viewer before it drops it (an unknown tag).
+    MicrophoneUse {
+        listening: Vec<String>,
+        elsewhere: Vec<(String, String)>,
+    },
+}
+
+/// The most programs of each kind in `Message::MicrophoneUse`, and the longest name, in bytes.
+pub const MICROPHONE_USE_MOST: usize = 8;
+const MICROPHONE_USE_NAME: usize = 64;
+
+/// A name for `Message::MicrophoneUse`: at most its bytes, cut where a character ends.
+fn short_name(name: &str) -> &str {
+    let mut end = name.len().min(MICROPHONE_USE_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+fn put_short_name(out: &mut Vec<u8>, name: &str) {
+    let name = short_name(name);
+    out.push(name.len() as u8);
+    out.extend_from_slice(name.as_bytes());
+}
+
+/// A name put by `put_short_name`, from `at` in `bytes`; moves `at` past it.
+fn take_short_name(bytes: &[u8], at: &mut usize) -> Option<String> {
+    let length = usize::from(*bytes.get(*at)?);
+    let name = bytes.get(*at + 1..*at + 1 + length)?;
+    *at += 1 + length;
+    String::from_utf8(name.to_vec()).ok()
 }
 
 /// One finger of `Message::Touch`: its number (the same while it stays down) and where it is on the shown screen
@@ -589,6 +626,12 @@ pub enum Command {
     RestartQueqiao,
     /// The viewer's microphone comes (true) or stops: the controlled PC plays it into a virtual microphone.
     Microphone(bool),
+    /// While the viewer's microphone comes, the virtual microphone is that PC's default microphone (true, also what an
+    /// agent does without this command), so that programs recording on the default hear it, or not (false: only
+    /// programs set to the virtual microphone hear it). Said before `Microphone(true)` when false, and when changed;
+    /// the default goes back when the microphone stops or the session ends. An agent before 2026-12-07 does not know
+    /// it and never changes the default.
+    MicrophoneAsDefault(bool),
     /// Lock that PC when this session ends (true), as its own setting may also say.
     LockAfter(bool),
     /// The viewer's app has left the screen (true: a phone's app in the background) or is shown again (false). While
@@ -713,6 +756,7 @@ const RECOVER: u8 = 84;
 const RECOVERY: u8 = 85;
 const RECOVERED: u8 = 86;
 const CAPS_LOCK: u8 = 87;
+const MICROPHONE_USE: u8 = 88;
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -870,6 +914,7 @@ impl Message {
                     Command::PrivacyOff => out.push(7),
                     Command::MuteSpeakers(on) => out.extend([9, u8::from(on)]),
                     Command::RestoreSpeakersAfter(on) => out.extend([25, u8::from(on)]),
+                    Command::MicrophoneAsDefault(on) => out.extend([26, u8::from(on)]),
                     Command::Resolution(short) => {
                         out.push(10);
                         out.extend_from_slice(&short.to_le_bytes());
@@ -991,6 +1036,23 @@ impl Message {
             }
             Message::Recovery(on) => out.extend([RECOVERY, u8::from(on)]),
             Message::CapsLock(on) => out.extend([CAPS_LOCK, u8::from(on)]),
+            Message::MicrophoneUse {
+                ref listening,
+                ref elsewhere,
+            } => {
+                out.push(MICROPHONE_USE);
+                let listening = &listening[..listening.len().min(MICROPHONE_USE_MOST)];
+                out.push(listening.len() as u8);
+                for program in listening {
+                    put_short_name(&mut out, program);
+                }
+                let elsewhere = &elsewhere[..elsewhere.len().min(MICROPHONE_USE_MOST)];
+                out.push(elsewhere.len() as u8);
+                for (program, microphone) in elsewhere {
+                    put_short_name(&mut out, program);
+                    put_short_name(&mut out, microphone);
+                }
+            }
             Message::Recovered {
                 good_90khz,
                 at_90khz,
@@ -1180,6 +1242,11 @@ impl Message {
                     _ => return None,
                 }),
                 25 => Command::RestoreSpeakersAfter(match rest.get(1)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                }),
+                26 => Command::MicrophoneAsDefault(match rest.get(1)? {
                     0 => false,
                     1 => true,
                     _ => return None,
@@ -1381,6 +1448,28 @@ impl Message {
                 [on @ (0 | 1)] => Message::Recovery(*on == 1),
                 _ => return None,
             },
+            // Later agents may say more after it.
+            MICROPHONE_USE => {
+                let count = |at: &mut usize| -> Option<usize> {
+                    let n = usize::from(*rest.get(*at)?);
+                    *at += 1;
+                    (n <= MICROPHONE_USE_MOST).then_some(n)
+                };
+                let mut at = 0;
+                let mut listening = Vec::new();
+                for _ in 0..count(&mut at)? {
+                    listening.push(take_short_name(rest, &mut at)?);
+                }
+                let mut elsewhere = Vec::new();
+                for _ in 0..count(&mut at)? {
+                    let program = take_short_name(rest, &mut at)?;
+                    elsewhere.push((program, take_short_name(rest, &mut at)?));
+                }
+                Message::MicrophoneUse {
+                    listening,
+                    elsewhere,
+                }
+            }
             // Later viewers may say more after this byte (another lock key, say).
             CAPS_LOCK => match rest {
                 [on @ (0 | 1), ..] => Message::CapsLock(*on == 1),
@@ -1860,6 +1949,8 @@ mod tests {
             Message::Command(Command::LockAfter(true)),
             Message::Command(Command::RestoreSpeakersAfter(true)),
             Message::Command(Command::RestoreSpeakersAfter(false)),
+            Message::Command(Command::MicrophoneAsDefault(true)),
+            Message::Command(Command::MicrophoneAsDefault(false)),
             Message::Command(Command::Pause(true)),
             Message::Command(Command::Pause(false)),
             Message::Command(Command::DisplayMode {
@@ -2034,6 +2125,48 @@ mod tests {
         assert_eq!(Message::decode(&[200, 1, 2]), None);
         assert_eq!(Message::decode(&[INPUT_MOVE, 1, 2, 3]), None);
         assert_eq!(Message::decode(&[INPUT_BUTTON, 9, 1]), None);
+    }
+
+    #[test]
+    fn microphone_use_round_trips_and_is_kept_short() {
+        let use_now = Message::MicrophoneUse {
+            listening: vec!["Zoom".into(), String::new()],
+            elsewhere: vec![("微信".into(), "Microphone (Realtek(R) Audio)".into())],
+        };
+        assert_eq!(Message::decode(&use_now.encode()), Some(use_now));
+        let nobody = Message::MicrophoneUse {
+            listening: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        assert_eq!(nobody.encode(), [88, 0, 0]);
+        assert_eq!(Message::decode(&nobody.encode()), Some(nobody));
+        // At most 8 of each; a name cut to 64 bytes where a character ends (3-byte characters: 21 of them, 63 bytes).
+        let many = Message::MicrophoneUse {
+            listening: (0..12).map(|n| format!("program {n}")).collect(),
+            elsewhere: vec![("录".repeat(40), "m".repeat(100))],
+        };
+        let Some(Message::MicrophoneUse {
+            listening,
+            elsewhere,
+        }) = Message::decode(&many.encode())
+        else {
+            panic!("not decoded");
+        };
+        assert_eq!(listening.len(), 8);
+        assert_eq!(elsewhere[0].0, "录".repeat(21));
+        assert_eq!(elsewhere[0].1.len(), 64);
+        // Later agents may say more after it; a list cut short, a count over 8 or a name that is no UTF-8 is none.
+        assert!(Message::decode(&[88, 0, 0, 7]).is_some());
+        for bad in [
+            &[88][..],
+            &[88, 0],
+            &[88, 1, 5, b'Z'],
+            &[88, 9, 0],
+            &[88, 1, 1, 0xFF, 0],
+            &[88, 0, 1, 1, b'a'],
+        ] {
+            assert_eq!(Message::decode(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -2253,6 +2386,10 @@ mod robustness {
             }),
             Message::Notice("notice".into()),
             Message::CapsLock(true),
+            Message::MicrophoneUse {
+                listening: vec!["Zoom".into()],
+                elsewhere: vec![("Teams".into(), "Microphone".into())],
+            },
             Message::Annotate(Annotation::Begin {
                 colour: 0xFF_00FF,
                 width: 5,

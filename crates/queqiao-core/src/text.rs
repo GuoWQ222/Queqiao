@@ -1448,6 +1448,30 @@ const CHINESE: &[(&str, &str)] = &[
         "Programs there hear this PC's microphone.",
         "那台电脑上的程序能听到本机的麦克风。",
     ),
+    (
+        "Make it that PC's default microphone",
+        "设为那台电脑的默认麦克风",
+    ),
+    (
+        "While it is sent, programs there that use the default microphone hear it; the old default comes back when it stops.",
+        "发送期间，那里使用默认麦克风的程序都能听到；停止后恢复原来的默认麦克风。",
+    ),
+    ("Microphone off", "麦克风已关闭"),
+    ("Microphone on", "麦克风已开启"),
+    ("Microphone in use", "麦克风使用中"),
+    ("a program", "某个程序"),
+    (
+        "On that PC, {programs} can hear your microphone.",
+        "那台电脑上，{programs} 能听到你的麦克风。",
+    ),
+    (
+        "On that PC, {programs} still records from \"{microphone}\", not from your microphone: restart it there and it takes yours.",
+        "那台电脑上，{programs} 仍在从“{microphone}”录音，而不是你的麦克风：在那里重新启动它，它就会改用你的麦克风。",
+    ),
+    (
+        "On that PC, {programs} still records from \"{microphone}\", not from your microphone: choose the virtual microphone in it there.",
+        "那台电脑上，{programs} 仍在从“{microphone}”录音，而不是你的麦克风：请在那里的这个程序中选择虚拟麦克风。",
+    ),
     ("Open a command line", "打开命令行"),
     ("Show the session's figures", "显示网络状态"),
     (

@@ -13,13 +13,13 @@ use crate::session::{
     MENU_CHROMA444, MENU_CODEC, MENU_COMMAND_LINES, MENU_CTRL_ALT_DEL, MENU_CUSTOM_BITRATE,
     MENU_DISPLAY_MODES, MENU_DISPLAY_OWN, MENU_END, MENU_FIGURES, MENU_FILE_TRANSFER,
     MENU_FIT_WINDOW, MENU_FPS, MENU_FULL_SCREEN, MENU_GAME_MOUSE, MENU_HOTKEYS, MENU_LOCK,
-    MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MOUSE_SPEED, MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN,
-    MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE, MENU_PREVIOUS_SCREEN, MENU_PRIVACY,
-    MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO, MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN,
-    MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO, MENU_RESTORE_SPEAKERS, MENU_SCREENS,
-    MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND, MENU_SUPER_FIT, MENU_SUPER_OFF,
-    MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES, MENU_TEN_BIT, MENU_TERMINAL,
-    MENU_VOLUME,
+    MENU_LOCK_AFTER, MENU_MICROPHONE, MENU_MICROPHONE_DEFAULT, MENU_MOUSE_SPEED,
+    MENU_MUTE_SPEAKERS, MENU_NEXT_SCREEN, MENU_ON_TOP, MENU_OPACITY, MENU_POINTER_SHAPE,
+    MENU_PREVIOUS_SCREEN, MENU_PRIVACY, MENU_QUALITY, MENU_RELAY_ALWAYS, MENU_RELAY_AUTO,
+    MENU_RELAY_SERVERS, MENU_REMOVE_SCREEN, MENU_RESOLUTION, MENU_RESTART, MENU_RESTART_QUEQIAO,
+    MENU_RESTORE_SPEAKERS, MENU_SCREENS, MENU_SEND_FILES, MENU_SHORTCUTS, MENU_SOUND,
+    MENU_SUPER_FIT, MENU_SUPER_OFF, MENU_SUPER_SCALE_AUTO, MENU_SUPER_SCALES, MENU_SUPER_SIZES,
+    MENU_TEN_BIT, MENU_TERMINAL, MENU_VOLUME,
 };
 
 /// The groups' places in the column (tests open one by its place).
@@ -480,6 +480,17 @@ fn security_items() -> Vec<PanelItem> {
         )
         .detail(tr("Off: speakers muted from here stay muted after you leave.")),
         PanelItem::Separator,
+        PanelItem::heading(tr("Microphone")),
+        PanelItem::check(MENU_MICROPHONE, tr("Send my microphone"))
+            .detail(tr("Programs there hear this PC's microphone.")),
+        PanelItem::check(
+            MENU_MICROPHONE_DEFAULT,
+            tr("Make it that PC's default microphone"),
+        )
+        .detail(tr(
+            "While it is sent, programs there that use the default microphone hear it; the old default comes back when it stops.",
+        )),
+        PanelItem::Separator,
         PanelItem::action(MENU_LOCK, tr("Lock that PC now")),
         PanelItem::action(MENU_CTRL_ALT_DEL, tr("Send Ctrl+Alt+Del")),
     ]
@@ -506,12 +517,6 @@ fn input_items(game_mouse_key: &str) -> Vec<PanelItem> {
         MENU_MOUSE_SPEED
             .iter()
             .map(|(id, _, text)| PanelItem::radio(*id, tr(text))),
-    );
-    items.push(PanelItem::Separator);
-    items.push(PanelItem::heading(tr("Microphone")));
-    items.push(
-        PanelItem::check(MENU_MICROPHONE, tr("Send my microphone"))
-            .detail(tr("Programs there hear this PC's microphone.")),
     );
     items
 }

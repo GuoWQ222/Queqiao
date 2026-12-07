@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use queqiao_core::text::tr;
 
-use crate::model::{BAR_END, BarButton, Figures, bar_place};
+use crate::model::{BAR_END, BarButton, ButtonLook, Figures, bar_place};
 
 // Colours (0x00RRGGBB), as on Windows.
 pub(crate) const INK: u32 = 0x0014_1A3B;
@@ -192,11 +192,40 @@ impl Canvas {
         self.text(text, right - width, middle, size, colour);
     }
 
+    /// What a switch's look adds over its icon in the 16-pixel square at (x, y): a stroke through it when off, a dot
+    /// at its top right when in use (as Windows' bar draws them).
+    pub(crate) fn look(&mut self, look: ButtonLook, x: i32, y: i32, colour: u32) {
+        let (x, y) = (x as f32, y as f32);
+        match look {
+            ButtonLook::Off => self.line((x + 1.5, y + 1.5), (x + 14.5, y + 14.5), 1.6, colour),
+            ButtonLook::InUse => self.line((x + 14.0, y + 2.0), (x + 14.1, y + 2.0), 4.4, colour),
+            ButtonLook::Plain | ButtonLook::On => {}
+        }
+    }
+
     /// The button's icon (Windows: its Segoe MDL2 glyph) in a 16-pixel square at (x, y).
     pub(crate) fn icon(&mut self, glyph: &str, x: i32, y: i32, colour: u32) {
         let (x, y) = (x as f32, y as f32);
         let p = |a: f32, b: f32| (x + a, y + b);
         match glyph {
+            // Microphone: a capsule in a cradle on a stand.
+            "\u{E720}" => {
+                self.line(p(8.0, 3.5), p(8.0, 7.5), 5.0, colour);
+                for step in 0..8 {
+                    let (a, b) = (
+                        step as f32 * std::f32::consts::PI / 8.0,
+                        (step + 1) as f32 * std::f32::consts::PI / 8.0,
+                    );
+                    self.line(
+                        p(8.0 + a.cos() * 4.8, 7.5 + a.sin() * 4.8),
+                        p(8.0 + b.cos() * 4.8, 7.5 + b.sin() * 4.8),
+                        1.4,
+                        colour,
+                    );
+                }
+                self.line(p(8.0, 12.3), p(8.0, 14.5), 1.4, colour);
+                self.line(p(5.0, 14.8), p(11.0, 14.8), 1.4, colour);
+            }
             // Full screen: four corners.
             "\u{E740}" => {
                 for (corner, h, v) in [
@@ -415,23 +444,28 @@ pub(crate) struct Bar {
     drawn: Option<Drawn>,
 }
 
+/// Each button's width in the bar, with its label (index 0) and without (1).
+fn button_widths(buttons: &[BarButton]) -> [Vec<i32>; 2] {
+    [true, false].map(|labelled| {
+        buttons
+            .iter()
+            .map(|button| {
+                let label = if labelled && !button.label.is_empty() {
+                    6 + text_width(&button.label, LABEL_SIZE)
+                } else {
+                    0
+                };
+                12 + 16 + label + 12
+            })
+            .collect()
+    })
+}
+
 impl Bar {
     /// The overlays of a session window of `area` (the other PC's `name`), with the bar's `buttons`.
     pub(crate) fn new(name: &str, buttons: Vec<BarButton>, area: (i32, i32)) -> Bar {
         let name_width = text_width(name, NAME_SIZE);
-        let button_widths = [true, false].map(|labelled| {
-            buttons
-                .iter()
-                .map(|button| {
-                    let label = if labelled && !button.label.is_empty() {
-                        6 + text_width(&button.label, LABEL_SIZE)
-                    } else {
-                        0
-                    };
-                    12 + 16 + label + 12
-                })
-                .collect()
-        });
+        let button_widths = button_widths(&buttons);
         Bar {
             name: name.to_string(),
             buttons,
@@ -704,6 +738,31 @@ impl Bar {
         self.hover = index;
     }
 
+    /// The button `id` with a new label and look (the microphone's, as it goes on and off and a program there
+    /// listens): drawn again at the next tick, as much of the bar as then fits. Whether it changed.
+    pub(crate) fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) -> bool {
+        let Some(button) = self.buttons.iter_mut().find(|button| button.id == id) else {
+            return false;
+        };
+        if button.label == label && button.look == look {
+            return false;
+        }
+        button.label = label.to_string();
+        button.look = look;
+        self.button_widths = button_widths(&self.buttons);
+        self.drawn = None;
+        true
+    }
+
+    /// The button `id`'s label and look now (tests).
+    #[cfg(test)]
+    pub(crate) fn button(&self, id: u16) -> Option<(String, ButtonLook)> {
+        self.buttons
+            .iter()
+            .find(|button| button.id == id)
+            .map(|button| (button.label.clone(), button.look))
+    }
+
     /// New figures (once a second): the card is drawn again.
     pub(crate) fn set_figures(&mut self, pieces: &mut dyn Pieces, figures: Figures) {
         self.figures = figures;
@@ -841,12 +900,14 @@ impl Bar {
                 bar.fill_round(place.0, place.1, place.2, place.3, 14, colour);
             }
             let colour = if end { 0x00FF_FFFF } else { TEXT };
-            bar.icon(
-                button.glyph,
-                x + 12,
-                height / 2 - 8,
-                if end { colour } else { GOLD },
-            );
+            let glyph_colour = match button.look {
+                _ if end => colour,
+                ButtonLook::Off => MUTED,
+                ButtonLook::InUse => GOOD,
+                ButtonLook::Plain | ButtonLook::On => GOLD,
+            };
+            bar.icon(button.glyph, x + 12, height / 2 - 8, glyph_colour);
+            bar.look(button.look, x + 12, height / 2 - 8, glyph_colour);
             if self.level == 0 && !button.label.is_empty() {
                 bar.text(
                     &button.label,
@@ -1093,11 +1154,13 @@ mod tests {
                 glyph: "\u{E740}",
                 label: "Full screen".into(),
                 id: 7,
+                ..Default::default()
             },
             BarButton {
                 glyph: "\u{E711}",
                 label: "End".into(),
                 id: BAR_END,
+                ..Default::default()
             },
         ];
         Bar::new("that PC", buttons, (1600, 900))
@@ -1123,6 +1186,60 @@ mod tests {
         assert!(bar.click_for_test(&pieces, BAR_END));
         assert!(!bar.click_for_test(&pieces, 99));
         assert_eq!(*pieces.sent.borrow(), vec![id, BAR_END]);
+    }
+
+    /// The microphone's button: a new label and look draw the bar again (its width follows the label); the same again
+    /// changes nothing; each look draws its icon its own way.
+    #[test]
+    fn a_switch_button_changes_its_label_and_look() {
+        let buttons = vec![
+            BarButton {
+                glyph: "\u{E720}",
+                label: "Microphone off".into(),
+                id: 9,
+                look: ButtonLook::Off,
+            },
+            BarButton {
+                glyph: "\u{E711}",
+                label: "End".into(),
+                id: BAR_END,
+                ..Default::default()
+            },
+        ];
+        let (mut bar, mut pieces) = (
+            Bar::new("that PC", buttons, (1600, 900)),
+            Recorded::default(),
+        );
+        bar.tick(&mut pieces);
+        let width_off = bar.piece(Which::Bar).1.2;
+        assert!(bar.set_button(9, "Microphone on, a program listens", ButtonLook::InUse));
+        assert!(!bar.set_button(9, "Microphone on, a program listens", ButtonLook::InUse));
+        assert!(!bar.set_button(99, "nothing", ButtonLook::On));
+        bar.tick(&mut pieces);
+        assert_eq!(pieces.drawn.len(), 2);
+        assert!(bar.piece(Which::Bar).1.2 > width_off);
+        assert_eq!(
+            bar.button(9),
+            Some((
+                "Microphone on, a program listens".to_string(),
+                ButtonLook::InUse
+            ))
+        );
+        let drawn = |look: ButtonLook| {
+            let mut canvas = Canvas::new(20, 20, INK);
+            canvas.icon("\u{E720}", 2, 2, GOLD);
+            canvas.look(look, 2, 2, GOLD);
+            canvas.pixels
+        };
+        let plain = drawn(ButtonLook::On);
+        assert_ne!(
+            plain,
+            Canvas::new(20, 20, INK).pixels,
+            "no microphone drawn"
+        );
+        assert_ne!(drawn(ButtonLook::Off), plain);
+        assert_ne!(drawn(ButtonLook::InUse), plain);
+        assert_eq!(drawn(ButtonLook::Plain), plain);
     }
 
     #[test]

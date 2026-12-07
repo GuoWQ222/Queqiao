@@ -44,6 +44,11 @@ pub(crate) fn run_account(
         (None, None) => DeviceIdentity::load_or_create(),
     }
     .map_err(|e| e.to_string())?;
+    // A default microphone left changed by a session this agent did not end (not by a test's second agent, which may
+    // run beside a real one).
+    if options.test_device.is_none() {
+        lines.extend(crate::microphone::put_back_left_over());
+    }
     let mut login = match &handed {
         Some(handed) => SavedLogin {
             server: handed.server.clone(),

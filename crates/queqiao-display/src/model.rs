@@ -478,13 +478,28 @@ pub enum FileWindowEvent {
     Closed,
 }
 
-/// A button of the bar: its glyph (Segoe MDL2 Assets), its label, and the menu id it sends to the session window.
-/// `MORE` opens the session window's menu, `END` closes the session window.
-#[derive(Clone, Debug)]
+/// A button of the bar: its glyph (Segoe MDL2 Assets), its label, the menu id it sends to the session window, and how
+/// it looks. `MORE` opens the session window's menu, `END` closes the session window.
+#[derive(Clone, Debug, Default)]
 pub struct BarButton {
     pub glyph: &'static str,
     pub label: String,
     pub id: u16,
+    pub look: ButtonLook,
+}
+
+/// How a bar button looks: an action, or a switch (the microphone) off, on, or on and in use there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonLook {
+    /// An action: its glyph gold.
+    #[default]
+    Plain,
+    /// A switch that is off: its glyph grey and struck through.
+    Off,
+    /// A switch that is on: gold.
+    On,
+    /// On and in use there (a program on that PC hears the microphone): green, with a dot.
+    InUse,
 }
 
 /// Ids of the two buttons the bar handles itself.

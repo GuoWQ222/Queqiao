@@ -17,7 +17,7 @@ use x11rb::rust_connection::RustConnection;
 
 use super::window::Hwnd;
 use super::{Result, x11_error};
-use crate::model::{BarButton, Figures};
+use crate::model::{BarButton, ButtonLook, Figures};
 use crate::session_bar::{Bar, Canvas, INK, Pieces, Which};
 
 /// The message a click on the bar sends the session window (data: the button's id).
@@ -413,6 +413,15 @@ impl SessionOverlay {
     pub fn set_figures(&mut self, figures: Figures) {
         self.bar.set_figures(&mut self.x, figures);
         let _ = self.x.connection.flush();
+    }
+
+    /// The bar's button `id` with a new label and look (the microphone's), drawn again at once.
+    pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
+        let changed = self.bar.set_button(id, label, look);
+        if changed {
+            self.bar.tick(&mut self.x);
+            let _ = self.x.connection.flush();
+        }
     }
 
     /// Where the bar's button `id` ends (its bottom right, in the session window), while it shows.

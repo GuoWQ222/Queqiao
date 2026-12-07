@@ -677,6 +677,7 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
         | Command::PrivacyOff
         | Command::MuteSpeakers(_)
         | Command::RestoreSpeakersAfter(_)
+        | Command::MicrophoneAsDefault(_)
         | Command::Resolution(_)
         | Command::DisplayMode { .. }
         | Command::SuperScreen { .. }
@@ -1912,6 +1913,13 @@ fn session_with(
     let mut microphone_packets = 0u64;
     type ToneCheck = std::thread::JoinHandle<Result<(u32, u32), String>>;
     let mut microphone_check: Option<ToneCheck> = None;
+    // The viewer's "make it that PC's default microphone" (on unless it says otherwise); while the microphone comes,
+    // what making it the default changed (put back when it stops or the session ends), and who records.
+    let mut microphone_as_default = true;
+    // (Put back however the session ends: an error that leaves it early drops it.)
+    let mut microphone_default: Option<crate::microphone::MadeDefault> = None;
+    let mut microphone_watch: Option<queqiao_audio::MicrophoneWatch> = None;
+    let mut microphone_changes = 0u32;
     // Whether this PC has an AV1 encoder: asked in the background from now, ready before the viewer says which codec
     // it wants (asked then, in this loop, it held input and pings for about 450 ms at each session's start).
     start_encoder_probe();
@@ -2385,6 +2393,16 @@ fn session_with(
                 );
                 announced_encoder = Some(current);
             }
+        }
+        // Who records, as the watch saw it last (it looks on its own thread): told to the viewer on each change.
+        if let Some(users) = microphone_watch.as_ref().and_then(|watch| watch.take()) {
+            let (message, line) = crate::microphone::tell(&users);
+            // The first changes in the log (a program that opens and closes its recording often would fill it).
+            microphone_changes += 1;
+            if microphone_changes <= 40 {
+                lines.push(line);
+            }
+            peer.send_data(message.encode());
         }
         // Once a second: a viewer taken out of the account, or this PC's login ended (the password was changed), ends
         // the session: a device taken out of the account is logged out.
@@ -3878,9 +3896,36 @@ fn session_with(
                         lines.push(format!("command from the helper refused: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());
                     }
+                    Some(Message::Command(Command::MicrophoneAsDefault(on))) => {
+                        microphone_as_default = on;
+                        lines.push(format!(
+                            "command from the viewer: the virtual microphone as the default: {on}"
+                        ));
+                        if let Some((_, cable)) = &microphone {
+                            if on && microphone_default.is_none() {
+                                let (made, line) = crate::microphone::make_default(cable);
+                                microphone_default = made;
+                                lines.push(line);
+                            } else if let (false, Some(made)) = (on, microphone_default.take()) {
+                                lines.push(made.put_back());
+                            }
+                        }
+                    }
                     Some(Message::Command(Command::Microphone(on))) => {
                         let notice = if !on {
                             microphone = None;
+                            if let Some(made) = microphone_default.take() {
+                                lines.push(made.put_back());
+                            }
+                            if microphone_watch.take().is_some() {
+                                peer.send_data(
+                                    Message::MicrophoneUse {
+                                        listening: Vec::new(),
+                                        elsewhere: Vec::new(),
+                                    }
+                                    .encode(),
+                                );
+                            }
                             "the microphone from you stopped".to_string()
                         } else {
                             // macOS: Queqiao's own virtual microphone, put in place by the service (root) the first
@@ -3909,6 +3954,18 @@ fn session_with(
                                         "your microphone plays into \"{}\" on that PC; its programs hear it on the microphone \"{}\"",
                                         cable.speaker, cable.microphone
                                     );
+                                    // Asked again while it comes (a viewer's second window): the default and the
+                                    // watch stay as they are.
+                                    if microphone_as_default && microphone_default.is_none() {
+                                        let (made, line) = crate::microphone::make_default(&cable);
+                                        microphone_default = made;
+                                        lines.push(line);
+                                    }
+                                    if microphone_watch.is_none() {
+                                        microphone_watch = Some(queqiao_audio::MicrophoneWatch::start(
+                                            cable.microphone.clone(),
+                                        ));
+                                    }
                                     microphone = Some((player, cable));
                                     text
                                 }
@@ -5559,6 +5616,16 @@ fn session_with(
         lines.push(format!(
             "microphone from the viewer: {microphone_packets} packets played"
         ));
+    }
+    // The default microphone goes back however the session ended.
+    drop(microphone_watch);
+    if microphone_changes > 40 {
+        lines.push(format!(
+            "microphone: who records changed {microphone_changes} times (the first 40 above)"
+        ));
+    }
+    if let Some(made) = microphone_default.take() {
+        lines.push(made.put_back());
     }
     if let Some(check) = microphone_check.take() {
         lines.push(match check.join() {

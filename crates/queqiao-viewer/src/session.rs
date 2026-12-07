@@ -113,6 +113,7 @@ pub(crate) const MENU_LOCK_AFTER: u16 = 0x1760;
 /// Restore that PC's sound settings when the session ends (the control center's Security, under muting its
 /// speakers); off, speakers muted from here stay muted.
 pub(crate) const MENU_RESTORE_SPEAKERS: u16 = 0x17E0;
+pub(crate) const MENU_MICROPHONE_DEFAULT: u16 = 0x17F0;
 
 /// Port mapping: a port on this PC that leads to one on that PC (or a computer it reaches).
 pub(crate) const MENU_PORT_MAPPING: u16 = 0x1770;
@@ -1082,9 +1083,20 @@ pub(crate) fn run_session(
         (MENU_HOTKEYS, tr("Hotkeys...")),
         (MENU_POINTER_SHAPE, tr("That PC's pointer shape")),
         (MENU_MICROPHONE, tr("Send my microphone")),
+        (
+            MENU_MICROPHONE_DEFAULT,
+            tr("Make it that PC's default microphone"),
+        ),
     ]);
     // This PC's microphone to that PC (off until the person turns it on).
     let mut microphone: Option<queqiao_audio::Capture> = None;
+    // While it is sent: the programs there that hear it (Message::MicrophoneUse), shown by the bar's microphone
+    // button, and those already asked to be restarted (recording from another microphone), not asked again.
+    let mut microphone_listening: Vec<String> = Vec::new();
+    let mut microphone_told: Vec<(String, String)> = Vec::new();
+    // That PC's default microphone is the one this one comes out of while it is sent (on unless chosen off for it).
+    let mut microphone_as_default = saved.microphone_default != Some(false);
+    window.check_menu_item(MENU_MICROPHONE_DEFAULT, microphone_as_default);
     let speed_items: Vec<(u16, &str)> = MENU_MOUSE_SPEED
         .iter()
         .map(|(id, _, text)| (*id, tr(text)))
@@ -1490,6 +1502,12 @@ pub(crate) fn run_session(
                         options.screen_tabs_test.clone(),
                         caps_told.clone(),
                     ));
+                    // Its bar's microphone button as the session window's.
+                    if let Some(new) = detached.last_mut() {
+                        let (label, look) =
+                            microphone_look(microphone.is_some(), &microphone_listening);
+                        new.set_button(MENU_MICROPHONE, label, look);
+                    }
                     pointer_to_windows!();
                     // The control center to it at once (to all of them again).
                     panel_sent = None;
@@ -1608,6 +1626,19 @@ pub(crate) fn run_session(
     let mut overlay = SessionOverlay::new(window.hwnd(), agent, bar_buttons())
         .map_err(|e| lines.push(format!("overlay: {}", describe(e))))
         .ok();
+    // The bar's microphone button (on each window's bar) as the microphone is: off, on, or heard there.
+    macro_rules! show_microphone {
+        () => {{
+            let (label, look) = microphone_look(microphone.is_some(), &microphone_listening);
+            #[cfg(any(windows, target_os = "linux"))]
+            for one in detached.iter_mut() {
+                one.set_button(MENU_MICROPHONE, label.clone(), look);
+            }
+            if let Some(overlay) = overlay.as_mut() {
+                overlay.set_button(MENU_MICROPHONE, &label, look);
+            }
+        }};
+    }
     // Keys go to that PC for its own input method: this PC's never composes in the session window.
     lines.push(format!(
         "this PC's input method in the session window: {}",
@@ -1689,6 +1720,7 @@ pub(crate) fn run_session(
                 figures: overlay.as_ref().map(|overlay| overlay.card_shown()),
                 privacy: Some(privacy_on),
                 microphone: Some(microphone_wanted),
+                microphone_default: Some(microphone_as_default),
                 screen: screen_wanted,
                 pen: Some(drawing.pen()),
                 bar: overlay.as_ref().and_then(|overlay| overlay.bar_place()),
@@ -2511,9 +2543,12 @@ pub(crate) fn run_session(
                         show_picture_scale(&window);
                         None
                     }
+                    // The control center's item, the window menu's and the bar's button.
                     MENU_MICROPHONE => {
-                        if microphone.take().is_some() {
+                        let command = if microphone.take().is_some() {
                             microphone_wanted = false;
+                            microphone_listening.clear();
+                            microphone_told.clear();
                             window.check_menu_item(MENU_MICROPHONE, false);
                             Some(Command::Microphone(false))
                         } else {
@@ -2532,7 +2567,14 @@ pub(crate) fn run_session(
                                     None
                                 }
                             }
-                        }
+                        };
+                        show_microphone!();
+                        command
+                    }
+                    MENU_MICROPHONE_DEFAULT => {
+                        microphone_as_default = !microphone_as_default;
+                        window.check_menu_item(MENU_MICROPHONE_DEFAULT, microphone_as_default);
+                        Some(Command::MicrophoneAsDefault(microphone_as_default))
                     }
                     MENU_POINTER_SHAPE => {
                         pointer_shape_on = !pointer_shape_on;
@@ -3512,6 +3554,12 @@ pub(crate) fn run_session(
                     if privacy_on && (!side_only || options.privacy) {
                         peer.send_data(Message::Command(Command::PrivacyOn).encode());
                     }
+                    // Before the microphone: that PC makes it its default microphone unless told otherwise.
+                    if !microphone_as_default {
+                        peer.send_data(
+                            Message::Command(Command::MicrophoneAsDefault(false)).encode(),
+                        );
+                    }
                     // This PC's microphone, as last left with that PC.
                     if microphone_wanted && microphone.is_none() && !options.mic_test && !side_only
                     {
@@ -3522,6 +3570,7 @@ pub(crate) fn run_session(
                                     Box::new(move |packet, time| sender.send(packet, time)),
                                 ));
                                 window.check_menu_item(MENU_MICROPHONE, true);
+                                show_microphone!();
                                 peer.send_data(
                                     Message::Command(Command::Microphone(true)).encode(),
                                 );
@@ -4340,6 +4389,32 @@ pub(crate) fn run_session(
                             &relay_panel,
                         );
                     }
+                    Some(Message::MicrophoneUse {
+                        listening,
+                        elsewhere,
+                    }) => {
+                        lines.push(format!(
+                            "microphone: that PC says {} hear it, {} record from another microphone",
+                            listening.len(),
+                            elsewhere.len()
+                        ));
+                        // Only while it is sent (a word after it stopped is no news).
+                        if microphone.is_some() {
+                            let (heard, restart) = microphone_news(
+                                &microphone_listening,
+                                &listening,
+                                &elsewhere,
+                                &microphone_told,
+                                microphone_as_default,
+                            );
+                            if let Some(text) = restart.as_ref().or(heard.as_ref()) {
+                                status.notice(text);
+                            }
+                            microphone_told.extend(elsewhere);
+                            microphone_listening = listening;
+                            show_microphone!();
+                        }
+                    }
                     Some(Message::Notice(text)) => {
                         lines.push(format!("notice from that PC: {text}"));
                         // Known ones (protocol.rs) in this person's language.
@@ -4772,28 +4847,102 @@ pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
             glyph: "\u{E8B7}",
             label: tr("File transfer").to_string(),
             id: MENU_FILE_TRANSFER,
+            ..Default::default()
         },
         BarButton {
             glyph: "\u{E765}",
             label: "Ctrl+Alt+Del".to_string(),
             id: MENU_CTRL_ALT_DEL,
+            ..Default::default()
         },
         BarButton {
             glyph: "\u{E740}",
             label: tr("Full screen").to_string(),
             id: MENU_FULL_SCREEN,
+            ..Default::default()
+        },
+        {
+            let (label, look) = microphone_look(false, &[]);
+            BarButton {
+                glyph: "\u{E720}",
+                label,
+                id: MENU_MICROPHONE,
+                look,
+            }
         },
         BarButton {
             glyph: "\u{E713}",
             label: tr("Control center").to_string(),
             id: BAR_MORE,
+            ..Default::default()
         },
         BarButton {
             glyph: "\u{E711}",
             label: tr("End").to_string(),
             id: BAR_END,
+            ..Default::default()
         },
     ]
+}
+
+/// The bar's microphone button: off; on; or on and heard by a program there.
+pub(crate) fn microphone_look(
+    on: bool,
+    listening: &[String],
+) -> (String, queqiao_display::ButtonLook) {
+    use queqiao_display::ButtonLook;
+    match (on, listening.is_empty()) {
+        (false, _) => (tr("Microphone off").to_string(), ButtonLook::Off),
+        (true, true) => (tr("Microphone on").to_string(), ButtonLook::On),
+        (true, false) => (tr("Microphone in use").to_string(), ButtonLook::InUse),
+    }
+}
+
+/// What to tell the person when that PC says who records (`Message::MicrophoneUse`), from what it said before
+/// (`listening_before`) and the programs already asked to restart (`told`): that a program there now hears the
+/// microphone (when none did), and the programs newly found recording from another microphone, to restart (or, the
+/// default not changed there, to set to the virtual one). Names that are empty are "a program".
+fn microphone_news(
+    listening_before: &[String],
+    listening: &[String],
+    elsewhere: &[(String, String)],
+    told: &[(String, String)],
+    as_default: bool,
+) -> (Option<String>, Option<String>) {
+    let named = |names: Vec<&str>| -> String {
+        let mut names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
+        names.dedup();
+        if names.is_empty() {
+            tr("a program").to_string()
+        } else {
+            names.join(", ")
+        }
+    };
+    let heard = (listening_before.is_empty() && !listening.is_empty()).then(|| {
+        trf(
+            "On that PC, {programs} can hear your microphone.",
+            &[(
+                "programs",
+                &named(listening.iter().map(String::as_str).collect()),
+            )],
+        )
+    });
+    let new: Vec<&(String, String)> = elsewhere
+        .iter()
+        .filter(|entry| !told.contains(entry))
+        .collect();
+    let restart = new.first().map(|(_, microphone)| {
+        let programs = named(new.iter().map(|(program, _)| program.as_str()).collect());
+        trf(
+            if as_default {
+                "On that PC, {programs} still records from \"{microphone}\", not from your microphone: restart it there and it takes yours."
+            } else {
+                "On that PC, {programs} still records from \"{microphone}\", not from your microphone: choose the virtual microphone in it there."
+            },
+            &[("programs", &programs), ("microphone", microphone)],
+        )
+    });
+    (heard, restart)
 }
 
 /// The control center's and the window menu's check mark on the way the picture fills the window.
@@ -5531,6 +5680,84 @@ mod tests {
         assert_eq!(stepped_screen(0, 0, -1), 0);
     }
 
+    /// That PC's word on who records: a program hearing it when none did, and the programs newly found recording from
+    /// another microphone, once each (restart them; or, the default left alone, choose the virtual one).
+    #[test]
+    fn microphone_news_says_who_hears_and_who_to_restart() {
+        use queqiao_core::text::{tr, trf};
+        // In this PC's language (a Chinese Windows says them in Chinese).
+        let heard_by = |programs: &str| {
+            trf(
+                "On that PC, {programs} can hear your microphone.",
+                &[("programs", programs)],
+            )
+        };
+        let zoom = vec!["Zoom".to_string()];
+        let wechat = vec![("WeChat".to_string(), "Microphone (Realtek)".to_string())];
+        let (heard, restart) = super::microphone_news(&[], &zoom, &[], &[], true);
+        assert_eq!(heard, Some(heard_by("Zoom")));
+        assert_eq!(restart, None);
+        // Heard already: nothing new.
+        assert_eq!(
+            super::microphone_news(&zoom, &zoom, &[], &[], true),
+            (None, None)
+        );
+        let still = |template: &'static str| {
+            trf(
+                template,
+                &[
+                    ("programs", "WeChat"),
+                    ("microphone", "Microphone (Realtek)"),
+                ],
+            )
+        };
+        let (_, restart) = super::microphone_news(&zoom, &zoom, &wechat, &[], true);
+        assert_eq!(
+            restart,
+            Some(still(
+                "On that PC, {programs} still records from \"{microphone}\", not from your microphone: restart it there and it takes yours."
+            ))
+        );
+        // Told once.
+        assert_eq!(
+            super::microphone_news(&zoom, &zoom, &wechat, &wechat, true),
+            (None, None)
+        );
+        let (_, restart) = super::microphone_news(&[], &[], &wechat, &[], false);
+        assert_eq!(
+            restart,
+            Some(still(
+                "On that PC, {programs} still records from \"{microphone}\", not from your microphone: choose the virtual microphone in it there."
+            ))
+        );
+        // A system that does not say who: "a program".
+        let (heard, _) = super::microphone_news(&[], &[String::new()], &[], &[], true);
+        assert_eq!(heard, Some(heard_by(tr("a program"))));
+    }
+
+    #[test]
+    fn the_bar_shows_the_microphone_off_on_and_in_use() {
+        use queqiao_display::ButtonLook;
+        assert_eq!(
+            super::microphone_look(false, &["Zoom".into()]).1,
+            ButtonLook::Off
+        );
+        assert_eq!(super::microphone_look(true, &[]).1, ButtonLook::On);
+        assert_eq!(
+            super::microphone_look(true, &["Zoom".into()]).1,
+            ButtonLook::InUse
+        );
+        let buttons = super::bar_buttons();
+        let microphone = buttons
+            .iter()
+            .position(|button| button.id == super::MENU_MICROPHONE)
+            .expect("no microphone button");
+        assert_eq!(buttons[microphone].look, ButtonLook::Off);
+        // After full screen, before the control center.
+        assert_eq!(buttons[microphone - 1].id, super::MENU_FULL_SCREEN);
+        assert_eq!(buttons[microphone + 1].id, queqiao_display::BAR_MORE);
+    }
+
     /// Windows reports system-menu commands masked with 0xFFF0: every id must be a multiple of 16, and all different
     /// (an id that is not came back as another item: the opacity items once all acted as "Opaque").
     #[test]
@@ -5558,6 +5785,7 @@ mod tests {
             MENU_HOTKEYS,
             MENU_POINTER_SHAPE,
             MENU_MICROPHONE,
+            MENU_MICROPHONE_DEFAULT,
             MENU_FIGURES,
             MENU_FILE_TRANSFER,
             MENU_VOLUME,

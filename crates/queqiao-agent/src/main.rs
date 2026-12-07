@@ -24,6 +24,8 @@ mod estimate;
 mod fallback;
 mod hold;
 mod lock_gate;
+/// The viewer's microphone as this PC's default microphone while it comes, and who records, told to the viewer.
+mod microphone;
 /// The picture on a link narrower than it: frames held back while the send queue is full, keyframe requests answered by
 /// the keyframe on its way, the first picture made once the codec and the link are known.
 mod narrow;

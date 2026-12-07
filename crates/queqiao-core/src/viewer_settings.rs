@@ -154,6 +154,10 @@ pub struct SessionChoices {
     /// That PC's screen darkened, its keyboard and mouse doing nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<bool>,
+    /// While this PC's microphone is sent, that PC's default microphone is the one it comes out of (None: yes);
+    /// false: only programs there set to that microphone hear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_default: Option<bool>,
     /// This PC's microphone sent to that PC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microphone: Option<bool>,
@@ -310,6 +314,7 @@ impl SessionChoices {
         self.lock_after = None;
         self.privacy = None;
         self.microphone = None;
+        self.microphone_default = None;
         self.screen = None;
         self.display = None;
         self
@@ -340,6 +345,7 @@ impl SessionChoices {
             window: self.window.clone().or_else(|| under.window.clone()),
             privacy: self.privacy.or(under.privacy),
             microphone: self.microphone.or(under.microphone),
+            microphone_default: self.microphone_default.or(under.microphone_default),
             screen: self.screen.or(under.screen),
             display: self.display.clone().or_else(|| under.display.clone()),
             pen: self.pen.or(under.pen),
@@ -401,6 +407,11 @@ impl SessionChoices {
             window: pick(&kept.window, &start.window, &now.window),
             privacy: pick(&kept.privacy, &start.privacy, &now.privacy),
             microphone: pick(&kept.microphone, &start.microphone, &now.microphone),
+            microphone_default: pick(
+                &kept.microphone_default,
+                &start.microphone_default,
+                &now.microphone_default,
+            ),
             screen: pick(&kept.screen, &start.screen, &now.screen),
             display: pick(&kept.display, &start.display, &now.display),
             pen: pick(&kept.pen, &start.pen, &now.pen),
