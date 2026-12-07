@@ -26,7 +26,15 @@ pub fn install_crash_log(program: &'static str) {
                 "{program} {} crashed (Unix time {stamp})\n{info}\n\n{backtrace}\n",
                 crate::VERSION
             );
-            let _ = std::fs::write(folder.join(format!("{program}-{stamp}.txt")), report);
+            // Appended: a panic inside a window procedure (or another function that cannot unwind) panics a
+            // second time at its boundary within the same second, and that report alone ("panic in a function
+            // that cannot unwind") would replace the first, which says what went wrong (an agent's report from a
+            // user, 2026-12-07, its tray menu).
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(folder.join(format!("{program}-{stamp}.txt")))
+                .and_then(|mut file| std::io::Write::write_all(&mut file, report.as_bytes()));
             keep_newest(&folder, 20);
         }
         previous(info);
