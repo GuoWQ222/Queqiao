@@ -142,6 +142,7 @@ mod vpl_sys;
 
 pub use config::{
     DecoderChoice, EncodedFrame, EncoderChoice, EncoderConfig, SoftwareTiming, want_recovery,
+    want_software,
 };
 #[cfg(windows)]
 pub use convert::Nv12Converter;

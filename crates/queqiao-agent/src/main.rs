@@ -20,6 +20,8 @@ mod account;
 mod annotate;
 /// Sharp pictures on a narrow link: the bitrate the link carried, held while the screen is still; a keyframe after motion.
 mod estimate;
+/// A picture that fails to encode goes on with the next way that works; the session ends only when none is left.
+mod fallback;
 mod hold;
 mod lock_gate;
 /// The picture on a link narrower than it: frames held back while the send queue is full, keyframe requests answered by

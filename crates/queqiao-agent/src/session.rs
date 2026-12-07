@@ -30,6 +30,7 @@ use queqiao_transport::{
     check_hello, start_bitrate,
 };
 
+use crate::fallback::Setup;
 use crate::options::Options;
 use crate::platform::{
     Latest, PRIVACY_TEST_COLOR, describe, keep_frame, privacy_check, privacy_test_area, upload,
@@ -775,34 +776,41 @@ fn encoder_for(
 /// A still-screen refresh keyframe goes only when the link carries the last keyframe within this long.
 const REFRESH_KEYFRAME_TIME: Duration = Duration::from_millis(250);
 
-/// How long a picture size the viewer chose is on trial: an encode error in that time goes back to the size before.
-const SIZE_TRIAL: Duration = Duration::from_secs(10);
+/// How long a change the viewer asked for (a picture size, a codec, a format) is on trial: an encode error in that time
+/// goes back to the setup before.
+const CHANGE_TRIAL: Duration = Duration::from_secs(10);
 
-/// A picture size the viewer chose, on trial for SIZE_TRIAL after its encoder was made: the limit it replaced (the last
-/// one that encoded) and when. An encode error meanwhile goes back to that limit instead of ending the session (a
-/// user's report, 2026-12-05: 1080p chosen on a tablet, the session ended at once and at every connect after it).
-#[derive(Default)]
-struct SizeTrial(Option<(Option<(u32, u32)>, Instant)>);
+/// A change the viewer asked for (a picture size, a codec, a format), on trial for CHANGE_TRIAL after its encoder was
+/// made: the setup it replaced (the last one that encoded) and when. An encode error meanwhile goes back to that setup
+/// first (fallback.rs) instead of ending the session (a user's report, 2026-12-05: 1080p chosen on a tablet, the
+/// session ended at once and at every connect after it; 2026-12-07, H.265 10-bit on an AMD laptop).
+struct ChangeTrial<T: Copy>(Option<(T, Instant)>);
 
-impl SizeTrial {
-    /// A new size's encoder made at `now`, replacing `before` (kept instead if that one is itself still on trial).
-    fn start(&mut self, before: Option<(u32, u32)>, now: Instant) {
+impl<T: Copy> Default for ChangeTrial<T> {
+    fn default() -> Self {
+        ChangeTrial(None)
+    }
+}
+
+impl<T: Copy> ChangeTrial<T> {
+    /// A change's encoder made at `now`, replacing `before` (kept instead if that one is itself still on trial).
+    fn start(&mut self, before: T, now: Instant) {
         let proven = self.0.map_or(before, |(back, _)| back);
         self.0 = Some((proven, now));
     }
 
-    /// A frame encoded at `now`: the trial is over once it has lasted SIZE_TRIAL.
+    /// A frame encoded at `now`: the trial is over once it has lasted CHANGE_TRIAL.
     fn encoded(&mut self, now: Instant) {
         if self
             .0
-            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= SIZE_TRIAL)
+            .is_some_and(|(_, at)| now.saturating_duration_since(at) >= CHANGE_TRIAL)
         {
             self.0 = None;
         }
     }
 
-    /// An encode error: the limit to go back to (once), or None when no size is on trial.
-    fn failed(&mut self) -> Option<Option<(u32, u32)>> {
+    /// An encode error: the setup to go back to (once), or None when no change is on trial.
+    fn failed(&mut self) -> Option<T> {
         self.0.take().map(|(back, _)| back)
     }
 }
@@ -1025,6 +1033,18 @@ impl Drop for LeaveOnDrop {
     }
 }
 
+/// A session's connection once it is being made: whether it is, and the peer with the guard that tells the viewer of
+/// the end. `session` holds them, so the reason of an error that ends the session reaches the viewer right before its
+/// Leave, however `session_with` returned (2026-12-07: an AMD laptop's "encode: 0x80070057" said nothing, and the
+/// viewer showed the notice before it, "picture: H.265 4:2:0 10-bit (AMD AMF ...)", as the reason).
+#[derive(Default)]
+struct Connection {
+    connecting: bool,
+    // Dropped in this order: the Leave goes out before the peer closes.
+    leave: Option<LeaveOnDrop>,
+    peer: Option<Peer>,
+}
+
 /// Takes the banner down however the session ends.
 pub(crate) struct BannerGuard<'a>(&'a ui::Ui);
 
@@ -1052,7 +1072,7 @@ pub(crate) fn session(
 ) -> Result<SessionOutcome, String> {
     let first = lines.len();
     let local_time = queqiao_core::local_time_minutes();
-    let mut connecting = false;
+    let mut connection = Connection::default();
     let outcome = session_with(
         options,
         signal,
@@ -1064,17 +1084,25 @@ pub(crate) fn session(
         links,
         deferred,
         lines,
-        &mut connecting,
+        &mut connection,
     );
     if let Err(error) = &outcome {
         lines.push(format!("the session ended: {error}"));
         // It failed before the connection was being made (the banner, the screen's first picture, the encoder): the
         // viewer waits for this PC's answer, and is told why now instead of "no answer" after its 30 s (a phone to a
         // Mac, 2026-12-07: the Mac's banner came and went, the phone said "no answer from the other side within 30 s").
-        if !connecting {
+        if !connection.connecting {
             let _ = signal.send("error", &viewer_reason(error));
+        } else if let Some(leave) = connection.leave.as_ref().filter(|leave| leave.armed) {
+            // Connected: the viewer shows the notice that comes right before the Leave as the reason (its
+            // NOTICE_BEFORE_LEAVE), viewers before this one too.
+            leave
+                .sender
+                .send_data(Message::Notice(ended_reason(error)).encode());
         }
     }
+    // The viewer hears of the end now (the Leave), then the connection closes.
+    drop(connection);
     // Super Screen ends with the session, however it ended: the virtual monitor goes (Windows shows the PC's own
     // screens again) and the display may sleep again.
     #[cfg(windows)]
@@ -1088,6 +1116,11 @@ pub(crate) fn session(
 /// What a viewer reads when the session failed here before the connection was being made: this PC's reason.
 fn viewer_reason(error: &str) -> String {
     format!("that PC could not start the session: {error}")
+}
+
+/// What a viewer reads when an error here ended the session (nothing else could take the place of what failed).
+fn ended_reason(error: &str) -> String {
+    format!("the session ended on that PC: {error}")
 }
 
 /// The display driver opened by this agent itself (started without the service): its monitors go when it is dropped.
@@ -1584,7 +1617,7 @@ fn session_with(
     links: &mut Links,
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
-    connecting: &mut bool,
+    connection: &mut Connection,
 ) -> Result<SessionOutcome, String> {
     let Permissions {
         clipboard: share_clipboard,
@@ -1706,6 +1739,10 @@ fn session_with(
     let mut screen = (snapshot.width, snapshot.height);
     // Encoders keep long-term references only for a viewer whose decoder takes recovery frames (it says so: recover.rs).
     queqiao_codec::want_recovery(false);
+    // The GPU's encoders, unless its H.264 failed at once here since Queqiao started (fallback.rs): then the CPU's.
+    queqiao_codec::want_software(
+        crate::fallback::failed_before(Setup::h264(None, false)).is_some(),
+    );
     // NVIDIA's encoder: its preset from this PC's measured encode times (preset.rs), said before any encoder opens. A
     // step waits in `preset_step` for the next frame, made with a new encoder as a keyframe.
     let mut preset_watch = crate::preset::PresetWatch::start(Instant::now());
@@ -1773,7 +1810,21 @@ fn session_with(
         .and_then(|list| list.iter().position(|s| s.primary))
         .unwrap_or(0);
     let mut resolution_limit: Option<(u32, u32)> = None;
-    let mut size_trial = SizeTrial::default();
+    // A change the viewer asked for, on trial; the last setup that encoded a frame; the viewer's H.265 (`protocol::hevc`
+    // bits, with its codec choice): what an encode error steps down to (fallback.rs).
+    let mut trial = ChangeTrial::<Setup>::default();
+    let mut last_good: Option<Setup> = None;
+    let mut viewer_hevc = 0u8;
+    macro_rules! setup_now {
+        () => {
+            Setup {
+                codec: encoder.codec(),
+                format: encoder.format(),
+                limit: resolution_limit,
+                software: !encoder.encoder().is_hardware(),
+            }
+        };
+    }
 
     lines.push(format!("viewer: {viewer}"));
     let started = Instant::now();
@@ -1784,13 +1835,16 @@ fn session_with(
         Addresses::All
     };
     // From here on the viewer hears of a failure through the connection (or its own end of it), not from session().
-    *connecting = true;
-    let peer = Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?;
-    // Dropped before the peer: the viewer hears of the end at once, an end by an error too.
-    let mut leave = LeaveOnDrop {
+    connection.connecting = true;
+    let peer: &Peer = connection
+        .peer
+        .insert(Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?);
+    // Dropped before the peer (Connection): the viewer hears of the end at once, an end by an error too (with its
+    // reason, from `session`).
+    let leave = connection.leave.insert(LeaveOnDrop {
         sender: peer.track_sender(),
         armed: true,
-    };
+    });
     lines.extend(peer.candidates().iter().cloned());
     // macOS: the viewer learns at once why its mouse and keyboard would do nothing (Accessibility not allowed).
     #[cfg(target_os = "macos")]
@@ -1811,7 +1865,7 @@ fn session_with(
     let sound_held = Arc::new(AtomicBool::new(
         options.logon || options.test_locked || lock_gate::locked_now(),
     ));
-    let mut sound = start_sound(&peer, options, &sound_held, lines);
+    let mut sound = start_sound(peer, options, &sound_held, lines);
     // The system refuses Queqiao the recording of this PC's sound (security software that lets only the programs it
     // trusts record): the viewer is told once, and again when the sound comes after all.
     let mut sound_refused = false;
@@ -2272,13 +2326,13 @@ fn session_with(
         if end.is_some_and(|end| Instant::now() > end) {
             break;
         }
-        restarter.step(&peer, signal, lines);
+        restarter.step(peer, signal, lines);
         // The drawing follows the shown screen (another one shown, its resolution changed), and goes at once where it
         // cannot be shown now (this PC locked, another desktop), not only when the viewer's next step comes.
         if drawing.shown() {
             drawing.recheck(
                 crate::annotate::refusal(&info.adapter, gate.locked(), duplicator.is_none()),
-                &peer,
+                peer,
                 lines,
             );
         }
@@ -2799,7 +2853,7 @@ fn session_with(
                             gate.locked(),
                             duplicator.is_none(),
                         );
-                        drawing.handle(annotation, injector.screen(), refused, &peer, lines);
+                        drawing.handle(annotation, injector.screen(), refused, peer, lines);
                     }
                     Some(Message::Leave) => {
                         closed = Some("the viewer left".to_string());
@@ -3579,7 +3633,13 @@ fn session_with(
                         });
                         let notice = match made {
                             Ok(new) => {
-                                size_trial.start(resolution_limit_before, Instant::now());
+                                trial.start(
+                                    Setup {
+                                        limit: resolution_limit_before,
+                                        ..setup_now!()
+                                    },
+                                    Instant::now(),
+                                );
                                 encoder = new;
                                 force_keyframe = true;
                                 size_bitrate = encoder.config().bitrate;
@@ -3617,8 +3677,9 @@ fn session_with(
                         let encoders = *GPU_ENCODERS.get_or_init(|| GpuEncoders::of(&device));
                         // AV1 asked for by name: the GPU's, else the CPU's (SVT-AV1).
                         let can_encode_av1 = encoders.av1 || encoders.av1_software;
+                        viewer_hevc = can_decode_hevc;
                         // The viewer says it decodes H.265 only where its GPU does (Main at least).
-                        let viewer_hevc = can_decode_hevc & hevc::MAIN != 0;
+                        let decodes_hevc = can_decode_hevc & hevc::MAIN != 0;
                         // 4:4:4 colour wanted, and both ends do it (H.265; the viewer's GPU decodes it).
                         let both_444 =
                             chroma444 && can_decode_hevc & hevc::CHROMA444 != 0 && encoders.hevc444;
@@ -3626,10 +3687,10 @@ fn session_with(
                             CodecPreference::Av1 if can_decode_av1 && can_encode_av1 => {
                                 VideoCodec::Av1
                             }
-                            CodecPreference::H265 if viewer_hevc => VideoCodec::H265,
+                            CodecPreference::H265 if decodes_hevc => VideoCodec::H265,
                             CodecPreference::Automatic => automatic_codec(
                                 can_decode_av1 && encoders.av1,
-                                viewer_hevc && encoders.hevc,
+                                decodes_hevc && encoders.hevc,
                                 both_444,
                                 can_decode_av1 && encoders.av1_software,
                             ),
@@ -3665,6 +3726,23 @@ fn session_with(
                             let mut made = None;
                             let mut refused = Vec::new();
                             for format in fallbacks(wanted, format, can_decode_hevc) {
+                                // What failed at once here earlier is not tried again (fallback.rs; H.264 is made
+                                // as this session makes it, the GPU's or the CPU's).
+                                let setup = Setup {
+                                    codec: wanted,
+                                    format,
+                                    limit: resolution_limit,
+                                    software: false,
+                                };
+                                if wanted != VideoCodec::H264
+                                    && let Some(why) = crate::fallback::failed_before(setup)
+                                {
+                                    refused.push(format!(
+                                        "{}: failed on this PC earlier ({why})",
+                                        picture_name(wanted, format)
+                                    ));
+                                    continue;
+                                }
                                 match ScreenEncoder::with_format(
                                     &device,
                                     &context,
@@ -3688,6 +3766,7 @@ fn session_with(
                             }
                             match made {
                                 Some((new, format)) => {
+                                    trial.start(setup_now!(), Instant::now());
                                     encoder = new;
                                     force_keyframe = true;
                                     size_bitrate = encoder.config().bitrate;
@@ -3905,7 +3984,7 @@ fn session_with(
                     }
                     Some(Message::Command(Command::SoundOn)) => {
                         if sound.is_none() {
-                            sound = start_sound(&peer, options, &sound_held, lines);
+                            sound = start_sound(peer, options, &sound_held, lines);
                         }
                         lines.push("the viewer turned this PC's sound on".into());
                     }
@@ -4001,7 +4080,7 @@ fn session_with(
                 | PeerEvent::Stalled
                 | PeerEvent::Regathered
                 | PeerEvent::RestartSdp(_)) => {
-                    restarter.on_event(&event, &peer, signal, lines);
+                    restarter.on_event(&event, peer, signal, lines);
                 }
                 // The viewer reports the path (the agent would count each session twice).
                 PeerEvent::PathReport(_) => {}
@@ -4567,7 +4646,7 @@ fn session_with(
                 #[cfg(windows)]
                 if may_stand_in && super_screen.is_none() && no_screen_on() {
                     stand_in_tried = Some(Instant::now());
-                    if let Ok(index) = stand_in_screen(links, Some(&peer), lines) {
+                    if let Ok(index) = stand_in_screen(links, Some(peer), lines) {
                         screen_index = index;
                         stand_in = true;
                     }
@@ -4632,7 +4711,7 @@ fn session_with(
                     && no_screen_on()
                 {
                     stand_in_tried = Some(Instant::now());
-                    if let Ok(index) = stand_in_screen(links, Some(&peer), lines) {
+                    if let Ok(index) = stand_in_screen(links, Some(peer), lines) {
                         screen_index = index;
                         stand_in = true;
                     }
@@ -4970,31 +5049,91 @@ fn session_with(
             } else {
                 None
             };
-            let frames = match encoder.encode(&latest, force_keyframe) {
+            // Test switch encode_fail: this setup fails as on a PC that cannot make it (fallback.rs).
+            let encoded = if crate::fallback::forced_failure(setup_now!()) {
+                Err("failed by the test switch encode_fail".to_string())
+            } else {
+                encoder.encode(&latest, force_keyframe).map_err(describe)
+            };
+            let frames = match encoded {
                 Ok(frames) => {
-                    size_trial.encoded(encode_started);
+                    trial.encoded(encode_started);
+                    last_good = Some(setup_now!());
                     frames
                 }
-                Err(error) => {
-                    let why = describe(error);
-                    // A picture size chosen by the viewer that does not encode on this PC (its driver, the size): the
-                    // size before it again, and the viewer told, rather than the session's end (SizeTrial).
-                    let Some(back) = size_trial.failed() else {
-                        return Err(format!("encode: {why}"));
+                Err(why) => {
+                    // The next way that works takes the place of what failed (fallback.rs): the setup before a change
+                    // still on trial (a picture size, codec or format the viewer chose that this PC's driver does not
+                    // encode), less of the same codec, H.264, the CPU's H.264. The viewer is told; the session ends
+                    // only when none works.
+                    let failed = setup_now!();
+                    let worked = last_good == Some(failed);
+                    let failed_size = (encoder.config().width, encoder.config().height);
+                    let mut refused = Vec::new();
+                    let mut next = None;
+                    for step in
+                        crate::fallback::steps_down(failed, worked, trial.failed(), viewer_hevc)
+                    {
+                        if let Some(earlier) = crate::fallback::failed_before(step) {
+                            refused.push(format!(
+                                "{}: failed on this PC earlier ({earlier})",
+                                step.name()
+                            ));
+                            continue;
+                        }
+                        queqiao_codec::want_software(step.software);
+                        let tried = ScreenEncoder::with_format(
+                            &device,
+                            &context,
+                            screen,
+                            fps,
+                            options.fps.is_some(),
+                            step.limit,
+                            step.codec,
+                            step.format,
+                        )
+                        .map_err(describe)
+                        .and_then(|mut new| {
+                            let made = Setup {
+                                software: !new.encoder().is_hardware(),
+                                ..step
+                            };
+                            if crate::fallback::forced_failure(made) {
+                                return Err("failed by the test switch encode_fail".to_string());
+                            }
+                            let frames = new.encode(&latest, true).map_err(describe)?;
+                            Ok((new, frames))
+                        });
+                        match tried {
+                            Ok((new, frames)) => {
+                                next = Some((step, new, frames));
+                                break;
+                            }
+                            Err(error) => refused.push(format!("{}: {error}", step.name())),
+                        }
+                    }
+                    let Some((step, new, frames)) = next else {
+                        return Err(if refused.is_empty() {
+                            format!("encode: {why}")
+                        } else {
+                            format!(
+                                "encode: {why}; nothing else encodes here ({})",
+                                refused.join("; ")
+                            )
+                        });
                     };
-                    let failed = (encoder.config().width, encoder.config().height);
-                    encoder = ScreenEncoder::with_format(
-                        &device,
-                        &context,
-                        screen,
-                        fps,
-                        options.fps.is_some(),
-                        back,
-                        encoder.codec(),
-                        encoder.format(),
-                    )
-                    .map_err(|_| format!("encode: {why}"))?;
-                    resolution_limit = back;
+                    let encoder_before = encoder.encoder().name().to_string();
+                    encoder = new;
+                    resolution_limit = step.limit;
+                    let now = setup_now!();
+                    last_good = Some(now);
+                    let same_kind = (now.codec, now.format, now.software)
+                        == (failed.codec, failed.format, failed.software);
+                    // Failed at its first frame and another kind encodes: this PC cannot make it (not a passing
+                    // fault), so it is not tried again until Queqiao starts again.
+                    if !worked && !same_kind {
+                        crate::fallback::note_failed(failed, &why);
+                    }
                     size_bitrate = encoder.config().bitrate;
                     max_bitrate = custom_bitrate.unwrap_or(
                         ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
@@ -5003,19 +5142,46 @@ fn session_with(
                     let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                     // The lighter keyframe was the failed encoder's.
                     lighter = None;
-                    let notice =
-                        size_failed_notice(encoder.config().width, encoder.config().height);
+                    let size = (encoder.config().width, encoder.config().height);
+                    let notice = if !same_kind {
+                        Some(crate::fallback::notice(
+                            failed,
+                            now,
+                            encoder.encoder().name(),
+                            &why,
+                        ))
+                    } else if size != failed_size {
+                        // The words the Android app reads (Engine.kt's SIZE_FAILED).
+                        Some(size_failed_notice(size.0, size.1))
+                    } else {
+                        None
+                    };
                     lines.push(format!(
-                        "{} ms: the picture size {}x{} failed to encode ({why}): {notice} ({})",
+                        "{} ms: {} at {}x{} failed to encode ({why}){}: {} at {}x{} now ({}){}",
                         started.elapsed().as_millis(),
-                        failed.0,
-                        failed.1,
-                        encoder.encoder().name()
+                        failed.name(),
+                        failed_size.0,
+                        failed_size.1,
+                        if worked { "" } else { " at its first frame" },
+                        now.name(),
+                        size.0,
+                        size.1,
+                        encoder.encoder().name(),
+                        if refused.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; before it: {}", refused.join("; "))
+                        }
                     ));
-                    peer.send_data(Message::Notice(notice).encode());
-                    encoder
-                        .encode(&latest, true)
-                        .map_err(|e| format!("encode: {}", describe(e)))?
+                    if let Some(notice) = notice {
+                        peer.send_data(Message::Notice(notice).encode());
+                    } else {
+                        lines.push(format!(
+                            "{} ms: the encoder made again ({encoder_before} before)",
+                            started.elapsed().as_millis()
+                        ));
+                    }
+                    frames
                 }
             };
             let encode_ms = encode_started.elapsed().as_secs_f64() * 1e3;
@@ -5224,8 +5390,8 @@ fn session_with(
     }
     // Our end (time is up, or the person here ended it): tell the viewer at once.
     leave.armed = closed.is_none() || ended_here;
-    drop(leave);
-    drop(peer);
+    connection.leave = None;
+    connection.peer = None;
     if options.verify_input {
         set_cursor_position(pointer_start.0, pointer_start.1);
     }
@@ -5664,7 +5830,7 @@ mod tests {
     #[test]
     fn a_picture_size_on_trial_goes_back_to_the_last_one_that_encoded() {
         let t0 = Instant::now();
-        let mut trial = SizeTrial::default();
+        let mut trial = ChangeTrial::<Option<(u32, u32)>>::default();
         // Nothing on trial: an encode error ends the session.
         assert_eq!(trial.failed(), None);
         // The PC's own size, then 1080: back to the own size, once.
@@ -5678,11 +5844,11 @@ mod tests {
         assert_eq!(trial.failed(), Some(None));
         // 1080 after its time: the trial over, an error later is not the size's.
         trial.start(Some((1280, 720)), t0);
-        trial.encoded(t0 + SIZE_TRIAL - Duration::from_millis(1));
-        trial.encoded(t0 + SIZE_TRIAL);
+        trial.encoded(t0 + CHANGE_TRIAL - Duration::from_millis(1));
+        trial.encoded(t0 + CHANGE_TRIAL);
         assert_eq!(trial.failed(), None);
         // The next size's trial goes back to 1080, proven by then.
-        trial.start(Some((1920, 1080)), t0 + SIZE_TRIAL);
+        trial.start(Some((1920, 1080)), t0 + CHANGE_TRIAL);
         assert_eq!(trial.failed(), Some(Some((1920, 1080))));
     }
 

@@ -165,6 +165,99 @@ pub struct SessionChoices {
     pub pen: Option<u32>,
 }
 
+/// How long a change to the picture's choices brings pictures before it is kept for later sessions ([`PictureTrial`]).
+pub const PICTURE_PROVEN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The choices that make that PC's picture: its codec and colour, the picture's size, that PC's resolution and which of
+/// its screens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PictureChoices {
+    codec: Option<String>,
+    chroma444: Option<bool>,
+    ten_bit: Option<bool>,
+    resolution: Option<u16>,
+    display: Option<String>,
+    screen: Option<u8>,
+}
+
+impl PictureChoices {
+    fn of(choices: &SessionChoices) -> PictureChoices {
+        PictureChoices {
+            codec: choices.codec.clone(),
+            chroma444: choices.chroma444,
+            ten_bit: choices.ten_bit,
+            resolution: choices.resolution,
+            display: choices.display.clone(),
+            screen: choices.screen,
+        }
+    }
+
+    fn put_into(&self, choices: &mut SessionChoices) {
+        choices.codec = self.codec.clone();
+        choices.chroma444 = self.chroma444;
+        choices.ten_bit = self.ten_bit;
+        choices.resolution = self.resolution;
+        choices.display = self.display.clone();
+        choices.screen = self.screen;
+    }
+}
+
+/// A change to the picture's choices is kept for later sessions only once pictures came with it, for
+/// [`PICTURE_PROVEN_AFTER`] (or until the person here ended the session): kept at once, a choice that PC could not make
+/// ended every later session at its start, the viewer asking for it again each time (2026-12-07: 10-bit H.265 on an
+/// AMD laptop, its first frame failed; 2026-12-05: 1080p on a tablet). The choices a session starts with count as
+/// proven, and so do those proven in it when they come back.
+pub struct PictureTrial {
+    proven: PictureChoices,
+    known: Vec<PictureChoices>,
+    /// The change being tried: its choices, since when, and the pictures shown by then.
+    trying: Option<(PictureChoices, std::time::Instant, u64)>,
+}
+
+impl PictureTrial {
+    pub fn new(start: &SessionChoices) -> PictureTrial {
+        let start = PictureChoices::of(start);
+        PictureTrial {
+            proven: start.clone(),
+            known: vec![start],
+            trying: None,
+        }
+    }
+
+    /// `now` as it may be kept at `at`: its picture choices as they are once proven, else those proven before (a change
+    /// is proven when pictures came after it and it has lasted PICTURE_PROVEN_AFTER, or the person here ended the
+    /// session: `ended_here`). `shown`: the pictures shown in the session so far.
+    pub fn hold(
+        &mut self,
+        now: &mut SessionChoices,
+        at: std::time::Instant,
+        shown: u64,
+        ended_here: bool,
+    ) {
+        let current = PictureChoices::of(now);
+        if self.known.contains(&current) {
+            self.proven = current;
+            self.trying = None;
+            return;
+        }
+        let (since, shown_then) = match &self.trying {
+            Some((trying, since, shown_then)) if *trying == current => (*since, *shown_then),
+            _ => {
+                self.trying = Some((current.clone(), at, shown));
+                (at, shown)
+            }
+        };
+        let lasted = at.saturating_duration_since(since) >= PICTURE_PROVEN_AFTER;
+        if shown > shown_then && (lasted || ended_here) {
+            self.known.push(current.clone());
+            self.proven = current;
+            self.trying = None;
+        } else {
+            self.proven.put_into(now);
+        }
+    }
+}
+
 /// The session window as it was left: maximized or with a drawing area of `size` pixels, and in full screen over that
 /// or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,6 +645,93 @@ pub(crate) fn change(change: impl FnOnce(&mut Stored)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_choice_is_kept_once_pictures_came_with_it() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let start = SessionChoices {
+            ten_bit: Some(false),
+            fps: Some(60),
+            ..Default::default()
+        };
+        let mut trial = PictureTrial::new(&start);
+        let changed = SessionChoices {
+            ten_bit: Some(true),
+            fps: Some(30),
+            ..start.clone()
+        };
+        // 10-bit asked for at 100 pictures: not kept while no picture came, nor before its time; other choices are.
+        let mut now = changed.clone();
+        trial.hold(&mut now, t0, 100, false);
+        assert_eq!((now.ten_bit, now.fps), (Some(false), Some(30)));
+        let mut now = changed.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(6), 100, false);
+        assert_eq!(now.ten_bit, Some(false), "no picture came with it");
+        let mut now = changed.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(3), 101, false);
+        assert_eq!(now.ten_bit, Some(false), "not its time yet");
+        let mut now = changed.clone();
+        trial.hold(&mut now, t0 + PICTURE_PROVEN_AFTER, 101, false);
+        assert_eq!(now.ten_bit, Some(true));
+        // Proven: kept from then on.
+        let mut now = changed.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(7), 101, false);
+        assert_eq!(now.ten_bit, Some(true));
+    }
+
+    #[test]
+    fn a_picture_choice_counts_from_its_own_change() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let start = SessionChoices::default();
+        let mut trial = PictureTrial::new(&start);
+        let h265 = SessionChoices {
+            codec: Some("h265".into()),
+            ..Default::default()
+        };
+        let mut now = h265.clone();
+        trial.hold(&mut now, t0, 10, false);
+        // Another change at 4 s: its own 5 s from there.
+        let resized = SessionChoices {
+            resolution: Some(1080),
+            ..h265.clone()
+        };
+        let mut now = resized.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(4), 50, false);
+        assert_eq!(now.codec, None);
+        let mut now = resized.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(8), 60, false);
+        assert_eq!((now.codec, now.resolution), (None, None));
+        let mut now = resized.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(9), 61, false);
+        assert_eq!(now, resized);
+        // Back as it started: nothing to try.
+        let mut now = start.clone();
+        trial.hold(&mut now, t0 + Duration::from_secs(10), 61, false);
+        assert_eq!(now, start);
+    }
+
+    #[test]
+    fn a_picture_choice_is_kept_when_the_person_ends_the_session_after_pictures() {
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let mut trial = PictureTrial::new(&SessionChoices::default());
+        let chosen = SessionChoices {
+            chroma444: Some(true),
+            ..Default::default()
+        };
+        let mut now = chosen.clone();
+        trial.hold(&mut now, t0, 5, false);
+        // Ended at once after the change by the other side (no picture came): not kept.
+        let mut ended = chosen.clone();
+        trial.hold(&mut ended, t0, 5, true);
+        assert_eq!(ended.chroma444, None);
+        // Ended here after pictures came with it: kept.
+        let mut ended = chosen.clone();
+        trial.hold(&mut ended, t0, 6, true);
+        assert_eq!(ended.chroma444, Some(true));
+    }
 
     /// The session's choices: none in a file from before them, written beside the other parts and read back, names
     /// this version does not know read as none.

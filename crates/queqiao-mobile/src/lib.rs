@@ -41,6 +41,25 @@ pub mod update;
 /// Why a session ended when the PC left it.
 const PC_LEFT: &str = "the PC ended the session";
 
+/// A notice the PC sent this long before it left is the reason, after [`PC_LEFT`] (as the desktop viewer's
+/// NOTICE_BEFORE_LEAVE): an error that ended the session there ("the session ended on that PC: encode: ..."), another
+/// device that took over.
+const NOTICE_BEFORE_LEAVE: Duration = Duration::from_secs(3);
+
+/// Why a session ended when the PC left it, `notice` the PC's last word and when it came.
+fn pc_left(notice: Option<&(String, Instant)>) -> String {
+    match notice.filter(|(_, at)| at.elapsed() < NOTICE_BEFORE_LEAVE) {
+        // The agent's words for an error that ended it (its session.rs ended_reason) said once.
+        Some((notice, _)) => format!(
+            "{PC_LEFT}: {}",
+            notice
+                .strip_prefix("the session ended on that PC: ")
+                .unwrap_or(notice)
+        ),
+        None => PC_LEFT.to_string(),
+    }
+}
+
 /// One frame of the picture, as it came.
 pub struct Frame {
     pub data: Arc<[u8]>,
@@ -909,6 +928,8 @@ struct Session {
     screens: Vec<(u16, u16)>,
     shown_screen: u8,
     screen_before: u8,
+    /// The PC's last notice and when it came ([`pc_left`]).
+    last_notice: Option<(String, Instant)>,
     fps: u8,
     limits: DecodeLimits,
     /// The figures: the agent's time per frame over the second going on (sum, count), bytes since the start.
@@ -1678,6 +1699,7 @@ impl Engine {
                     screens: Vec::new(),
                     shown_screen: 0,
                     screen_before: 0,
+                    last_notice: None,
                     fps: 60,
                     limits: self.limits,
                     second_agent_ms: (0.0, 0),
@@ -1855,6 +1877,7 @@ impl Engine {
                 // there, the only word of it). "Screen 2 (...) shown" says what the list says, so it is not shown
                 // over the picture; a refusal or a failure is.
                 Some(Message::Notice(text)) => {
+                    session.last_notice = Some((text.clone(), Instant::now()));
                     let shown = match screen_notice(&text) {
                         Some(ScreenNotice::Shown(index)) => Some(index),
                         Some(ScreenNotice::Failed { back }) => Some(back),
@@ -1913,7 +1936,7 @@ impl Engine {
                 Some(Message::PointerVisible(visible)) => {
                     self.emit(json!({"pointer_visible": visible}));
                 }
-                Some(Message::Leave) => return Some(PC_LEFT.to_string()),
+                Some(Message::Leave) => return Some(pc_left(session.last_notice.as_ref())),
                 _ => {}
             },
             // Files (files.rs): the PC's messages answered on their stream.
@@ -1960,7 +1983,7 @@ impl Engine {
             // on a thread of its own: the app's next request (a Connect) does not wait for it, however long its
             // sockets take after the phone was asleep (2026-12-02).
             let peer = session.peer;
-            let leave = why != PC_LEFT;
+            let leave = !why.starts_with(PC_LEFT);
             let _ = std::thread::Builder::new()
                 .name("queqiao-session-end".into())
                 .spawn(move || {
@@ -2060,6 +2083,24 @@ fn is_keyframe(codec: queqiao_core::protocol::VideoCodec, data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_pcs_last_word_is_why_it_left() {
+        use std::time::{Duration, Instant};
+        assert_eq!(super::pc_left(None), "the PC ended the session");
+        let error = "the session ended on that PC: encode: 0x80070057".to_string();
+        assert_eq!(
+            super::pc_left(Some(&(error.clone(), Instant::now()))),
+            "the PC ended the session: encode: 0x80070057"
+        );
+        // An older notice is no reason.
+        if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(4)) {
+            assert_eq!(
+                super::pc_left(Some(&(error, earlier))),
+                "the PC ended the session"
+            );
+        }
+    }
+
     /// The app's device list: PCs only, never a phone or tablet (Android, iOS, HarmonyOS), whatever its state.
     #[test]
     fn the_device_list_leaves_phones_out() {

@@ -19,7 +19,7 @@ use queqiao_core::protocol::{
 };
 use queqiao_core::text::{tr, trf};
 use queqiao_core::viewer_settings::{
-    DisplayChoice, RelayChoice, SessionChoices, SuperScreenChoice,
+    DisplayChoice, PictureTrial, RelayChoice, SessionChoices, SuperScreenChoice,
 };
 use queqiao_display::{
     PictureScale, Placement, Presenter, ScreenAction, ScreenTab, TabKind, Window, WindowEvent,
@@ -1707,6 +1707,9 @@ pub(crate) fn run_session(
         }};
     }
     let start_choices = choices_now!();
+    // A change to the picture's choices (codec, colour, size, that PC's resolution and screen) is kept only once pictures
+    // came with it: one that PC cannot make would otherwise end every later session at its start.
+    let mut picture_trial = PictureTrial::new(&start_choices);
     if remember {
         lines.push(format!(
             "session choices: {}; at most {} frames per second (0: as many as that screen shows)",
@@ -1729,8 +1732,14 @@ pub(crate) fn run_session(
     // The choices to keep now, saved when they differ from those kept (the value: that PC's own and those made in this
     // session, as kept then).
     macro_rules! keep_choices {
-        () => {{
-            let now = choices_now!();
+        ($ended_here:expr) => {{
+            let mut now = choices_now!();
+            picture_trial.hold(
+                &mut now,
+                Instant::now(),
+                u64::from(stats.shown),
+                $ended_here,
+            );
             let next = SessionChoices::merged(&kept_choices, &start_choices, &now);
             let chosen = SessionChoices::merged(&chosen_here, &start_choices, &now);
             if (next != kept_choices || chosen != chosen_here || !kept_once)
@@ -1746,7 +1755,7 @@ pub(crate) fn run_session(
         watchdog.step("the loop's own work", 0);
         if remember && choices_checked.elapsed() >= Duration::from_secs(1) {
             choices_checked = Instant::now();
-            (kept_choices, chosen_here) = keep_choices!();
+            (kept_choices, chosen_here) = keep_choices!(false);
             kept_once = true;
         }
         if let Some(overlay) = overlay.as_mut() {
@@ -4471,7 +4480,16 @@ pub(crate) fn run_session(
         }
     }
     if remember {
-        keep_choices!();
+        // Ended by the person here: a change that brought pictures is kept even before its time.
+        let ended_here = matches!(
+            closed.as_deref(),
+            Some(
+                "the window was closed"
+                    | "ended here (control center)"
+                    | "the files and command line windows were closed"
+            )
+        );
+        keep_choices!(ended_here);
     }
     // Keys still held would stay down on the remote PC.
     for (scancode, extended) in held_keys.drain() {

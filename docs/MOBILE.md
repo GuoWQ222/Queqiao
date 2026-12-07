@@ -396,7 +396,8 @@ Status (this file records what is done as it lands):
     session starts at the PC's own size and says so, with how the app ended when Android 11 or later kept it (a
     crash, in native code, not responding, closed for memory: `AppExits.kt`).
   - Agent: an encode error within 10 s of a size change goes back to the last size that encoded and tells the viewer
-    (the Android app says it in the phone's language) instead of ending the session (`SizeTrial` in session.rs).
+    (the Android app says it in the phone's language) instead of ending the session (`SizeTrial` in session.rs,
+    `ChangeTrial` since 2026-12-07).
   The emulator test starts with a size left on trial and checks the session starts at the PC's own size and says so.
 - 2026-12-05: Android's on-screen mouse buttons ("Mouse pointer" with mouse buttons shown) smaller (the user: they
   were pressed by mistake and covered taps on the picture; another app's screenshot as the reference): round buttons
@@ -428,6 +429,10 @@ Status (this file records what is done as it lands):
   side within 30 s" (a phone to a Mac). `scripts/run_session_end_probe.sh` checks both with the mobile core: a PC on a
   16-bit screen (its capture refuses it) is reported at once with its reason; a probe killed during its session leaves
   the session, its next run ends it (127 ms after asking) and connects again. Unit test: `LeftSessionTest`.
+- 2026-12-07: when the PC ends a session with a word right before its Leave (an error there that nothing could
+  replace, another device that took over), the mobile core gives it as the reason: "the PC ended the session: encode:
+  ..." (`pc_left`), as the desktop viewer shows it, instead of "the PC ended the session" alone. The agent now sends
+  that word for every error that ends a connected session (DESIGN.md, principle 12).
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

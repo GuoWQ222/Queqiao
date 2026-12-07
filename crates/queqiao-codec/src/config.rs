@@ -23,6 +23,13 @@ pub struct EncoderConfig {
 
 thread_local! {
     static RECOVERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SOFTWARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the encoders opened on this thread from now on are the CPU's only: a session whose GPU encoder failed goes
+/// on with the CPU's (the agent's fallback.rs). Read by [`EncoderChoice::from_env`]; a test switch's choice still wins.
+pub fn want_software(on: bool) {
+    SOFTWARE.with(|software| software.set(on));
 }
 
 /// Whether the encoders opened on this thread from now on keep long-term references for recovery (a session whose
@@ -100,8 +107,9 @@ pub enum EncoderChoice {
 }
 
 impl EncoderChoice {
-    /// `Auto`, unless the test switch `QUEQIAO_FORCE` says `encode:hardware` (or `encode:mf`),
-    /// `encode:nvenc`, `encode:vpl`, `encode:amf`, `encode:vaapi` or `encode:software`.
+    /// `Auto` (`Software` on a thread that asked for it: [`want_software`]), unless the test switch `QUEQIAO_FORCE`
+    /// says `encode:hardware` (or `encode:mf`), `encode:nvenc`, `encode:vpl`, `encode:amf`, `encode:vaapi` or
+    /// `encode:software`.
     pub fn from_env() -> Self {
         match queqiao_core::forced("encode").as_deref() {
             Some("hardware" | "mf") => Self::Hardware,
@@ -110,6 +118,7 @@ impl EncoderChoice {
             Some("amf") => Self::Amf,
             Some("vaapi") => Self::Vaapi,
             Some("software") => Self::Software,
+            _ if SOFTWARE.with(std::cell::Cell::get) => Self::Software,
             _ => Self::Auto,
         }
     }

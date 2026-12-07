@@ -128,6 +128,19 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    binary to get past a scanner. Seen again on 2026-11-30: the same Kaspersky (its host intrusion prevention) let
    only trusted programs record audio, so the PC's sound never came; the agent now says so to the viewer (PARITY.md,
    Sound) and the person adds Queqiao to the trusted applications until it is trusted by itself.
+12. **A feature that fails falls back; a session ends only when nothing is left** (the user, 2026-12-07: "if a
+   feature fails, first check whether there's a fallback path available. Only report the error and terminate the
+   session if no fallback is available"). Found on an AMD laptop (Radeon 780M): H.265 10-bit failed at its first
+   frame ("0x80070057" from Direct3D, not from AMF: most likely the video processor's BGRA to P010), the agent ended
+   the session, and the viewer, which keeps 10-bit for that PC, asked for it at every connect: no session started
+   again. Now (`fallback.rs`): an
+   encoder that fails is made again when it had worked; else the setup before a change still on trial (size, codec,
+   format), the same codec with less (8 bits, 4:2:0), H.264, the CPU's H.264; the viewer is told what replaced what.
+   What failed at its first frame is not tried again until Queqiao starts again. When nothing is left, the reason
+   goes to the viewer right before the agent's Leave (shown by the desktop viewer and the phones as why it ended).
+   The desktop viewer keeps a change to the picture's choices (codec, colour, size, that PC's resolution and screen)
+   only once pictures came with it (`PictureTrial`), so a choice that PC cannot make is not asked for again.
+   Test switch `QUEQIAO_FORCE=encode_fail:<what>`; `scripts/run_encode_fallback_probe.sh` (Linux, the mobile core).
 
 ## Components
 
