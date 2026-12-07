@@ -63,6 +63,9 @@ enum Command {
     MainPictures(PathBuf, Sender<Result<(), String>>),
     /// Tests: the Settings page's clicks and language (Presence::test_settings).
     TestSettings(Sender<Vec<String>>),
+    /// Tests: "Disconnect" on a device's banner in the main window, clicked as the person does
+    /// (Presence::click_end_control_for_test).
+    ClickEndControl(String, Sender<(bool, String)>),
     /// A notification (Windows: a toast of Queqiao's own).
     Notify(Notice),
     /// The update window showing this (opened if it is not); when it cannot be opened, the presence's UpdateClosed
@@ -314,6 +317,16 @@ impl Ui {
             .unwrap_or_else(|_| vec!["settings test: the UI did not answer".to_string()])
     }
 
+    /// Tests: "Disconnect" on device `device`'s banner in the main window, clicked as the person does: whether it was,
+    /// and what happened (its action comes back as an event, as the person's would).
+    pub fn click_end_control_for_test(&self, device: &str) -> (bool, String) {
+        let (reply, answer) = mpsc::channel();
+        self.send(Command::ClickEndControl(device.to_string(), reply));
+        answer
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|_| (false, "the UI did not answer".to_string()))
+    }
+
     pub fn save_main_pictures(&self, folder: &Path) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.send(Command::MainPictures(folder.to_path_buf(), reply));
@@ -494,6 +507,9 @@ fn run(
                 }
                 Ok(Command::TestSettings(reply)) => {
                     let _ = reply.send(presence.test_settings());
+                }
+                Ok(Command::ClickEndControl(device, reply)) => {
+                    let _ = reply.send(presence.click_end_control_for_test(&device));
                 }
                 Ok(Command::LockSettings(lock)) => {
                     locked = lock;

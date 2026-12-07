@@ -5,7 +5,10 @@
 #      (main_devices.bmp: the being-controlled banner and the list's chip);
 #   2. viewer B without taking over: told viewerA controls it;
 #   3. viewer B taking over: A is told viewerB took over; the list says viewerB;
-#   4. a third device ends B's session (the banner's Disconnect): B is told.
+#   4. a third device ends B's session (the banner's Disconnect): B is told;
+#   5. viewer C connects; the main window of another device (an agent bannerpc) gets "Disconnect" in pcA's banner
+#      clicked as the mouse clicks it (a user's report, 2026-12-07: it did nothing): C is told bannerpc ended it;
+#   6. viewer D connects as ever afterwards.
 # No input test: the pointer is not moved. Prints the steps and TAKEOVER_WIN_PASS or TAKEOVER_WIN_FAIL. ASCII only.
 param([string]$Bin = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\release'), [int]$Port = 47140)
 $ErrorActionPreference = 'Continue'
@@ -46,7 +49,7 @@ $tasks = @()
 function Start-InSession([string]$Name, [string]$Exe, [string]$Arguments) {
     $action = New-ScheduledTaskAction -Execute $Exe -Argument $Arguments
     $principal = New-ScheduledTaskPrincipal -UserId $consoleUser -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 180)
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 300)
     Register-ScheduledTask -TaskName "Queqiao-takeover-$Name" -Action $action -Principal $principal -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName "Queqiao-takeover-$Name"
     $script:tasks += "Queqiao-takeover-$Name"
@@ -64,7 +67,7 @@ function Get-Listed([string]$Name) {
 }
 
 try {
-    Start-InSession 'agent' (Join-Path $Bin 'queqiao-agent.exe') "--test-device pcA $account --sessions 3 --seconds 150 --report `"$out\agent.txt`""
+    Start-InSession 'agent' (Join-Path $Bin 'queqiao-agent.exe') "--test-device pcA $account --sessions 4 --seconds 240 --report `"$out\agent.txt`""
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline -and -not (Select-String -Path "$out\server*.txt" -Pattern 'pcA' -Quiet)) { Start-Sleep -Milliseconds 300 }
 
@@ -101,6 +104,20 @@ try {
     $listed = @(Get-Listed '3')
     $listed[0]
     Add-Check 'the list names nobody once it ended' (-not (Test-Report $listed[-1] 'controlled by'))
+
+    # 5. Another device's main window: Disconnect in pcA's banner clicked as the mouse clicks it.
+    Start-InSession 'viewerC' $viewer "--test-device viewerC $account --device pcA --seconds 60 --width 640 --report `"$out\viewer_c.txt`""
+    Start-Sleep -Seconds 10
+    Start-InSession 'banner' (Join-Path $Bin 'queqiao-agent.exe') "--test-device bannerpc $account --test-end-control pcA --seconds 15 --report `"$out\agent_banner.txt`""
+    Wait-Report "$out\viewer_c.txt" 40
+    Wait-Report "$out\agent_banner.txt" 30
+    Add-Check "the other device's main window clicked Disconnect" (Test-Report "$out\agent_banner.txt" 'Disconnect on pcA (controlled by viewerC) clicked: true')
+    Add-Check "C is told bannerpc's main window ended it" (Test-Ended "$out\viewer_c.txt" 'bannerpc')
+
+    # 6. D connects afterwards.
+    Start-InSession 'viewerD' $viewer "--test-device viewerD $account --device pcA --seconds 5 --width 640 --report `"$out\viewer_d.txt`""
+    Wait-Report "$out\viewer_d.txt" 40
+    Add-Check 'D connects as ever afterwards' (Test-Report "$out\viewer_d.txt" 'RESULT PASS')
 } finally {
     Start-Sleep -Milliseconds 500
     foreach ($task in $tasks) {

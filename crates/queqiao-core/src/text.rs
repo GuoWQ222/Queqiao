@@ -897,6 +897,10 @@ const CHINESE: &[(&str, &str)] = &[
     ("Log in first.", "请先登录。"),
     ("The name was not changed: {error}", "名称未修改：{error}"),
     (
+        "{device} is not online: its session was not ended.",
+        "{device} 不在线，未能断开它的远程控制。",
+    ),
+    (
         "the account server cannot rename devices yet",
         "账号服务器还不支持重命名设备",
     ),

@@ -6,7 +6,11 @@
 #   2. viewer B asks without taking over: refused, told viewerA controls it;
 #   3. viewer B asks taking over (--take-over, the main window's Take Control): A's session ends with the agent's word
 #      that viewerB took over; the list says viewerB;
-#   4. a third device ends B's session (--end-control, the banner's Disconnect): B is told; the list says nobody.
+#   4. a third device ends B's session (--end-control, the banner's Disconnect): B is told; the list says nobody;
+#   5. viewer C connects, and another device's agent presses its main window's Disconnect (--test-end-control: the
+#      event the banner's button gives the agent, sent on the agent's own connection): C is told (2026-12-07: the
+#      button did nothing for a user, and only a viewer's --end-control was tested);
+#   6. a new session as ever.
 # Everything the programs keep goes into the test's own folder (XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_RUNTIME_DIR).
 # Prints the steps and TAKEOVER_PASS or TAKEOVER_FAIL <why>. Needs Xvfb, xclock.
 # Usage: scripts/run_takeover_linux.sh (CARGO_TARGET_DIR from the environment).
@@ -50,7 +54,7 @@ account="--server 127.0.0.1:$port --pin $pin --user alice --password $password"
 device=$(cat /proc/sys/kernel/hostname)
 
 # shellcheck disable=SC2086
-DISPLAY=:95 "$bin/queqiao-agent" $account --sessions 3 --seconds 180 --report "$out/agent.txt" > "$out/agent.out" 2>&1 &
+DISPLAY=:95 "$bin/queqiao-agent" $account --sessions 4 --seconds 240 --report "$out/agent.txt" > "$out/agent.out" 2>&1 &
 agent=$!
 pids+=($agent)
 sleep 3
@@ -118,9 +122,30 @@ else
     echo "STEP_PASS the list names nobody once it ended (the PC online)"
 fi
 
-# 5. A new session as ever, nobody to take over from (the agent's third: it then leaves).
-viewer viewerC --device "$device" --seconds 5 --width 640 --report "$out/viewer_c.txt" > "$out/viewer_c.out" 2>&1
-check "$out/viewer_c.txt" "RESULT PASS" "C connects as ever afterwards"
+# 5. Viewer C controls it; another device's main window ends the session (Disconnect in its banner, clicked).
+viewer viewerC --device "$device" --seconds 60 --width 640 --report "$out/viewer_c.txt" > "$out/viewer_c.out" 2>&1 &
+viewer_c=$!
+pids+=($viewer_c)
+sleep 10
+mkdir -p "$out/config3" && mkdir -m 700 "$out/run3"
+# shellcheck disable=SC2086
+XDG_CONFIG_HOME=$out/config3 XDG_RUNTIME_DIR=$out/run3 DISPLAY=:97 "$bin/queqiao-agent" $account \
+    --test-device bannerpc --test-end-control "$device" --seconds 15 --report "$out/agent_banner.txt" \
+    > "$out/agent_banner.out" 2>&1 &
+banner_agent=$!
+pids+=($banner_agent)
+for _ in $(seq 100); do kill -0 "$viewer_c" 2> /dev/null || break; sleep 0.2; done
+wait "$viewer_c" 2> /dev/null
+wait "$banner_agent" 2> /dev/null
+check "$out/agent_banner.txt" "main window (test): Disconnect on $device (controlled by viewerC) clicked: true" \
+    "the other device's main window pressed Disconnect"
+check "$out/viewer_c.txt" "bannerpc, a device of your account, ended this remote control session" \
+    "C is told bannerpc's main window ended it"
+sleep 3
+
+# 6. A new session as ever, nobody to take over from (the agent's fourth: it then leaves).
+viewer viewerD --device "$device" --seconds 5 --width 640 --report "$out/viewer_d.txt" > "$out/viewer_d.out" 2>&1
+check "$out/viewer_d.txt" "RESULT PASS" "D connects as ever afterwards"
 
 # The agent: its two sessions and what it did.
 for _ in $(seq 100); do kill -0 "$agent" 2> /dev/null || break; sleep 0.2; done
@@ -129,5 +154,6 @@ wait "$agent" 2> /dev/null
 check "$out/agent.txt" "told this PC is busy" "the agent told B it was busy"
 check "$out/agent.txt" "viewerB took over control of this PC" "the agent let B take over"
 check "$out/agent.txt" "ender ended this session from its device list" "the agent ended B's session for ender"
+check "$out/agent.txt" "bannerpc ended this session from its device list" "the agent ended C's session for bannerpc"
 [ -z "$failed" ] && finish TAKEOVER_PASS
 finish "TAKEOVER_FAIL$failed"

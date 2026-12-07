@@ -120,6 +120,9 @@ pub(crate) fn run_account(
     // When a device was last renamed: the server's error soon after is about it, and shown to the person (other
     // errors only go to the log).
     let mut renamed_at: Option<Instant> = None;
+    // The main window's Disconnect, asked of the server: when, and the device's name (the server answers only when it
+    // cannot pass it on).
+    let mut ended_at: Option<(Instant, String)> = None;
     // This PC's network cards, so another device of the account can wake it later.
     let macs = wake::macs();
     // Help for someone of another account: the code while help requests are open (a fixed one keeps them open), and
@@ -161,6 +164,7 @@ pub(crate) fn run_account(
         lines.push(format!("keep working with the lid closed: {error}"));
     }
     // Tests: the main window, each page saved as a picture a few seconds on (once help is open, with --help-code).
+    let mut end_control_pressed = false;
     let mut main_pictures_at = options.test_main_window.then(|| {
         ui.set_transfers(transfer_rows());
         ui.show_main(None);
@@ -210,6 +214,25 @@ pub(crate) fn run_account(
         // What the person did in the tray (also during the last session); the viewers the UI thread started itself.
         lines.extend(ui.take_lines());
         deferred.extend(std::iter::from_fn(|| ui.try_event()));
+        // Tests: the banner's Disconnect, once the device it names is listed as controlled (as the banner shows then),
+        // clicked in the main window.
+        if let Some(wanted) = options.test_end_control.as_deref()
+            && !end_control_pressed
+            && let Some(online) = account.as_ref()
+            && let Some(device) = online
+                .devices
+                .iter()
+                .find(|d| d.id == wanted || d.name.eq_ignore_ascii_case(wanted))
+            && !device.controlled_by.is_empty()
+        {
+            // Clicked in the main window as the person clicks it: the action comes back through the UI thread's events.
+            end_control_pressed = true;
+            let (clicked, how) = ui.click_end_control_for_test(&device.id);
+            lines.push(format!(
+                "main window (test): Disconnect on {} (controlled by {}) clicked: {clicked} ({how})",
+                device.name, device.controlled_by
+            ));
+        }
         // What the service handed over by itself (Linux: the sign-in screen was used where no notice could be shown
         // there): told to the person now.
         if let Some(service) = links.service.as_mut() {
@@ -462,7 +485,15 @@ pub(crate) fn run_account(
                 }
                 PresenceEvent::EndControl(device) => match account.as_ref() {
                     Some(online) => match online.end_control(&device) {
-                        Ok(()) => lines.push(format!("main window: the session on {device} ends")),
+                        Ok(()) => {
+                            lines.push(format!("main window: the session on {device} ends"));
+                            let name = online
+                                .devices
+                                .iter()
+                                .find(|listed| listed.id == device)
+                                .map_or(device.clone(), |listed| listed.name.clone());
+                            ended_at = Some((Instant::now(), name));
+                        }
                         Err(error) => {
                             lines.push(format!("main window: end control: {error}"));
                             notify(true, error.0);
@@ -1113,6 +1144,20 @@ pub(crate) fn run_account(
                     notify(
                         true,
                         trf("The name was not changed: {error}", &[("error", error)]),
+                    );
+                }
+                // The main window's Disconnect could not be passed on (that PC went offline meanwhile): said, not
+                // dropped (a user's report, 2026-12-07: Disconnect did nothing visible).
+                if let Some((at, name)) = ended_at.take()
+                    && at.elapsed() < Duration::from_secs(10)
+                    && message.contains("is not online")
+                {
+                    notify(
+                        true,
+                        trf(
+                            "{device} is not online: its session was not ended.",
+                            &[("device", &name)],
+                        ),
                     );
                 }
                 // The password was changed on another device: this one's login ends (the connection closes next, its

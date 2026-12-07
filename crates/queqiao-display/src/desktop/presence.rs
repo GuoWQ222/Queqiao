@@ -459,6 +459,29 @@ impl Presence {
         lines
     }
 
+    /// Tests: "Disconnect" on device `id`'s banner (its id or name), as its button sends it (the drawn button's click
+    /// itself is not made here); its action comes back as the person's would (PresenceEvent::EndControl). Whether it
+    /// was sent, and what happened.
+    pub fn click_end_control_for_test(&mut self, id: &str) -> (bool, String) {
+        let device = self.shown.lock().ok().and_then(|shown| {
+            shown
+                .devices
+                .iter()
+                .find(|device| {
+                    (device.id == id || device.name.eq_ignore_ascii_case(id))
+                        && !device.controlled_by.is_empty()
+                })
+                .map(|device| device.id.clone())
+        });
+        match device {
+            Some(device) => {
+                let _ = self.sender.send(Action::EndControl(device));
+                (true, "sent as the banner's button sends it".to_string())
+            }
+            None => (false, format!("{id} is not listed as controlled")),
+        }
+    }
+
     /// Tests: pictures of the main window's pages (main_devices.bmp, main_help.bmp ...) into `folder`, as on Windows.
     pub fn save_main_pictures(&mut self, folder: &Path) -> std::io::Result<()> {
         self.show_main(None)

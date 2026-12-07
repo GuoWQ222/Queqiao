@@ -20,6 +20,9 @@ pub(crate) struct Options {
     pub(crate) show: bool,
     /// Tests: pictures of the main window's pages (into --ui-pictures) once logged in.
     pub(crate) test_main_window: bool,
+    /// Tests: the main window's "Disconnect" on this device's banner, pressed once this agent lists the device
+    /// (`--test-end-control <name or id>`) as controlled: the same event the main window gives the agent.
+    pub(crate) test_end_control: Option<String>,
     /// A device whose new key the person confirmed (its old pin is dropped).
     pub(crate) trust_new_key: Option<String>,
     /// Ask the person at the PC before each session in this run (whatever the setting says).
@@ -151,6 +154,7 @@ pub(crate) fn test_switch(
         "--test-press-setting" => options.test_press_setting = true,
         "--test-tray-login" => options.test_tray_login = true,
         "--test-main-window" => options.test_main_window = true,
+        "--test-end-control" => options.test_end_control = Some(args.next()?),
         "--test-locked" => options.test_locked = true,
         "--update-test" => options.update_test = true,
         // GNOME: through the portal, its way where mutter's own interfaces are missing.

@@ -186,8 +186,10 @@ const ID_NEW_HELP_ID: u16 = 324;
 const ID_TRANSFERS: u16 = 330;
 const ID_OPEN_RECEIVED: u16 = 331;
 const ID_CLEAR_TRANSFERS: u16 = 332;
-/// The "being controlled" banner's Disconnect (ends the session another device has with that PC).
-const ID_END_CONTROL: u16 = 340;
+/// The "being controlled" banner's Disconnect (ends the session another device has with that PC). It was 340, the
+/// Settings tabs' first id (ID_TAB), which `action_for` takes first: a click on it chose the General tab of a page not
+/// shown and did nothing else (a user's report, 2026-12-07: "clicking Disconnect Remote Control does nothing").
+const ID_END_CONTROL: u16 = 318;
 const ID_CLOSE: u16 = 0xFFFF;
 
 // Windows 11's frame (dwmapi.h): dark, its edge's colour; earlier Windows ignore them.
@@ -785,6 +787,81 @@ impl MainWindow {
             format!("no ({wrong:?})")
         };
         format!("{checked} controls answer clicks where they are drawn: {verdict}")
+    }
+
+    /// Tests: "Disconnect" in the banner of device `id` (its id or name; chosen in the list first, on the Devices page)
+    /// pressed and let go as the mouse gives it to the window (a user's report, 2026-12-07: it did nothing). What
+    /// happened, one line: the click goes through only where the window itself, not a control of it or its frame,
+    /// would get the mouse there; its action then comes back through the usual path (`take`).
+    pub(crate) fn click_end_control_for_test(&mut self, id: &str) -> (bool, String) {
+        let index = STATE.with_borrow(|state| {
+            state.as_ref()?.devices.iter().position(|device| {
+                (device.id == id || device.name.eq_ignore_ascii_case(id))
+                    && !device.controlled_by.is_empty()
+            })
+        });
+        let Some(index) = index else {
+            return (false, format!("{id} is not listed as controlled"));
+        };
+        // Chosen as a click in the list chooses it.
+        unsafe { SendMessageW(self.devices, LB_SETCURSEL, Some(WPARAM(index)), None) };
+        STATE.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.selected = Some(index);
+            }
+        });
+        self.set_page(Page::Devices);
+        let point = STATE.with_borrow(|state| {
+            let state = state.as_ref()?;
+            controlled(state)?;
+            let place = banner_end();
+            Some(POINT {
+                x: px(place[0] + place[2] / 2, state.scale),
+                y: px(place[1] + place[3] / 2, state.scale),
+            })
+        });
+        let Some(point) = point else {
+            return (false, "no banner drawn for it".to_string());
+        };
+        // What the mouse would reach there: a control of the window, or its frame (the caption drags the window).
+        let under = unsafe {
+            ChildWindowFromPointEx(self.hwnd, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+        };
+        if under != self.hwnd {
+            return (
+                false,
+                format!("a control of the window lies over the button ({under:?})"),
+            );
+        }
+        let mut screen = point;
+        let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut screen) };
+        let packed_screen = ((screen.y as u16 as u32) << 16) | screen.x as u16 as u32;
+        let area = unsafe {
+            SendMessageW(
+                self.hwnd,
+                WM_NCHITTEST,
+                None,
+                Some(LPARAM(packed_screen as isize)),
+            )
+        }
+        .0 as u32;
+        if area != HTCLIENT {
+            return (false, format!("the window's frame answers there ({area})"));
+        }
+        let packed = ((point.y as u32 & 0xFFFF) << 16) | (point.x as u32 & 0xFFFF);
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(packed as isize)),
+            );
+            SendMessageW(self.hwnd, WM_LBUTTONUP, None, Some(LPARAM(packed as isize)));
+        }
+        (
+            true,
+            format!("clicked at {},{} in the window", point.x, point.y),
+        )
     }
 
     /// Tests: a click on control `id` (its tab chosen first), as the mouse gives it to the window; false if no tab
@@ -3884,4 +3961,45 @@ fn choose_from(hwnd: HWND, state: &State, index: usize, place: [i32; 4]) -> Opti
         let _ = DestroyMenu(menu);
         u16::try_from(chosen.0).ok().filter(|id| *id != 0)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every command of the window has an id of its own, apart from the tray menu's (the Settings page sends those):
+    /// two sharing one do what comes first in `action_for` (2026-12-07: Disconnect chose a Settings tab).
+    #[test]
+    fn the_windows_commands_never_share_an_id() {
+        let mut ids = vec![
+            ID_ACCOUNT,
+            ID_DEVICES,
+            ID_CONNECT,
+            ID_WAKE,
+            ID_MORE,
+            ID_FILES,
+            ID_TERMINAL,
+            ID_SELECT,
+            ID_HELP_ID,
+            ID_HELP_CODE,
+            ID_HELP_GO,
+            ID_HELP_COPY,
+            ID_NEW_HELP_ID,
+            ID_TRANSFERS,
+            ID_OPEN_RECEIVED,
+            ID_CLEAR_TRANSFERS,
+            ID_END_CONTROL,
+        ];
+        ids.extend(ID_NAV..ID_NAV + 4);
+        ids.extend(ID_TAB..ID_TAB + Tab::ALL.len() as u16);
+        ids.extend(ID_CHOICE..ID_CHOICE + 32);
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "two commands share an id");
+        assert!(ids.iter().all(|&id| id >= ID_NAV && id != ID_CLOSE));
+    }
+
+    // The tray menu's ids (MENU_END .. its languages and the permissions' items) lie below the window's own.
+    const _: () = assert!(crate::tray::MENU_PERMISSION + 16 < ID_NAV);
 }

@@ -440,6 +440,18 @@ impl Presence {
         lines
     }
 
+    /// Tests: "Disconnect" on device `id`'s banner in the main window (shown first) clicked as the mouse does; its
+    /// action comes back as the person's would (PresenceEvent::EndControl). Whether it was clicked, and what happened.
+    pub fn click_end_control_for_test(&mut self, id: &str) -> (bool, String) {
+        if let Err(error) = self.show_main(Some(Page::Devices)) {
+            return (false, format!("no main window: {error}"));
+        }
+        match self.main.as_mut() {
+            Some(main) => main.click_end_control_for_test(id),
+            None => (false, "no main window".to_string()),
+        }
+    }
+
     /// The main window's handle (tests).
     pub fn main_window(&self) -> Option<HWND> {
         self.main.as_ref().map(|main| main.hwnd)
