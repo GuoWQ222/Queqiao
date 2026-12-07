@@ -380,6 +380,25 @@ impl SessionOverlay {
         self.bar.keep_bar_out(on);
     }
 
+    /// Where the person dragged the bar (ten-thousandths of its room across and down), to keep for the next session; None:
+    /// the top centre.
+    pub fn bar_place(&self) -> Option<(u16, u16)> {
+        self.bar.bar_place()
+    }
+
+    /// Puts the bar where it was left (the last session's [`SessionOverlay::bar_place`]).
+    pub fn set_bar_place(&mut self, place: Option<(u16, u16)>) {
+        self.bar.set_bar_place(place);
+    }
+
+    /// Tests: the bar dragged by (dx, dy) pixels as the pointer drags it (then whether it is still inside the session
+    /// window, and the drag clicked nothing).
+    pub fn drag_bar_for_test(&mut self, dx: i32, dy: i32) -> bool {
+        let inside = self.bar.drag_bar_for_test(&mut self.x, dx, dy);
+        let _ = self.x.connection.flush();
+        inside
+    }
+
     /// Tests: a click on the bar's button `id`: false when the bar does not show that button now.
     pub fn click_for_test(&self, id: u16) -> bool {
         self.bar.click_for_test(&self.x, id)
@@ -441,8 +460,12 @@ impl SessionOverlay {
                 )));
             }
             Event::MotionNotify(motion) if motion.event == bar => {
-                self.bar
-                    .bar_motion(i32::from(motion.event_x), i32::from(motion.event_y));
+                self.bar.bar_motion(
+                    &mut self.x,
+                    i32::from(motion.event_x),
+                    i32::from(motion.event_y),
+                    (i32::from(motion.root_x), i32::from(motion.root_y)),
+                );
             }
             Event::EnterNotify(enter) if enter.event == bar => {
                 self.bar
@@ -481,8 +504,11 @@ impl SessionOverlay {
             }
             Event::LeaveNotify(leave) if leave.event == card => self.bar.card_leave(&mut self.x),
             Event::ButtonPress(press) if press.event == bar && press.detail == 1 => {
-                self.bar
-                    .bar_press(i32::from(press.event_x), i32::from(press.event_y));
+                self.bar.bar_press(
+                    i32::from(press.event_x),
+                    i32::from(press.event_y),
+                    (i32::from(press.root_x), i32::from(press.root_y)),
+                );
             }
             Event::ButtonRelease(release) if release.event == bar && release.detail == 1 => {
                 self.bar.bar_release(

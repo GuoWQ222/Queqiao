@@ -163,6 +163,10 @@ pub struct SessionChoices {
     /// The drawing pen's colour, 0xRRGGBB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pen: Option<u32>,
+    /// Where the person dragged Queqiao's bar in the session window: ten-thousandths of its room across and down (5000,
+    /// 0: centred at the very top). None: where it starts, the top centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar: Option<(u16, u16)>,
 }
 
 /// How long a change to the picture's choices brings pictures before it is kept for later sessions ([`PictureTrial`]).
@@ -333,6 +337,7 @@ impl SessionChoices {
             screen: self.screen.or(under.screen),
             display: self.display.clone().or_else(|| under.display.clone()),
             pen: self.pen.or(under.pen),
+            bar: self.bar.or(under.bar),
         }
     }
 
@@ -388,6 +393,7 @@ impl SessionChoices {
             screen: pick(&kept.screen, &start.screen, &now.screen),
             display: pick(&kept.display, &start.display, &now.display),
             pen: pick(&kept.pen, &start.pen, &now.pen),
+            bar: pick(&kept.bar, &start.bar, &now.bar),
         }
     }
 

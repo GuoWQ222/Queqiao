@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use queqiao_core::text::tr;
 
-use crate::model::{BAR_END, BarButton, Figures};
+use crate::model::{BAR_END, BarButton, Figures, bar_place};
 
 // Colours (0x00RRGGBB), as on Windows.
 pub(crate) const INK: u32 = 0x0014_1A3B;
@@ -34,6 +34,11 @@ const BAR_STAYS: Duration = Duration::from_millis(1500);
 /// The tucked bar's tab (pixels): its size and how far below the top of the picture it is.
 const TAB_SIZE: (i32, i32) = (64, 10);
 const TAB_TOP: i32 = 4;
+/// The bar's top below the window's top until the person drags it elsewhere (the tab, tucked, TAB_TOP down there: as
+/// much higher than the bar's top wherever it is).
+const BAR_TOP: i32 = 8;
+/// How far a press on the bar moves before it drags the bar (and is no button's click): the systems' usual distance.
+const DRAG_DISTANCE: i32 = 4;
 /// The pointer on the tab, or this near it (pixels: beside it, and from the top of the picture), brings the bar out.
 /// The whole top 56 of the picture did before: the bar came out when the pointer went for things at the top of that
 /// PC's screen, before it reached the tab (the user's report, 2026-12-02).
@@ -392,6 +397,12 @@ pub(crate) struct Bar {
     /// The button under the pointer, and the one pressed.
     hover: Option<usize>,
     pressed: Option<usize>,
+    /// Where the person dragged the bar ([`bar_place`]; None: the top centre); a press on it: where the pointer was
+    /// (on the screen) and the bar (in the session window), and whether it has moved past DRAG_DISTANCE (a drag, no
+    /// click).
+    bar_offset: Option<(u16, u16)>,
+    bar_drag: Option<((i32, i32), (i32, i32))>,
+    bar_dragging: bool,
     /// Each button's place in the bar and id.
     places: Vec<((i32, i32, i32, i32), u16)>,
     /// Tests: the bar stays out (for a picture of it).
@@ -439,6 +450,9 @@ impl Bar {
             figures: Figures::default(),
             hover: None,
             pressed: None,
+            bar_offset: None,
+            bar_drag: None,
+            bar_dragging: false,
             places: Vec::new(),
             keep_out: false,
             name_width,
@@ -468,9 +482,32 @@ impl Bar {
         self.pointer = pointer;
     }
 
-    /// The pointer moved over the bar, at (x, y) in it.
-    pub(crate) fn bar_motion(&mut self, x: i32, y: i32) {
+    /// The pointer moved over the bar, at (x, y) in it and `root` on the screen (or dragging it, wherever it is: the
+    /// bar keeps the pointer while pressed). Past DRAG_DISTANCE from where it was pressed, the bar follows it, kept
+    /// inside the window, and the press clicks nothing (a user's report, 2026-12-07: it covered text).
+    pub(crate) fn bar_motion(&mut self, pieces: &mut dyn Pieces, x: i32, y: i32, root: (i32, i32)) {
         self.pointer = Some((self.place[BAR].0 + x, self.place[BAR].1 + y));
+        if let Some((start, origin)) = self.bar_drag {
+            // On the screen: the bar moving under the pointer does not change it.
+            let (dx, dy) = (root.0 - start.0, root.1 - start.1);
+            if !self.bar_dragging && (dx.abs() > DRAG_DISTANCE || dy.abs() > DRAG_DISTANCE) {
+                self.bar_dragging = true;
+                self.pressed = None;
+                self.hover = None;
+                self.hide(pieces, Which::Tip);
+            }
+            if self.bar_dragging {
+                let area = (0, 0, self.area.0, self.area.1);
+                let size = (self.place[BAR].2, self.place[BAR].3);
+                let left = (origin.0 + dx).min(area.2 - size.0).max(0);
+                let top = (origin.1 + dy).min(area.3 - size.1).max(0);
+                self.bar_offset = Some(bar_place::of((left, top), area, size));
+                pieces.move_to(Which::Bar, left, top);
+                self.place[BAR].0 = left;
+                self.place[BAR].1 = top;
+                return;
+            }
+        }
         self.hover = self.place_at(x, y);
     }
 
@@ -485,16 +522,28 @@ impl Bar {
         self.pressed = None;
     }
 
-    /// The pointer pressed on the bar at (x, y) in it.
-    pub(crate) fn bar_press(&mut self, x: i32, y: i32) {
+    /// The pointer pressed on the bar at (x, y) in it, `root` on the screen: a click when let go there without moving,
+    /// else a drag of the bar (only the bar out: the tab brings it out first).
+    pub(crate) fn bar_press(&mut self, x: i32, y: i32, root: (i32, i32)) {
         self.pressed = self.place_at(x, y);
+        self.bar_dragging = false;
+        self.bar_drag = self
+            .bar_out
+            .then_some((root, (self.place[BAR].0, self.place[BAR].1)));
         if !self.bar_out {
             self.last_near = Instant::now();
         }
     }
 
-    /// The pointer let go over the bar at (x, y): a click on the button it was pressed on sends its command.
+    /// The pointer let go over the bar at (x, y): a click on the button it was pressed on sends its command (not at the
+    /// end of a drag).
     pub(crate) fn bar_release(&mut self, pieces: &mut dyn Pieces, x: i32, y: i32) {
+        self.bar_drag = None;
+        if std::mem::take(&mut self.bar_dragging) {
+            self.pressed = None;
+            self.drawn = None;
+            return;
+        }
         let at = self.place_at(x, y);
         if let Some(index) = at.filter(|index| Some(*index) == self.pressed)
             && let Some((_, id)) = self.places.get(index)
@@ -576,9 +625,64 @@ impl Bar {
         self.card_release(pieces, x, y);
     }
 
-    /// Tests: the pointer on the tab at the top of the session window, as the person puts it to bring the bar out.
+    /// Tests: the pointer on the tab (at the top of the session window until the bar is dragged), as the person puts
+    /// it to bring the bar out.
     pub(crate) fn point_at_top_for_test(&mut self) {
-        self.pointer = Some((self.area.0 / 2, TAB_TOP + TAB_SIZE.1 / 2));
+        let (left, top) = self.tab_origin();
+        self.pointer = Some((left + TAB_SIZE.0 / 2, top + TAB_SIZE.1 / 2));
+    }
+
+    /// Where the person dragged the bar ([`bar_place`]), to keep for the next session; None: the top centre.
+    pub(crate) fn bar_place(&self) -> Option<(u16, u16)> {
+        self.bar_offset
+    }
+
+    /// Puts the bar where it was left (the last session's [`Bar::bar_place`]).
+    pub(crate) fn set_bar_place(&mut self, place: Option<(u16, u16)>) {
+        self.bar_offset = place.map(|(x, y)| (x.min(bar_place::WHOLE), y.min(bar_place::WHOLE)));
+        self.drawn = None;
+    }
+
+    /// Tests: the bar dragged by (dx, dy) pixels as the pointer drags it (then whether it, or its tab, is still inside
+    /// the session window, and the drag clicked nothing).
+    pub(crate) fn drag_bar_for_test(&mut self, pieces: &mut dyn Pieces, dx: i32, dy: i32) -> bool {
+        // Out, to be dragged (the tab brings it out first).
+        self.last_near = Instant::now();
+        self.tick(pieces);
+        let (x, y) = (2, 2);
+        self.bar_press(x, y, (0, 0));
+        self.bar_motion(pieces, x + dx, y + dy, (dx, dy));
+        let clicked = self.pressed.is_some();
+        self.bar_release(pieces, x + dx, y + dy);
+        self.tick(pieces);
+        let (left, top, width, height) = self.place[BAR];
+        !clicked
+            && left >= 0
+            && top >= 0
+            && left + width <= self.area.0
+            && top + height <= self.area.1
+    }
+
+    /// The bar's top left when out ([`bar_place::origin`]).
+    fn bar_origin(&self, size: (i32, i32)) -> (i32, i32) {
+        bar_place::origin(
+            self.bar_offset,
+            (0, 0, self.area.0, self.area.1),
+            size,
+            BAR_TOP,
+        )
+    }
+
+    /// The tucked bar's tab: where the bar's top centre is.
+    fn tab_origin(&self) -> (i32, i32) {
+        let size = (self.width_at(self.level), 36);
+        let (left, top) = self.bar_origin(size);
+        bar_place::tab(
+            (left, top, size.0),
+            TAB_SIZE,
+            (0, 0, self.area.0, self.area.1),
+            BAR_TOP - TAB_TOP,
+        )
     }
 
     /// Tests: keeps the bar out whatever the pointer does (for a picture of it).
@@ -630,22 +734,30 @@ impl Bar {
             .find(|&level| self.width_at(level) <= room)
             .unwrap_or(2);
         let (bar_width, bar_height) = (self.width_at(self.level), 36);
-        let bar_left = (self.area.0 - bar_width) / 2;
+        let (bar_left, bar_top) = self.bar_origin((bar_width, bar_height));
         if let Some((x, y)) = self.pointer {
-            // Out: kept out while the pointer is on it. Tucked: only the tab (and a little around it) brings it out.
+            // Out: kept out while the pointer is on it (or drags it). Tucked: only the tab (and a little around it)
+            // brings it out, where the bar was.
             let over_bar = self.bar_out
                 && (bar_left..bar_left + bar_width).contains(&x)
-                && (8..8 + bar_height).contains(&y);
-            let tab_left = (self.area.0 - TAB_SIZE.0) / 2;
+                && (bar_top..bar_top + bar_height).contains(&y);
+            let (tab_left, tab_top) = self.tab_origin();
+            let reach_top = tab_top - TAB_TOP;
             let near_tab = (tab_left - TAB_REACH.0..tab_left + TAB_SIZE.0 + TAB_REACH.0)
                 .contains(&x)
-                && (0..TAB_REACH.1).contains(&y);
-            if over_bar || near_tab {
+                && (reach_top..reach_top + TAB_REACH.1).contains(&y);
+            if over_bar || near_tab || self.bar_dragging {
                 self.last_near = Instant::now();
             }
         }
-        self.bar_out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
-        let state = (self.bar_out, self.level, self.hover, self.area);
+        self.bar_out = self.keep_out || self.last_near.elapsed() < BAR_STAYS || self.bar_dragging;
+        // A drag moves the bar's piece itself; drawn again at its place once it ends.
+        let offset = if self.bar_dragging {
+            self.drawn.map_or(self.bar_offset, |drawn| drawn.4)
+        } else {
+            self.bar_offset
+        };
+        let state = (self.bar_out, self.level, self.hover, self.area, offset);
         if self.drawn != Some(state) {
             self.drawn = Some(state);
             self.draw_bar(pieces);
@@ -676,20 +788,14 @@ impl Bar {
 
     fn draw_bar(&mut self, pieces: &mut dyn Pieces) {
         if !self.bar_out {
-            // The tab: a small gold-edged pill at the top centre.
+            // The tab: a small gold-edged pill where the bar's top centre is (the top centre until it is dragged).
             let (width, height) = TAB_SIZE;
             let mut tab = Canvas::new(width, height, INK);
             tab.fill(16, height / 2 - 1, width - 32, 2, GOLD);
             self.places.clear();
             self.hover = None;
-            self.show(
-                pieces,
-                Which::Bar,
-                (self.area.0 - width) / 2,
-                TAB_TOP,
-                tab,
-                height / 2,
-            );
+            let (left, top) = self.tab_origin();
+            self.show(pieces, Which::Bar, left, top, tab, height / 2);
             self.hide(pieces, Which::Tip);
             return;
         }
@@ -755,8 +861,8 @@ impl Bar {
         }
         // A gold hairline along the top, Queqiao's touch.
         bar.fill(14, 0, width - 28, 1, GOLD);
-        let left = (self.area.0 - width) / 2;
-        self.show(pieces, Which::Bar, left, 8, bar, height / 2);
+        let (left, top) = self.bar_origin((width, height));
+        self.show(pieces, Which::Bar, left, top, bar, height / 2);
         // Without labels on the bar, the one under the pointer shows beneath it.
         let tip = self
             .hover
@@ -771,7 +877,12 @@ impl Bar {
                 let mut canvas = Canvas::new(tip_width, tip_height, INK);
                 canvas.text(&label, 10, tip_height / 2, LABEL_SIZE, TEXT);
                 let tip_left = left + place.0 + place.2 / 2 - tip_width / 2;
-                self.show(pieces, Which::Tip, tip_left, 8 + height + 6, canvas, 8);
+                // Beneath the bar; above it when the bar was dragged down to the window's bottom.
+                let mut tip_top = top + height + 6;
+                if tip_top + tip_height > self.area.1 {
+                    tip_top = top - 6 - tip_height;
+                }
+                self.show(pieces, Which::Tip, tip_left, tip_top, canvas, 8);
             }
             None => self.hide(pieces, Which::Tip),
         }
@@ -942,7 +1053,7 @@ impl Bar {
 }
 
 /// What the bar is drawn with: out or tucked, its level, the button under the pointer, the window's size.
-type Drawn = (bool, usize, Option<usize>, (i32, i32));
+type Drawn = (bool, usize, Option<usize>, (i32, i32), Option<(u16, u16)>);
 
 #[cfg(test)]
 mod tests {
@@ -1005,11 +1116,66 @@ mod tests {
         assert_eq!(pieces.drawn.len(), 1);
         // A click on a button (pressed and let go on it) sends its id; the test's click too.
         let ((left, top, _, _), id) = bar.places[0];
-        bar.bar_press(left + 2, top + 2);
-        bar.bar_release(&mut pieces, left + 2, top + 2);
+        bar.bar_press(left + 2, top + 2, (500, 300));
+        // A slip of the hand within the drag distance is still a click.
+        bar.bar_motion(&mut pieces, left + 4, top + 3, (502, 301));
+        bar.bar_release(&mut pieces, left + 4, top + 3);
         assert!(bar.click_for_test(&pieces, BAR_END));
         assert!(!bar.click_for_test(&pieces, 99));
         assert_eq!(*pieces.sent.borrow(), vec![id, BAR_END]);
+    }
+
+    #[test]
+    fn the_bar_is_dragged_anywhere_inside_and_tucks_where_it_is() {
+        let (mut bar, mut pieces) = (bar(), Recorded::default());
+        bar.tick(&mut pieces);
+        let (_, (x, y, width, height)) = bar.piece(Which::Bar);
+        // Pressed on a button and moved past the drag distance: the bar follows, and the button clicks nothing.
+        let ((left, top, _, _), _) = bar.places[1];
+        bar.bar_press(left + 2, top + 2, (700, 20));
+        bar.bar_motion(&mut pieces, left + 2, top + 2, (700 - 300, 20 + 400));
+        assert_eq!(pieces.moved.last(), Some(&(Which::Bar, x - 300, y + 400)));
+        bar.tick(&mut pieces);
+        assert!(bar.bar_out(), "out while dragged");
+        bar.bar_release(&mut pieces, left + 2, top + 2);
+        assert!(pieces.sent.borrow().is_empty(), "a drag is no click");
+        bar.tick(&mut pieces);
+        assert_eq!(bar.piece(Which::Bar).1, (x - 300, y + 400, width, height));
+        let place = bar.bar_place().expect("kept");
+        // Far out at the bottom right: at the window's edges, never past them.
+        assert!(bar.drag_bar_for_test(&mut pieces, 9000, 9000));
+        assert_eq!(
+            bar.piece(Which::Bar).1,
+            (1600 - width, 900 - height, width, height)
+        );
+        // Tucked, the tab is where the bar's top centre is, and only there brings it out.
+        if let Some(at) = Instant::now().checked_sub(BAR_STAYS * 2) {
+            bar.last_near = at;
+        }
+        bar.pointer = Some((800, 10));
+        bar.tick(&mut pieces);
+        assert!(!bar.bar_out(), "the top centre no longer brings it out");
+        let (_, (tab_x, tab_y, tab_width, _)) = bar.piece(Which::Bar);
+        assert_eq!(
+            (tab_x, tab_y, tab_width),
+            (
+                1600 - width + (width - TAB_SIZE.0) / 2,
+                900 - height - 4,
+                TAB_SIZE.0
+            )
+        );
+        bar.point_at_top_for_test();
+        bar.tick(&mut pieces);
+        assert!(bar.bar_out());
+        // The next session puts it back where it was left; a smaller window keeps it in the same part, inside.
+        let mut next = Bar::new("that PC", bar.buttons.clone(), (1600, 900));
+        next.set_bar_place(Some(place));
+        next.tick(&mut pieces);
+        assert_eq!(next.piece(Which::Bar).1, (x - 300, y + 400, width, height));
+        next.resized(800, 600);
+        next.tick(&mut pieces);
+        let (_, (x2, y2, width2, height2)) = next.piece(Which::Bar);
+        assert!(x2 >= 0 && y2 >= 0 && x2 + width2 <= 800 && y2 + height2 <= 600);
     }
 
     #[test]

@@ -418,25 +418,21 @@ try {
                     $failed += "$label viewer (up.txt did not arrive in that PC's folder)"
                 }
             }
-            # The window test: the bar and the card in front of the window (above it in the order of windows) in full
-            # screen, from a normal and a maximised window; after it, and restored, the card only (the bar shows in
-            # full screen only since 2026-12-03: a window has its title bar); both hidden while it is minimised.
-            # "seen" (the window on top of the screen there) only for the report: on the PC the user's Remote Desktop
-            # window covers the screen.
+            # The window test: the bar (brought out by the pointer at its tab) and the card in front of the window (above
+            # it in the order of windows) in full screen, from a normal and a maximised window, after it, and restored
+            # (the bar shows in a window too again since 2026-12-03, below its title bar, as on Linux); both hidden while
+            # it is minimised. "seen" (the window on top of the screen there) only for the report: on the PC the user's
+            # Remote Desktop window covers the screen.
             if ($label -eq 'window' -and $program -eq 'viewer') {
-                foreach ($state in 'in full screen', 'maximized, in full screen') {
+                foreach ($state in 'in full screen', 'after full screen', 'maximized, in full screen', 'maximized, after full screen', 'restored') {
                     $wanted = "^window test: ${state}: bar shown true, in front true, seen \w+; card shown true, in front true "
-                    if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
-                }
-                foreach ($state in 'after full screen', 'maximized, after full screen', 'restored') {
-                    $wanted = "^window test: ${state}: bar shown false, in front \w+, seen \w+; card shown true, in front true "
                     if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
                 }
                 $wanted = '^window test: minimized: bar shown false, in front \w+, seen \w+; card shown false, '
                 if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
-                # The card dragged far out of the window stays inside it; its close button closes it.
+                # The card and the bar dragged far out of the window stay inside it; the card's close button closes it.
                 # And this PC's input method stays out of the session window (that PC's composes).
-                foreach ($wanted in '^window test: card inside the window after dragging it out: true$', '^window test: card closed by its button: true$', '^card of figures: closed with its button$', "^this PC's input method in the session window: off$") {
+                foreach ($wanted in '^window test: card inside the window after dragging it out: true$', '^window test: bar inside the window after dragging it out: true ', '^window test: card closed by its button: true$', '^card of figures: closed with its button$', "^this PC's input method in the session window: off$") {
                     if (-not ($text | Where-Object { $_ -match $wanted })) { $failed += "$label viewer (expected '$wanted')" }
                 }
             }

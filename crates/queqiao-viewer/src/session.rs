@@ -305,7 +305,7 @@ pub(crate) fn input_test_steps(options: &Options) -> Vec<InputEvent> {
 type PanelTest = (Instant, u8, Option<(i32, i32)>);
 
 /// Tests: how many steps the window test (--window-test) takes.
-const WINDOW_TEST_STEPS: u8 = 14;
+const WINDOW_TEST_STEPS: u8 = 15;
 
 /// A notice the agent sent at most this long before ending the session explains why it ended.
 const NOTICE_BEFORE_LEAVE: Duration = Duration::from_secs(3);
@@ -1611,6 +1611,8 @@ pub(crate) fn run_session(
         let card = saved.figures != Some(false);
         overlay.set_card(card);
         window.check_menu_item(MENU_FIGURES, card);
+        // The bar where the person dragged it last (a user's report, 2026-12-07: it covered text there).
+        overlay.set_bar_place(saved.bar);
     }
     if options.figures
         && let Some(overlay) = overlay.as_mut()
@@ -1676,6 +1678,7 @@ pub(crate) fn run_session(
                 microphone: Some(microphone_wanted),
                 screen: screen_wanted,
                 pen: Some(drawing.pen()),
+                bar: overlay.as_ref().and_then(|overlay| overlay.bar_place()),
                 ..Default::default()
             };
             now.set_quality(quality);
@@ -1899,6 +1902,19 @@ pub(crate) fn run_session(
                     lines.push(format!(
                         "window test: card inside the window after dragging it out: {}",
                         first && second
+                    ));
+                }
+                // The bar dragged as the mouse drags it (a press moved past the drag distance): far out to the bottom
+                // right, then to the top left, it stays inside the window, clicks nothing and its place is kept; then
+                // back at the top centre.
+                13 => {
+                    let first = overlay.drag_bar_for_test(10000, 10000);
+                    let second = overlay.drag_bar_for_test(-10000, -10000);
+                    let kept = overlay.bar_place();
+                    overlay.set_bar_place(None);
+                    lines.push(format!(
+                        "window test: bar inside the window after dragging it out: {} (kept {kept:?})",
+                        first && second && kept.is_some()
                     ));
                 }
                 _ => {

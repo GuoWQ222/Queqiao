@@ -397,6 +397,23 @@ impl SessionOverlay {
         self.bar.keep_bar_out(on);
     }
 
+    /// Where the person dragged the bar (ten-thousandths of its room across and down), to keep for the next session; None:
+    /// the top centre.
+    pub fn bar_place(&self) -> Option<(u16, u16)> {
+        self.bar.bar_place()
+    }
+
+    /// Puts the bar where it was left (the last session's [`SessionOverlay::bar_place`]).
+    pub fn set_bar_place(&mut self, place: Option<(u16, u16)>) {
+        self.bar.set_bar_place(place);
+    }
+
+    /// Tests: the bar dragged by (dx, dy) pixels as the pointer drags it (then whether it is still inside the session
+    /// window, and the drag clicked nothing).
+    pub fn drag_bar_for_test(&mut self, dx: i32, dy: i32) -> bool {
+        self.bar.drag_bar_for_test(&mut self.pieces, dx, dy)
+    }
+
     /// Tests: a click on the bar's button `id`: false when the bar does not show that button now.
     pub fn click_for_test(&self, id: u16) -> bool {
         self.bar.click_for_test(&self.pieces, id)
@@ -445,9 +462,11 @@ impl SessionOverlay {
         for input in inputs {
             match input {
                 Input::Enter(Which::Bar, x, y) => self.bar.bar_enter(x, y),
-                Input::Motion(Which::Bar, x, y, _) => self.bar.bar_motion(x, y),
+                Input::Motion(Which::Bar, x, y, root) => {
+                    self.bar.bar_motion(&mut self.pieces, x, y, root)
+                }
                 Input::Leave(Which::Bar) => self.bar.bar_leave(),
-                Input::Press(Which::Bar, x, y, _) => self.bar.bar_press(x, y),
+                Input::Press(Which::Bar, x, y, root) => self.bar.bar_press(x, y, root),
                 Input::Release(Which::Bar, x, y) => self.bar.bar_release(&mut self.pieces, x, y),
                 Input::Press(Which::Card, x, y, root) => self.bar.card_press(x, y, root),
                 Input::Motion(Which::Card, x, y, root) => {

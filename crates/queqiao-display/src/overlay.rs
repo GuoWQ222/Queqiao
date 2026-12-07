@@ -6,7 +6,7 @@
 //! other programs; they are drawn with GDI into a 32-bit bitmap given per-pixel alpha (rounded, translucent). The bar
 //! sends its commands to the session window as its menu items do (WM_SYSCOMMAND), "More" opens that same menu.
 
-use crate::model::{BAR_END, BAR_MORE, BarButton, Figures};
+use crate::model::{BAR_END, BAR_MORE, BarButton, Figures, bar_place};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Once;
@@ -25,7 +25,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
@@ -50,9 +50,12 @@ const OPACITY: u32 = 232;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// How long the bar stays after the pointer left it.
 const BAR_STAYS: Duration = Duration::from_millis(1500);
-/// The tucked bar's tab (96-DPI units): its size and how far below the top of the picture it is.
+/// The tucked bar's tab (96-DPI units): its size and how far below the top of the picture it is (at the bar's first
+/// place, BAR_TOP down: where the person dragged the bar, as much higher than the bar's top).
 const TAB_SIZE: (i32, i32) = (64, 10);
 const TAB_TOP: i32 = 4;
+/// The bar's top below the picture's top, until the person drags it elsewhere (96-DPI units).
+const BAR_TOP: i32 = 8;
 /// The pointer on the tab, or this near it (96-DPI units: beside it, and from the top of the picture), brings the bar
 /// out. The whole top 56 of the picture did before: the bar came out when the pointer went for things at the top of
 /// that PC's screen, before it reached the tab (the user's report, 2026-12-02).
@@ -69,6 +72,15 @@ struct BarState {
     /// Each button's place (pixels, in the bar) and id.
     places: Vec<(RECT, u16)>,
     hover: Option<usize>,
+    /// Where the person dragged the bar (`bar_place`); None: the top centre.
+    place: Option<(u16, u16)>,
+    /// A press on the bar: where the pointer and the bar were (screen). Past the system's drag distance it is a drag
+    /// (`dragging`), and letting go clicks nothing.
+    press: Option<(POINT, POINT)>,
+    dragging: bool,
+    /// The picture's area (screen) and the bar's size when last drawn out: where a drag may put it.
+    area: RECT,
+    size: (i32, i32),
 }
 
 /// What the card's window procedure needs: the card can be dragged about the session window's drawing area (never out
@@ -137,6 +149,8 @@ pub struct SessionOverlay {
     button_widths: [Vec<i32>; 2],
     /// How much of the bar shows (see `width_at`), by the window's width.
     level: usize,
+    /// The bar's place (`BarState::place`) when it was drawn last.
+    drawn_place: Option<(u16, u16)>,
 }
 
 impl SessionOverlay {
@@ -209,6 +223,11 @@ impl SessionOverlay {
                 scale,
                 places: Vec::new(),
                 hover: None,
+                place: None,
+                press: None,
+                dragging: false,
+                area: RECT::default(),
+                size: (0, 0),
             })
         });
         CARD.with_borrow_mut(|state| {
@@ -245,6 +264,7 @@ impl SessionOverlay {
             name_width: 0,
             button_widths: [Vec::new(), Vec::new()],
             level: 0,
+            drawn_place: None,
         };
         overlay.measure();
         Ok(overlay)
@@ -453,6 +473,79 @@ impl SessionOverlay {
         self.keep_out = on;
     }
 
+    /// Where the person dragged the bar ([`bar_place`]: ten-thousandths of its room across and down), to keep for
+    /// the next session; None: the top centre.
+    pub fn bar_place(&self) -> Option<(u16, u16)> {
+        BAR.with_borrow(|state| state.as_ref().and_then(|state| state.place))
+    }
+
+    /// Puts the bar where it was left (the last session's [`SessionOverlay::bar_place`]).
+    pub fn set_bar_place(&mut self, place: Option<(u16, u16)>) {
+        let place = place.map(|(x, y)| (x.min(bar_place::WHOLE), y.min(bar_place::WHOLE)));
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.place = place;
+            }
+        });
+        self.placed.1 = false;
+        self.tick();
+    }
+
+    /// Tests: the bar dragged by (dx, dy) pixels from where it is, as the mouse drags it (then whether it, or its tab,
+    /// is still inside the picture).
+    pub fn drag_bar_for_test(&mut self, dx: i32, dy: i32) -> bool {
+        // Out, to be dragged (the tab brings it out first).
+        self.last_near = Instant::now();
+        self.tick();
+        let mut place = RECT::default();
+        let _ = unsafe { GetWindowRect(self.bar, &mut place) };
+        let start = POINT {
+            x: place.left + 2,
+            y: place.top + 2,
+        };
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.press = Some((
+                    start,
+                    POINT {
+                        x: place.left,
+                        y: place.top,
+                    },
+                ));
+                state.dragging = false;
+            }
+        });
+        if let Some((x, y)) = bar_drag(POINT {
+            x: start.x + dx,
+            y: start.y + dy,
+        }) {
+            let _ = unsafe {
+                SetWindowPos(
+                    self.bar,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+        }
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.press = None;
+                state.dragging = false;
+            }
+        });
+        self.tick();
+        let _ = unsafe { GetWindowRect(self.bar, &mut place) };
+        let (corner, client) = crate::window::picture_area(self.owner);
+        place.left >= corner.x
+            && place.top >= corner.y
+            && place.right <= corner.x + client.right
+            && place.bottom <= corner.y + client.bottom
+    }
+
     /// Tests: a click on the bar's button `id` (as the mouse gives it to the bar's window): false when the bar does not
     /// show that button now.
     pub fn click_for_test(&self, id: u16) -> bool {
@@ -556,25 +649,46 @@ impl SessionOverlay {
         self.level = level;
         let mut cursor = POINT::default();
         let _ = unsafe { GetCursorPos(&mut cursor) };
+        let s = self.scale;
         let (bar_width, bar_height) = self.bar_size();
-        let bar_left = area.left + (area.right - area.left - bar_width) / 2;
-        let bar_top = area.top + px(8, self.scale);
-        // Out: kept out while the pointer is on it. Tucked: only the tab (and a little around it) brings it out.
+        let (place, dragging) = BAR.with_borrow(|state| {
+            state
+                .as_ref()
+                .map_or((None, false), |state| (state.place, state.dragging))
+        });
+        let (bar_left, bar_top) =
+            bar_place::origin(place, parts(area), (bar_width, bar_height), px(BAR_TOP, s));
+        // Out: kept out while the pointer is on it (or drags it). Tucked: only the tab (and a little around it) brings
+        // it out, where the bar was.
         let over_bar = self.bar_out
             && (bar_left..bar_left + bar_width).contains(&cursor.x)
             && (bar_top..bar_top + bar_height).contains(&cursor.y);
-        let tab_left = area.left + (area.right - area.left - px(TAB_SIZE.0, self.scale)) / 2;
-        let reach = px(TAB_REACH.0, self.scale);
-        let near_tab = (tab_left - reach..tab_left + px(TAB_SIZE.0, self.scale) + reach)
-            .contains(&cursor.x)
-            && (area.top..area.top + px(TAB_REACH.1, self.scale)).contains(&cursor.y);
-        if over_bar || near_tab {
+        let tab = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
+        let (tab_left, tab_top) = bar_place::tab(
+            (bar_left, bar_top, bar_width),
+            tab,
+            parts(area),
+            px(BAR_TOP - TAB_TOP, s),
+        );
+        let reach = px(TAB_REACH.0, s);
+        let reach_top = tab_top - px(TAB_TOP, s);
+        let near_tab = (tab_left - reach..tab_left + tab.0 + reach).contains(&cursor.x)
+            && (reach_top..reach_top + px(TAB_REACH.1, s)).contains(&cursor.y);
+        if over_bar || near_tab || dragging {
             self.last_near = Instant::now();
         }
         let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
         let hover = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.hover));
         let moved = self.placed.0 != area;
-        if moved || relaid || out != self.bar_out || !self.placed.1 || hover != self.hover_drawn {
+        // A drag moves the bar's window itself; drawn again at its place once it ends.
+        let replaced = place != self.drawn_place && !dragging;
+        if moved
+            || relaid
+            || out != self.bar_out
+            || !self.placed.1
+            || hover != self.hover_drawn
+            || replaced
+        {
             self.bar_out = out;
             self.hover_drawn = hover;
             self.draw_bar(area);
@@ -650,11 +764,19 @@ impl SessionOverlay {
 
     fn draw_bar(&mut self, area: RECT) {
         let s = self.scale;
+        let place = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.place));
+        self.drawn_place = place;
         if !self.bar_out {
-            // The tab: a small gold-edged pill at the top centre.
+            // The tab: a small gold-edged pill where the bar's top centre is (the top centre until it is dragged).
             let (width, height) = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
-            let left = area.left + (area.right - area.left - width) / 2;
-            let top = area.top + px(TAB_TOP, s);
+            let bar = self.bar_size();
+            let (bar_left, bar_top) = bar_place::origin(place, parts(area), bar, px(BAR_TOP, s));
+            let (left, top) = bar_place::tab(
+                (bar_left, bar_top, bar.0),
+                (width, height),
+                parts(area),
+                px(BAR_TOP - TAB_TOP, s),
+            );
             BAR.with_borrow_mut(|state| {
                 if let Some(state) = state {
                     state.places.clear();
@@ -669,8 +791,13 @@ impl SessionOverlay {
             return;
         }
         let (width, height) = self.bar_size();
-        let left = area.left + (area.right - area.left - width) / 2;
-        let top = area.top + px(8, s);
+        let (left, top) = bar_place::origin(place, parts(area), (width, height), px(BAR_TOP, s));
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.area = area;
+                state.size = (width, height);
+            }
+        });
         let fonts = self.fonts;
         let name = self.name.clone();
         let buttons = self.buttons.clone();
@@ -776,7 +903,11 @@ impl SessionOverlay {
                 unsafe { ReleaseDC(None, dc) };
                 let tip_height = px(26, s);
                 let tip_left = left + (place.left + place.right) / 2 - tip_width / 2;
-                let tip_top = top + height + px(6, s);
+                // Beneath the bar; above it when the bar was dragged down to the picture's bottom.
+                let mut tip_top = top + height + px(6, s);
+                if tip_top + tip_height > area.bottom {
+                    tip_top = top - px(6, s) - tip_height;
+                }
                 paint_layered(
                     self.tip,
                     tip_left,
@@ -1281,7 +1412,59 @@ extern "system" fn overlay_proc(
         return card_proc(hwnd, message, wparam, lparam);
     }
     match message {
+        // A press: a click when let go there without moving, a drag of the bar once moved past the system's drag
+        // distance (a user's report, 2026-12-07: it covered text). Only the bar out: the tab brings it out first.
+        WM_LBUTTONDOWN => {
+            let mut cursor = POINT::default();
+            let mut place = RECT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut cursor);
+                let _ = GetWindowRect(hwnd, &mut place);
+            }
+            let pressed = BAR.with_borrow_mut(|state| {
+                let state = state.as_mut()?;
+                (!state.places.is_empty()).then(|| {
+                    state.press = Some((
+                        cursor,
+                        POINT {
+                            x: place.left,
+                            y: place.top,
+                        },
+                    ));
+                    state.dragging = false;
+                })
+            });
+            if pressed.is_some() {
+                unsafe { SetCapture(hwnd) };
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            BAR.with_borrow_mut(|state| {
+                if let Some(state) = state {
+                    state.press = None;
+                    state.dragging = false;
+                }
+            });
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
+            let mut cursor = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut cursor) };
+            if let Some((x, y)) = bar_drag(cursor) {
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                };
+                return LRESULT(0);
+            }
             let (x, y) = (
                 (lparam.0 & 0xFFFF) as i16 as i32,
                 ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -1313,6 +1496,19 @@ extern "system" fn overlay_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            // The end of a drag clicks nothing.
+            let dragged = BAR.with_borrow_mut(|state| {
+                state.as_mut().is_some_and(|state| {
+                    state.press = None;
+                    std::mem::take(&mut state.dragging)
+                })
+            });
+            if unsafe { GetCapture() } == hwnd {
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if dragged {
+                return LRESULT(0);
+            }
             let (x, y) = (
                 (lparam.0 & 0xFFFF) as i16 as i32,
                 ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -1364,9 +1560,70 @@ extern "system" fn overlay_proc(
             }
             LRESULT(0)
         }
+        // A hand over the buttons and the tab, the four arrows of moving elsewhere on the bar (and while dragging it).
+        WM_SETCURSOR => {
+            let mut cursor = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut cursor);
+                let _ = ScreenToClient(hwnd, &mut cursor);
+            }
+            let hand = BAR.with_borrow(|state| {
+                state.as_ref().is_none_or(|state| {
+                    !state.dragging
+                        && (state.places.is_empty()
+                            || state.places.iter().any(|(place, _)| {
+                                (place.left..place.right).contains(&cursor.x)
+                                    && (place.top..place.bottom).contains(&cursor.y)
+                            }))
+                })
+            });
+            let shape = if hand { IDC_HAND } else { IDC_SIZEALL };
+            unsafe {
+                if let Ok(shape) = LoadCursorW(None, shape) {
+                    SetCursor(Some(shape));
+                }
+            }
+            LRESULT(1)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// A rectangle as (left, top, width, height), as `bar_place` takes it.
+fn parts(area: RECT) -> (i32, i32, i32, i32) {
+    (
+        area.left,
+        area.top,
+        area.right - area.left,
+        area.bottom - area.top,
+    )
+}
+
+/// The bar dragged with the pointer now at `cursor` (screen): once past the system's drag distance from where it was
+/// pressed it follows, kept inside the picture, and its place is kept (`BarState::place`). Its top left, or None while
+/// it is not dragged.
+fn bar_drag(cursor: POINT) -> Option<(i32, i32)> {
+    BAR.with_borrow_mut(|state| {
+        let state = state.as_mut()?;
+        let (start, origin) = state.press?;
+        let (dx, dy) = (cursor.x - start.x, cursor.y - start.y);
+        if !state.dragging {
+            let (far_x, far_y) =
+                unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+            if dx.abs() <= far_x && dy.abs() <= far_y {
+                return None;
+            }
+            state.dragging = true;
+            state.hover = None;
+        }
+        let area = parts(state.area);
+        let (width, height) = state.size;
+        let x = (origin.x + dx).min(area.0 + area.2 - width).max(area.0);
+        let y = (origin.y + dy).min(area.1 + area.3 - height).max(area.1);
+        state.place = Some(bar_place::of((x, y), area, state.size));
+        Some((x, y))
+    })
 }
 
 /// The card's window: dragged anywhere inside the session window's drawing area (never out of it), closed with its

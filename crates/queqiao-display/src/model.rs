@@ -491,6 +491,70 @@ pub struct BarButton {
 pub const BAR_MORE: u16 = 0xFFF0;
 pub const BAR_END: u16 = 0xFFE0;
 
+/// Where the session bar is (each system's overlays: overlay.rs on Windows, session_bar.rs on Linux and macOS). The
+/// person may drag it anywhere in the picture (a user's report, 2026-12-07: it covered text) by its empty parts, or by
+/// a button moved past the system's drag distance (a press let go without moving stays that button's click). Its
+/// place is kept as ten-thousandths of the room the picture leaves it across and down (0 the left or top edge, 10000
+/// the right or bottom), so a window made bigger, smaller or full screen keeps it in the same part, and always inside;
+/// none is the top centre. Tucked away, its tab is where the bar's top centre was, and only the tab brings it out there.
+pub mod bar_place {
+    /// Ten-thousandths: the bar at the far right or bottom of its room (fine enough that a place comes back to the same
+    /// pixel in any window up to 10000 pixels across).
+    pub const WHOLE: u16 = 10000;
+
+    /// The bar's top left in `area` (left, top, width, height): at `place`, or the top centre `top` below the area's
+    /// top; always inside (a bar wider or taller than the area at its left or top edge).
+    pub fn origin(
+        place: Option<(u16, u16)>,
+        area: (i32, i32, i32, i32),
+        size: (i32, i32),
+        top: i32,
+    ) -> (i32, i32) {
+        let (room_x, room_y) = ((area.2 - size.0).max(0), (area.3 - size.1).max(0));
+        // Rounded to the nearest pixel, as `of` rounds to the nearest part.
+        let along = |room: i32, part: u16| {
+            let whole = i64::from(WHOLE);
+            ((i64::from(room) * i64::from(part.min(WHOLE)) + whole / 2) / whole) as i32
+        };
+        match place {
+            Some((x, y)) => (area.0 + along(room_x, x), area.1 + along(room_y, y)),
+            None => (area.0 + room_x / 2, area.1 + top.min(room_y)),
+        }
+    }
+
+    /// The place of a bar whose top left is `at` (as dragged), kept inside `area`: what [`origin`] takes back.
+    pub fn of(at: (i32, i32), area: (i32, i32, i32, i32), size: (i32, i32)) -> (u16, u16) {
+        let part = |offset: i32, room: i32| {
+            if room <= 0 {
+                WHOLE / 2
+            } else {
+                let (offset, room) = (i64::from(offset.clamp(0, room)), i64::from(room));
+                ((offset * i64::from(WHOLE) + room / 2) / room) as u16
+            }
+        };
+        (
+            part(at.0 - area.0, area.2 - size.0),
+            part(at.1 - area.1, area.3 - size.1),
+        )
+    }
+
+    /// The tucked bar's tab, `tab` (width, height) big: centred on the top centre of a bar at `bar` (left, top,
+    /// width), `above` higher than the bar's top (the tab sits a little higher than the bar), kept inside `area`.
+    pub fn tab(
+        bar: (i32, i32, i32),
+        tab: (i32, i32),
+        area: (i32, i32, i32, i32),
+        above: i32,
+    ) -> (i32, i32) {
+        let left = bar.0 + (bar.2 - tab.0) / 2;
+        let top = bar.1 - above;
+        (
+            left.min(area.0 + area.2 - tab.0).max(area.0),
+            top.min(area.1 + area.3 - tab.1).max(area.1),
+        )
+    }
+}
+
 /// The session's figures as the card shows them.
 #[derive(Clone, Debug, Default)]
 pub struct Figures {
@@ -688,6 +752,53 @@ mod sign_up_tests {
         assert!(sign_up_problem(&fields("Password1", "password1"), "password1").is_some());
         // Nothing typed.
         assert!(sign_up_problem(&fields("", ""), "").is_some());
+    }
+}
+
+#[cfg(test)]
+mod bar_place_tests {
+    use super::bar_place::{WHOLE, of, origin, tab};
+
+    const AREA: (i32, i32, i32, i32) = (100, 50, 1000, 600);
+    const BAR: (i32, i32) = (400, 36);
+
+    #[test]
+    fn the_bar_starts_at_the_top_centre() {
+        assert_eq!(origin(None, AREA, BAR, 8), (100 + 300, 58));
+        // Its tab where its top centre is, 4 higher: as before the bar could move.
+        assert_eq!(tab((400, 58, 400), (64, 10), AREA, 4), (400 + 168, 54));
+    }
+
+    #[test]
+    fn a_dragged_place_comes_back_and_stays_inside() {
+        let place = of((700, 614), AREA, BAR);
+        assert_eq!(place, (WHOLE, WHOLE));
+        assert_eq!(origin(Some(place), AREA, BAR, 8), (700, 614));
+        // Dragged far out: at the edges, never past them.
+        assert_eq!(of((-5000, -5000), AREA, BAR), (0, 0));
+        assert_eq!(
+            origin(Some(of((9000, 9000), AREA, BAR)), AREA, BAR, 8),
+            (700, 614)
+        );
+        // Halfway across and a quarter down stays so in a bigger window.
+        let middle = of((400, 191), AREA, BAR);
+        assert_eq!(middle, (WHOLE / 2, WHOLE / 4));
+        assert_eq!(origin(Some(middle), (0, 0, 2000, 1200), BAR, 8), (800, 291));
+        // Any pixel comes back as it was.
+        for x in 0..=600 {
+            let at = (100 + x, 50 + x * 564 / 600);
+            assert_eq!(origin(Some(of(at, AREA, BAR)), AREA, BAR, 8), at);
+        }
+        // A bar wider than the window: at its left edge.
+        assert_eq!(origin(Some((WHOLE, 0)), (0, 0, 300, 600), BAR, 8), (0, 0));
+    }
+
+    #[test]
+    fn the_tab_stays_inside_at_an_edge() {
+        // The bar at the very top left: the tab cannot go above the area.
+        assert_eq!(tab((100, 50, 400), (64, 10), AREA, 4), (100 + 168, 50));
+        // The bar at the bottom right: the tab within the area.
+        assert_eq!(tab((700, 614, 400), (64, 10), AREA, 4), (700 + 168, 610));
     }
 }
 
