@@ -93,11 +93,16 @@ jobs:
           # The programs themselves (clippy builds none, and the tests only their test builds).
           cargo build -q --target aarch64-apple-darwin --workspace --bins --features "$FEATURES" 2>&1 \
             | tee /tmp/macos_results/check/build_programs.txt
+          # Each one's whole answer, then its first line: through `| head -1` a program with more to say (the agent's
+          # and the viewer's usage after the banner) could find the pipe closed and fail, and the step then stopped
+          # without a word (0744554: both files empty). A failure now names the program, its exit code and its words.
           for main in crates/*/src/main.rs; do
             name=$(basename "$(dirname "$(dirname "$main")")")
-            line=$("target/aarch64-apple-darwin/debug/$name" --version 2>&1 | head -1)
+            code=0
+            out=$("target/aarch64-apple-darwin/debug/$name" --version 2>&1) || code=$?
+            line=${out%%$'\n'*}
             echo "$line"
-            case "$line" in "$name "*) ;; *) echo "VERSION_FAIL $name"; exit 1 ;; esac
+            case "$code $line" in "0 $name "*) ;; *) echo "VERSION_FAIL $name: exit $code: $out"; exit 1 ;; esac
           done | tee /tmp/macos_results/check/versions.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
