@@ -13,6 +13,9 @@
 //! the phone's traffic, when that app lets apps past it; a bound address alone does not (its routes go by app). A
 //! tablet on the same Wi-Fi as the PC, its proxy app on, offered only the proxy's tunnel address, and the session
 //! went through a relay (a user, 2026-12-04).
+//!
+//! iOS and macOS have no IPv4 uplinks of this program's own (the session goes as the routes say) but offer the public
+//! IPv6 address the system sends from ([`ipv6_uplinks`]).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::time::Duration;
@@ -154,16 +157,42 @@ pub(crate) fn keep_on_network<S>(_socket: &S, _ip: IpAddr) -> std::io::Result<()
     Ok(())
 }
 
-/// Elsewhere (iOS, macOS): no uplinks of this program's own; the session goes as the routes say.
+/// Elsewhere (iOS, macOS): no IPv4 uplinks of this program's own; the session goes as the routes say.
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 pub fn uplinks() -> Vec<Ipv4Addr> {
     Vec::new()
 }
 
-/// As `uplinks`: none of this program's own.
+/// iOS and macOS (2026-12-07): the public IPv6 address the system itself sends from, on the network its IPv6 default
+/// route takes: the address it picks for a global destination (RFC 6724: a preferred one, not tentative or
+/// deprecated; its temporary one when there is one). A phone on Wi-Fi offers its Wi-Fi's address, not its mobile
+/// data's, as its IPv4 does. Before, these offered none: an iPhone and a PC that both had public IPv6, their IPv4
+/// behind NATs, went through a relay while another program met directly over IPv6 (a user's report). `any` (tests):
+/// a private (fc00::/7) one too.
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
-pub fn ipv6_uplinks(_any: bool) -> Vec<Ipv6Addr> {
-    Vec::new()
+pub fn ipv6_uplinks(any: bool) -> Vec<Ipv6Addr> {
+    system_ipv6_source()
+        .filter(|ip| public_ipv6(*ip) || (any && private_ipv6(*ip)))
+        .into_iter()
+        .collect()
+}
+
+/// The source address the system picks for IPv6 to the internet, None without an IPv6 route. A UDP socket's connect
+/// sends nothing: it only looks up the route and the address it would leave from. Any global destination does
+/// (2000::/3 goes by the default route); this one is the start of the global unicast block, nobody's server.
+#[cfg_attr(
+    any(windows, target_os = "linux", target_os = "android"),
+    allow(dead_code)
+)]
+fn system_ipv6_source() -> Option<Ipv6Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    socket
+        .connect((Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1), 9))
+        .ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V6(address) if !address.ip().is_unspecified() => Some(*address.ip()),
+        _ => None,
+    }
 }
 
 /// Whether `address` (the server connection's) is a tunnel: not one of this PC's `uplinks` (a VPN, Tailscale or a
@@ -202,12 +231,7 @@ fn public_ipv6(ip: Ipv6Addr) -> bool {
     (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && s[1] == 0) && s[0] != 0x2002
 }
 
-/// A unique local address (fc00::/7): reachable within one site or VPN only. Used by the uplink lists (Windows,
-/// Linux, Android); iOS and macOS have none of their own.
-#[cfg_attr(
-    not(any(windows, target_os = "linux", target_os = "android")),
-    allow(dead_code)
-)]
+/// A unique local address (fc00::/7): reachable within one site or VPN only, taken by the uplink lists for tests.
 fn private_ipv6(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xfe00) == 0xfc00
 }
@@ -336,6 +360,17 @@ mod tests {
         for (index, ip) in found.iter().enumerate() {
             assert!(super::public_ipv6(*ip), "{ip}");
             assert!(!found[..index].contains(ip), "{ip} twice");
+        }
+    }
+
+    /// The address the system sends IPv6 from (what iOS and macOS offer) is one of this machine's own: a socket binds
+    /// to it. None where there is no IPv6 route.
+    #[test]
+    fn the_system_ipv6_source_is_an_address_of_this_machine() {
+        if let Some(ip) = super::system_ipv6_source() {
+            assert!(!ip.is_loopback() && !ip.is_unspecified(), "{ip}");
+            std::net::UdpSocket::bind((ip, 0)).unwrap_or_else(|error| panic!("{ip}: {error}"));
+            println!("the system sends IPv6 from {ip}");
         }
     }
 
