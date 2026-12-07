@@ -1052,6 +1052,7 @@ pub(crate) fn session(
 ) -> Result<SessionOutcome, String> {
     let first = lines.len();
     let local_time = queqiao_core::local_time_minutes();
+    let mut connecting = false;
     let outcome = session_with(
         options,
         signal,
@@ -1063,9 +1064,16 @@ pub(crate) fn session(
         links,
         deferred,
         lines,
+        &mut connecting,
     );
     if let Err(error) = &outcome {
         lines.push(format!("the session ended: {error}"));
+        // It failed before the connection was being made (the banner, the screen's first picture, the encoder): the
+        // viewer waits for this PC's answer, and is told why now instead of "no answer" after its 30 s (a phone to a
+        // Mac, 2026-12-07: the Mac's banner came and went, the phone said "no answer from the other side within 30 s").
+        if !connecting {
+            let _ = signal.send("error", &viewer_reason(error));
+        }
     }
     // Super Screen ends with the session, however it ended: the virtual monitor goes (Windows shows the PC's own
     // screens again) and the display may sleep again.
@@ -1075,6 +1083,11 @@ pub(crate) fn session(
     crate::super_screen::leave(lines);
     ui::record_session_details(viewer, &local_time, &lines[first.min(lines.len())..]);
     outcome
+}
+
+/// What a viewer reads when the session failed here before the connection was being made: this PC's reason.
+fn viewer_reason(error: &str) -> String {
+    format!("that PC could not start the session: {error}")
 }
 
 /// The display driver opened by this agent itself (started without the service): its monitors go when it is dropped.
@@ -1571,6 +1584,7 @@ fn session_with(
     links: &mut Links,
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
+    connecting: &mut bool,
 ) -> Result<SessionOutcome, String> {
     let Permissions {
         clipboard: share_clipboard,
@@ -1769,6 +1783,8 @@ fn session_with(
     } else {
         Addresses::All
     };
+    // From here on the viewer hears of a failure through the connection (or its own end of it), not from session().
+    *connecting = true;
     let peer = Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?;
     // Dropped before the peer: the viewer hears of the end at once, an end by an error too.
     let mut leave = LeaveOnDrop {

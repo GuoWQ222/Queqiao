@@ -91,6 +91,9 @@ impl Signal {
         let (got, body) = self.recv()?;
         if got == kind {
             Ok(body)
+        } else if got == "error" {
+            // The other side refused or failed and says why (as through the account server).
+            Err(Error(body))
         } else {
             Err(Error(format!("expected {kind}, got {got}")))
         }
