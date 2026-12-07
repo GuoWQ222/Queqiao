@@ -456,12 +456,21 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     private fun touchEvent(event: MotionEvent): Boolean {
         if (fromMouse(event)) return mouseTouch(event)
-        if (tabletTouch && mode == Mode.Touch) {
+        val x = event.x
+        val y = event.y
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            wheelSwipe = isSyntheticWheelDown(event, x, y)
+            if (wheelSwipe) {
+                padScrollX = 0f
+                padScrollY = 0f
+            }
+        } else if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || event.pointerCount > 1) {
+            wheelSwipe = false
+        }
+        if (tabletTouch && mode == Mode.Touch && !wheelSwipe) {
             fingers(event)
             return true
         }
-        val x = event.x
-        val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus()
@@ -477,18 +486,20 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 dragging = false
                 panTouch = pansPicture()
                 held = false
-                // Mouse mode: a second tap held right after a tap drags (the touchpad's double tap and drag).
-                if (mode == Mode.Mouse && downTime - lastTapTime < DOUBLE_TAP_MS) {
-                    dragging = true
-                    press(true)
-                } else {
-                    postDelayed(longPress, LONG_PRESS_MS)
-                }
-                // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump; nor
-                // where the finger may only move the picture: the pointer goes there on a tap or a hold).
-                if (mode == Mode.Touch && !relative && !panTouch) {
-                    val (rx, ry) = toRemote(x, y)
-                    move(rx, ry)
+                if (!wheelSwipe) {
+                    // Mouse mode: a second tap held right after a tap drags (the touchpad's double tap and drag).
+                    if (mode == Mode.Mouse && downTime - lastTapTime < DOUBLE_TAP_MS) {
+                        dragging = true
+                        press(true)
+                    } else {
+                        postDelayed(longPress, LONG_PRESS_MS)
+                    }
+                    // Touch mode: the pointer to the finger (not while that PC hides it: a game's view would jump; nor
+                    // where the finger may only move the picture: the pointer goes there on a tap or a hold).
+                    if (mode == Mode.Touch && !relative && !panTouch) {
+                        val (rx, ry) = toRemote(x, y)
+                        move(rx, ry)
+                    }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -517,9 +528,36 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                     return true
                 }
                 if (fingers != 1) return true
+                if (wheelSwipe) {
+                    if (!moved && (abs(x - downX) > 1f || abs(y - downY) > 1f)) {
+                        moved = true
+                        removeCallbacks(longPress)
+                    }
+                    padScroll(x - lastX, y - lastY)
+                    lastX = x
+                    lastY = y
+                    lastTime = event.eventTime
+                    return true
+                }
                 if (!moved && hypot(x - downX, y - downY) > touchSlop) {
                     moved = true
                     removeCallbacks(longPress)
+                    if (isSyntheticWheelMove(event, x, y)) {
+                        wheelSwipe = true
+                        padScrollX = 0f
+                        padScrollY = 0f
+                        if (hasHover && !relative) {
+                            val (hx, hy) = toRemote(lastHoverX, lastHoverY)
+                            pointerX = hx
+                            pointerY = hy
+                            move(hx, hy)
+                        }
+                        padScroll(x - downX, y - downY)
+                        lastX = x
+                        lastY = y
+                        lastTime = event.eventTime
+                        return true
+                    }
                     when {
                         // The picture follows the finger from where it came down.
                         panTouch && !held -> {
@@ -610,6 +648,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
                 fingers = 0
                 dragging = false
                 held = false
+                wheelSwipe = false
             }
         }
         return true
@@ -770,11 +809,66 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /**
      * A mouse's or a touchpad's event, by its source: a touchpad's fingers come as TOOL_TYPE_FINGER from the mouse
-     * source (its two-finger swipe as a finger dragged, its tap as a finger down and up), which the touch gestures took
-     * for a finger on the screen: a swipe meant to scroll clicked and dragged instead.
+     * or touchpad source (its two-finger swipe as a finger dragged, its tap as a finger down and up), which the touch
+     * gestures took for a finger on the screen: a swipe meant to scroll clicked and dragged instead.
      */
-    private fun fromMouse(event: MotionEvent): Boolean =
-        event.isFromSource(InputDevice.SOURCE_MOUSE) || event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+    private fun fromMouse(event: MotionEvent): Boolean {
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        ) {
+            return true
+        }
+        val dev = event.device ?: return false
+        return event.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS &&
+            (dev.supportsSource(InputDevice.SOURCE_MOUSE) || dev.supportsSource(InputDevice.SOURCE_TOUCHPAD)) &&
+            !dev.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)
+    }
+
+    // HarmonyOS tablet mouse-wheel touch emulation: rolling a physical mouse wheel on HarmonyOS tablets (e.g. MatePad)
+    // can synthesize a 1-finger vertical touch swipe starting at the mouse cursor position. Without detecting it, Touch
+    // mode presses the left mouse button and drags the cursor vertically, selecting text instead of scrolling.
+    private var wheelSwipe = false
+    private var lastHoverX = 0f
+    private var lastHoverY = 0f
+    private var hasHover = false
+
+    private fun hasExternalMouse(): Boolean {
+        if (mouseInUse || hasHover) return true
+        for (id in InputDevice.getDeviceIds()) {
+            val dev = InputDevice.getDevice(id) ?: continue
+            if (!dev.isVirtual &&
+                (dev.supportsSource(InputDevice.SOURCE_MOUSE) || dev.supportsSource(InputDevice.SOURCE_TOUCHPAD))
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isSyntheticWheelDown(event: MotionEvent, x: Float, y: Float): Boolean {
+        if (event.pointerCount != 1 || event.buttonState != 0 || event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
+            return false
+        }
+        val dev = event.device
+        if (event.deviceId <= 0 || dev == null || dev.isVirtual || !dev.supportsSource(InputDevice.SOURCE_TOUCHSCREEN)) {
+            return true
+        }
+        if (hasHover && abs(x - lastHoverX) <= 18f * density && abs(y - lastHoverY) <= 56f * density) {
+            return true
+        }
+        return false
+    }
+
+    private fun isSyntheticWheelMove(event: MotionEvent, x: Float, y: Float): Boolean {
+        if (event.pointerCount != 1 || event.buttonState != 0 || event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
+            return false
+        }
+        if (!hasExternalMouse()) return false
+        val dx = abs(x - downX)
+        val dy = abs(y - downY)
+        return (dx < 0.1f && dy > touchSlop) || (dy < 0.1f && dx > touchSlop)
+    }
 
     /** The mouse's buttons down on that PC now (MotionEvent.BUTTON_* bits), and when the secondary one last went down. */
     private var mouseButtonsDown = 0
@@ -834,8 +928,13 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     private fun mouseTouch(event: MotionEvent): Boolean {
         requestFocus()
         if (event.actionMasked == MotionEvent.ACTION_DOWN) pressHere = true
-        val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+        val finger = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER ||
+            event.isFromSource(InputDevice.SOURCE_TOUCHPAD) ||
+            (event.buttonState == 0 && mouseButtonsDown == 0 && !padButtons)
         if (!finger) {
+            lastHoverX = event.x
+            lastHoverY = event.y
+            hasHover = true
             mouseAt(event.x, event.y)
             mouseButtons(event.buttonState)
         } else {
@@ -843,6 +942,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             pressHere = false
+            padButtons = false
         }
         return true
     }
@@ -947,21 +1047,36 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && controllers.motion(event)) return true
-        if (!event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            mouseScroll(event)
+            return true
+        }
         val mouse = fromMouse(event)
+        if (!mouse && !event.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_HOVER_ENTER -> {
                 // A mouse's, or a touchpad's (its fingers are fingers): a stylus over the screen moves nothing.
                 if (!mouse) return super.onGenericMotionEvent(event)
+                lastHoverX = event.x
+                lastHoverY = event.y
+                hasHover = true
                 mouseAt(event.x, event.y)
                 mouseButtonsGeneric(event.buttonState)
             }
-            MotionEvent.ACTION_SCROLL -> mouseScroll(event)
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                if (!mouse) return super.onGenericMotionEvent(event)
+                lastHoverX = event.x
+                lastHoverY = event.y
+                hasHover = true
+            }
             MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
                 // A mouse's or a touchpad's (a stylus's buttons are not the PC's mouse buttons). One pressed on what
                 // is drawn over the picture is not the PC's (pressHere); still taken here, so that Android makes no
                 // Back of a right click.
                 if (!mouse) return super.onGenericMotionEvent(event)
+                lastHoverX = event.x
+                lastHoverY = event.y
+                hasHover = true
                 if (pressHere) mouseAt(event.x, event.y)
                 mouseButtonsGeneric(event.buttonState)
             }
@@ -1041,7 +1156,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /** The wheel: one notch of a mouse's is 120 (a fine-stepping wheel gives parts of one), both ways. */
     private fun mouseScroll(event: MotionEvent) {
-        scrollRest += event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120f
+        val vAxis = event.getAxisValue(MotionEvent.AXIS_VSCROLL).let {
+            if (it != 0f) it else event.getAxisValue(MotionEvent.AXIS_SCROLL)
+        }
+        scrollRest += vAxis * 120f
         scrollRestH += event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120f
         val v = scrollRest.roundToInt()
         if (v != 0) {
