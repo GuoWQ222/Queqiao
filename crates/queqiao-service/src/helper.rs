@@ -143,12 +143,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 shared.generation.fetch_add(1, Ordering::SeqCst);
             }
             Some(ToHelper::Session(on)) => {
-                shared.session.store(on, Ordering::SeqCst);
+                let was = shared.session.swap(on, Ordering::SeqCst);
+                if !on {
+                    if let Ok(mut capture) = shared.capture.lock() {
+                        *capture = None;
+                    }
+                    shared.generation.fetch_add(1, Ordering::SeqCst);
+                }
                 shared.banner_generation.fetch_add(1, Ordering::SeqCst);
-                log::line(&format!(
-                    "desktop helper: a session {}",
-                    if on { "started" } else { "ended" }
-                ));
+                if was != on {
+                    log::line(&format!(
+                        "desktop helper: a session {}",
+                        if on { "started" } else { "ended" }
+                    ));
+                }
             }
             Some(ToHelper::Input {
                 event,
@@ -359,6 +367,7 @@ fn capture_loop(shared: &Arc<Shared>) {
     loop {
         let screen = shared.capture.lock().ok().and_then(|capture| *capture);
         let Some(screen) = screen else {
+            last_error.clear();
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };

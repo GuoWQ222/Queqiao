@@ -1005,6 +1005,11 @@ pub(crate) fn session(
     );
     if let Err(error) = &outcome {
         lines.push(format!("the session ended: {error}"));
+        if let Some(link) = links.desktop.as_mut() {
+            link.stop_capture();
+            link.banner(None);
+            link.session(false);
+        }
     }
     // Super Screen ends with the session, however it ended: the virtual monitor goes (Windows shows the PC's own
     // screens again) and the display may sleep again.
