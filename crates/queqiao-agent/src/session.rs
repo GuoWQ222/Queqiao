@@ -1935,11 +1935,9 @@ fn session_with(
     let mut pointer_events = 0u32;
     // The local keyboard and mouse off while the privacy screen is up.
     let mut local_block: Option<queqiao_input::LocalInputBlock> = None;
-    // Muted speakers: whether they were muted before, to put back when the session ends.
-    let mut speakers_before: Option<bool> = None;
-    // The viewer's "restore that PC's sound settings when the session ends" (on unless it says otherwise): off, the
-    // speakers this session muted stay muted after it.
-    let mut restore_speakers_after = true;
+    // The speakers this session muted: put back when it ends, however it ends (an error that ends it early included),
+    // unless the viewer asked that they stay muted.
+    let mut speakers = crate::speakers::MutedSpeakers::new(options.sound_device.clone());
     // The viewer's "lock that PC when the session ends".
     let mut lock_requested = false;
     // The viewer's drawing on this PC's screen (annotate.rs), while drawing mode is on there.
@@ -3055,32 +3053,21 @@ fn session_with(
                         peer.send_data(Message::Notice(notice).encode());
                     }
                     Some(Message::Command(Command::MuteSpeakers(on))) => {
-                        let device = options.sound_device.as_deref();
                         let notice = if on {
-                            match queqiao_audio::set_mute(device, true) {
-                                Ok(before) => {
-                                    speakers_before.get_or_insert(before);
-                                    "that PC's speakers are muted (you still hear its sound)"
-                                        .to_string()
-                                }
+                            match speakers.mute() {
+                                Ok(()) => "that PC's speakers are muted (you still hear its sound)"
+                                    .to_string(),
                                 Err(error) => {
                                     format!("that PC's speakers could not be muted: {error}")
                                 }
                             }
+                        } else if speakers.unmute() {
+                            "that PC's speakers play again".to_string()
                         } else {
                             // Only a mute from this session is undone: the person's own stays, the PC locked or not
                             // (the security check of 2026-11-29, L-2: this unmuted a PC the session had never muted,
                             // a locked one too).
-                            match speakers_before.take() {
-                                Some(before) => {
-                                    let _ = queqiao_audio::restore_mute(device, before);
-                                    "that PC's speakers play again".to_string()
-                                }
-                                None => {
-                                    "that PC's speakers were not muted from here: left as they are"
-                                        .to_string()
-                                }
-                            }
+                            "that PC's speakers were not muted from here: left as they are".to_string()
                         };
                         lines.push(format!("command from the viewer: {notice}"));
                         peer.send_data(Message::Notice(notice).encode());
@@ -4156,13 +4143,13 @@ fn session_with(
                     // Not behind the lock gate: it changes nothing now, and only a mute this session made (which
                     // waits there) can stay.
                     Some(Message::Command(Command::RestoreSpeakersAfter(on))) => {
-                        restore_speakers_after = on;
+                        speakers.restore_after = on;
                         lines.push(format!(
                             "command from the viewer: restore the speakers after the session: {on}"
                         ));
                         // Told only while this session has them muted: otherwise it changes nothing the person
                         // would notice (a viewer with it off sends it at every start).
-                        if speakers_before.is_some() {
+                        if speakers.muted_here() {
                             let notice = if on {
                                 "that PC's speakers play again when this session ends"
                             } else {
@@ -5582,28 +5569,9 @@ fn session_with(
         "clipboard images: {images_received} received, {images_sent} sent; test image from the other side received: {}",
         if image_test_received { "yes" } else { "no" }
     ));
-    // The speakers go back to how the person left them, however the session ended; unless the viewer asked that
-    // they stay muted.
-    if let Some(before) = speakers_before.take() {
-        if restore_speakers_after {
-            let restored = queqiao_audio::restore_mute(options.sound_device.as_deref(), before);
-            lines.push(format!(
-                "speakers: put back (muted: {before}){}",
-                if restored.is_ok() { "" } else { " - failed" }
-            ));
-        } else {
-            // Muted the way the person's own volume control undoes (on Linux the session's mute is a routing, which
-            // must not outlive it).
-            let left = queqiao_audio::leave_muted(options.sound_device.as_deref());
-            lines.push(format!(
-                "speakers: left muted, as the viewer asked (muted before the session: {before}){}",
-                match left {
-                    Ok(()) => String::new(),
-                    Err(error) => format!(" - failed: {error}"),
-                }
-            ));
-        }
-    }
+    // The speakers go back to how the person left them; unless the viewer asked that they stay muted. (A session an
+    // error ends early does the same when `speakers` is dropped.)
+    lines.extend(speakers.end());
     if !terminals.is_empty() {
         lines.push(format!(
             "{} command lines closed with the session",

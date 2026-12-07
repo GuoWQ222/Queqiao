@@ -38,6 +38,8 @@ mod security_software;
 /// The Queqiao service's channels (requests, the desktop helper), on both systems.
 mod service_link;
 mod session;
+/// That PC's speakers as a session muted them: put back when it ends, however it ends.
+mod speakers;
 mod streams;
 mod ui;
 /// Wake-on-LAN: the magic packets, and this PC's cards (from Windows or from /sys/class/net).
