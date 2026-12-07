@@ -13,6 +13,11 @@
 //! the handshake signatures checked against them. The agent takes one connection at most.
 //!
 //! One bidirectional stream (the viewer opens it) carries the file messages, each after its 4-byte length.
+//!
+//! How far the sender gets ahead of what arrived: the messages not yet taken by QUIC ([`Quic::queued`], at most
+//! peer.rs's `QUIC_IN_FLIGHT`, 4 MB) and what QUIC has sent unacknowledged (`send_window`, 8 MB), so its progress is
+//! never more than about 12 MB ahead of the receiver's. `scripts/run_files_narrow_linux.sh` checks it over a narrow
+//! link (2026-12-07: a sender read a 12.41 GB file into memory, showing 100 %, while a relay carried 2 MB/s of it).
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

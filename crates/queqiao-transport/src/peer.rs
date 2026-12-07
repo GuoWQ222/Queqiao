@@ -2701,9 +2701,16 @@ impl Network {
                 && let Some(mut channel) = self.rtc.channel(id)
             {
                 buffered = channel.buffered_amount();
-                self.in_flight[index]
-                    .buffered
-                    .store(buffered, Ordering::Relaxed);
+                // Files over QUIC: what they have waiting is QUIC's queue (`pump_quic`), not this data channel's,
+                // which stays open for SCTP should QUIC end and holds nothing. Before 2026-12-07 its 0 was stored here
+                // after each control message (input, pings), and the sender, seeing nothing waiting, read 4 MB more
+                // each time: a 12.41 GB file showed 100 % sent through a relay of about 2 MB/s while most of it was
+                // still in memory, and was cut off when the session ended.
+                if !(stream == Stream::Files && self.files_on_quic.load(Ordering::Relaxed)) {
+                    self.in_flight[index]
+                        .buffered
+                        .store(buffered, Ordering::Relaxed);
+                }
             }
             acked += self.written[index].saturating_sub(buffered as u64);
         }
