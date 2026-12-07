@@ -35,6 +35,9 @@ pub struct UserRow {
 impl Store {
     pub fn open(path: &Path) -> Result<Store, String> {
         let db = Connection::open(path).map_err(|e| e.to_string())?;
+        // A standby's copy is written while its candidate side reads it (failover.rs), on another connection.
+        db.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              CREATE TABLE IF NOT EXISTS users (
@@ -226,6 +229,57 @@ impl Store {
                 .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Whether this server's own relay goes after the others (`queqiao-server own-relay last`); before, as any other.
+    pub fn own_relay_last(&self) -> Result<bool, String> {
+        Ok(self.setting("own_relay")?.as_deref() == Some("last"))
+    }
+
+    pub fn set_own_relay_last(&self, last: bool) -> Result<(), String> {
+        self.set_setting("own_relay", if last { "last" } else { "normal" })
+    }
+
+    /// Failover (failover.rs) as the operator set it: on or off (off until set), and the voters: the relays named
+    /// (`--voters`), or every relay of the server when none are.
+    pub fn failover_settings(&self) -> Result<(bool, Vec<String>), String> {
+        let on = self.setting("failover")?.as_deref() == Some("on");
+        let named: Vec<String> = self
+            .setting("failover.voters")?
+            .unwrap_or_default()
+            .split(' ')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        let voters = if named.is_empty() {
+            self.relays()?.into_iter().map(|(name, _)| name).collect()
+        } else {
+            named
+        };
+        Ok((on, voters))
+    }
+
+    /// A setting the operator stored, by name.
+    pub fn setting(&self, name: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO settings (name, value) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![name, value],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
     /// The STUN servers on one carrier's addresses each (`queqiao-server carrier-stun`), host:port, in the order set.

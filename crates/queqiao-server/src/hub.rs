@@ -619,6 +619,10 @@ pub struct Hub {
     asks: Mutex<HashMap<String, PendingAsk>>,
     /// Where the update manifests this server hands out are (`<data>/update`).
     updates: std::path::PathBuf,
+    /// The logins since the status last took them (status.rs).
+    minute: Mutex<crate::status::Minute>,
+    /// Whether it serves the programs now, its term (failover.rs).
+    failover: Arc<crate::failover::Failover>,
 }
 
 /// Who a connection is, after login.
@@ -640,6 +644,7 @@ impl Hub {
         relays: Arc<Relays>,
         signup: bool,
         updates: std::path::PathBuf,
+        failover: Arc<crate::failover::Failover>,
     ) -> Arc<Hub> {
         Arc::new(Hub {
             signup,
@@ -656,7 +661,92 @@ impl Hub {
             declined: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             updates,
+            minute: Mutex::new(crate::status::Minute::default()),
+            failover,
         })
+    }
+
+    /// Failover as the operator set it (on, the voters), and the relays of the server (for the status).
+    pub fn failover_settings(&self) -> (bool, Vec<String>) {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.failover_settings().ok())
+            .unwrap_or_default()
+    }
+
+    /// Every relay that may join this server, by name.
+    pub fn relay_names(&self) -> Vec<String> {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.relays().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// A standby: whether its copy of the accounts is whole (not none, not in the middle of a full copy).
+    pub fn has_copy(&self) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .and_then(|store| store.replica_seq().ok())
+            .is_some_and(|seq| seq > 0)
+    }
+
+    /// The relay servers failover counts as linked here (failover.rs).
+    pub fn linked_relays(&self) -> Vec<String> {
+        self.relays.linked()
+    }
+
+    /// `message` to every relay server linked now.
+    pub fn tell_relays(&self, message: &ToRelay) {
+        self.relays.broadcast(message);
+    }
+
+    /// Fenced (failover.rs): every program's connection is closed (they try the standbys; this server refuses them
+    /// until it serves again).
+    pub fn fence(&self) {
+        let Ok(online) = self.online.lock() else {
+            return;
+        };
+        let mut closed = 0;
+        for connections in online.0.values() {
+            for connection in connections {
+                let _ = connection.sender.send(Outgoing::Kick);
+                closed += 1;
+            }
+        }
+        eprintln!("failover: closed the connections of {closed} programs");
+    }
+
+    /// The programs online now (agents, viewers), and the logins since the last call (status.rs).
+    pub fn take_status(&self) -> (usize, usize, crate::status::Minute) {
+        let (mut agents, mut viewers) = (0, 0);
+        if let Ok(online) = self.online.lock() {
+            for ((_, role), connections) in &online.0 {
+                match role {
+                    Role::Agent => agents += connections.len(),
+                    Role::Viewer => viewers += connections.len(),
+                }
+            }
+        }
+        let minute = self
+            .minute
+            .lock()
+            .map(|mut minute| std::mem::take(&mut *minute))
+            .unwrap_or_default();
+        (agents, viewers, minute)
+    }
+
+    /// The relays as they stand, for the status, with this server's own figures for its own relay.
+    pub fn relay_statuses(
+        &self,
+        own_usage: Option<crate::status::Usage>,
+    ) -> Vec<crate::status::RelayStatus> {
+        self.relays.statuses(own_usage)
     }
 
     pub async fn serve(
@@ -727,10 +817,29 @@ impl Hub {
             _ => return Err("no login".into()),
         };
         // A relay server joining (`queqiao-server relay`), not a program.
-        if let Ok(FromRelay::Hello { name, nonce }) = serde_json::from_str::<FromRelay>(&text) {
+        if let Ok(FromRelay::Hello {
+            name,
+            nonce,
+            term,
+            promised,
+        }) = serde_json::from_str::<FromRelay>(&text)
+        {
             return self
-                .relay_link(sink, stream, name, nonce, address, waiting)
+                .relay_link(
+                    sink,
+                    stream,
+                    name,
+                    nonce,
+                    (term, promised),
+                    address,
+                    waiting,
+                )
                 .await;
+        }
+        // A server that does not serve (failover.rs) takes relays only; a program reaches it only with the relays'
+        // server name, which none uses, and is closed without a word (it tries the next server).
+        if !self.failover.serving() {
+            return Err("not serving: a program closed".into());
         }
         let first = serde_json::from_str::<ClientMessage>(&text).map_err(|e| e.to_string())?;
         // One form for logging in and signing up (the user, 2026-11-26): a name nobody has yet makes the account, on a
@@ -824,6 +933,14 @@ impl Hub {
         };
         // Logged in: a registration that got this far made the account.
         let created = registering && checked.is_ok();
+        if let Ok(mut minute) = self.minute.lock() {
+            match &checked {
+                Err(_) => minute.refused += 1,
+                Ok(_) if registering => minute.signups += 1,
+                Ok(_) if valid_resume => minute.resumes += 1,
+                Ok(_) => minute.logins += 1,
+            }
+        }
         let (mut identity, new_token, new_device) = match checked {
             Ok(result) => result,
             Err(Refusal { message, .. }) => {
@@ -993,17 +1110,45 @@ impl Hub {
     /// A relay server joining (`link`): it proves it holds the key `add-relay` made for `name` (a wrong one counts as a
     /// failed login does, from its address), then reports where it is and its load until the link ends; revocations
     /// go to it from `Relays`. A relay taken out with `remove-relay`, or given a new key, is dropped at its next report.
+    #[allow(clippy::too_many_arguments)]
     async fn relay_link(
         self: Arc<Hub>,
         mut sink: Sink,
         mut stream: Stream,
         name: String,
         relay_nonce: String,
+        (relay_term, promised): (i64, i64),
         address: Option<IpAddr>,
         waiting: WaitingTurn,
     ) -> Result<(), String> {
         let send =
             |message: &ToRelay| Message::text(serde_json::to_string(message).unwrap_or_default());
+        // Failover (failover.rs): a server behind the term the relay saw served, or than one it promised another, or
+        // that another took over from, does not take it (no try counted: it is no guess).
+        let term = self.failover.term();
+        let behind = if !self.failover.heard(relay_term) {
+            Some(format!(
+                "this server is behind: term {relay_term} was served since (its term: {term})"
+            ))
+        } else if self.failover.superseded() {
+            Some("this server no longer serves: another took over".to_string())
+        } else if promised > term {
+            Some(format!(
+                "term {promised} is promised to another server (this one's term: {term})"
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = behind {
+            let _ = timeout(
+                SEND_TIMEOUT,
+                sink.send(send(&ToRelay::Error {
+                    message: message.clone(),
+                })),
+            )
+            .await;
+            return Err(format!("relay {name}: {message}"));
+        }
         if let Err(minutes) = self.begin_try(address, None) {
             let message = format!("too many failed tries: try again in {minutes} minutes");
             let _ = timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Error { message }))).await;
@@ -1047,6 +1192,15 @@ impl Hub {
             .await
             .map_err(|_| "relay: sending timed out")?
             .map_err(|e| e.to_string())?;
+        // Its term, and whether it serves in it (relays keep a served term: failover.rs).
+        let term_message = ToRelay::Term {
+            term: self.failover.term(),
+            serving: self.failover.serving(),
+        };
+        timeout(SEND_TIMEOUT, sink.send(send(&term_message)))
+            .await
+            .map_err(|_| "relay: sending timed out")?
+            .map_err(|e| e.to_string())?;
         let (relay_sender, mut receiver) = unbounded_channel::<String>();
         let changes_sender = relay_sender.clone();
         let mut replicating = false;
@@ -1060,9 +1214,16 @@ impl Hub {
                         let message = serde_json::from_str::<FromRelay>(&text);
                         // A standby: where it would serve the accounts, kept for the programs (`Welcome`), and the
                         // accounts' changes streamed to it from where it stands (once per link).
-                        if let Ok(FromRelay::Replicate { after, accounts, pin }) = &message
+                        if let Ok(FromRelay::Promised { term }) = &message {
+                            self.failover.promised(&name, *term);
+                        }
+                        // Only the account server streams its changes (a standby's copy is not to be copied); a
+                        // copy from another term starts over (its changes are numbered by that term's server).
+                        if let Ok(FromRelay::Replicate { after, accounts, pin, term: copied }) = &message
                             && !replicating
+                            && !self.failover.standby()
                         {
+                            let after = if *copied == self.failover.term() { *after } else { 0 };
                             let pin_ok = pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit());
                             if accounts.parse::<SocketAddr>().is_ok() && pin_ok
                                 && let Ok(store) = self.store.lock()
@@ -1071,9 +1232,9 @@ impl Hub {
                             }
                             replicating = true;
                             eprintln!("standby {name}: copying the accounts from change {after}");
-                            tokio::spawn(self.clone().stream_changes(name.clone(), changes_sender.clone(), *after));
+                            tokio::spawn(self.clone().stream_changes(name.clone(), changes_sender.clone(), after));
                         }
-                        if let Ok(FromRelay::Load { address: at, capacity_mbps, rate_mbps, allocations, tcp }) = message
+                        if let Ok(FromRelay::Load { address: at, capacity_mbps, rate_mbps, allocations, tcp, usage }) = message
                         {
                             let still = self
                                 .store
@@ -1091,7 +1252,7 @@ impl Hub {
                                 && !at.ip().is_unspecified()
                                 && at.port() != 0
                             {
-                                self.relays.report(&name, id, at.to_string(), sane(capacity_mbps), sane(rate_mbps), allocations, tcp);
+                                self.relays.report(&name, id, at.to_string(), sane(capacity_mbps), sane(rate_mbps), allocations, tcp, usage);
                             }
                         }
                     }
@@ -2140,6 +2301,13 @@ impl Hub {
                 };
                 // A relay that wants TCP only when both ends reach relays over TCP: it relays only between its own
                 // allocations, so both must be on it.
+                // This server's own relay after the others, if the operator set it so (`queqiao-server own-relay last`).
+                let own_last = self
+                    .store
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.own_relay_last().ok())
+                    .unwrap_or(false);
                 let assigned = self.relays.assign(
                     &identity.device_id,
                     peer.as_deref(),
@@ -2147,6 +2315,7 @@ impl Hub {
                     theirs.as_ref(),
                     prefer.as_deref(),
                     my_tcp && their_tcp,
+                    own_last,
                 );
                 // What each session was given and why (the user, 2026-12-01: "automation chose hong kong 2 ... but
                 // actually beijing is better"): the relays in order with both ends' round trips ("?": not measured,
@@ -2880,7 +3049,16 @@ mod platform_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("test.db")).unwrap();
         store.add_user("alice", "correct horse").unwrap();
-        let hub = Hub::new(store, Relays::new(None, 0.0, ""), true, dir.join("update"));
+        let failover =
+            crate::failover::Failover::open(&dir, false, false, crate::failover::unix_now())
+                .unwrap();
+        let hub = Hub::new(
+            store,
+            Relays::new(None, 0.0, ""),
+            true,
+            dir.join("update"),
+            failover,
+        );
         let key = |n: u8| format!("{n:064x}");
         let login = |device: &str, name: &str, n: u8, role: Role, platform: &str| {
             hub.authenticate(ClientMessage::Login {
@@ -3000,7 +3178,16 @@ mod instance_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("test.db")).unwrap();
         store.add_user("alice", "correct horse").unwrap();
-        let hub = Hub::new(store, Relays::new(None, 0.0, ""), false, dir.join("update"));
+        let failover =
+            crate::failover::Failover::open(&dir, false, false, crate::failover::unix_now())
+                .unwrap();
+        let hub = Hub::new(
+            store,
+            Relays::new(None, 0.0, ""),
+            false,
+            dir.join("update"),
+            failover,
+        );
         (hub, dir)
     }
 

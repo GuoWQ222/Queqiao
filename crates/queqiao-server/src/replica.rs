@@ -17,11 +17,14 @@ use serde::{Deserialize, Serialize};
 use crate::store::Store;
 
 /// The tables copied, each with its key column.
-pub const TABLES: [(&str, &str); 4] = [
+/// `settings` too (2026-12-07): a standby that takes over hands out relays and punches as the operator set it. A
+/// standby before it refuses its changes, so the standbys are updated before their account server.
+pub const TABLES: [(&str, &str); 5] = [
     ("users", "id"),
     ("devices", "id"),
     ("refresh_tokens", "hash"),
     ("relays", "name"),
+    ("settings", "name"),
 ];
 /// The change log keeps this many changes; a standby further behind gets a full copy.
 const KEEP_CHANGES: i64 = 200_000;
@@ -96,6 +99,15 @@ impl Store {
         for (table, key) in TABLES {
             let columns = columns(db, table)?;
             let new = json_of(&columns, "NEW");
+            // A table copied from now on (`settings`, 2026-12-07): its rows so far go into the log as changes too, so
+            // a standby that only takes changes gets them.
+            let first_time: bool = db
+                .query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?1)",
+                    [format!("changes_{table}_insert")],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
             let wanted = [
                 (
                     format!("changes_{table}_insert"),
@@ -129,6 +141,16 @@ impl Store {
                     db.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {sql};"))
                         .map_err(|e| e.to_string())?;
                 }
+            }
+            if first_time {
+                db.execute(
+                    &format!(
+                        "INSERT INTO changes (tbl, op, key, row) SELECT '{table}', 'upsert', t.\"{key}\", {} FROM {table} AS t",
+                        json_of(&columns, "t")
+                    ),
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -426,6 +448,47 @@ mod tests {
         primary.add_user("dave", "yet another horse").unwrap();
         catch_up(&primary, &mut standby);
         assert_eq!(dump(&standby), dump(&primary));
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn settings_made_before_they_were_copied_reach_a_standby_that_only_takes_changes() {
+        let (dir_a, primary) = temp("seed_primary");
+        let (dir_b, mut standby) = temp("seed_standby");
+        primary.add_user("alice", "correct horse").unwrap();
+        catch_up(&primary, &mut standby);
+        // An account server from before settings were copied: no triggers on them, punching set meanwhile.
+        primary
+            .db
+            .execute_batch(
+                "DROP TRIGGER changes_settings_insert; DROP TRIGGER changes_settings_update;
+                 DROP TRIGGER changes_settings_delete;",
+            )
+            .unwrap();
+        primary
+            .set_punch_settings(&queqiao_core::account::PunchSettings {
+                enabled: false,
+                rounds: 3,
+                reports: true,
+            })
+            .unwrap();
+        // It starts with this version: the rows so far go into the log, and the standby takes them as changes.
+        primary.install_change_log().unwrap();
+        catch_up(&primary, &mut standby);
+        assert_eq!(dump(&standby), dump(&primary));
+        assert!(!standby.punch_settings().unwrap().enabled);
+        // Once only: opening again logs nothing more.
+        let before: i64 = primary
+            .db
+            .query_row("SELECT MAX(seq) FROM changes", [], |row| row.get(0))
+            .unwrap();
+        primary.install_change_log().unwrap();
+        let after: i64 = primary
+            .db
+            .query_row("SELECT MAX(seq) FROM changes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, after);
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
     }

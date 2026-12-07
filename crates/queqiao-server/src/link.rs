@@ -7,9 +7,13 @@
 //!
 //! A standby (`relay --standby`) also keeps a copy of the accounts over its link (replica.rs). A relay given several
 //! account servers (`--central` more than once: the account server, then its standbys) links to the first that
-//! takes it, so after a standby was made the account server, the relays follow it.
+//! takes it, so after a standby was made the account server, the relays follow it. Linked to a later one, it tries
+//! the earlier ones again every PROBE_EVERY and goes back to the first that takes it. Where it is linked is its vote
+//! in failover (failover.rs): it tells each server the highest term it saw served and any term it promised another,
+//! and a server behind those does not take it.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,12 +30,15 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use crate::failover::{Failover, RELAY_SNI, RelayTerms, unix_now};
 use crate::replica::Change;
 use crate::store::{Store, hex, random_hex, sha256_hex};
 use crate::turn::TurnConfig;
 
 /// A relay reports this often.
 pub const REPORT_EVERY: Duration = Duration::from_secs(2);
+/// Its use (status.rs) is sampled anew this often.
+const USAGE_EVERY: Duration = Duration::from_secs(30);
 /// The relay pings this often and gives the link up after LINK_SILENCE without a word from the account server.
 const PING_EVERY: Duration = Duration::from_secs(20);
 const LINK_SILENCE: Duration = Duration::from_secs(60);
@@ -39,6 +46,8 @@ const LINK_SILENCE: Duration = Duration::from_secs(60);
 const RETRY_FIRST: Duration = Duration::from_secs(2);
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Linked to a later account server, a relay tries the earlier ones again this often (failover.rs).
+const PROBE_EVERY: Duration = Duration::from_secs(15);
 /// The account server's messages (a batch of a standby's changes is the largest, a few hundred kB).
 const MAX_MESSAGE: usize = 4 << 20;
 
@@ -46,9 +55,17 @@ const MAX_MESSAGE: usize = 4 << 20;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum FromRelay {
-    /// The first message: which relay, and its nonce (hex) for the proof.
+    /// The first message: which relay, and its nonce (hex) for the proof. `term`: the highest term it saw served;
+    /// `promised`: a term it promised another server, for a while (failover.rs). 0 from relays before 2026-12-07.
     #[serde(rename = "relay_hello")]
-    Hello { name: String, nonce: String },
+    Hello {
+        name: String,
+        nonce: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        term: i64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        promised: i64,
+    },
     /// HMAC-SHA256 (`proof`) with its key over both nonces, hex.
     #[serde(rename = "relay_proof")]
     Proof { proof: String },
@@ -63,15 +80,29 @@ pub enum FromRelay {
         allocations: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tcp: bool,
+        /// Its process's and machine's use (status.rs), for the account server's status; none from relays before
+        /// 2026-12-07 (and account servers before it ignore it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<crate::status::Usage>,
     },
     /// A standby (`relay --standby`): the accounts' changes after `after` (0: a full copy), and where it would serve
     /// the accounts once made the account server (host:port, TCP) with its certificate's fingerprint.
+    /// `term`: that of the account server its copy came from (one of another term sends a full copy).
     #[serde(rename = "relay_replicate")]
     Replicate {
         after: i64,
         accounts: String,
         pin: String,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        term: i64,
     },
+    /// It promises `term` to the standby that asked (failover.rs).
+    #[serde(rename = "relay_promised")]
+    Promised { term: i64 },
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 /// To a relay server.
@@ -100,6 +131,18 @@ pub enum ToRelay {
         reset: bool,
         upto: i64,
         changes: Vec<Change>,
+    },
+    /// The server's term, after the welcome, and again when a standby takes over: `serving` the accounts in it, or
+    /// not (failover.rs). Relays before 2026-12-07 ignore it.
+    #[serde(rename = "relay_term")]
+    Term {
+        term: i64,
+        serving: bool,
+    },
+    /// A standby asks the relay to promise it `term` (failover.rs).
+    #[serde(rename = "relay_promise")]
+    Promise {
+        term: i64,
     },
 }
 
@@ -225,6 +268,9 @@ pub struct RelaySide {
     pub capacity_mbps: f64,
     /// A standby's copy of the accounts.
     pub standby: Option<StandbySide>,
+    /// Its data folder, where it keeps its terms (failover.rs).
+    pub folder: PathBuf,
+    pub terms: Mutex<RelayTerms>,
 }
 
 /// A standby's copy of the accounts, and where it would serve them once made the account server.
@@ -232,16 +278,49 @@ pub struct StandbySide {
     pub store: Mutex<Store>,
     pub accounts: String,
     pub pin: String,
+    /// Its failover state: the term its copy came from (failover.rs).
+    pub failover: Arc<Failover>,
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+/// How a link ended.
+enum Ended {
+    Closed,
+    /// It went back to an earlier account server (index in `centrals`) that took it.
+    Moved(usize, Box<Socket>),
 }
 
 /// Keeps the link to an account server up for as long as the relay runs: the first of `centrals` that takes it.
-pub async fn keep_linked(side: RelaySide) {
+pub async fn keep_linked(side: Arc<RelaySide>) {
     let mut retry = RETRY_FIRST;
     loop {
         let started = Instant::now();
-        for (central, pin) in &side.centrals {
-            match link_once(&side, central, pin).await {
-                Ok(()) => eprintln!("link to {central}: closed"),
+        let mut linked = None;
+        for index in 0..side.centrals.len() {
+            if is_itself(&side, index) {
+                continue;
+            }
+            match connect(&side, index).await {
+                Ok(socket) => {
+                    linked = Some((index, socket));
+                    break;
+                }
+                Err(error) => eprintln!("link to {}: {error}", side.centrals[index].0),
+            }
+        }
+        while let Some((index, socket)) = linked.take() {
+            let central = &side.centrals[index].0;
+            eprintln!("link to {central}: joined as relay {}", side.name);
+            match run(&side, index, socket).await {
+                Ok(Ended::Moved(earlier, socket)) => {
+                    eprintln!(
+                        "link to {central}: left for {}, which takes it again",
+                        side.centrals[earlier].0
+                    );
+                    linked = Some((earlier, *socket));
+                }
+                Ok(Ended::Closed) => eprintln!("link to {central}: closed"),
                 Err(error) => eprintln!("link to {central}: {error}"),
             }
         }
@@ -254,8 +333,30 @@ pub async fn keep_linked(side: RelaySide) {
     }
 }
 
-async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), String> {
-    let address: SocketAddr = tokio::net::lookup_host(central)
+/// A standby's own address among the account servers (one list for every relay): not linked to.
+fn is_itself(side: &RelaySide, index: usize) -> bool {
+    side.standby
+        .as_ref()
+        .is_some_and(|standby| standby.accounts == side.centrals[index].0)
+}
+
+/// The earlier account servers than `index`, in order: the first that takes the relay.
+async fn probe(side: Arc<RelaySide>, index: usize) -> Option<(usize, Socket)> {
+    for earlier in 0..index {
+        if is_itself(&side, earlier) {
+            continue;
+        }
+        if let Ok(socket) = connect(&side, earlier).await {
+            return Some((earlier, socket));
+        }
+    }
+    None
+}
+
+/// Connects to account server `index` and proves the relay's key, up to its welcome.
+async fn connect(side: &RelaySide, index: usize) -> Result<Socket, String> {
+    let (central, pin) = &side.centrals[index];
+    let address: SocketAddr = tokio::net::lookup_host(central.as_str())
         .await
         .map_err(|e| format!("{central}: {e}"))?
         .next()
@@ -280,7 +381,8 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    let name = ServerName::try_from("queqiao-server").map_err(|e| e.to_string())?;
+    // Its own server name: a server that does not serve programs (failover.rs) still takes relays.
+    let name = ServerName::try_from(RELAY_SNI).map_err(|e| e.to_string())?;
     let tls = timeout(
         STEP_TIMEOUT,
         tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp),
@@ -291,40 +393,62 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
     let limits = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
-    let (socket, _) = timeout(
+    let (mut socket, _) = timeout(
         STEP_TIMEOUT,
         tokio_tungstenite::client_async_with_config(format!("ws://{central}/"), tls, Some(limits)),
     )
     .await
     .map_err(|_| "WebSocket timed out")?
     .map_err(|e| format!("WebSocket: {e}"))?;
-    let (mut sink, mut stream) = socket.split();
     let send =
         |message: &FromRelay| Message::text(serde_json::to_string(message).unwrap_or_default());
 
     let nonce = random_hex(32)?;
-    sink.send(send(&FromRelay::Hello {
-        name: side.name.clone(),
-        nonce: nonce.clone(),
-    }))
+    let (term, promised) = side
+        .terms
+        .lock()
+        .map(|terms| (terms.known, terms.promised_elsewhere(central, unix_now())))
+        .unwrap_or((0, 0));
+    timeout(
+        STEP_TIMEOUT,
+        socket.send(send(&FromRelay::Hello {
+            name: side.name.clone(),
+            nonce: nonce.clone(),
+            term,
+            promised,
+        })),
+    )
     .await
+    .map_err(|_| "sending timed out")?
     .map_err(|e| e.to_string())?;
-    let server_nonce = match next_message(&mut stream).await? {
+    let server_nonce = match next_message(&mut socket).await? {
         ToRelay::Challenge { nonce } if nonce_valid(&nonce) => nonce,
         ToRelay::Error { message } => return Err(message),
         other => return Err(format!("unexpected: {other:?}")),
     };
-    sink.send(send(&FromRelay::Proof {
-        proof: proof(&side.key, &side.name, &nonce, &server_nonce),
-    }))
+    timeout(
+        STEP_TIMEOUT,
+        socket.send(send(&FromRelay::Proof {
+            proof: proof(&side.key, &side.name, &nonce, &server_nonce),
+        })),
+    )
     .await
+    .map_err(|_| "sending timed out")?
     .map_err(|e| e.to_string())?;
-    match next_message(&mut stream).await? {
-        ToRelay::Welcome => {}
-        ToRelay::Error { message } => return Err(message),
-        other => return Err(format!("unexpected: {other:?}")),
+    match next_message(&mut socket).await? {
+        ToRelay::Welcome => Ok(socket),
+        ToRelay::Error { message } => Err(message),
+        other => Err(format!("unexpected: {other:?}")),
     }
-    eprintln!("link to {central}: joined as relay {}", side.name);
+}
+
+/// Keeps a link that was welcomed: reports, revocations, a standby's copy, failover's terms; tries the earlier account
+/// servers again meanwhile when this is not the first.
+async fn run(side: &Arc<RelaySide>, index: usize, socket: Socket) -> Result<Ended, String> {
+    let central = side.centrals[index].0.clone();
+    let (mut sink, mut stream) = socket.split();
+    let send =
+        |message: &FromRelay| Message::text(serde_json::to_string(message).unwrap_or_default());
     // A standby asks for the accounts' changes after the last it applied.
     if let Some(standby) = &side.standby {
         let after = standby
@@ -336,9 +460,11 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
             after,
             accounts: standby.accounts.clone(),
             pin: standby.pin.clone(),
+            term: standby.failover.term(),
         };
-        sink.send(send(&replicate))
+        timeout(STEP_TIMEOUT, sink.send(send(&replicate)))
             .await
+            .map_err(|_| "sending timed out")?
             .map_err(|e| e.to_string())?;
         eprintln!(
             "standby: asked for the accounts' changes after {after}{}",
@@ -348,9 +474,20 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
 
     let mut report = tokio::time::interval(REPORT_EVERY);
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut probing = tokio::time::interval(PROBE_EVERY);
+    // A probe that took a whole period (an account server that does not answer) is not followed by another at once.
+    probing.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    probing.tick().await;
+    let (found_sender, mut found) = tokio::sync::mpsc::unbounded_channel();
+    let mut probe_running = false;
     let mut last = (side.turn.relayed.load(Ordering::Relaxed), Instant::now());
     let mut heard = Instant::now();
     let mut copying = false;
+    // The term of the server, as it said (0: one before 2026-12-07, which does not).
+    let mut server_term = 0;
+    let mut sampler = crate::status::Sampler::default();
+    let mut usage = sampler.sample();
+    let mut sampled = Instant::now();
     loop {
         tokio::select! {
             _ = report.tick() => {
@@ -361,17 +498,38 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
                 let seconds = now.1.saturating_duration_since(last.1).as_secs_f64().max(0.001);
                 let rate_mbps = now.0.saturating_sub(last.0) as f64 * 8.0 / seconds / 1e6;
                 last = now;
+                // Its use over the last half minute or so (a CPU figure over 2 s says little).
+                if sampled.elapsed() >= USAGE_EVERY {
+                    usage = sampler.sample();
+                    sampled = Instant::now();
+                }
                 let load = FromRelay::Load {
                     address: side.turn.address(),
                     capacity_mbps: side.capacity_mbps,
                     rate_mbps,
                     allocations: side.turn.allocations.load(Ordering::Relaxed) as u32,
                     tcp: side.turn.prefer_tcp,
+                    usage,
                 };
                 timeout(STEP_TIMEOUT, sink.send(send(&load))).await.map_err(|_| "sending timed out")?.map_err(|e| e.to_string())?;
             }
             _ = ping.tick() => {
                 timeout(STEP_TIMEOUT, sink.send(Message::Ping(Vec::new().into()))).await.map_err(|_| "sending timed out")?.map_err(|e| e.to_string())?;
+            }
+            // Linked to a later account server: the earlier ones again, one try at a time.
+            _ = probing.tick(), if index > 0 && !probe_running => {
+                probe_running = true;
+                let (side, sender) = (side.clone(), found_sender.clone());
+                tokio::spawn(async move {
+                    let _ = sender.send(probe(side, index).await);
+                });
+            }
+            Some(result) = found.recv() => {
+                probe_running = false;
+                if let Some((earlier, socket)) = result {
+                    let _ = timeout(Duration::from_secs(2), sink.send(Message::Close(None))).await;
+                    return Ok(Ended::Moved(earlier, Box::new(socket)));
+                }
             }
             incoming = stream.next() => {
                 heard = Instant::now();
@@ -394,9 +552,32 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
                                     copying = true;
                                 }
                                 if upto > 0 && copying {
-                                    eprintln!("standby: the full copy is done, at change {upto}");
+                                    eprintln!("standby: the full copy is done, at change {upto} of term {server_term}");
+                                    standby.failover.copied(server_term);
                                     copying = false;
                                 }
+                            }
+                        }
+                        Ok(ToRelay::Term { term, serving }) => {
+                            let known = side.terms.lock().map_or(0, |terms| terms.known);
+                            if term < known {
+                                return Err(format!("the account server is behind: term {term}, term {known} was served since"));
+                            }
+                            server_term = term;
+                            if serving && let Ok(mut terms) = side.terms.lock() && terms.served(term) {
+                                eprintln!("relay: term {term} is served at {central}");
+                                if let Err(error) = terms.save(&side.folder) {
+                                    eprintln!("relay: keeping the term: {error}");
+                                }
+                            }
+                        }
+                        Ok(ToRelay::Promise { term }) => {
+                            let promised = side.terms.lock().is_ok_and(|mut terms| {
+                                terms.promise(term, &central, unix_now()) && terms.save(&side.folder).is_ok()
+                            });
+                            if promised {
+                                eprintln!("relay: promised term {term} to the standby at {central}");
+                                timeout(STEP_TIMEOUT, sink.send(send(&FromRelay::Promised { term }))).await.map_err(|_| "sending timed out")?.map_err(|e| e.to_string())?;
                             }
                         }
                         Ok(ToRelay::Error { message }) => return Err(message),
@@ -405,7 +586,7 @@ async fn link_once(side: &RelaySide, central: &str, pin: &str) -> Result<(), Str
                     Some(Ok(Message::Ping(data))) => {
                         let _ = timeout(STEP_TIMEOUT, sink.send(Message::Pong(data))).await;
                     }
-                    Some(Ok(Message::Close(_))) | None => return Ok(()),
+                    Some(Ok(Message::Close(_))) | None => return Ok(Ended::Closed),
                     Some(Err(error)) => return Err(error.to_string()),
                     Some(Ok(_)) => {}
                 }
@@ -511,6 +692,7 @@ mod tests {
             rate_mbps: 1.5,
             allocations: 2,
             tcp: false,
+            usage: None,
         };
         let text = serde_json::to_string(&load).unwrap();
         assert!(text.contains("\"type\":\"relay_load\""));
@@ -523,6 +705,13 @@ mod tests {
             rate_mbps: 1.5,
             allocations: 2,
             tcp: true,
+            usage: Some(crate::status::Usage {
+                cpu_percent: 1.5,
+                rss_mb: 20.0,
+                mem_total_mb: 900.0,
+                mem_available_mb: 600.0,
+                cpus: 2,
+            }),
         };
         let text = serde_json::to_string(&tcp).unwrap();
         assert_eq!(serde_json::from_str::<FromRelay>(&text).unwrap(), tcp);

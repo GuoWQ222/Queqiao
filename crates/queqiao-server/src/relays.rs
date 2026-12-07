@@ -53,6 +53,10 @@ struct Relay {
     /// Reached over TCP, and relaying only between its own allocations (`relay --prefer-tcp`): only for sessions
     /// whose two programs both can.
     tcp: bool,
+    /// Its machine as it reported it (status.rs; none from relays before 2026-12-07).
+    usage: Option<crate::status::Usage>,
+    /// When its link began (failover.rs counts it once it has held for SETTLE).
+    since: Instant,
 }
 
 impl Relay {
@@ -125,11 +129,13 @@ fn pair_rtt(
 
 /// The relays in the order to use them: not full before full, then the nearest (load counted in), then by name.
 /// Equally good relays: the account server's own first (where every session went before there were others), then by
-/// name.
-pub fn rank(mut candidates: Vec<Candidate>) -> Vec<String> {
+/// name. `own_last` (`queqiao-server own-relay last`): the account server's own after every other relay with room
+/// (the user, 2026-12-07: its bandwidth kept for the accounts and the sessions' signalling as the accounts grow).
+pub fn rank(mut candidates: Vec<Candidate>, own_last: bool) -> Vec<String> {
     candidates.sort_by(|a, b| {
         (a.load >= FULL)
             .cmp(&(b.load >= FULL))
+            .then((own_last && a.name == MAIN).cmp(&(own_last && b.name == MAIN)))
             .then(score(a).total_cmp(&score(b)))
             .then((a.name != MAIN).cmp(&(b.name != MAIN)))
             .then(a.name.cmp(&b.name))
@@ -216,6 +222,8 @@ impl Relays {
                     reserved: Vec::new(),
                     link: None,
                     tcp: config.prefer_tcp,
+                    usage: None,
+                    since: Instant::now(),
                 },
             );
         }
@@ -310,6 +318,8 @@ impl Relays {
     /// The other end, asking within CHOICE_FOR, gets the relay `prefer` put first, first too (2026-12-01: a person chose
     /// the Hong Kong relay for a PC in Hong Kong, and the PC kept its relay in Beijing, through which the path stayed).
     /// A relay that wants TCP relays only between its own allocations, so both ends must be on it anyway.
+    /// `own_last`: the account server's own relay after the others with room (`rank`).
+    #[allow(clippy::too_many_arguments)]
     pub fn assign(
         &self,
         me: &str,
@@ -318,6 +328,7 @@ impl Relays {
         theirs: Option<&HashMap<String, u32>>,
         prefer: Option<&str>,
         tcp: bool,
+        own_last: bool,
     ) -> Vec<Assigned> {
         // Back to the automatic choice (the viewer's, or its agent following it): the relay chosen before for the pair
         // is forgotten, and the relays ranked again; the other end, asking within CHOICE_FOR, gets that order.
@@ -326,7 +337,7 @@ impl Relays {
         {
             self.forget_choice(me, peer);
         }
-        let mut assigned = self.ranked(me, peer, mine, theirs, tcp);
+        let mut assigned = self.ranked(me, peer, mine, theirs, tcp, own_last);
         if let Some(ip) = prefer
             && let Some(at) = assigned.iter().position(|relay| {
                 relay
@@ -388,6 +399,7 @@ impl Relays {
         mine: &HashMap<String, u32>,
         theirs: Option<&HashMap<String, u32>>,
         tcp: bool,
+        own_last: bool,
     ) -> Vec<Assigned> {
         let now = Instant::now();
         let pair = peer.map(|peer| {
@@ -417,7 +429,7 @@ impl Relays {
                         load: relay.load(now),
                     })
                     .collect();
-                let mut order = rank(candidates);
+                let mut order = rank(candidates, own_last);
                 // Neither end measured any relay (programs from before several relays: they also use only the first
                 // relay given, never a backup): the account server's own, as before, whatever its load. A relay
                 // they cannot reach would end their relayed sessions.
@@ -492,6 +504,8 @@ impl Relays {
                     reserved: Vec::new(),
                     link: Some((id, sender)),
                     tcp: false,
+                    usage: None,
+                    since: Instant::now(),
                 },
             );
         }
@@ -508,6 +522,7 @@ impl Relays {
         rate_mbps: f64,
         allocations: u32,
         tcp: bool,
+        usage: Option<crate::status::Usage>,
     ) {
         if let Ok(mut relays) = self.relays.lock()
             && let Some(relay) = relays.get_mut(name)
@@ -518,6 +533,7 @@ impl Relays {
             relay.rate_mbps = rate_mbps;
             relay.allocations = allocations;
             relay.tcp = tcp;
+            relay.usage = usage;
             relay.seen = Instant::now();
         }
     }
@@ -550,6 +566,73 @@ impl Relays {
             at,
         };
         let Ok(text) = serde_json::to_string(&message) else {
+            return;
+        };
+        if let Ok(relays) = self.relays.lock() {
+            for relay in relays.values() {
+                if let Some((_, sender)) = &relay.link {
+                    let _ = sender.send(text.clone());
+                }
+            }
+        }
+    }
+
+    /// Every relay as it stands now, for the account server's status (status.rs): its own under its `--relay-name`
+    /// (or "main"), with `own_usage`, the account server's own figures.
+    pub fn statuses(
+        &self,
+        own_usage: Option<crate::status::Usage>,
+    ) -> Vec<crate::status::RelayStatus> {
+        let now = Instant::now();
+        let Ok(relays) = self.relays.lock() else {
+            return Vec::new();
+        };
+        let mut statuses: Vec<crate::status::RelayStatus> = relays
+            .iter()
+            .map(|(name, relay)| crate::status::RelayStatus {
+                name: if name == MAIN && !self.main_label.is_empty() {
+                    self.main_label.clone()
+                } else {
+                    name.clone()
+                },
+                address: relay.address.clone(),
+                rate_mbps: (relay.rate_mbps * 10.0).round() / 10.0,
+                capacity_mbps: relay.capacity_mbps,
+                allocations: relay.allocations,
+                seen_s: now
+                    .saturating_duration_since(relay.seen)
+                    .as_secs_f64()
+                    .round(),
+                available: relay.available(now),
+                usage: if name == MAIN { own_usage } else { relay.usage },
+            })
+            .collect();
+        statuses.sort_by_cached_key(|relay| listed_order(&relay.name));
+        statuses
+    }
+
+    /// The relay servers linked for failover's count (failover.rs): their link has held for SETTLE and they reported
+    /// within STALE. The account server's own is left out.
+    pub fn linked(&self) -> Vec<String> {
+        let now = Instant::now();
+        let Ok(relays) = self.relays.lock() else {
+            return Vec::new();
+        };
+        relays
+            .iter()
+            .filter(|(name, relay)| {
+                *name != MAIN
+                    && relay.link.is_some()
+                    && now.saturating_duration_since(relay.since) >= crate::failover::SETTLE
+                    && now.saturating_duration_since(relay.seen) < STALE
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// `message` to every relay server linked now.
+    pub fn broadcast(&self, message: &ToRelay) {
+        let Ok(text) = serde_json::to_string(message) else {
             return;
         };
         if let Ok(relays) = self.relays.lock() {
@@ -640,6 +723,7 @@ mod tests {
                 0.0,
                 0,
                 *tcp,
+                None,
             );
         }
         let named: Vec<(String, bool)> = relays
@@ -667,7 +751,7 @@ mod tests {
         ]
         .into();
         // A pair of which one cannot: never Hong Kong, however near.
-        let old = relays.assign("v1", Some("a1"), &rtts, Some(&rtts), None, false);
+        let old = relays.assign("v1", Some("a1"), &rtts, Some(&rtts), None, false, false);
         assert_eq!(names(&old), [("guangzhou".to_string(), false)]);
         let chosen = relays.assign(
             "v1b",
@@ -676,11 +760,12 @@ mod tests {
             Some(&rtts),
             Some("198.51.100.2"),
             false,
+            false,
         );
         assert_eq!(names(&chosen), [("guangzhou".to_string(), false)]);
         // Both can: Hong Kong first for both, over TCP.
-        let first = relays.assign("v2", Some("a2"), &rtts, Some(&rtts), None, true);
-        let second = relays.assign("a2", Some("v2"), &rtts, None, None, true);
+        let first = relays.assign("v2", Some("a2"), &rtts, Some(&rtts), None, true, false);
+        let second = relays.assign("a2", Some("v2"), &rtts, None, None, true, false);
         assert_eq!(names(&first)[0], ("hong-kong-2".to_string(), true));
         assert_eq!(names(&first), names(&second));
         // Guangzhou nearer, but the viewer chose Hong Kong: the agent, asking after it, gets Hong Kong first too (it
@@ -697,8 +782,9 @@ mod tests {
             Some(&near),
             Some("198.51.100.2"),
             true,
+            false,
         );
-        let agent = relays.assign("a3", Some("v3"), &near, None, None, true);
+        let agent = relays.assign("a3", Some("v3"), &near, None, None, true, false);
         assert_eq!(names(&viewer)[0].0, "hong-kong-2");
         assert_eq!(names(&agent)[0].0, "hong-kong-2");
         // A relay that does not want TCP, chosen: first for the other end too (it follows the choice).
@@ -709,8 +795,9 @@ mod tests {
             Some(&rtts),
             Some("198.51.100.1"),
             true,
+            false,
         );
-        let agent = relays.assign("a4", Some("v4"), &rtts, None, None, true);
+        let agent = relays.assign("a4", Some("v4"), &rtts, None, None, true, false);
         assert_eq!(names(&viewer)[0].0, "guangzhou");
         assert_eq!(names(&agent)[0].0, "guangzhou");
         assert!(
@@ -761,32 +848,65 @@ mod tests {
     }
 
     #[test]
+    fn the_own_relay_last_goes_after_every_other_with_room() {
+        let candidates = || {
+            vec![
+                candidate(MAIN, 10.0, 0.0),
+                candidate("shanghai", 40.0, 0.2),
+                candidate("la1", 300.0, 0.0),
+                candidate("guangzhou", 30.0, 0.95),
+            ]
+        };
+        assert_eq!(
+            rank(candidates(), false),
+            [MAIN, "shanghai", "la1", "guangzhou"]
+        );
+        // Last among those with room; a full one still after it.
+        assert_eq!(
+            rank(candidates(), true),
+            ["shanghai", "la1", MAIN, "guangzhou"]
+        );
+    }
+
+    #[test]
     fn the_nearest_relay_with_room_comes_first() {
         // Nearest first while there is room.
-        let order = rank(vec![
-            candidate("beijing", 80.0, 0.1),
-            candidate("shanghai", 40.0, 0.2),
-            candidate("guangzhou", 60.0, 0.0),
-        ]);
+        let order = rank(
+            vec![
+                candidate("beijing", 80.0, 0.1),
+                candidate("shanghai", 40.0, 0.2),
+                candidate("guangzhou", 60.0, 0.0),
+            ],
+            false,
+        );
         assert_eq!(order, ["shanghai", "guangzhou", "beijing"]);
         // Shanghai at 80 % counts 60 ms further: Guangzhou (20 ms further) goes first.
-        let order = rank(vec![
-            candidate("shanghai", 40.0, 0.8),
-            candidate("guangzhou", 60.0, 0.0),
-        ]);
+        let order = rank(
+            vec![
+                candidate("shanghai", 40.0, 0.8),
+                candidate("guangzhou", 60.0, 0.0),
+            ],
+            false,
+        );
         assert_eq!(order, ["guangzhou", "shanghai"]);
         // A full relay comes after every other, however near.
-        let order = rank(vec![
-            candidate("shanghai", 10.0, 0.95),
-            candidate("chengdu", 290.0, 0.1),
-        ]);
+        let order = rank(
+            vec![
+                candidate("shanghai", 10.0, 0.95),
+                candidate("chengdu", 290.0, 0.1),
+            ],
+            false,
+        );
         assert_eq!(order, ["chengdu", "shanghai"]);
         // All full: still the nearest first; equal ones by name.
-        let order = rank(vec![
-            candidate("b", 50.0, 0.95),
-            candidate("a", 50.0, 0.95),
-            candidate("c", 20.0, 0.99),
-        ]);
+        let order = rank(
+            vec![
+                candidate("b", 50.0, 0.95),
+                candidate("a", 50.0, 0.95),
+                candidate("c", 20.0, 0.99),
+            ],
+            false,
+        );
         assert_eq!(order, ["c", "a", "b"]);
     }
 
@@ -803,6 +923,7 @@ mod tests {
                 0.0,
                 0,
                 false,
+                None,
             );
         }
         relays
@@ -832,12 +953,21 @@ mod tests {
             Some(&agent),
             None,
             false,
+            false,
         );
         let names: Vec<&str> = first.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["south", "north"]);
         assert_eq!(first[0].key, [1; 32]);
         // The agent asks with only its own measurements (the viewer's are not given): the same order all the same.
-        let second = relays.assign("agent-pc", Some("viewer-pc"), &agent, None, None, false);
+        let second = relays.assign(
+            "agent-pc",
+            Some("viewer-pc"),
+            &agent,
+            None,
+            None,
+            false,
+            false,
+        );
         let names: Vec<&str> = second.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["south", "north"]);
         // A relay whose link ended is not handed out; nor one that has not said where it is.
@@ -851,12 +981,22 @@ mod tests {
             Some(&agent),
             None,
             false,
+            false,
         );
         let names: Vec<&str> = third.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["north"]);
         assert_eq!(relays.addresses(), ["198.51.100.1:3478"]);
         // A report on an old link changes nothing.
-        relays.report("east", 8, "198.51.100.3:3478".into(), 100.0, 0.0, 0, false);
+        relays.report(
+            "east",
+            8,
+            "198.51.100.3:3478".into(),
+            100.0,
+            0.0,
+            0,
+            false,
+            None,
+        );
         assert_eq!(relays.addresses(), ["198.51.100.1:3478"]);
     }
 
@@ -882,6 +1022,7 @@ mod tests {
                 0.0,
                 0,
                 false,
+                None,
             );
         }
         let names =
@@ -903,13 +1044,13 @@ mod tests {
         );
         let none = HashMap::new();
         // Nothing measured (programs from before): the account server's own first ("chengdu" sorts before "main").
-        let first = relays.assign("old-v0", Some("old-a0"), &none, None, None, false);
+        let first = relays.assign("old-v0", Some("old-a0"), &none, None, None, false, false);
         assert_eq!(
             (first[0].label.as_str(), first[1].label.as_str()),
             ("beijing", "chengdu")
         );
         assert_eq!(
-            names(relays.assign("old-v", Some("old-a"), &none, None, None, false))[0],
+            names(relays.assign("old-v", Some("old-a"), &none, None, None, false, false))[0],
             MAIN
         );
         // Even when it is busy: they use only the first relay given, and may not reach the others.
@@ -921,7 +1062,7 @@ mod tests {
             .unwrap()
             .rate_mbps = 80.0;
         assert_eq!(
-            names(relays.assign("old-v2", Some("old-a2"), &none, None, None, false))[0],
+            names(relays.assign("old-v2", Some("old-a2"), &none, None, None, false, false))[0],
             MAIN
         );
         relays
@@ -939,7 +1080,15 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            names(relays.assign("new-v", Some("new-a"), &near, Some(&near), None, false))[0],
+            names(relays.assign(
+                "new-v",
+                Some("new-a"),
+                &near,
+                Some(&near),
+                None,
+                false,
+                false
+            ))[0],
             "chengdu"
         );
         // Equally near: the account server's own wins the tie.
@@ -950,7 +1099,15 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            names(relays.assign("even-v", Some("even-a"), &even, Some(&even), None, false))[0],
+            names(relays.assign(
+                "even-v",
+                Some("even-a"),
+                &even,
+                Some(&even),
+                None,
+                false,
+                false
+            ))[0],
             MAIN
         );
     }
@@ -970,34 +1127,34 @@ mod tests {
         let auto = Some(queqiao_core::account::AUTOMATIC_RELAY);
         // Automatic: the nearest first, for both ends.
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false))[0],
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false, false))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
             "near"
         );
         // The far one chosen: first for both ends.
         let far = Some("198.51.100.2");
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), far, false))[0],
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), far, false, false))[0],
             "far"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
             "far"
         );
         // Back to automatic: the nearest again, for the viewer and the agent following it, either asking first.
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), auto, false))[0],
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), auto, false, false))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false))[0],
+            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false, false))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false))[0],
+            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
             "near"
         );
     }
@@ -1012,21 +1169,37 @@ mod tests {
         let names =
             |assigned: Vec<Assigned>| assigned.into_iter().map(|a| a.name).collect::<Vec<_>>();
         assert_eq!(
-            names(relays.assign("v", Some("a"), &none, None, None, false)),
+            names(relays.assign("v", Some("a"), &none, None, None, false, false)),
             ["north", "south"]
         );
         assert_eq!(
-            names(relays.assign("v", Some("a"), &none, None, Some("198.51.100.2"), false)),
+            names(relays.assign(
+                "v",
+                Some("a"),
+                &none,
+                None,
+                Some("198.51.100.2"),
+                false,
+                false
+            )),
             ["south", "north"]
         );
         // The other end of that pair, within CHOICE_FOR: the chosen relay first too.
         assert_eq!(
-            names(relays.assign("a", Some("v"), &none, None, None, false)),
+            names(relays.assign("a", Some("v"), &none, None, None, false, false)),
             ["south", "north"]
         );
         // An address no relay has changes nothing.
         assert_eq!(
-            names(relays.assign("v3", Some("a3"), &none, None, Some("203.0.113.1"), false)),
+            names(relays.assign(
+                "v3",
+                Some("a3"),
+                &none,
+                None,
+                Some("203.0.113.1"),
+                false,
+                false
+            )),
             ["north", "south"]
         );
         // One past the backups is asked for: it comes first all the same (it was cut off before, 2026-11-26).
@@ -1037,11 +1210,19 @@ mod tests {
             ("d", "198.51.100.4:3478"),
         ]);
         assert_eq!(
-            names(four.assign("v", Some("a"), &none, None, None, false)),
+            names(four.assign("v", Some("a"), &none, None, None, false, false)),
             ["a", "b", "c"]
         );
         assert_eq!(
-            names(four.assign("v", Some("a"), &none, None, Some("198.51.100.4"), false)),
+            names(four.assign(
+                "v",
+                Some("a"),
+                &none,
+                None,
+                Some("198.51.100.4"),
+                false,
+                false
+            )),
             ["d", "a", "b"]
         );
     }
@@ -1060,6 +1241,7 @@ mod tests {
                 &none,
                 None,
                 None,
+                false,
                 false,
             );
             firsts.push(assigned[0].name.clone());

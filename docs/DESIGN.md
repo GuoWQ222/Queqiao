@@ -360,8 +360,8 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   - The server takes a report only for a session it gave the relays of with reports on (a credit per `IceServers`, at
     most 4 per connection) and only in those words; it keeps counts by day, NAT kinds, method and a step of the time
     to direct (under 1 s, 1-3 s, 3-5 s, 5-10 s, 10-30 s, longer), never who sent one, for 90 days.
-    `queqiao-server path-stats [--days 30]` sums them. The settings are not copied to standby servers (a standby made
-    the account server punches with the defaults until set there).
+    `queqiao-server path-stats [--days 30]` sums them. The settings are copied to standby servers (since 2026-12-07),
+    so a standby that takes over punches as set.
 - **Data channels:** `control` (reliable, ordered: session control, clipboard), `input` (unordered, low latency),
   `files` (reliable, flow-controlled).
 - **Identity and encryption:** each device has its own DTLS certificate (key protected with DPAPI). The account

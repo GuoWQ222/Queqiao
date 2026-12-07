@@ -162,10 +162,33 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
   reach it over TCP (TCP 3478 must be open), both ends on it, and it relays only between its own allocations, so none
   of its traffic leaves as UDP. It goes only to sessions whose two programs can do so (programs from 2026-12-01 on).
 - `--standby` also keeps a live copy of the accounts in its folder: a full copy first, then each change as it is made
-  (a change log written by triggers, so the command-line tools' changes are in it too). The programs are told of the
-  standby and keep it with their login. To make it the account server: stop its relay (and the old account server, if
-  it still runs) and run `queqiao-server serve` on its folder. Saved logins work there as before; relays given it as a
-  second `--central`/`--pin` link to it.
+  (a change log written by triggers, so the command-line tools' changes are in it too; the operator's settings too).
+  The programs are told of the standby and keep it with their login. To make it the account server by hand: stop its
+  relay (and the old account server, if it still runs) and run `queqiao-server serve` on its folder. Saved logins work
+  there as before; relays given it as a second `--central`/`--pin` link to it.
+- Automatic failover (`queqiao-server failover on [--voters <name,name...>]` on the account server, off until set;
+  `crates/queqiao-server/src/failover.rs`): the relay servers are the witnesses. Each is linked to one account server
+  at a time, the first of its `--central` list that takes it (every relay lists them in the same order; a standby
+  skips itself), and while linked to a later one it tries the earlier ones again every 15 s. A standby takes relays on
+  its accounts port (programs fail there in the TLS handshake while it does not serve). The account server serves
+  while a majority of the voters (every relay by default) was linked to it within the last 60 s; without, it is fenced:
+  it closes the programs' connections and refuses new ones (they try the standbys), until it has held a majority again
+  for 90 s. A standby with a full copy that has held a majority for 150 s asks those relays to promise it the next
+  term, and with a majority of promises takes over: it keeps the term, the relays keep it too (they link to no server
+  of a lower term after), and it runs `serve` on its copy with its relay options, its accounts port, and
+  `--allow-signup` / `--relay-name` when given to its `relay` command; it starts so from then on. A relay counts only
+  once its link has held 15 s, so none counts at two servers at once. The old account server, when it is back, hears
+  of the new term from the relays and never serves again (make it a standby of the new one). Copy the account server's
+  `update` folder to each standby's folder, so a standby that takes over hands out updates. `failover on` checks that a
+  majority of the voters is linked with this version (`--force`: anyway). Without `--voters`, every relay of the server
+  votes, so `add-relay` and `remove-relay` change how many are needed.
+- `queqiao-server status [--hours <n>]` (account server or standby): what it wrote the last minute (`status.json`; a
+  line a minute in `status.log`, about two weeks): programs online, logins in the last minute (with a password,
+  resumed, new accounts, refused), CPU and memory of the server and of each relay (relays send theirs with their
+  load), each relay's rate, and alerts (CPU over 70 % for 5 minutes, under 15 % memory free, a relay over 70 % of its
+  capacity, silent for a minute or not linked, failover not serving), logged as `ALERT:` when one starts.
+- `queqiao-server own-relay last` puts the account server's own relay after every other with room (its bandwidth kept
+  for the accounts and the signalling); `normal` (the default) ranks it as any other.
 
 ## Tests
 
@@ -186,6 +209,7 @@ Programs that capture the screen or show windows must run in the signed-in perso
 | `scripts/run_relays_linux.sh` | Two relay servers joined to an account server: a wrong key and an unknown relay refused, both ends of a session on the same relay, the next one when it does not answer, a relay taken out |
 | `scripts/run_turn_tcp_linux.sh` | TURN over TCP and the choice of relay: a relay that prefers TCP and relays over UDP; both ends on the TCP relay over TCP, relaying inside it; a pair with a program that cannot (`tcp:off`) goes over UDP; the viewer's switches during a session (to the TCP relay, to a UDP relay that joined after the agent logged in, back to automatic), the agent following; the round trips measured again and ranked with |
 | `scripts/run_standby_linux.sh` | A standby's copy of the accounts: a full copy, then a new user as a change; the standby made the account server, and logins falling back to it |
+| `scripts/run_failover_linux.sh` | Automatic failover with an account server, a standby and three relays (about 10 minutes, the real times): `failover on` once the voters are linked; two relays stop, the account server is fenced (no login anywhere) and serves again when they are back; it stops, the standby takes over in term 1 and a user added just before logs in through it; started again, the old one is superseded and never serves |
 | `scripts/run_android_e2e.sh`, `scripts/run_ios_simulator_smoke.sh` | The phone apps against a server and an agent (in CI) |
 
 Checks of one machine's capture and encoders (release builds in `target\release\examples`): `scripts\run_probes.ps1`,

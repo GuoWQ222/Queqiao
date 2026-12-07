@@ -47,20 +47,35 @@
 //!     on several lines whose router picks the line by the destination's carrier shows each its address on that line.
 //! queqiao-server stun [--listen 0.0.0.0:3478]
 //!     On such a server: answers STUN Binding requests over UDP and nothing else (see stun_only.rs).
+//! queqiao-server status [--hours <n>] [--data <folder>]
+//!     On the account server (or a standby): how it stands, as it wrote it the last minute (status.rs): programs
+//!     online, logins, CPU and memory of it and of each relay, alerts; with --hours, per hour over that many.
+//! queqiao-server own-relay [normal|last] [--data <folder>]
+//!     On the account server: its own relay as any other (normal, until set), or after every other with room (last).
+//! queqiao-server failover [on|off] [--voters <name,name...>|all] [--force] [--data <folder>]
+//!     On the account server: automatic failover to a standby (failover.rs), off until set; the relays whose links
+//!     count (every relay of the server by default). `on` only while a majority of the voters is linked with a
+//!     program that knows failover (from status.json; --force: anyway). A standby that may take over runs
+//!     `relay ... --standby [--accounts-port 47100] [--allow-signup] [--relay-name <place>]`; once it took over it
+//!     starts as the account server (`serve` on its folder, with those).
 //! Without arguments it prints its version.
 
 mod cert;
+mod failover;
 mod hub;
 mod link;
 mod relays;
 mod replica;
+mod status;
 mod store;
 mod stun_only;
 mod turn;
 
+use std::collections::{HashSet, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use store::Store;
 
@@ -85,6 +100,9 @@ fn main() {
         Some("path-stats") => path_stats(&args[1..]),
         Some("carrier-stun") => carrier_stun(&args[1..]),
         Some("stun") => stun(&args[1..]),
+        Some("status") => show_status(&args[1..]),
+        Some("own-relay") => own_relay(&args[1..]),
+        Some("failover") => failover_command(&args[1..]),
         _ => {
             println!("{banner}");
             println!(
@@ -114,7 +132,9 @@ fn main() {
             println!(
                 "                            [--turn-port 3478] [--relay-ports 47200-47399] [--capacity-mbps 100] [--prefer-tcp]"
             );
-            println!("                            [--standby]");
+            println!(
+                "                            [--standby [--accounts-port 47100] [--allow-signup] [--relay-name <place>]]"
+            );
             println!(
                 "       queqiao-server punch [on|off] [--rounds <n, 0: no limit>] [--reports on|off] [--data <folder>]"
             );
@@ -123,6 +143,11 @@ fn main() {
                 "       queqiao-server carrier-stun [<host:port>... | none] [--data <folder>]"
             );
             println!("       queqiao-server stun [--listen 0.0.0.0:3478]");
+            println!("       queqiao-server status [--hours <n>] [--data <folder>]");
+            println!("       queqiao-server own-relay [normal|last] [--data <folder>]");
+            println!(
+                "       queqiao-server failover [on|off] [--voters <name,name...>|all] [--force] [--data <folder>]"
+            );
             return;
         }
     };
@@ -439,6 +464,16 @@ fn capacity_mbps(args: &[String]) -> Result<f64, String> {
 /// A relay server: STUN/TURN with the key the account server gave it, joined to that server.
 fn relay(args: &[String]) -> Result<(), String> {
     let folder = data_folder(args)?;
+    let standby_wanted = args.iter().any(|arg| arg == "--standby");
+    // A standby that took over (failover.rs) starts as the account server, on its copy.
+    if standby_wanted
+        && failover::Failover::open(&folder, true, false, failover::unix_now())?
+            .state()
+            .promoted
+    {
+        println!("this standby took over as the account server: starting as one");
+        return exec_serve(args);
+    }
     // The account server and its standbys, in order, each --central with the --pin after it.
     let centrals: Vec<(String, String)> = values(args, "--central")
         .into_iter()
@@ -458,7 +493,7 @@ fn relay(args: &[String]) -> Result<(), String> {
         return Err("relay: --public-ip <the address clients reach this server at>".into());
     };
     // A standby keeps a copy of the accounts in its folder, and the certificate it would serve them with.
-    let standby = if args.iter().any(|arg| arg == "--standby") {
+    let standby = if standby_wanted {
         let (_, pin) = cert::load_or_create(&folder, std::slice::from_ref(&public_ip))?;
         let port = values(args, "--accounts-port")
             .pop()
@@ -472,9 +507,10 @@ fn relay(args: &[String]) -> Result<(), String> {
             folder.display()
         );
         Some(link::StandbySide {
-            store: std::sync::Mutex::new(Store::open(&folder.join("queqiao.db"))?),
+            store: Mutex::new(Store::open(&folder.join("queqiao.db"))?),
             accounts,
             pin,
+            failover: failover::Failover::open(&folder, true, false, failover::unix_now())?,
         })
     } else {
         None
@@ -500,19 +536,41 @@ fn relay(args: &[String]) -> Result<(), String> {
             ""
         }
     );
+    // A standby's side of failover reads the copy on a connection of its own (opened before the copy is written to).
+    let candidate = match &standby {
+        Some(standby) => Some((
+            Store::open(&folder.join("queqiao.db"))?,
+            standby.failover.clone(),
+            standby.accounts.clone(),
+        )),
+        None => None,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let args = args.to_vec();
     runtime.block_on(async move {
-        let side = link::RelaySide {
+        let terms = Mutex::new(failover::RelayTerms::load(&folder));
+        let side = Arc::new(link::RelaySide {
             centrals,
             name,
             key,
             turn: turn.clone(),
             capacity_mbps: capacity,
             standby,
-        };
+            folder: folder.clone(),
+            terms,
+        });
+        if let Some((store, failover, accounts)) = candidate {
+            tokio::spawn(async move {
+                if let Err(error) =
+                    stand_by(store, failover, &accounts, &folder, &public_ip, &args).await
+                {
+                    eprintln!("standby: failover: {error}");
+                }
+            });
+        }
         tokio::select! {
             result = turn::serve(turn) => result.map_err(|e| format!("STUN/TURN: {e}")),
             () = link::keep_linked(side) => Ok(()),
@@ -528,8 +586,11 @@ fn serve(args: &[String]) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("--listen: {e}"))?;
     let names = values(args, "--name");
-    let (tls, fingerprint) = cert::load_or_create(&folder, &names)?;
     let store = Store::open(&folder.join("queqiao.db"))?;
+    // Failover (failover.rs): whether it serves the programs now; while it does not, only relays get its certificate.
+    let (failover_on, _) = store.failover_settings()?;
+    let failover = failover::Failover::open(&folder, false, failover_on, failover::unix_now())?;
+    let (tls, fingerprint) = cert::load_or_create_with(&folder, &names, Some(failover.clone()))?;
     let turn = turn_config(args, &names)?.map(Arc::new);
     println!("{}", queqiao_core::banner(env!("CARGO_PKG_NAME")));
     println!("listening on {listen}, data in {}", folder.display());
@@ -549,6 +610,12 @@ fn serve(args: &[String]) -> Result<(), String> {
         ),
         None => println!("STUN/TURN off"),
     }
+    println!(
+        "failover {}: {} (term {})",
+        if failover_on { "on" } else { "off" },
+        failover.describe(failover::unix_now()),
+        failover.term()
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -571,9 +638,32 @@ fn serve(args: &[String]) -> Result<(), String> {
     }
     let relays = relays::Relays::new(turn.clone(), capacity, &relay_name);
     // The update manifests this server hands out (`GetUpdate`): its operator puts the release's signed files here.
-    let hub = hub::Hub::new(store, relays.clone(), signup, folder.join("update"));
+    let hub = hub::Hub::new(
+        store,
+        relays.clone(),
+        signup,
+        folder.join("update"),
+        failover.clone(),
+    );
+    let server_name = if relay_name.is_empty() {
+        names.first().cloned().unwrap_or_else(|| listen.to_string())
+    } else {
+        relay_name.clone()
+    };
     runtime.block_on(async move {
         tokio::spawn(relays.clone().watch_local());
+        tokio::spawn(drive_account_server(
+            hub.clone(),
+            failover.clone(),
+            relay_name,
+        ));
+        tokio::spawn(write_status(
+            hub.clone(),
+            failover,
+            folder.clone(),
+            server_name,
+            false,
+        ));
         // The change log keeps the last changes only (a standby further behind gets a full copy).
         let pruning = hub.clone();
         tokio::spawn(async move {
@@ -598,6 +688,446 @@ fn serve(args: &[String]) -> Result<(), String> {
             None => accounts.await.map_err(|e| format!("accounts: {e}")),
         }
     })
+}
+
+/// The account server's failover, every second (failover.rs): fenced, it closes the programs' connections. Its own
+/// relay counts as linked when it is a voter (a standby that took over, under its relay's name).
+async fn drive_account_server(hub: Arc<hub::Hub>, failover: Arc<failover::Failover>, own: String) {
+    let mut every = tokio::time::interval(Duration::from_secs(1));
+    let mut was_serving = failover.serving();
+    loop {
+        every.tick().await;
+        let (enabled, voters) = hub.failover_settings();
+        let linked = hub.linked_relays();
+        let count = voters
+            .iter()
+            .filter(|voter| linked.contains(voter) || (!own.is_empty() && **voter == own))
+            .count();
+        let inputs = failover::Inputs {
+            now: failover::unix_now(),
+            enabled,
+            voters: voters.len(),
+            linked: count,
+            has_copy: true,
+        };
+        failover.tick(inputs);
+        let serving = failover.serving();
+        if was_serving && !serving {
+            eprintln!(
+                "failover: FENCED ({}): {count} of {} voters linked, {} needed; the programs go to the standbys",
+                failover.describe(inputs.now),
+                voters.len(),
+                failover::majority(voters.len())
+            );
+            hub.fence();
+        } else if !was_serving && serving {
+            eprintln!(
+                "failover: serving in term {}: {count} of {} voters linked",
+                failover.term(),
+                voters.len()
+            );
+        }
+        was_serving = serving;
+    }
+}
+
+/// Every minute: the server's status (status.rs) in its folder and a line in its log; alerts as they start and end.
+/// A standby leaves out the relays not linked to it (they are where they should be).
+async fn write_status(
+    hub: Arc<hub::Hub>,
+    failover: Arc<failover::Failover>,
+    folder: PathBuf,
+    server: String,
+    standby: bool,
+) {
+    let mut sampler = status::Sampler::default();
+    let _ = sampler.sample();
+    let mut recent: VecDeque<status::Snapshot> = VecDeque::new();
+    let mut every = tokio::time::interval(Duration::from_secs(60));
+    every.tick().await;
+    loop {
+        every.tick().await;
+        let now = failover::unix_now();
+        let usage = sampler.sample();
+        let (agents, viewers, minute) = hub.take_status();
+        let mut snapshot = status::Snapshot {
+            at: now,
+            server: server.clone(),
+            role: failover.describe(now),
+            term: failover.term(),
+            agents,
+            viewers,
+            minute,
+            usage,
+            relays: hub.relay_statuses(usage),
+            alerts: Vec::new(),
+        };
+        let known = if standby {
+            Vec::new()
+        } else {
+            hub.relay_names()
+        };
+        snapshot.alerts = status::alerts(&snapshot, recent.make_contiguous(), &known);
+        if !standby && !failover.serving() {
+            snapshot
+                .alerts
+                .push("account server: not serving (failover)".into());
+        }
+        let before = recent
+            .back()
+            .map(|last| last.alerts.clone())
+            .unwrap_or_default();
+        for alert in snapshot
+            .alerts
+            .iter()
+            .filter(|alert| !before.contains(alert))
+        {
+            eprintln!("ALERT: {alert}");
+        }
+        for alert in before
+            .iter()
+            .filter(|alert| !snapshot.alerts.contains(alert))
+        {
+            eprintln!("alert over: {alert}");
+        }
+        println!(
+            "status: {} agents, {} viewers; this minute {} logins, {} resumed, {} new accounts, {} refused; {}; {}",
+            agents,
+            viewers,
+            minute.logins,
+            minute.resumes,
+            minute.signups,
+            minute.refused,
+            usage.map_or_else(String::new, |u| format!(
+                "CPU {:.1} %, {:.0} MB, machine {:.0} MB free",
+                u.cpu_percent, u.rss_mb, u.mem_available_mb
+            )),
+            snapshot.role
+        );
+        if let Err(error) = status::write(&folder, &snapshot) {
+            eprintln!("status: {error}");
+        }
+        recent.push_back(snapshot);
+        while recent.len() > 10 {
+            recent.pop_front();
+        }
+    }
+}
+
+/// A standby's side of failover (failover.rs): it takes relays on its accounts port (programs fail there while it
+/// does not serve) and counts the voters linked to it; once it has held a majority long enough and has their promises,
+/// it takes over and starts as the account server on its copy. Returns only if it cannot.
+async fn stand_by(
+    store: Store,
+    failover: Arc<failover::Failover>,
+    accounts: &str,
+    folder: &Path,
+    public_ip: &str,
+    args: &[String],
+) -> Result<(), String> {
+    let port: u16 = accounts
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .ok_or("no accounts port")?;
+    let listen = SocketAddr::from(([0, 0, 0, 0], port));
+    let (tls, _) =
+        cert::load_or_create_with(folder, &[public_ip.to_string()], Some(failover.clone()))?;
+    let hub = hub::Hub::new(
+        store,
+        relays::Relays::new(None, 0.0, ""),
+        false,
+        folder.join("update"),
+        failover.clone(),
+    );
+    let listening = hub.clone();
+    tokio::spawn(async move {
+        if let Err(error) = listening
+            .serve(listen, tokio_rustls::TlsAcceptor::from(tls))
+            .await
+        {
+            eprintln!("standby: taking relays on {listen}: {error}");
+        }
+    });
+    tokio::spawn(write_status(
+        hub.clone(),
+        failover.clone(),
+        folder.to_path_buf(),
+        format!("standby at {accounts}"),
+        true,
+    ));
+    // Applying the account server's changes writes the copy's own change log too (its triggers: it is the log this
+    // server would hand out after taking over); it keeps the last ones only, as the account server's.
+    let pruning = hub.clone();
+    tokio::spawn(async move {
+        loop {
+            pruning.prune_changes();
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+        }
+    });
+    let mut every = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        every.tick().await;
+        let (enabled, voters) = hub.failover_settings();
+        let linked = hub.linked_relays();
+        let count = voters.iter().filter(|voter| linked.contains(voter)).count();
+        let inputs = failover::Inputs {
+            now: failover::unix_now(),
+            enabled,
+            voters: voters.len(),
+            linked: count,
+            has_copy: hub.has_copy(),
+        };
+        let failover::Tick::Ask { term } = failover.tick(inputs) else {
+            continue;
+        };
+        eprintln!(
+            "failover: {count} of {} voters have been linked here for {} s: asking them to promise term {term}",
+            voters.len(),
+            failover::PROMOTE_HOLD_S
+        );
+        hub.tell_relays(&link::ToRelay::Promise { term });
+        let voter_set: HashSet<String> = voters.iter().cloned().collect();
+        let needed = failover::majority(voters.len());
+        let mut promised = 0;
+        for _ in 0..failover::PROMISES_WAIT_S {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            promised = failover.promises(term, &voter_set);
+            if promised >= needed {
+                break;
+            }
+        }
+        if promised < needed {
+            eprintln!("failover: {promised} promises of the {needed} needed: not taking over");
+            continue;
+        }
+        failover.take_over(term, failover::unix_now())?;
+        eprintln!(
+            "failover: TAKING OVER as the account server in term {term} ({promised} of {} voters promised it)",
+            voters.len()
+        );
+        hub.tell_relays(&link::ToRelay::Term {
+            term,
+            serving: true,
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // The relays now link to no server of a lower term: this one must serve. If it cannot start so here, it ends,
+        // and started again (systemd) it starts as the account server (`relay` reads the take-over).
+        let error = exec_serve(args).err().unwrap_or_default();
+        eprintln!("failover: {error}; ending, to start again as the account server");
+        std::process::exit(1);
+    }
+}
+
+/// Runs `serve` in this process's place with a standby's options (failover.rs).
+fn exec_serve(args: &[String]) -> Result<(), String> {
+    let serve = serve_args(args)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // The program as it was started (an update may have put a new one there), else this one as it runs.
+        let started = std::env::args()
+            .next()
+            .filter(|program| program.starts_with('/'))
+            .unwrap_or_else(|| "/proc/self/exe".into());
+        let first = std::process::Command::new(&started).args(&serve).exec();
+        let second = std::process::Command::new("/proc/self/exe")
+            .args(&serve)
+            .exec();
+        Err(format!(
+            "starting as the account server: {started}: {first}; /proc/self/exe: {second}"
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = serve;
+        Err("a standby takes over on Linux only".into())
+    }
+}
+
+/// `serve`'s options from a standby's `relay` options: the same folder, STUN/TURN and capacity, its accounts port, its
+/// address as the certificate's name (the certificate is there already), its relay's name for its own relay.
+fn serve_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut serve = vec!["serve".to_string()];
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--standby" => {}
+            "--accounts-port" | "--central" | "--pin" => {
+                rest.next();
+            }
+            _ => serve.push(arg.clone()),
+        }
+    }
+    let port = values(args, "--accounts-port")
+        .pop()
+        .unwrap_or_else(|| "47100".into());
+    serve.extend(["--listen".into(), format!("0.0.0.0:{port}")]);
+    if values(args, "--name").is_empty()
+        && let Some(ip) = values(args, "--public-ip").pop()
+    {
+        serve.extend(["--name".into(), ip]);
+    }
+    if values(args, "--relay-name").is_empty() {
+        let path = data_folder(args)?.join("relay.key");
+        let line =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (name, _) = link::parse_key_line(&line)?;
+        serve.extend(["--relay-name".into(), name]);
+    }
+    Ok(serve)
+}
+
+/// `status`: the server's last status, or its hours.
+fn show_status(args: &[String]) -> Result<(), String> {
+    let folder = data_folder(args)?;
+    let now = failover::unix_now();
+    match values(args, "--hours").pop() {
+        Some(hours) => {
+            let hours: u64 = hours.parse().map_err(|_| "--hours: a number of hours")?;
+            let snapshots = status::history(&folder, hours, now);
+            if snapshots.is_empty() {
+                return Err(format!(
+                    "no status in {} for the last {hours} hours",
+                    folder.display()
+                ));
+            }
+            println!("{}", status::describe_history(&snapshots));
+        }
+        None => {
+            let path = folder.join("status.json");
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                format!(
+                    "{}: {e} (the server writes it every minute)",
+                    path.display()
+                )
+            })?;
+            let snapshot: status::Snapshot =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("{}", status::describe(&snapshot, now));
+        }
+    }
+    Ok(())
+}
+
+/// `own-relay`: this server's own relay as any other, or after the others.
+fn own_relay(args: &[String]) -> Result<(), String> {
+    let store = Store::open(&data_folder(args)?.join("queqiao.db"))?;
+    match args
+        .first()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with("--"))
+    {
+        Some("last") => store.set_own_relay_last(true)?,
+        Some("normal") => store.set_own_relay_last(false)?,
+        Some(_) => {
+            return Err("usage: queqiao-server own-relay [normal|last] [--data <folder>]".into());
+        }
+        None => {}
+    }
+    println!(
+        "this server's own relay: {} (from the next session on)",
+        if store.own_relay_last()? {
+            "after every other relay with room (last)"
+        } else {
+            "as any other relay (normal)"
+        }
+    );
+    Ok(())
+}
+
+/// `failover`: on or off, and the voters.
+fn failover_command(args: &[String]) -> Result<(), String> {
+    let usage = "usage: queqiao-server failover [on|off] [--voters <name,name...>|all] [--force] [--data <folder>]";
+    let folder = data_folder(args)?;
+    let store = Store::open(&folder.join("queqiao.db"))?;
+    let relays: Vec<String> = store.relays()?.into_iter().map(|(name, _)| name).collect();
+    if let Some(list) = values(args, "--voters").pop() {
+        let names: Vec<String> = if list == "all" {
+            Vec::new()
+        } else {
+            list.split(',')
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect()
+        };
+        if let Some(unknown) = names.iter().find(|name| !relays.contains(name)) {
+            return Err(format!(
+                "{unknown} is not a relay of this server (queqiao-server relays)"
+            ));
+        }
+        store.set_setting("failover.voters", &names.join(" "))?;
+    }
+    match args
+        .first()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with("--"))
+    {
+        Some("on") => {
+            let (_, voters) = store.failover_settings()?;
+            if !args.iter().any(|arg| arg == "--force") {
+                failover_ready(&folder, &voters)?;
+            }
+            store.set_setting("failover", "on")?;
+        }
+        Some("off") => store.set_setting("failover", "off")?,
+        Some(_) => return Err(usage.into()),
+        None => {}
+    }
+    let (on, voters) = store.failover_settings()?;
+    println!(
+        "failover {}; voters ({} of {} needed): {}",
+        if on { "on" } else { "off" },
+        failover::majority(voters.len()),
+        voters.len(),
+        voters.join(", ")
+    );
+    if let Ok(text) = std::fs::read_to_string(folder.join("failover.json")) {
+        println!(
+            "this server: {}",
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// Failover goes on only while a majority of the voters is linked to the account server with a program that knows it
+/// (such relays send their figures: status.rs), as its last status (at most 3 minutes old) shows.
+fn failover_ready(folder: &Path, voters: &[String]) -> Result<(), String> {
+    let path = folder.join("status.json");
+    let snapshot: status::Snapshot = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .ok_or_else(|| {
+            format!(
+                "{}: none yet (the account server writes it every minute; --force: on anyway)",
+                path.display()
+            )
+        })?;
+    let age = failover::unix_now().saturating_sub(snapshot.at);
+    if age > 180 {
+        return Err(format!(
+            "{} is {age} s old: is the account server running? (--force: on anyway)",
+            path.display()
+        ));
+    }
+    let ready: Vec<&str> = snapshot
+        .relays
+        .iter()
+        .filter(|relay| {
+            voters.contains(&relay.name) && relay.usage.is_some() && relay.seen_s < 10.0
+        })
+        .map(|relay| relay.name.as_str())
+        .collect();
+    let needed = failover::majority(voters.len());
+    if ready.len() < needed {
+        return Err(format!(
+            "only {} of the {} voters are linked with a program that knows failover ({}); {needed} needed (--force: on anyway)",
+            ready.len(),
+            voters.len(),
+            ready.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// STUN/TURN settings from the options; `None` with --turn-port 0.

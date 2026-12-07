@@ -6,15 +6,27 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rustls::ServerConfig;
+use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
+use crate::failover::{Failover, Gate};
 use crate::store::sha256_hex;
 
 /// The TLS set-up and the certificate's SHA-256 fingerprint (hex).
 pub fn load_or_create(
     data: &Path,
     names: &[String],
+) -> Result<(Arc<ServerConfig>, String), String> {
+    load_or_create_with(data, names, None)
+}
+
+/// As `load_or_create`; with `failover`, the certificate goes to programs only while the server serves (relays, with
+/// their own server name, always get it).
+pub fn load_or_create_with(
+    data: &Path,
+    names: &[String],
+    failover: Option<Arc<Failover>>,
 ) -> Result<(Arc<ServerConfig>, String), String> {
     let cert_path = data.join("server.crt");
     let key_path = data.join("server.key");
@@ -40,11 +52,25 @@ pub fn load_or_create(
         .map_err(|e| format!("{}: {e}", key_path.display()))?;
     let fingerprint = sha256_hex(cert.as_ref());
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
+    let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .map_err(|e| e.to_string())?;
+        .with_no_client_auth();
+    let config = match failover {
+        // Programs get the certificate only while it serves (failover.rs).
+        Some(failover) => {
+            let signing = provider
+                .key_provider
+                .load_private_key(key)
+                .map_err(|e| e.to_string())?;
+            builder.with_cert_resolver(Arc::new(Gate {
+                key: Arc::new(CertifiedKey::new(vec![cert], signing)),
+                failover,
+            }))
+        }
+        None => builder
+            .with_single_cert(vec![cert], key)
+            .map_err(|e| e.to_string())?,
+    };
     Ok((Arc::new(config), fingerprint))
 }
