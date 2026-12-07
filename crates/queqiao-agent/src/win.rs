@@ -121,15 +121,29 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             ""
         }
     ));
+    lines.push(format!(
+        "UIAccess: {}",
+        if queqiao_core::platform::has_ui_access() {
+            "yes (from the service: the privacy screen stays above Start, Task View and Show desktop; what it starts \
+             runs without it)"
+        } else {
+            "no"
+        }
+    ));
     if options.test_start_program {
         let cmd =
             PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
                 .join(r"System32\cmd.exe");
         lines.push(
             match queqiao_core::platform::start_program(&cmd, "/d /c exit 0") {
-                Ok((_, level)) => format!(
-                    "test: a program it starts runs at {} integrity",
-                    level.map_or("unknown", queqiao_core::platform::integrity_name)
+                Ok((_, level, ui_access)) => format!(
+                    "test: a program it starts runs at {} integrity, {}",
+                    level.map_or("unknown", queqiao_core::platform::integrity_name),
+                    if ui_access {
+                        "with UIAccess"
+                    } else {
+                        "without UIAccess"
+                    }
                 ),
                 Err(error) => format!("test: a program did not start: {error}"),
             },
@@ -510,7 +524,7 @@ pub(crate) fn open_viewer(arguments: &[&str], lines: &mut Vec<String>) {
         .map(|argument| queqiao_core::platform::quote(argument))
         .collect();
     match queqiao_core::platform::start_program(&program, &arguments.join(" ")) {
-        Ok((id, level)) => {
+        Ok((id, level, _)) => {
             // Its window may come to the front with the keyboard (the person chose this in the main window).
             queqiao_display::let_come_forward(id);
             lines.push(format!(

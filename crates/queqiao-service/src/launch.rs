@@ -20,7 +20,8 @@ use windows::Win32::Security::{
     LOGON32_LOGON_SERVICE, LOGON32_PROVIDER_DEFAULT, LUID_AND_ATTRIBUTES, LogonUserW,
     PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation,
     TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenPrimary, TokenSessionId, TokenUser,
+    TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenPrimary, TokenSessionId, TokenUIAccess,
+    TokenUser,
 };
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::System::JobObjects::{
@@ -195,6 +196,24 @@ pub fn raised(token: &Owned) -> Result<Owned, String> {
             .map_err(|e| format!("the agent's integrity level: {e}"))?;
     }
     Ok(copy)
+}
+
+/// `token` (the person's agent's, from [`raised`]) with UIAccess: its topmost windows go in the band above the shell's
+/// own (the on-screen keyboard's), so the privacy screen stays over Task View, Start, Show desktop and the taskbar
+/// that a viewer's Win+Tab, Windows key or Win+D bring up (a user's report, 2026-12-07: the phone's side rail
+/// uncovered the PC's monitor). Setting it takes SeTcbPrivilege (SYSTEM's). The agent clears it again in the tokens
+/// of the programs it starts (queqiao_core::platform::create_process).
+pub fn set_ui_access(token: &Owned) -> Result<(), String> {
+    let on: u32 = 1;
+    unsafe {
+        SetTokenInformation(
+            token.0,
+            TokenUIAccess,
+            (&raw const on).cast(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .map_err(|e| format!("SetTokenInformation(TokenUIAccess): {e}"))
 }
 
 /// A token of LocalService (no rights of note, no profile secrets of anyone): the agent for the sign-in screen

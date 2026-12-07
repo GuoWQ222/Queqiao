@@ -334,7 +334,12 @@ fn start_pair(
     let (token, sid, logon_identity) = match launch::user_token(session) {
         Ok(user) => {
             let sid = launch::user_sid(&user)?;
-            (launch::raised(&user)?, sid, None)
+            let agent = launch::raised(&user)?;
+            // The privacy screen above the shell's surfaces; without it, as before (under them).
+            if let Err(error) = launch::set_ui_access(&agent) {
+                log::line(&format!("the agent starts without UIAccess: {error}"));
+            }
+            (agent, sid, None)
         }
         Err(nobody) => {
             if !logon::stored() {

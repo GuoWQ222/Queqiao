@@ -14,13 +14,13 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, FF_DONTCARE, FW_NORMAL, FillRect, HDC, HMONITOR, InvalidateRect,
     OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, s, w};
 
 const CLASS: PCWSTR = w!("QueqiaoPrivacyScreen");
 static REGISTER: Once = Once::new();
@@ -114,6 +114,19 @@ impl PrivacyScreen {
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// The window's z-order band (user32's GetWindowBand, not documented): 1 the desktop's, as other topmost
+    /// windows (the shell's Task View, Start and taskbar go above it); 2 UIAccess (above them: the agent the service
+    /// starts has UIAccess for this). None where Windows does not say.
+    pub fn band(&self) -> Option<u32> {
+        type GetWindowBand = unsafe extern "system" fn(HWND, *mut u32) -> i32;
+        let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) }.ok()?;
+        let function = unsafe { GetProcAddress(user32, s!("GetWindowBand")) }?;
+        // SAFETY: GetWindowBand(HWND, DWORD*) -> BOOL, as user32 exports it since Windows 8.
+        let function: GetWindowBand = unsafe { std::mem::transmute(function) };
+        let mut band = 0u32;
+        (unsafe { function(self.hwnd, &mut band) } != 0).then_some(band)
     }
 }
 

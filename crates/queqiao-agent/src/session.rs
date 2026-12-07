@@ -2967,6 +2967,18 @@ fn session_with(
                                     "privacy: the session banner is above the dark screen: {}",
                                     if banner_above { "yes" } else { "no" }
                                 ));
+                                // Band 2 (UIAccess, from the service): above Task View, Start and the taskbar
+                                // too, which a viewer's Win+Tab, Windows key or Win+D bring up (2026-12-07).
+                                if let Some(band) = ui::privacy_band() {
+                                    lines.push(format!(
+                                        "privacy: the dark screen's window band: {band} ({})",
+                                        if band == 2 {
+                                            "above the shell's own surfaces"
+                                        } else {
+                                            "the shell's own surfaces can come above it"
+                                        }
+                                    ));
+                                }
                                 // Nobody types or clicks unseen there meanwhile: its own keyboard and mouse are
                                 // off (Ctrl+Alt+Del gives them back).
                                 match queqiao_input::LocalInputBlock::start() {

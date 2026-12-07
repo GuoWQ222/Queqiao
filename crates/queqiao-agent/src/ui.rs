@@ -81,6 +81,23 @@ pub struct PrivacyLook {
     pub color: u32,
 }
 
+/// The z-order band of the privacy screen shown last (Windows; 0: unknown): 2 when it is above the shell's own
+/// surfaces (the agent has UIAccess from the service).
+#[cfg(windows)]
+static PRIVACY_BAND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The band of the privacy screen shown last ([`PRIVACY_BAND`]); None elsewhere or unknown.
+pub fn privacy_band() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        Some(PRIVACY_BAND.load(std::sync::atomic::Ordering::Relaxed)).filter(|band| *band != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// What the person at this PC reads on the privacy screen.
 const PRIVACY_TEXT: &str = "This PC is being used remotely with Queqiao. Its screen stays dark and its keyboard and mouse stay off until the session ends. Ctrl+Alt+Del gives them back.";
 
@@ -434,6 +451,11 @@ fn run(
                             look.color,
                         ) {
                             Ok(screen) => {
+                                #[cfg(windows)]
+                                PRIVACY_BAND.store(
+                                    screen.band().unwrap_or(0),
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
                                 presence.raise_banner();
                                 let banner_above = presence.banner_above(screen.hwnd());
                                 privacy = Some(screen);

@@ -190,15 +190,41 @@ pub fn runs_raised() -> bool {
     !elevated && integrity_level(token.0) == Some(HIGH_INTEGRITY)
 }
 
+/// Whether this process's token has UIAccess: the service gives it to the person's agent, so that its privacy screen
+/// stays above the shell's own surfaces (Task View, Start, Show desktop).
+pub fn has_ui_access() -> bool {
+    own_token(windows::Win32::Security::TOKEN_QUERY).is_some_and(|token| ui_access(token.0))
+}
+
+/// Whether `token` has UIAccess.
+fn ui_access(token: windows::Win32::Foundation::HANDLE) -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TokenUIAccess};
+    let mut value = 0u32;
+    let mut size = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUIAccess,
+            Some((&raw mut value).cast()),
+            size_of::<u32>() as u32,
+            &mut size,
+        )
+    }
+    .is_ok()
+        && value != 0
+}
+
 /// The token for the programs this process starts: when it runs raised, a copy at Medium again (the viewer, Explorer
-/// and command lines run as the person's programs do; files dragged from Explorer reach the viewer); None: as this
-/// process.
+/// and command lines run as the person's programs do; files dragged from Explorer reach the viewer); with UIAccess, a
+/// copy without it (the person's programs must not drive windows above their own level); None: as this process.
 fn program_token() -> windows::core::Result<Option<Token>> {
     use windows::Win32::Security::{
-        DuplicateTokenEx, SecurityImpersonation, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
-        TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+        DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenUIAccess,
     };
-    if !runs_raised() {
+    let raised = runs_raised();
+    let ui_access = has_ui_access();
+    if !raised && !ui_access {
         return Ok(None);
     }
     let own = own_token(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY)
@@ -215,12 +241,26 @@ fn program_token() -> windows::core::Result<Option<Token>> {
         )
     }?;
     let copy = Token(copy);
-    set_integrity_level(copy.0, MEDIUM_INTEGRITY)?;
+    if raised {
+        set_integrity_level(copy.0, MEDIUM_INTEGRITY)?;
+    }
+    if ui_access {
+        // Clearing it takes no privilege (setting it does); a program that would keep it is not started.
+        let off: u32 = 0;
+        unsafe {
+            SetTokenInformation(
+                copy.0,
+                TokenUIAccess,
+                (&raw const off).cast(),
+                size_of::<u32>() as u32,
+            )
+        }?;
+    }
     Ok(Some(copy))
 }
 
-/// CreateProcessW (no application name, no new environment), at Medium integrity when this process runs raised: how
-/// the agent and its command lines start programs.
+/// CreateProcessW (no application name, no new environment), at Medium integrity when this process runs raised and
+/// without UIAccess when it has it: how the agent and its command lines start programs.
 ///
 /// # Safety
 /// `startup` and `information` as for CreateProcessW: valid for the call, `startup` filled in for `flags`.
@@ -268,11 +308,11 @@ pub unsafe fn create_process(
 }
 
 /// Starts `program` with `arguments` (the rest of its command line, each part quote()d) as create_process does; its
-/// process id and integrity level.
+/// process id, integrity level and whether it has UIAccess.
 pub fn start_program(
     program: &std::path::Path,
     arguments: &str,
-) -> Result<(u32, Option<u32>), String> {
+) -> Result<(u32, Option<u32>, bool), String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Security::TOKEN_QUERY;
     use windows::Win32::System::Threading::{
@@ -301,15 +341,17 @@ pub fn start_program(
     }
     .map_err(|e| format!("starting {}: {}", program.display(), e.message()))?;
     let mut token = windows::Win32::Foundation::HANDLE::default();
-    let level = unsafe { OpenProcessToken(information.hProcess, TOKEN_QUERY, &mut token) }
-        .ok()
-        .and_then(|()| {
-            let token = Token(token);
-            integrity_level(token.0)
-        });
+    let (level, raised_access) =
+        match unsafe { OpenProcessToken(information.hProcess, TOKEN_QUERY, &mut token) } {
+            Ok(()) => {
+                let token = Token(token);
+                (integrity_level(token.0), ui_access(token.0))
+            }
+            Err(_) => (None, false),
+        };
     let _ = unsafe { CloseHandle(information.hThread) };
     let _ = unsafe { CloseHandle(information.hProcess) };
-    Ok((information.dwProcessId, level))
+    Ok((information.dwProcessId, level, raised_access))
 }
 
 /// As [`start_program`] (at Medium integrity when this process runs raised), then waits up to `limit` for it to end:

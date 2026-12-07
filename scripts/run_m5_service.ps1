@@ -5,6 +5,8 @@
 #    into it, starting threads in it or full access are refused;
 # 3. a session with the viewer's --secure-test: Ctrl+Alt+Del through the service, the Ctrl+Alt+Del screen shown
 #    through the desktop helper, Escape through the helper (which closes that screen), this PC's own desktop again;
+# 3b. a session with the privacy screen: it is in the window band above the shell's (the agent has UIAccess), so
+#    a viewer's Win+Tab, Windows key or Win+D cannot bring Task View, Start or the taskbar over it;
 # 4. "Restart Queqiao on that PC": the service ends the agent and its helper and starts both again.
 # The service is removed at the end (-Keep leaves it installed). Prints M5_SERVICE_PASS or M5_SERVICE_FAIL.
 # Usage: scripts\run_m5_service.ps1 [-Bin target\release] [-Out <report folder>] [-Seconds 20] [-Keep]
@@ -199,6 +201,10 @@ try {
     Add-Check 'agent: at High integrity' (($integrity.Count -eq 1) -and ($integrity[0] -match '^integrity: High'))
     $startLevel = if (($integrity.Count -eq 1) -and ($integrity[0] -match 'raised by the service')) { 'Medium' } else { 'High' }
     Add-Check "agent: what it starts runs at $startLevel" (($started.Count -eq 1) -and ($started[0] -match "runs at $startLevel integrity"))
+    # UIAccess from the service (its privacy screen above Task View, Start and the taskbar, 2026-12-07), never passed
+    # on to the programs it starts.
+    Add-Check 'agent: UIAccess from the service' (($agentText -match '^UIAccess: yes').Count -gt 0)
+    Add-Check 'agent: what it starts runs without UIAccess' (($started.Count -eq 1) -and ($started[0] -match 'without UIAccess$'))
     '--- viewer'
     $viewerText
     '--- agent'
@@ -237,6 +243,21 @@ try {
     $lastDesktop = @(Get-ServiceLog | Where-Object { $_ -match 'input desktop (\S+)' } | ForEach-Object { [regex]::Match($_, 'input desktop (\S+)').Groups[1].Value }) | Select-Object -Last 1
     "last input desktop the helper saw: $lastDesktop"
     if ($lastDesktop -ne 'Default') { $failed += 'left on another desktop'; 'WARNING: the PC may still show the Ctrl+Alt+Del screen' }
+
+    '=== 3b. the privacy screen in the band above the shell (Task View, Start and the taskbar stay under it)'
+    # A viewer's Win+Tab, Windows key or Win+D (the phone's side rail) brought the shell's surfaces up over the dark
+    # screen (a user's report, 2026-12-07): the agent the service starts has UIAccess, so its dark screen is in band 2.
+    $agentArgsPrivacy = "--server $listen --pin $pin --user alice --password $password --sessions 1 --seconds 90 --report `"$Out\agent_privacy.txt`""
+    $logSince = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
+    & { $ErrorActionPreference = 'Continue'; & $serviceExe install --agent-arguments $agentArgsPrivacy --no-restart 2>&1 | ForEach-Object { "$_" } }
+    if (-not (Wait-ServiceLog 'started the desktop helper' 1 30)) { $failed += 'service start (privacy)' }
+    Start-Sleep -Seconds 3
+    Start-SessionTask 'Queqiao-M5-Privacy' $viewer "--server $listen --pin $pin --user alice --password $password --device $device --seconds 8 --privacy --width 960 --mute --report `"$Out\viewer_privacy.txt`""
+    [void](Wait-SessionTask 'Queqiao-M5-Privacy' 120)
+    $privacyDone = Wait-File "$Out\agent_privacy.txt" 40
+    $privacyText = @(if ($privacyDone) { @(Get-Content -LiteralPath "$Out\agent_privacy.txt" -Encoding UTF8) } else { @('no agent report') })
+    $privacyText | Where-Object { $_ -match '^privacy|^UIAccess' }
+    Add-Check 'agent: the privacy screen above the shell (band 2)' (($privacyText -match "^privacy: the dark screen's window band: 2 ").Count -gt 0)
 
     '=== 4. Restart Queqiao on that PC: the service starts the agent again'
     $agentArgs2 = "--server $listen --pin $pin --user alice --password $password --sessions 2 --seconds 150 --report `"$Out\agent_restart.txt`""
