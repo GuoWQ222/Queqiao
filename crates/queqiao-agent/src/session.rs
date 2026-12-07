@@ -3725,6 +3725,8 @@ fn session_with(
                             // H.265: as asked, then with less (4:2:0, 8 bits) when this PC's encoder cannot.
                             let mut made = None;
                             let mut refused = Vec::new();
+                            // What failed here earlier, told to the viewer too: why it gets less than it asked for.
+                            let mut failed_earlier = Vec::new();
                             for format in fallbacks(wanted, format, can_decode_hevc) {
                                 // What failed at once here earlier is not tried again (fallback.rs; H.264 is made
                                 // as this session makes it, the GPU's or the CPU's).
@@ -3739,6 +3741,10 @@ fn session_with(
                                 {
                                     refused.push(format!(
                                         "{}: failed on this PC earlier ({why})",
+                                        picture_name(wanted, format)
+                                    ));
+                                    failed_earlier.push(format!(
+                                        "{} failed on this PC earlier ({why})",
                                         picture_name(wanted, format)
                                     ));
                                     continue;
@@ -3786,11 +3792,16 @@ fn session_with(
                                     for line in &refused {
                                         lines.push(format!("not made: {line}"));
                                     }
-                                    format!(
+                                    let mut notice = format!(
                                         "picture: {} ({})",
                                         picture_name(wanted, format),
                                         encoder.encoder().name()
-                                    )
+                                    );
+                                    if !failed_earlier.is_empty() {
+                                        notice.push_str(": ");
+                                        notice.push_str(&failed_earlier.join("; "));
+                                    }
+                                    notice
                                 }
                                 None => format!(
                                     "picture: {} did not start ({}); {} stays",

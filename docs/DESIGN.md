@@ -133,9 +133,9 @@ Queqiao is for general release, so nothing in it may depend on the machine it wa
    session if no fallback is available"). Found on an AMD laptop (Radeon 780M): H.265 10-bit failed at its first
    frame ("0x80070057" from Direct3D, not from AMF: most likely the video processor's BGRA to P010), the agent ended
    the session, and the viewer, which keeps 10-bit for that PC, asked for it at every connect: no session started
-   again. Now (`fallback.rs`): an
-   encoder that fails is made again when it had worked; else the setup before a change still on trial (size, codec,
-   format), the same codec with less (8 bits, 4:2:0), H.264, the CPU's H.264; the viewer is told what replaced what.
+   again. Now (`fallback.rs`): an encoder that fails is made again when it had worked; else the size before a size
+   still on trial, the same codec with less (8 bits, 4:2:0), the setup before a codec or format still on trial (each
+   session's codec is: it starts in H.264), H.264, the CPU's H.264; the viewer is told what replaced what.
    What failed at its first frame is not tried again until Queqiao starts again. When nothing is left, the reason
    goes to the viewer right before the agent's Leave (shown by the desktop viewer and the phones as why it ended).
    The desktop viewer keeps a change to the picture's choices (codec, colour, size, that PC's resolution and screen)

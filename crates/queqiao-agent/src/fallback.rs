@@ -5,9 +5,9 @@
 //! session if no fallback is available").
 //!
 //! The ways, best first ([`steps_down`]): the same encoder made again (only when it had encoded: a passing fault, a
-//! driver's hiccup); the setup before a change the viewer asked for that is still on trial (its size, codec or
-//! format); the same codec with less (H.265 at 8 bits, then 4:2:0, as the viewer decodes them); H.264 (the GPU's
-//! encoder, else the CPU's); H.264 on the CPU. What failed at once (never encoded a frame: this PC cannot do it, not a
+//! driver's hiccup); the size before a size the viewer asked for that is still on trial; the same codec with less
+//! (H.265 at 8 bits, then 4:2:0, as the viewer decodes them); the setup before a codec or format still on trial (as
+//! each session's codec is: it starts in H.264); H.264 (the GPU's encoder, else the CPU's); H.264 on the CPU. What failed at once (never encoded a frame: this PC cannot do it, not a
 //! passing fault) is noted ([`note_failed`]) and not tried again until Queqiao starts again, by this session or a later
 //! one: the next viewer asking for it gets the next way at once.
 
@@ -77,11 +77,17 @@ pub(crate) fn steps_down(
             add(step);
         }
     };
-    if let Some(proven) = proven {
+    // A size on trial: the size before, with the same encoder, first (the size is what changed). A codec or format on
+    // trial (each session's codec is one: it starts in H.264): less of what was asked for first, then what was before
+    // (the test laptop, 2026-12-07: H.265 4:4:4 10-bit failing went back to H.264 instead of on to H.265 at 8 bits).
+    if let Some(proven) = proven.filter(|proven| proven.kind() == failed.kind()) {
         add(proven);
     }
     for format in crate::session::fallbacks(failed.codec, failed.format, can_decode) {
         add(Setup { format, ..failed });
+    }
+    if let Some(proven) = proven {
+        add(proven);
     }
     // The GPU's H.264 is no step down from the CPU's.
     if !failed.software {
@@ -177,31 +183,54 @@ mod tests {
 
     #[test]
     fn ten_bit_failing_at_once_goes_to_eight_bits_then_h264() {
-        // The AMD laptop of 2026-12-07: 10-bit asked for, the first frame failed.
-        let steps = steps_down(h265(false, true), false, None, ALL_HEVC);
-        assert_eq!(
-            steps,
-            vec![
-                h265(false, false),
-                Setup::h264(None, false),
-                Setup::h264(None, true)
-            ]
-        );
+        // The AMD laptop of 2026-12-07: 10-bit asked for, the first frame failed; as at every session's start, the
+        // codec asked for is on trial, H.264 before it.
+        for proven in [Some(Setup::h264(None, false)), None] {
+            let steps = steps_down(h265(false, true), false, proven, ALL_HEVC);
+            assert_eq!(
+                steps,
+                vec![
+                    h265(false, false),
+                    Setup::h264(None, false),
+                    Setup::h264(None, true)
+                ]
+            );
+        }
     }
 
     #[test]
-    fn a_change_on_trial_goes_back_first() {
-        let before = h265(false, false);
-        let steps = steps_down(h265(false, true), false, Some(before), ALL_HEVC);
-        assert_eq!(steps[0], before);
-        assert_eq!(steps.iter().filter(|step| **step == before).count(), 1);
-        // A size on trial: the size before, in the same format.
+    fn a_size_on_trial_goes_back_first_a_codec_after_less_of_itself() {
+        // A size on trial: the size before, with the same encoder.
         let small = Setup {
             limit: Some((1920, 1080)),
             ..h265(false, false)
         };
         let steps = steps_down(small, false, Some(h265(false, false)), ALL_HEVC);
         assert_eq!(steps[0], h265(false, false));
+        // A codec on trial (the test laptop, 2026-12-07: H.265 4:4:4 10-bit asked for, H.264 before it): H.265 with less
+        // first, then H.264 as before, each once.
+        let before = Setup::h264(None, false);
+        let steps = steps_down(h265(true, true), false, Some(before), ALL_HEVC);
+        assert_eq!(steps[0].codec, VideoCodec::H265);
+        assert!(!steps[0].format.ten_bit);
+        let back = steps.iter().position(|step| *step == before).unwrap();
+        assert!(
+            steps[..back]
+                .iter()
+                .all(|step| step.codec == VideoCodec::H265)
+        );
+        assert_eq!(steps.iter().filter(|step| **step == before).count(), 1);
+        assert_eq!(steps.last(), Some(&Setup::h264(None, true)));
+        // A format on trial in the same codec (8 bits before, 10 asked for): the same, 8 bits once.
+        let steps = steps_down(h265(false, true), false, Some(h265(false, false)), ALL_HEVC);
+        assert_eq!(steps[0], h265(false, false));
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| **step == h265(false, false))
+                .count(),
+            1
+        );
     }
 
     #[test]
