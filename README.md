@@ -118,6 +118,11 @@ On a Mac, the installer is not yet notarized by Apple. If macOS says it cannot v
 (Screen Recording, Accessibility and others): **Settings › System permissions** lists them, and **Allow all...**
 opens each missing one in System Settings.
 
+On Windows, the installer also installs **VB-CABLE**, a virtual audio cable by VB-Audio, where the PC has none, so
+that a microphone sent in a session is heard there (it keeps your default speakers and microphone as they were).
+The origin of VB-CABLE: [www.vb-cable.com](https://www.vb-cable.com). VB-CABLE is a donationware, all participations
+are welcome.
+
 ### Linux desktops (Beta)
 
 | Session | Screen and input |

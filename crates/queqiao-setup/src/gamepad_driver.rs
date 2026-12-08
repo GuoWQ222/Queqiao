@@ -35,15 +35,7 @@ const START: Duration = Duration::from_secs(30);
 
 /// A value of packaging/windows/vigembus.txt (`<name> <value>`).
 fn pinned(name: &str) -> &'static str {
-    PINNED_FILE
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .find_map(|line| {
-            line.strip_prefix(name)
-                .and_then(|rest| rest.strip_prefix(' '))
-        })
-        .map(str::trim)
-        .unwrap_or("")
+    crate::payload::pinned(PINNED_FILE, name)
 }
 
 /// Whether `name` is the setup's file (not one of the programs placed for the person).

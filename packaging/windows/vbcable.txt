@@ -1,0 +1,20 @@
+# The virtual audio cable a viewer's microphone is played into on a Windows PC (queqiao-audio's virtual_microphone):
+# VB-CABLE by VB-Audio Software (V. Burel).
+# The origin of VB-CABLE : www.vb-cable.com .
+# VB-CABLE is a donationware, all participations are welcome.
+# Its package, the zip as published, goes into the installer unchanged:
+# vb-audio.com/Services/licensing.htm, "VB-CABLE Distribution with another product", allows the package AS IS in
+# another program's installer, also installed silently, where the person can tell it is VB-Audio's and may donate
+# (the installer's welcome page, its report, README.md and THIRD_PARTY_NOTICES.md say so). Its licence asks for
+# licences bought where it is deployed in companies or institutions; Queqiao is not (the user, 2026-12-08).
+# scripts\package.ps1 takes the zip from target\third-party (downloading it from the address below when missing),
+# packs it only with this SHA-256 and checks the setup's and the driver catalog's signatures; queqiao-setup's
+# virtual_cable.rs reads this file when it is built and unpacks and runs the setup only from a zip with it.
+file VBCABLE_Driver_Pack46.zip
+sha256 bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90
+url https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip
+# The 64-bit setup in it (Queqiao is for x64 Windows only), with its switches to install and to remove without any
+# window (-h): tried on Windows 11, 2026-12-08: no window, the cable's devices there at once, no restart asked.
+setup VBCABLE_Setup_x64.exe
+install -i -h
+remove -u -h

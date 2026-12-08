@@ -15,6 +15,10 @@
 # Taken from target\third-party, downloaded from its release when missing; packed only with the pinned SHA-256 and a
 # valid signature. -NoGamepadDriver: an installer without it (game controllers then only where another program put a
 # bus in).
+# VB-CABLE (the virtual audio cable a viewer's microphone is heard through) goes in as its package, unchanged, always
+# (installed without a choice, the user 2026-12-08): packaging\windows\vbcable.txt pins it. Taken from
+# target\third-party, downloaded from VB-Audio when missing; packed only with the pinned SHA-256, its setup's and its
+# driver catalog's signatures valid.
 # Usage: scripts\package.ps1 [-Ship (-Server <host:port> -Pin <sha256> | -NoServer) | -Bin <release folder, default target\release>] [-NoTimestamp] [-NoDriver] [-NoGamepadDriver]
 # Prints PACKAGE_PASS <file> <sha256> or PACKAGE_FAIL <reason>. ASCII only.
 param([string]$Bin = '', [switch]$Ship, [string]$Server = '', [string]$Pin = '', [switch]$NoServer, [switch]$NoTimestamp, [switch]$NoDriver, [switch]$NoGamepadDriver)
@@ -243,11 +247,42 @@ if ($NoGamepadDriver) {
     $padFiles = @($padSetup)
 }
 
+# The virtual audio cable: VB-CABLE's package as pinned; the setup in it and its 64-bit driver's catalog signed.
+$pinnedCable = @{}
+Get-Content -LiteralPath (Join-Path $root 'packaging\windows\vbcable.txt') | Where-Object { $_ -match '^(file|sha256|url|setup) (\S+)$' } | ForEach-Object { $pinnedCable[$Matches[1]] = $Matches[2] }
+if ($pinnedCable.Count -ne 4) { 'PACKAGE_FAIL packaging\windows\vbcable.txt lacks file, sha256, url or setup'; return }
+$cableFolder = Join-Path $root 'target\third-party'
+New-Item -ItemType Directory -Force $cableFolder | Out-Null
+$cablePackage = Join-Path $cableFolder $pinnedCable.file
+if (-not (Test-Path -LiteralPath $cablePackage)) {
+    # Kept under its own name only once it is the pinned file (a broken download is not left in its place).
+    $download = "$cablePackage.download"
+    Remove-Item -LiteralPath $download -ErrorAction SilentlyContinue
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try { Invoke-WebRequest -UseBasicParsing -Uri $pinnedCable.url -OutFile $download } catch { "PACKAGE_FAIL downloading $($pinnedCable.url): $_"; return }
+    $got = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($got -ne $pinnedCable.sha256) { Remove-Item -LiteralPath $download; "PACKAGE_FAIL $($pinnedCable.url) gave SHA-256 $got, not the pinned $($pinnedCable.sha256)"; return }
+    Move-Item -LiteralPath $download -Destination $cablePackage
+}
+$cableHash = (Get-FileHash -LiteralPath $cablePackage -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($cableHash -ne $pinnedCable.sha256) { "PACKAGE_FAIL $cablePackage has SHA-256 $cableHash, not the pinned $($pinnedCable.sha256)"; return }
+# Unpacked into a folder of its own for the check only (the installer carries the package as it is).
+$cableCheck = Join-Path $cableFolder 'vbcable-check'
+Remove-Item -LiteralPath $cableCheck -Recurse -Force -ErrorAction SilentlyContinue
+Expand-Archive -LiteralPath $cablePackage -DestinationPath $cableCheck
+foreach ($file in @($pinnedCable.setup, 'vbaudio_cable64_win10.cat')) {
+    $cableSignature = Get-AuthenticodeSignature -LiteralPath (Join-Path $cableCheck $file)
+    if ($cableSignature.Status -ne 'Valid') { Remove-Item -LiteralPath $cableCheck -Recurse -Force; "PACKAGE_FAIL $file in $($pinnedCable.file): its signature is $($cableSignature.Status)"; return }
+    "virtual audio cable: $file signed by $($cableSignature.SignerCertificate.Subject)"
+}
+Remove-Item -LiteralPath $cableCheck -Recurse -Force
+$cableFiles = @($cablePackage)
+
 $out = Join-Path $root 'target\package'
 New-Item -ItemType Directory -Force $out | Out-Null
 $installer = Join-Path $out "queqiao-setup-$version.exe"
 Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue
-$packed = @(& (Join-Path $release 'queqiao-setup.exe') pack --output $installer @programs @texts @driverFiles @padFiles 2>&1 | ForEach-Object { "$_" })
+$packed = @(& (Join-Path $release 'queqiao-setup.exe') pack --output $installer @programs @texts @driverFiles @padFiles @cableFiles 2>&1 | ForEach-Object { "$_" })
 $packed
 if (-not (Test-Path -LiteralPath $installer)) { 'PACKAGE_FAIL packing'; return }
 

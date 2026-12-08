@@ -87,7 +87,15 @@ pushed to the branches `ci-results-android` and `ci-results-ios`.
   `target\third-party` once, checks its SHA-256 and signature and packs it unchanged, `-NoGamepadDriver` to leave it
   out): with the service it runs that setup silently where no such bus runs (one that runs, another program's, is used
   as it is). Uninstalling Queqiao leaves it in (Apps & features lists it on its own). `--install-gamepad-driver` does
-  that step alone.
+  that step alone. And it carries VB-CABLE's package, the virtual audio cable a viewer's microphone is heard through
+  (`packaging/windows/vbcable.txt` pins it; `package.ps1` downloads it into `target\third-party` once, checks its
+  SHA-256 and the signatures of its setup and driver catalog, and packs the zip unchanged, always): with the service
+  it unpacks it into a folder of Program Files and runs its setup silently where no virtual cable is (one that is
+  there is used as it is), then puts back Windows' default playback and recording devices, which Windows moves onto
+  the new cable. It notes that it put it in (`HKLM\SOFTWARE\Queqiao`, `VirtualCable`): uninstalling Queqiao removes
+  it then, and an update does not put back one the person removed. `--install-virtual-cable` does that step alone.
+  VB-CABLE is VB-Audio's (www.vb-cable.com), a donationware: its licence allows the package as is in an installer,
+  installed silently, where the person can tell it is VB-Audio's (the installer's welcome page says so).
 - **Linux:** `scripts/package_linux.sh (--server <host:port> --pin <sha256> | --no-server)` makes a .deb and an .rpm
   (`--test` for the tests' build needs neither).
 - **Updates (Windows):** `queqiao-setup release-key --output <file>` makes the release key once, sealed with a

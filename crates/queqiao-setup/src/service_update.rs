@@ -61,10 +61,11 @@ pub fn service_update(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), 
             lines.push(note);
             let _ = std::fs::remove_dir_all(&old);
             lines.push("the earlier programs were replaced".into());
-            // The display driver of this version (updated when its version changed), and the game controllers' bus
-            // where none runs; Queqiao works without them.
+            // The display driver of this version (updated when its version changed), the game controllers' bus where
+            // none runs, and VB-CABLE where no virtual audio cable is; Queqiao works without them.
             let _ = crate::display_driver::install_reported(entries, lines);
             let _ = crate::gamepad_driver::install_reported(entries, lines);
+            let _ = crate::virtual_cable::install_reported(entries, lines);
             Ok(())
         }
         Err(error) => {

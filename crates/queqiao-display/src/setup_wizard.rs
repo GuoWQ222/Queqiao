@@ -939,6 +939,18 @@ fn paint_welcome(dc: HDC, state: &State) {
     ] {
         top += paragraph(dc, line, top, f.body, TEXT_COLOR, s) + px(12, s);
     }
+    // VB-CABLE goes in without a choice (the user, 2026-12-08); its licence asks that the person can tell it is
+    // VB-Audio's and may support it (queqiao-setup's virtual_cable.rs, packaging/windows/vbcable.txt).
+    top += paragraph(
+        dc,
+        tr(
+            "Where this PC has no virtual audio cable, VB-CABLE by VB-Audio is installed too, so that a microphone sent in a session is heard here. The origin of VB-CABLE: www.vb-cable.com. VB-CABLE is a donationware, all participations are welcome.",
+        ),
+        top,
+        f.small,
+        SECONDARY,
+        s,
+    ) + px(4, s);
     paragraph(
         dc,
         tr("Click Next to continue."),

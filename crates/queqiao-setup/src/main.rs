@@ -15,6 +15,9 @@
 //!   installed or updated (display_driver). `--install-service` and `--service-update` do the same after their step.
 //! - `--install-gamepad-driver`: as an administrator, ViGEmBus (the game controllers' bus) from this installer's own
 //!   setup where none runs (gamepad_driver). `--install-service` and `--service-update` do the same after their step.
+//! - `--install-virtual-cable`: as an administrator, VB-CABLE (the virtual audio cable a viewer's microphone is heard
+//!   through) from this installer's own package where no cable is (virtual_cable). `--install-service` and
+//!   `--service-update` do the same after their step; `--remove-service` takes it away if Queqiao put it in.
 //! - `--remove-display-driver`: as an administrator, the driver, its device, packages and display records, and the
 //!   certificate removed (`--remove-service` does the same).
 //! - `--ui-picture <file>`: shows the window, saves a picture of each page and leaves without installing (tests).
@@ -43,6 +46,8 @@ mod install;
 mod payload;
 #[cfg(windows)]
 mod service_update;
+#[cfg(windows)]
+mod virtual_cable;
 #[cfg(windows)]
 mod win;
 

@@ -3200,12 +3200,14 @@ dependencies = [
 name = "queqiao-setup"
 version = "0.3.1"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "queqiao-core",
  "queqiao-display",
  "queqiao-update",
  "queqiao-vdisplay",
  "sha2",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

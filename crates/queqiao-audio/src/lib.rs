@@ -321,8 +321,9 @@ fn tone_source(
 /// their microphone. VB-Audio's VB-CABLE (its speaker "CABLE Input", or "Speakers (VB-Audio Virtual Cable)" in the
 /// display language, its microphone "CABLE Output"), VoiceMeeter's, or Virtual Audio Cable's. Not Steam Streaming
 /// Microphone: measured 2026-11-22, what is played into its speaker comes out of its microphone at another rate and in
-/// another sample format (a 1 kHz tone as 450 Hz noise), as Steam feeds it its own way. Queqiao never installs one
-/// (VB-CABLE's licence does not allow bundling it): it says where to get one.
+/// another sample format (a 1 kHz tone as 450 Hz noise), as Steam feeds it its own way. Queqiao's Windows installer
+/// puts VB-CABLE in where none of these is (since 2026-12-08; its licence allows its package in an installer:
+/// queqiao-setup's virtual_cable.rs, which looks for these same pairs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualMicrophone {
     pub speaker: String,

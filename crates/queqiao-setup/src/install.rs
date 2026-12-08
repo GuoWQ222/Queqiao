@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 
 use crate::payload::Entry;
-use crate::{display_driver, gamepad_driver};
+use crate::{display_driver, gamepad_driver, virtual_cable};
 
 /// What an installation holds: the device list (viewer), the agent, the service, and this installer.
 pub const PROGRAMS: [&str; 3] = [
@@ -537,6 +537,17 @@ pub fn install(
                 )),
             }
         }
+        // And VB-CABLE, where no virtual audio cable is (installed silently: no choice, the user 2026-12-08).
+        if virtual_cable::carried(entries) && virtual_cable::wanted() {
+            progress(69, tr("Installing the virtual audio cable...").into());
+            let me = std::env::current_exe().map_err(|e| e.to_string())?;
+            match run_elevated(&me, "--install-virtual-cable") {
+                Ok(_) => lines.extend(virtual_cable::report_lines()),
+                Err(error) => lines.push(format!(
+                    "microphone: VB-CABLE not installed ({error}): a microphone sent in a session is not heard here"
+                )),
+            }
+        }
     } else if choices.service {
         progress(64, tr("Installing the Queqiao service...").into());
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -547,6 +558,7 @@ pub fn install(
                 );
                 lines.extend(display_driver::report_lines());
                 lines.extend(gamepad_driver::report_lines());
+                lines.extend(virtual_cable::report_lines());
                 None
             }
             Ok(code) => Some(format!("installing the service failed (exit code {code})")),
@@ -759,13 +771,14 @@ fn remove_folder(folder: &Path) {
 
 fn place(entries: &[Entry], target: &Path, progress: Progress) -> Result<(), String> {
     use queqiao_core::text::trf;
-    // The display driver's files and the controller bus' setup are only for the administrator's step, which takes them
-    // from this installer itself.
+    // The display driver's files, the controller bus' setup and VB-CABLE's package are only for the administrator's
+    // step, which takes them from this installer itself.
     let entries: Vec<&Entry> = entries
         .iter()
         .filter(|entry| {
             !display_driver::FILES.contains(&entry.name.as_str())
                 && !gamepad_driver::is_setup(&entry.name)
+                && !virtual_cable::is_setup(&entry.name)
         })
         .collect();
     std::fs::create_dir_all(target).map_err(|e| format!("{}: {e}", target.display()))?;
@@ -958,6 +971,10 @@ pub fn remove_service(lines: &mut Vec<String>) -> Result<(), String> {
         lines.push(format!("display driver: {error}"));
     }
     gamepad_driver::left_in(lines);
+    // VB-CABLE, if Queqiao put it in (the agent that played into it is gone with the service).
+    if let Err(error) = virtual_cable::remove(&crate::payload::own().unwrap_or_default(), lines) {
+        lines.push(format!("VB-CABLE: {error}"));
+    }
     Ok(())
 }
 
@@ -1070,16 +1087,19 @@ pub fn install_service(entries: &[Entry], lines: &mut Vec<String>) -> Result<(),
         }
     })();
     let _ = std::fs::remove_dir_all(&staging);
-    // The display driver (Super Screen) and the game controllers' bus once the service is in; without them Queqiao
-    // works, so their failures are only reported (report_lines for the person's install).
+    // The display driver (Super Screen), the game controllers' bus and the virtual audio cable once the service is in;
+    // without them Queqiao works, so their failures are only reported (report_lines for the person's install).
     if result.is_ok() {
         let _ = display_driver::install_reported(entries, lines);
         let _ = gamepad_driver::install_reported(entries, lines);
+        let _ = virtual_cable::install_reported(entries, lines);
     }
     result
 }
 
-/// Runs `program parameters` as an administrator: Windows asks (UAC); refusing it is an error. Its exit code.
+/// Runs `program parameters` as an administrator: Windows asks (UAC); refusing it is an error. Its exit code. Waited
+/// for up to 10 minutes: the service's step also runs the drivers' setups (the display driver, ViGEmBus' and
+/// VB-CABLE's, each with its own limit), and taking it for failed while it still works would undo the install.
 fn run_elevated(program: &Path, parameters: &str) -> Result<u32, String> {
     let (file, parameters) = (wide(&program.display().to_string()), wide(parameters));
     let mut info = SHELLEXECUTEINFOW {
@@ -1096,14 +1116,14 @@ fn run_elevated(program: &Path, parameters: &str) -> Result<u32, String> {
     if process.is_invalid() {
         return Err("Windows did not start it".into());
     }
-    let waited = unsafe { WaitForSingleObject(process, 120_000) };
+    let waited = unsafe { WaitForSingleObject(process, 600_000) };
     let mut code = u32::MAX;
     if waited == WAIT_OBJECT_0 {
         let _ = unsafe { GetExitCodeProcess(process, &mut code) };
     }
     let _ = unsafe { CloseHandle(process) };
     if waited != WAIT_OBJECT_0 {
-        return Err("it did not finish within 2 minutes".into());
+        return Err("it did not finish within 10 minutes".into());
     }
     Ok(code)
 }

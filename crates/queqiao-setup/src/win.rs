@@ -23,6 +23,9 @@
 //! - `--install-gamepad-driver`: run as an administrator by the install when the service is current but no game
 //!   controller bus runs: ViGEmBus' setup from this installer's own files (gamepad_driver). Exit code 1 if it is not
 //!   installed.
+//! - `--install-virtual-cable`: run as an administrator by the install when the service is current but no virtual
+//!   audio cable is here: VB-CABLE's setup from this installer's own package (virtual_cable), installed silently
+//!   (the user, 2026-12-08). Exit code 1 if it is not installed.
 //! - `--remove-display-driver`: run as an administrator by `--uninstall` when the driver is there without the service:
 //!   the driver, its device, packages and display records, and the certificate removed.
 //! - `--ui-picture <file>`: shows the window, saves a picture of each page and leaves without installing (tests).
@@ -41,7 +44,7 @@
 //!   [--notes-file <file>]`: a whole release after one passphrase: the manifest and signature of each installer of
 //!   <x.y.z> in <folder>, each downloaded from <address><its name>.
 
-use crate::{display_driver, gamepad_driver, install, payload, service_update};
+use crate::{display_driver, gamepad_driver, install, payload, service_update, virtual_cable};
 
 use std::path::PathBuf;
 
@@ -61,6 +64,7 @@ struct Options {
     install_display_driver: Option<Option<PathBuf>>,
     remove_display_driver: bool,
     install_gamepad_driver: bool,
+    install_virtual_cable: bool,
     update: bool,
     service_update: bool,
     report: Option<PathBuf>,
@@ -119,6 +123,7 @@ pub(crate) fn main() {
         || options.install_display_driver.is_some()
         || options.remove_display_driver
         || options.install_gamepad_driver
+        || options.install_virtual_cable
         || options.service_update
         || options.ui_picture.is_some()
     {
@@ -150,6 +155,8 @@ pub(crate) fn main() {
         display_driver::remove(&payload::own().unwrap_or_default(), &mut lines)
     } else if options.install_gamepad_driver {
         payload::own().and_then(|entries| gamepad_driver::install_reported(&entries, &mut lines))
+    } else if options.install_virtual_cable {
+        payload::own().and_then(|entries| virtual_cable::install_reported(&entries, &mut lines))
     } else if options.remove_service {
         install::remove_service(&mut lines)
     } else if options.uninstall {
@@ -167,6 +174,7 @@ pub(crate) fn main() {
                 && options.install_display_driver.is_none()
                 && !options.remove_display_driver
                 && !options.install_gamepad_driver
+                && !options.install_virtual_cable
                 && !failure_shown()
             {
                 show_error(tr("Queqiao"), &error);
@@ -206,6 +214,7 @@ fn parse(args: &[String]) -> Option<Options> {
         install_display_driver: None,
         remove_display_driver: false,
         install_gamepad_driver: false,
+        install_virtual_cable: false,
         update: false,
         service_update: false,
         report: None,
@@ -238,6 +247,7 @@ fn parse(args: &[String]) -> Option<Options> {
             }
             "--remove-display-driver" => options.remove_display_driver = true,
             "--install-gamepad-driver" => options.install_gamepad_driver = true,
+            "--install-virtual-cable" => options.install_virtual_cable = true,
             "--update" => {
                 options.update = true;
                 options.quiet = true;

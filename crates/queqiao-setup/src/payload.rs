@@ -44,6 +44,19 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
+/// A value of a file packaging/windows pins a third party's setup with (vigembus.txt, vbcable.txt): the rest of its
+/// line `<name> <value>`, comments (#) skipped; empty if it has none.
+pub fn pinned(file: &'static str, name: &str) -> &'static str {
+    file.lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix(' '))
+        })
+        .map(str::trim)
+        .unwrap_or("")
+}
+
 /// `entries` as the resource's bytes.
 pub fn encode(entries: &[Entry]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();

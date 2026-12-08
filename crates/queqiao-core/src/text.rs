@@ -625,6 +625,10 @@ const CHINESE: &[(&str, &str)] = &[
         "It installs the Queqiao service too, so that the sign-in, lock and UAC screens can be shown in a session. Windows will ask once for an administrator's permission.",
         "同时会安装鹊桥服务，使远程会话能显示登录、锁屏和 UAC 界面。Windows 会请求一次管理员权限。",
     ),
+    (
+        "Where this PC has no virtual audio cable, VB-CABLE by VB-Audio is installed too, so that a microphone sent in a session is heard here. The origin of VB-CABLE: www.vb-cable.com. VB-CABLE is a donationware, all participations are welcome.",
+        "如果这台电脑还没有虚拟音频线，还会一并安装 VB-Audio 的 VB-CABLE，使会话中传来的麦克风声音能在这里被听到。VB-CABLE 的来源：www.vb-cable.com。VB-CABLE 是捐赠软件，欢迎任何形式的支持。",
+    ),
     ("Click Next to continue.", "点击“下一步”继续。"),
     ("Choose where to install", "选择安装位置"),
     (
@@ -675,6 +679,10 @@ const CHINESE: &[(&str, &str)] = &[
     (
         "Installing the game controller driver...",
         "正在安装游戏手柄驱动……",
+    ),
+    (
+        "Installing the virtual audio cable...",
+        "正在安装虚拟音频线……",
     ),
     ("Starting Queqiao...", "正在启动鹊桥……"),
     ("Adding Queqiao to Windows...", "正在将鹊桥添加到 Windows……"),

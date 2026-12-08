@@ -502,6 +502,22 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## Carried in the Windows installer: VB-CABLE
+
+The Windows installer carries the package of VB-CABLE (pack 46, VBCABLE_Driver_Pack46.zip), the virtual audio cable
+driver by VB-Audio Software (V. Burel), unchanged (packaging/windows/vbcable.txt pins it), and runs its setup where no
+virtual audio cable is, so that a microphone sent in a session is heard on that PC. VB-CABLE is not under an open
+source licence: it is VB-Audio's, Copyrights V.Burel 2010-2024, all rights reserved. VB-Audio allows the distribution
+of the VB-CABLE package as is together with another application, also embedded in its installer and installed
+silently, provided that the end user can identify VB-CABLE as a VB-Audio application and may support it
+(https://vb-audio.com/Services/licensing.htm, "VB-CABLE Distribution with another product"):
+
+The origin of VB-CABLE : www.vb-cable.com .
+VB-CABLE is a donationware, all participations are welcome.
+
+Where VB-CABLE is deployed in a professional environment (companies, institutions, organizations, public
+administrations), VB-Audio asks the distributor to buy VB-CABLE licences; Queqiao is not distributed there.
+
 ## Carried in the Windows installer: ViGEmBus
 
 The Windows installer carries the official setup of ViGEmBus 1.22.0 (github.com/nefarius/ViGEmBus), the virtual game
