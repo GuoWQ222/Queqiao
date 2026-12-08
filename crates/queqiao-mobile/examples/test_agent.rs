@@ -15,7 +15,7 @@ use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, RateControlM
 use openh264::formats::YUVSlices;
 use queqiao_account::{Account, AccountEvent, DeviceIdentity, SavedLogin};
 use queqiao_core::account::Role as AccountRole;
-use queqiao_core::protocol::{Message, VideoCodec};
+use queqiao_core::protocol::{Command, Message, VideoCodec};
 use queqiao_transport::{Addresses, Peer, PeerEvent, Role, Signaling, check_hello, hello_body};
 
 const WIDTH: usize = 640;
@@ -135,6 +135,15 @@ fn session(account: &mut Account, deadline: Instant, report: &mut String) -> Res
     let started = Instant::now();
     let (mut frames, mut inputs, mut typed, mut open) = (0u64, 0u64, String::new(), false);
     let mut keyframe = true;
+    let displays: u8 = std::env::var("QQ_TEST_DISPLAYS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let screens = |current| Message::Screens {
+        current,
+        sizes: vec![(WIDTH as u16, HEIGHT as u16); usize::from(displays)],
+    };
+    let mut display = 0;
     let mut next_frame = Instant::now();
     let ended = 'session: loop {
         if Instant::now() > deadline {
@@ -143,10 +152,28 @@ fn session(account: &mut Account, deadline: Instant, report: &mut String) -> Res
         }
         while let Some(event) = peer.try_event() {
             match event {
-                PeerEvent::ChannelOpen => open = true,
+                PeerEvent::ChannelOpen => {
+                    open = true;
+                    if displays > 1 {
+                        peer.send_data(screens(display).encode());
+                        peer.send_data(
+                            Message::InputKinds {
+                                touch: true,
+                                gamepads: 0,
+                            }
+                            .encode(),
+                        );
+                    }
+                }
                 PeerEvent::KeyframeRequested => keyframe = true,
                 PeerEvent::Closed(reason) => break 'session reason,
                 PeerEvent::Data(bytes) => match Message::decode(&bytes) {
+                    Some(Message::Command(Command::Screen(index))) if index < displays => {
+                        display = index;
+                        keyframe = true;
+                        peer.send_data(screens(display).encode());
+                        println!("test display: {}", display + 1);
+                    }
                     Some(Message::Input(_)) => inputs += 1,
                     Some(Message::TypeText(text)) => {
                         inputs += 1;
@@ -174,7 +201,7 @@ fn session(account: &mut Account, deadline: Instant, report: &mut String) -> Res
                     if (frames / 30) % 2 == 0 && row < 60 && column < 60 {
                         value = 200;
                     }
-                    y[row * WIDTH + column] = value;
+                    y[row * WIDTH + column] = if display % 2 == 0 { value } else { 255 - value };
                 }
             }
             // OpenH264's first frame is a keyframe too.

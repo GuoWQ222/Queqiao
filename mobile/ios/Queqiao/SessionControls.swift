@@ -362,6 +362,7 @@ struct GestureGuide: View {
         }
         return [
             "Two fingers - scroll, pinch to zoom",
+            "In landscape, swipe up or down on the right toolbar to switch displays",
             "Zoomed in - drag to move the picture; hold, then drag, to drag",
             "Mouse mode - move the pointer like a touchpad, tap to click, hold to drag",
         ]

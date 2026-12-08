@@ -892,6 +892,17 @@ struct SessionView: View {
             .frame(width: 68)
             .frame(maxHeight: .infinity)
             .background(Q.night.opacity(0.88).ignoresSafeArea(.container, edges: [.vertical, .trailing]))
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 10, coordinateSpace: .global).onEnded { drag in
+                    guard wide, !railHidden, engine.session.stage == "picture",
+                          let target = RailScreenSwipe.target(current: engine.currentScreen, count: engine.screenCount,
+                                                              translation: drag.translation, velocity: drag.velocity)
+                    else { return }
+                    engine.showScreen(target)
+                },
+                including: engine.screenCount > 1 && engine.session.stage == "picture" ? .all : .subviews
+            )
         } else {
             HStack(spacing: 0) {
                 Spacer(minLength: 0)

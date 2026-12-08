@@ -21,6 +21,10 @@ final class PinchTest: XCTestCase {
         // In English (the phone is in Chinese for its Pinyin keyboard: scripts/run_ios_ui_tests.sh), but for the
         // Pinyin test: the keyboard follows the app's language.
         app.launchArguments = ["-queqiaoSkipGuide"]
+        if name.contains("testLandscapeRail") {
+            app.launchArguments += ["-mode", name.contains("Mouse") ? "mouse" : "touch",
+                                    "-tabletTouch", "YES", "-railHidden", "NO", "-mouseButtons", "YES"]
+        }
         if !name.contains("Pinyin") {
             app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         }
@@ -39,6 +43,62 @@ final class PinchTest: XCTestCase {
             disconnect.tap()
             sleep(2)
         }
+    }
+
+    func testLandscapeRailInTabletTouchMode() { checkLandscapeRail(mouse: false) }
+
+    func testLandscapeRailInMouseMode() { checkLandscapeRail(mouse: true) }
+
+    private func checkLandscapeRail(mouse: Bool) {
+        let device = XCUIDevice.shared
+        let before = device.orientation
+        defer { device.orientation = before }
+        device.orientation = .landscapeLeft
+        waitForPicture()
+        let controls = app.buttons["rail_controls"]
+        let keyboard = app.buttons["rail_keyboard"]
+        if mouse { XCTAssertTrue(app.descendants(matching: .any)["mouse_left"].waitForExistence(timeout: 5)) }
+
+        func openScreens() {
+            controls.tap()
+            let tile = app.buttons["tile_screens"]
+            XCTAssertTrue(tile.waitForExistence(timeout: 5))
+            for _ in 0..<4 where !tile.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            tile.tap()
+        }
+        func selected(_ number: Int) {
+            let row = app.buttons["screen_\(number)"]
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: row)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed)
+        }
+        func swipe(from button: XCUIElement, by dy: CGFloat) {
+            let start = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
+        }
+
+        openScreens()
+        selected(1)
+        swipe(from: controls, by: 100)
+        selected(3)
+        swipe(from: keyboard, by: -75)
+        selected(1)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        controls.tap()
+        if mouse {
+            choose(["tile_view_only"])
+            XCTAssertFalse(keyboard.isEnabled)
+        }
+        openScreens()
+        swipe(from: keyboard, by: -75)
+        selected(2)
+        device.orientation = .portrait
+        let gap = (controls.frame.maxX + keyboard.frame.minX) / 2
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: gap, dy: controls.frame.midY))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -75)))
+        if !app.buttons["screen_2"].exists { openScreens() }
+        selected(2)
+        controls.tap()
     }
 
     func testPinchZoomsInEveryMode() throws {

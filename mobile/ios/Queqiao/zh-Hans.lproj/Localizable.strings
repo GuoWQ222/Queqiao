@@ -297,3 +297,4 @@
 "Queqiao may not use this phone's microphone: allow it in Settings › Queqiao › Microphone." = "鹊桥无权使用这部手机的麦克风：请在 设置 › 鹊桥 › 麦克风 中允许。";
 "This phone's microphone cannot be recorded now (another app may be using it)." = "现在无法录制这部手机的麦克风（可能有其他应用正在使用）。";
 "Your microphone was not sent: Queqiao may no longer use it. Turn it on again on the Peripherals page." = "你的麦克风没有发送：鹊桥已无权使用它。请在“外设”页面重新开启。";
+"In landscape, swipe up or down on the right toolbar to switch displays" = "横屏时，在右侧控制栏上滑切到下一块屏幕，下滑切到上一块。";
