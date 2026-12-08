@@ -4408,6 +4408,7 @@ pub(crate) fn run_session(
                                 microphone_as_default,
                             );
                             if let Some(text) = restart.as_ref().or(heard.as_ref()) {
+                                lines.push(format!("microphone: told: {text}"));
                                 status.notice(text);
                             }
                             microphone_told.extend(elsewhere);

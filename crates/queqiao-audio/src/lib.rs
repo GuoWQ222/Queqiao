@@ -437,6 +437,9 @@ pub struct PlayerStats {
     pub concealed: u64,
     /// Packets that came after their time, or were cut to keep the delay short.
     pub dropped: u64,
+    /// Times playing started again from packets that kept coming far behind (a stream that started again from an
+    /// earlier time).
+    pub started_again: u64,
     /// With the tone check on: frames with sound, and how many of them were mostly the test tone.
     pub loud_frames: u64,
     pub tone_frames: u64,
@@ -451,6 +454,43 @@ const RESYNC_GAP: u64 = 10 * FRAME as u64;
 /// More than this waiting (200 ms): the oldest packets are dropped down to `CATCH_UP`.
 const MAX_WAITING: u64 = 20 * FRAME as u64;
 const CATCH_UP: u64 = 6 * FRAME as u64;
+/// Packets this many in a row, each over `RESYNC_GAP` before the next frame to play, are a stream that started again
+/// from an earlier time: playing starts again from them. Fewer, or nearer, are late packets: left out. A sender before
+/// 2026-12-08 started its time again from 0 when its microphone was turned off and on, and str0m put the first packet
+/// after such a pause a half cycle of the RTP time ahead: playing went on from that one and every later packet was
+/// left out as late, the virtual microphone silent for the rest of the session.
+const RESTART_AFTER: u32 = 3;
+
+/// What becomes of a packet that arrives: kept to play, left out as late, or played from (all before it forgotten).
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    Keep,
+    Late,
+    StartAgain,
+}
+
+/// A packet of time `time` arriving, `next` the next frame to play (None: none played yet, or starting again), and
+/// `behind` the packets far behind in a row so far.
+fn arrival(next: Option<u64>, time: u64, behind: &mut u32) -> Arrival {
+    match next {
+        Some(next) if time < next => {
+            if time.saturating_add(RESYNC_GAP) < next {
+                *behind += 1;
+                if *behind >= RESTART_AFTER {
+                    *behind = 0;
+                    return Arrival::StartAgain;
+                }
+            } else {
+                *behind = 0;
+            }
+            Arrival::Late
+        }
+        _ => {
+            *behind = 0;
+            Arrival::Keep
+        }
+    }
+}
 
 impl Player {
     /// `device`: part of a render device's name, or None for the default. With `check_tone`, each decoded
@@ -544,6 +584,8 @@ fn play_thread(
     };
     let mut waiting: BTreeMap<u64, Arc<[u8]>> = BTreeMap::new();
     let mut pcm = vec![0f32; FRAME * CHANNELS];
+    // Packets far behind in a row (see `arrival`).
+    let mut behind = 0u32;
     while !stop.load(Ordering::Relaxed) {
         let stream = match device::Stream::render(device.as_deref()) {
             Ok(stream) => stream,
@@ -564,13 +606,23 @@ fn play_thread(
                 return;
             }
             for (packet, time) in incoming.try_iter() {
+                let arrived = arrival(next, time, &mut behind);
                 if let Ok(mut stats) = stats.lock() {
                     stats.received += 1;
                     stats.bytes += packet.len() as u64;
-                    if next.is_some_and(|next| time < next) {
-                        stats.dropped += 1;
-                        continue;
+                    match arrived {
+                        Arrival::Late => stats.dropped += 1,
+                        Arrival::StartAgain => stats.started_again += 1,
+                        Arrival::Keep => {}
                     }
+                }
+                match arrived {
+                    Arrival::Late => continue,
+                    Arrival::StartAgain => {
+                        waiting.clear();
+                        next = None;
+                    }
+                    Arrival::Keep => {}
                 }
                 waiting.insert(time, packet);
             }
@@ -781,6 +833,54 @@ mod microphone_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Packets in order are kept; a late one is left out; three in a row far behind start playing again from the third
+    /// (the stream started again from an earlier time), and one far behind among packets in order does not.
+    #[test]
+    fn a_stream_that_starts_again_earlier_is_played_again() {
+        let frame = FRAME as u64;
+        let mut behind = 0;
+        assert_eq!(arrival(None, 5 * frame, &mut behind), Arrival::Keep);
+        assert_eq!(
+            arrival(Some(6 * frame), 6 * frame, &mut behind),
+            Arrival::Keep
+        );
+        assert_eq!(
+            arrival(Some(6 * frame), 8 * frame, &mut behind),
+            Arrival::Keep
+        );
+        // Late, but near: left out, and no start again however many.
+        for _ in 0..5 {
+            assert_eq!(
+                arrival(Some(9 * frame), 4 * frame, &mut behind),
+                Arrival::Late
+            );
+        }
+        // The first packet after a pause put a half cycle ahead, the next ones back at the sender's time.
+        let ahead = (1u64 << 31) + 7 * frame;
+        let mut next = Some(ahead + frame);
+        assert_eq!(arrival(next, 8 * frame, &mut behind), Arrival::Late);
+        assert_eq!(arrival(next, 9 * frame, &mut behind), Arrival::Late);
+        assert_eq!(arrival(next, 10 * frame, &mut behind), Arrival::StartAgain);
+        next = None;
+        assert_eq!(arrival(next, 11 * frame, &mut behind), Arrival::Keep);
+        // One straggler far behind, then packets in order: it is left out and counts for nothing later.
+        next = Some(100 * frame);
+        assert_eq!(arrival(next, 20 * frame, &mut behind), Arrival::Late);
+        assert_eq!(arrival(next, 100 * frame, &mut behind), Arrival::Keep);
+        assert_eq!(
+            arrival(Some(101 * frame), 21 * frame, &mut behind),
+            Arrival::Late
+        );
+        assert_eq!(
+            arrival(Some(101 * frame), 22 * frame, &mut behind),
+            Arrival::Late
+        );
+        assert_eq!(
+            arrival(Some(101 * frame), 101 * frame, &mut behind),
+            Arrival::Keep
+        );
+    }
 
     /// A recording refused to this program (E_INVALIDARG, E_ACCESSDENIED: Kaspersky's audio device protection gave the
     /// first) is told apart from a device or a format it does not have.

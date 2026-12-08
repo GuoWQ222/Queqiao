@@ -650,6 +650,24 @@ pub(crate) fn sound_line(capture: &Capture) -> String {
     )
 }
 
+/// What the viewer's microphone did on this PC, for the log: what its player played into the virtual microphone.
+pub(crate) fn microphone_line(player: &queqiao_audio::Player) -> String {
+    let stats = player.stats();
+    format!(
+        "microphone: into {}: {} packets, {} frames played, {} made up for packets that did not come in time, {} left out late, played again from an earlier time {} times",
+        if stats.device.is_empty() {
+            "no device"
+        } else {
+            &stats.device
+        },
+        stats.received,
+        stats.played,
+        stats.concealed,
+        stats.dropped,
+        stats.started_again
+    )
+}
+
 /// Carries out a command from the viewer; returns what to tell the person controlling.
 pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
     match command {
@@ -3899,8 +3917,11 @@ fn session_with(
                         }
                     }
                     Some(Message::Command(Command::Microphone(on))) => {
+                        // A player that played already: what it did (asked again while it comes, it is made anew).
+                        if let Some((player, _)) = microphone.take() {
+                            lines.push(microphone_line(&player));
+                        }
                         let notice = if !on {
-                            microphone = None;
                             if let Some(made) = microphone_default.take() {
                                 lines.push(made.put_back());
                             }
@@ -4478,6 +4499,14 @@ fn session_with(
             privacy_check_due = false;
             if let Some(own) = duplicator.as_mut() {
                 lines.push(privacy_check(own, ui));
+            }
+        }
+        if let Some((player, _)) = &microphone {
+            for note in player.notes() {
+                lines.push(format!(
+                    "{} ms: microphone: {note}",
+                    started.elapsed().as_millis()
+                ));
             }
         }
         if let Some(capture) = &sound {
@@ -5584,6 +5613,9 @@ fn session_with(
         lines.push(format!(
             "microphone from the viewer: {microphone_packets} packets played"
         ));
+    }
+    if let Some((player, _)) = &microphone {
+        lines.push(microphone_line(player));
     }
     // The default microphone goes back however the session ended.
     drop(microphone_watch);

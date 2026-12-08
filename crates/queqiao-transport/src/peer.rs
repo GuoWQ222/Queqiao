@@ -619,6 +619,7 @@ impl Peer {
             mid,
             video_mids,
             audio_mid,
+            audio_time: AudioTime::default(),
             channel,
             events: event_sender,
             videos_waiting: videos_waiting.clone(),
@@ -1044,6 +1045,38 @@ impl TrackSender {
     /// As [`Peer::video_backlog`]: the video of every track waits in the same queue.
     pub fn video_backlog(&self) -> Duration {
         Duration::from_micros(self.sending.backlog_us.load(Ordering::Relaxed))
+    }
+}
+
+/// The time of the sound sent, as the other side gets it: never back. A sender that starts again from 0 (a microphone
+/// turned off and on: a new capture, a phone's new recording) goes on [`AudioTime::RESTART_GAP`] after the last packet
+/// sent. Sent back in time, the other side's player started from the first packet and left out every later one as
+/// late: str0m puts the first packet after a pause of 1.5 s a half cycle of the 32-bit RTP time ahead when its time is
+/// earlier, and the packets after it back where they are (found 2026-12-08: a microphone turned off and on was silent
+/// on that PC for the rest of the session).
+#[derive(Debug, Default)]
+struct AudioTime {
+    /// Added to the sender's time since it last started again.
+    offset: u64,
+    last: Option<u64>,
+}
+
+impl AudioTime {
+    /// Half a second: the other side's player takes a gap longer than 100 ms for a silence and starts again after it.
+    const RESTART_GAP: u64 = 24_000;
+
+    /// The time to send for a packet of the sender's time `time` (48 kHz units).
+    fn sent(&mut self, time: u64) -> u64 {
+        let mut sent = time.saturating_add(self.offset);
+        if let Some(last) = self.last
+            && sent <= last
+        {
+            // `time` is at most `last` here: the offset never goes below the gap.
+            self.offset = last.saturating_add(Self::RESTART_GAP) - time;
+            sent = last.saturating_add(Self::RESTART_GAP);
+        }
+        self.last = Some(sent);
+        sent
     }
 }
 
@@ -1722,6 +1755,8 @@ struct Network {
     /// agent's screens (track 1, 2, ...).
     video_mids: Vec<Mid>,
     audio_mid: Option<Mid>,
+    /// The sound sent: its time never goes back (see [`AudioTime`]).
+    audio_time: AudioTime,
     channel: Option<ChannelId>,
     streams: [Option<ChannelId>; STREAMS],
     in_flight: Arc<[InFlight; STREAMS]>,
@@ -2495,7 +2530,8 @@ impl Network {
                 let Some(pt) = writer.payload_params().next().map(|params| params.pt()) else {
                     return Ok(true);
                 };
-                let time = MediaTime::new(time_48khz, Frequency::FORTY_EIGHT_KHZ);
+                let time =
+                    MediaTime::new(self.audio_time.sent(time_48khz), Frequency::FORTY_EIGHT_KHZ);
                 writer.write(pt, now, time, data).map_err(err)?;
             }
             Command::Data(bytes) => {
@@ -3421,6 +3457,26 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    /// The sound's time goes on after a sender starts again from 0, never back; forward it stays as the sender's.
+    #[test]
+    fn audio_time_never_goes_back() {
+        let mut time = super::AudioTime::default();
+        let gap = super::AudioTime::RESTART_GAP;
+        assert_eq!(time.sent(4800), 4800);
+        assert_eq!(time.sent(5280), 5280);
+        // A silence left out: the sender's time jumps ahead, and so does the time sent.
+        assert_eq!(time.sent(96_000), 96_000);
+        // The microphone turned off and on: a new capture from 0.
+        assert_eq!(time.sent(480), 96_000 + gap);
+        assert_eq!(time.sent(960), 96_000 + gap + 480);
+        // Again, from where the new capture had come.
+        assert_eq!(time.sent(0), 96_000 + gap + 480 + gap);
+        // The same time twice is not sent twice.
+        let mut same = super::AudioTime::default();
+        assert_eq!(same.sent(480), 480);
+        assert_eq!(same.sent(480), 480 + gap);
+    }
+
     use super::offered;
 
     /// The SDP leaving this side (`offered`): never the peer-reflexive candidates the ICE agent learned (a phone's
