@@ -1931,9 +1931,8 @@ fn session_with(
     let mut microphone_packets = 0u64;
     type ToneCheck = std::thread::JoinHandle<Result<(u32, u32), String>>;
     let mut microphone_check: Option<ToneCheck> = None;
-    // The viewer's "make it that PC's default microphone" (on unless it says otherwise); once the microphone came,
-    // what making it the default changed (put back when the session ends or the viewer turns that off, not when the
-    // microphone stops), and who records while it comes.
+    // The viewer's "make it that PC's default microphone" (on unless it says otherwise); while the microphone comes,
+    // what making it the default changed (put back when it stops or the session ends), and who records.
     let mut microphone_as_default = true;
     // (Put back however the session ends: an error that leaves it early drops it.)
     let mut microphone_default: Option<crate::microphone::MadeDefault> = None;
@@ -3907,16 +3906,14 @@ fn session_with(
                         lines.push(format!(
                             "command from the viewer: the virtual microphone as the default: {on}"
                         ));
-                        if let (true, Some((_, cable))) = (on, &microphone) {
-                            if microphone_default.is_none() {
+                        if let Some((_, cable)) = &microphone {
+                            if on && microphone_default.is_none() {
                                 let (made, line) = crate::microphone::make_default(cable);
                                 microphone_default = made;
                                 lines.push(line);
+                            } else if let (false, Some(made)) = (on, microphone_default.take()) {
+                                lines.push(made.put_back());
                             }
-                        } else if let (false, Some(made)) = (on, microphone_default.take()) {
-                            // Turned off: back now, the microphone coming or not (it stays the default after the
-                            // microphone stops, until the session ends).
-                            lines.push(made.put_back());
                         }
                     }
                     Some(Message::Command(Command::Microphone(on))) => {
@@ -3925,15 +3922,8 @@ fn session_with(
                             lines.push(microphone_line(&player));
                         }
                         let notice = if !on {
-                            // The virtual microphone stays the default (silent now) until the session ends: put back
-                            // here and made the default again when the microphone comes back, it changed under the
-                            // programs recording twice, and a program that follows the default stopped recording
-                            // (found 2026-12-08: Tencent Meeting's microphone test ended at the off and on).
-                            if microphone_default.is_some() {
-                                lines.push(
-                                    "microphone: the virtual microphone stays the default microphone (silent) until the session ends"
-                                        .to_string(),
-                                );
+                            if let Some(made) = microphone_default.take() {
+                                lines.push(made.put_back());
                             }
                             if microphone_watch.take().is_some() {
                                 peer.send_data(
