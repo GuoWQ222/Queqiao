@@ -276,8 +276,11 @@ sign "$app" || fail "sign the app"
 codesign --verify --deep --strict "$app" || fail "the app's signature does not verify"
 codesign -d --entitlements - "$app" 2> /dev/null | grep -q audio-input || fail "the app lacks the microphone entitlement"
 if [ "$identity" != - ]; then
-    codesign -dr - "$app" 2> /dev/null | grep -q 'certificate leaf' || fail "the app is not signed with $identity"
-    echo "signed with $identity: $(codesign -dr - "$app" 2> /dev/null | sed -n 's/.*designated => //p')"
+    # A certificate's requirement, not the ad hoc signature's (its cdhash): "certificate leaf" from a CA's certificate
+    # (a Developer ID), "certificate root = H..." from a self-signed one, which is its own root.
+    requirement=$(codesign -dr - "$app" 2> /dev/null | sed -n 's/.*designated => //p')
+    echo "$requirement" | grep -qE 'certificate leaf|certificate root = H"' || fail "the app is not signed with $identity"
+    echo "signed with $identity: $requirement"
 fi
 
 # The package: one component (the app not relocatable: installed where the launchd jobs name it), its scripts, and
