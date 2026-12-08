@@ -1,0 +1,2 @@
+07:49:57 TURN landscape: OK
+07:50:04 TURN portrait: OK

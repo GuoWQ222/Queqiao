@@ -1,0 +1,1118 @@
+Outer window is 0x600001, inner window is 0x600002
+
+EnterNotify event, serial 16, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 514539, (638,358), root:(640,360),
+    mode NotifyNormal, detail NotifyNonlinear, same_screen YES,
+    focus YES, state 0
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548352, (637,0), root:(639,2),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548387, (637,0), root:(639,2),
+    state 0x0, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548388, (637,49), root:(639,51),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548409, (637,95), root:(639,97),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548443, (637,135), root:(639,137),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548459, (637,183), root:(639,185),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548483, (637,228), root:(639,230),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548493, (637,257), root:(639,259),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548508, (637,283), root:(639,285),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548524, (637,323), root:(639,325),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548539, (637,347), root:(639,349),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548554, (637,381), root:(639,383),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548570, (637,411), root:(639,413),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548590, (637,444), root:(639,446),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548606, (637,478), root:(639,480),
+    state 0x100, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 548606, (637,478), root:(639,480),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554166, (637,478), root:(639,480),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554166, (637,478), root:(639,480),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554576, (765,213), root:(767,215),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554642, (765,213), root:(767,215),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554642, (765,213), root:(767,215),
+    state 0x0, button 1, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 554642, (765,213), root:(767,215),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 555056, (765,213), root:(767,215),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 555056, (765,213), root:(767,215),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 555481, (893,357), root:(895,359),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 555598, (893,357), root:(895,359),
+    state 0x0, button 3, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 555598, (893,357), root:(895,359),
+    state 0x400, button 3, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 556008, (893,357), root:(895,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 556008, (893,357), root:(895,359),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 556431, (957,285), root:(959,287),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 556928, (957,285), root:(959,287),
+    state 0x0, button 3, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 556928, (957,285), root:(959,287),
+    state 0x400, button 3, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 557742, (957,285), root:(959,287),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 557742, (957,285), root:(959,287),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558161, (701,501), root:(703,503),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558207, (701,501), root:(703,503),
+    state 0x0, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558207, (724,503), root:(726,505),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558223, (732,504), root:(734,506),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558238, (740,504), root:(742,506),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558259, (748,505), root:(750,507),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558269, (755,506), root:(757,508),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558290, (763,507), root:(765,509),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558312, (771,507), root:(773,509),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558322, (778,508), root:(780,510),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558337, (786,509), root:(788,511),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558353, (794,509), root:(796,511),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558373, (801,510), root:(803,512),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558389, (809,511), root:(811,513),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558404, (816,512), root:(818,514),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558424, (824,512), root:(826,514),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558441, (832,513), root:(834,515),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558472, (842,514), root:(844,516),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558505, (847,514), root:(849,516),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558520, (854,515), root:(856,517),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558541, (863,516), root:(865,518),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558573, (873,517), root:(875,519),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558603, (877,517), root:(879,519),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558624, (885,518), root:(887,520),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558639, (894,519), root:(896,521),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558655, (901,520), root:(903,522),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558675, (909,520), root:(911,522),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558706, (919,521), root:(921,523),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558721, (923,522), root:(925,524),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558737, (932,522), root:(934,524),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558757, (939,523), root:(941,525),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558773, (947,524), root:(949,526),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558794, (954,525), root:(956,527),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558820, (965,526), root:(967,528),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558840, (970,526), root:(972,528),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558856, (977,527), root:(979,529),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558871, (985,527), root:(987,529),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558889, (993,528), root:(995,530),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558925, (1004,529), root:(1006,531),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558936, (1008,530), root:(1010,532),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558956, (1016,530), root:(1018,532),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558971, (1024,531), root:(1026,533),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 558987, (1032,532), root:(1034,534),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559007, (1039,532), root:(1041,534),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559023, (1047,533), root:(1049,535),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559039, (1054,534), root:(1056,536),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559054, (1062,535), root:(1064,537),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559090, (1073,536), root:(1075,538),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559105, (1077,536), root:(1079,538),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559121, (1085,537), root:(1087,539),
+    state 0x100, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559131, (1085,537), root:(1087,539),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559537, (1085,537), root:(1087,539),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559538, (1085,537), root:(1087,539),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 559961, (790,177), root:(792,179),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 560337, (790,177), root:(792,179),
+    state 0x0, button 4, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 560337, (790,177), root:(792,179),
+    state 0x800, button 4, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 560741, (790,177), root:(792,179),
+    state 0x0, button 4, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 560741, (790,177), root:(792,179),
+    state 0x800, button 4, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 561087, (790,177), root:(792,179),
+    state 0x0, button 4, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 561087, (790,177), root:(792,179),
+    state 0x800, button 4, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 561626, (790,177), root:(792,179),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 561626, (790,177), root:(792,179),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 562041, (790,501), root:(792,503),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 562556, (790,501), root:(792,503),
+    state 0x0, button 5, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 562556, (790,501), root:(792,503),
+    state 0x1000, button 5, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 562856, (790,501), root:(792,503),
+    state 0x0, button 5, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 562856, (790,501), root:(792,503),
+    state 0x1000, button 5, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 563186, (790,501), root:(792,503),
+    state 0x0, button 5, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 563186, (790,501), root:(792,503),
+    state 0x1000, button 5, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 563611, (790,501), root:(792,503),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 563611, (790,501), root:(792,503),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 564028, (525,357), root:(527,359),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 566663, (525,357), root:(527,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 566663, (525,357), root:(527,359),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 567142, (701,321), root:(703,323),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 567142, (701,321), root:(703,323),
+    state 0x0, button 1, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 567142, (701,321), root:(703,323),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 567560, (701,321), root:(703,323),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 567561, (701,321), root:(703,323),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 568884, (573,393), root:(575,395),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 568884, (573,393), root:(575,395),
+    state 0x0, button 3, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 568885, (573,393), root:(575,395),
+    state 0x400, button 3, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 569293, (573,393), root:(575,395),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 569293, (573,393), root:(575,395),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570620, (535,299), root:(537,301),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570620, (535,299), root:(537,301),
+    state 0x0, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570625, (539,302), root:(541,304),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570641, (543,304), root:(545,306),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570656, (547,307), root:(549,309),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570672, (551,309), root:(553,311),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570687, (555,311), root:(557,313),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570702, (560,313), root:(562,315),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570723, (564,316), root:(566,318),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570738, (568,318), root:(570,320),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570753, (572,320), root:(574,322),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570774, (576,323), root:(578,325),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570789, (580,325), root:(582,327),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570804, (584,327), root:(586,329),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570820, (588,330), root:(590,332),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570835, (592,332), root:(594,334),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570857, (596,334), root:(598,336),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570872, (600,336), root:(602,338),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570891, (605,339), root:(607,341),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570905, (609,341), root:(611,343),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570930, (613,343), root:(615,345),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570955, (617,345), root:(619,347),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570971, (621,348), root:(623,350),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 570986, (625,350), root:(627,352),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571007, (629,353), root:(631,355),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571022, (633,355), root:(635,357),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571038, (637,357), root:(639,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571053, (641,359), root:(643,361),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571074, (645,362), root:(647,364),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571089, (650,364), root:(652,366),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571104, (654,366), root:(656,368),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571120, (658,369), root:(660,371),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571135, (662,371), root:(664,373),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571156, (666,373), root:(668,375),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571171, (670,376), root:(672,378),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571187, (674,378), root:(676,380),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571207, (678,380), root:(680,382),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571223, (682,382), root:(684,384),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571238, (687,385), root:(689,387),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571254, (691,387), root:(693,389),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571274, (695,389), root:(697,391),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571290, (699,392), root:(701,394),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571305, (703,394), root:(705,396),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571320, (707,396), root:(709,398),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571344, (711,399), root:(713,401),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571374, (717,402), root:(719,404),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571390, (719,403), root:(721,405),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571405, (723,405), root:(725,407),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571421, (727,408), root:(729,410),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571441, (732,410), root:(734,412),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571457, (736,412), root:(738,414),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571478, (740,415), root:(742,417),
+    state 0x100, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571489, (740,415), root:(742,417),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571893, (740,415), root:(742,417),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 571894, (740,415), root:(742,417),
+    state 0x200, button 2, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 574044, (740,415), root:(742,417),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 574044, (740,415), root:(742,417),
+    state 0x200, button 2, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 576525, (740,415), root:(742,417),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 576525, (740,415), root:(742,417),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578040, (648,357), root:(650,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578061, (657,357), root:(659,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578091, (665,357), root:(667,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578108, (674,357), root:(676,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578139, (686,357), root:(688,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578159, (691,357), root:(693,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578191, (704,357), root:(706,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578213, (709,357), root:(711,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578239, (718,357), root:(720,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578275, (727,357), root:(729,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578295, (736,357), root:(738,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578321, (745,357), root:(747,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578346, (753,357), root:(755,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578377, (766,357), root:(768,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578393, (771,357), root:(773,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578425, (780,357), root:(782,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578457, (789,357), root:(791,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578495, (797,357), root:(799,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578521, (806,357), root:(808,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578542, (815,357), root:(817,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578575, (827,357), root:(829,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578600, (832,357), root:(834,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578622, (845,357), root:(847,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578643, (850,357), root:(852,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578673, (863,357), root:(865,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578694, (868,357), root:(870,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578724, (877,357), root:(879,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578745, (886,357), root:(888,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578775, (899,357), root:(901,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578797, (904,357), root:(906,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578822, (913,357), root:(915,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578855, (921,357), root:(923,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578892, (930,357), root:(932,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578908, (939,357), root:(941,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578943, (948,357), root:(950,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578964, (956,357), root:(958,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 578989, (965,357), root:(967,359),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 579010, (974,357), root:(976,359),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 579427, (974,357), root:(976,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 579427, (974,357), root:(976,359),
+    state 0x200, button 2, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 579910, (974,357), root:(976,359),
+    state 0x0, button 1, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 579911, (974,357), root:(976,359),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580049, (974,357), root:(976,359),
+    state 0x0, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580074, (989,357), root:(991,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580095, (1003,357), root:(1005,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580120, (1015,357), root:(1017,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580141, (1029,357), root:(1031,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580171, (1048,357), root:(1050,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580193, (1055,357), root:(1057,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580219, (1069,357), root:(1071,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580240, (1082,357), root:(1084,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580270, (1101,357), root:(1103,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580308, (1108,357), root:(1110,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580339, (1121,357), root:(1123,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580360, (1133,357), root:(1135,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580390, (1153,357), root:(1155,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580411, (1160,357), root:(1162,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580441, (1174,357), root:(1176,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580459, (1186,357), root:(1188,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580492, (1205,357), root:(1207,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580527, (1213,357), root:(1215,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580552, (1225,357), root:(1227,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580573, (1238,357), root:(1240,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580603, (1258,357), root:(1260,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580640, (1265,357), root:(1267,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580656, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580691, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580712, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580738, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580759, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580791, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580812, (1277,357), root:(1279,359),
+    state 0x100, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 580827, (1277,357), root:(1279,359),
+    state 0x100, button 1, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 581247, (1277,357), root:(1279,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 581248, (1277,357), root:(1279,359),
+    state 0x200, button 2, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 587221, (1277,357), root:(1279,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 587221, (1277,357), root:(1279,359),
+    state 0x200, button 2, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 588776, (1277,357), root:(1279,359),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 588777, (1277,357), root:(1279,359),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589177, (573,429), root:(575,431),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589182, (573,429), root:(575,431),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589228, (573,429), root:(575,431),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589228, (573,429), root:(575,431),
+    state 0x0, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589233, (573,429), root:(575,431),
+    state 0x100, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589310, (573,429), root:(575,431),
+    state 0x100, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589310, (573,429), root:(575,431),
+    state 0x100, button 1, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589315, (573,429), root:(575,431),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589715, (573,429), root:(575,431),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 589715, (573,429), root:(575,431),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590114, (829,465), root:(831,467),
+    state 0x0, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590166, (829,465), root:(831,467),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590166, (829,465), root:(831,467),
+    state 0x0, button 3, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590171, (829,465), root:(831,467),
+    state 0x400, is_hint 0, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590249, (829,465), root:(831,467),
+    state 0x400, is_hint 0, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590249, (829,465), root:(831,467),
+    state 0x400, button 3, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590249, (829,465), root:(831,467),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590650, (829,465), root:(831,467),
+    state 0x0, button 2, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 590651, (829,465), root:(831,467),
+    state 0x200, button 2, same_screen YES
+
+MotionNotify event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 600016, (637,357), root:(639,359),
+    state 0x0, is_hint 0, same_screen YES
+
+ButtonPress event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 600016, (637,357), root:(639,359),
+    state 0x0, button 1, same_screen YES
+
+ButtonRelease event, serial 25, synthetic NO, window 0x600001,
+    root 0x21f, subw 0x0, time 600017, (637,357), root:(639,359),
+    state 0x100, button 1, same_screen YES

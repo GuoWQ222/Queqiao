@@ -1,0 +1,13 @@
+
+com.queqiao.app.FilesStorageTest:.
+com.queqiao.app.RailInsetsTest:.
+com.queqiao.app.RailSwipeUiTest:.
+com.queqiao.app.SessionTest:s_glBindAttribLocation: bind attrib 0 name position
+s_glBindAttribLocation: bind attrib 1 name localCoord
+.
+
+Time: 126.129
+
+OK (4 tests)
+
+
