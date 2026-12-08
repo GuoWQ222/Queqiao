@@ -1,0 +1,16 @@
+{
+  "at": 1796715982,
+  "server": "127.0.0.1:48163",
+  "role": "serving",
+  "term": 0,
+  "agents": 1,
+  "viewers": 1,
+  "minute": {
+    "logins": 6,
+    "resumes": 0,
+    "signups": 0,
+    "refused": 0
+  },
+  "relays": [],
+  "alerts": []
+}

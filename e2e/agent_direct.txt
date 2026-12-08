@@ -1,0 +1,57 @@
+queqiao-agent 0.3.2 (protocol 1)
+without the Queqiao service: the Queqiao service is not installed or does not run
+permissions: Screen Recording granted, Accessibility granted, displays 1
+menu bar icon shown; this account's devices may control this Mac: yes; ask first: no
+clipboard shared, files accepted, command lines allowed
+keep awake: the Mac does not sleep during the session
+screen 1024x768 at 60 Hz on macOS
+captured through ScreenCaptureKit
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) at 1024x768, 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface)
+input through Quartz events
+viewer: 127.0.0.1:48044
+candidate host 127.0.0.1:51395
+gathered in 0 ms
+files: over QUIC (both sides offer it)
+video parity (FEC): on, the viewer rebuilds lost packets from it
+15 ms: ICE Checking
+pointer: shown at 0.0 s
+101 ms: ICE Completed
+101 ms: DTLS in 1150 bytes [hs1], 127.0.0.1:59617 -> 127.0.0.1:51395
+102 ms: DTLS in 409 bytes [hs1], 127.0.0.1:59617 -> 127.0.0.1:51395
+102 ms: DTLS out 719 bytes [hs2 hs11 hs12 hs13 hs14], 127.0.0.1:51395 -> 127.0.0.1:59617
+103 ms: DTLS in 623 bytes [hs11 hs16 hs15 ccs enc22], 127.0.0.1:59617 -> 127.0.0.1:51395
+104 ms: DTLS out 634 bytes [hs4 ccs enc22], 127.0.0.1:51395 -> 127.0.0.1:59617
+path after 114 ms: direct to 127.0.0.1:59617 (from 127.0.0.1:51395)
+touch taken; game controllers: game controllers are not played on this system yet
+command from the viewer: picture: H.264 (VideoToolbox H.264 4:2:0 (hardware, low-latency))
+150 ms: files: QUIC connected
+150 ms: sound from: the Mac's sound
+1037 ms: path round trip (STUN), shortest so far: 0.4 ms
+1037 ms: video out: 84 packets, 0 NACKs and 0 PLIs received; parity 5 %: 4 for 81 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+1417 ms: control channel: data again after 1263 ms
+6018 ms: video out: 352 packets, 0 NACKs and 1 PLIs received, 0 lost by the other side's count; parity 5 %: 19 for 347 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+7021 ms: path round trip (STUN), shortest so far: 0.3 ms
+11026 ms: video out: 542 packets, 0 NACKs and 1 PLIs received, 0 lost by the other side's count; parity 5 %: 28 for 541 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+16025 ms: path round trip (STUN), shortest so far: 0.2 ms
+16025 ms: video out: 768 packets, 0 NACKs and 1 PLIs received, 0 lost by the other side's count; parity 5 %: 39 for 763 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+connected after 104 ms
+19.3 s: 807 screen changes, 798 frames sent (2 keyframes, 0.30 MB, 0.1 Mbit/s), 1 keyframe requests
+screen change -> sent, ms: median 6.71, p95 15.19, max 154.07 (n=797)
+a frame's time, ms: waiting for the screen to change median 10.77, p95 16.63, max 22.57 (n=807); encoding (conversion, encoder, output) median 6.32, p95 12.33, max 116.58 (n=798); between frames median 17.68, p95 48.03, max 330.02 (n=797)
+screen changes in each captured frame (more than 1: the others were not captured on their own): 1: 805, 2: 0, 3 or more: 2
+encoder at the end: VideoToolbox H.264 4:2:0 (hardware, low-latency) at 1024x768; convert: none (the encoder takes the captured surface)
+clipboard: 1 received, 1 sent; test text from the other side received: yes
+clipboard images: 3 received, 3 sent; test image from the other side received: yes
+sound: from the Mac's sound: 0 packets (0 kB) sent, 1916 silent frames left out
+pointer: 128 shapes sent
+bitrate course, every second (estimate/encoder/sent Mbit/s@frames, K a keyframe): 3.6/3.1/0.6@33K 3.6/3.2/0.5@36K 4.3/3.6/0.1@49 6.0/4.4/0.1@47 6.0/4.7/0.1@42 7.7/4.4/0.1@39 7.7/4.9/0.1@44 7.7/4.7/0.1@39 7.7/5.1/0.0@24 7.7/4.7/0.1@46 7.1/4.7/0.1@35 7.1/4.9/0.1@43 7.1/5.0/0.1@49 7.3/4.5/0.1@45 6.7/5.2/0.1@46 6.7/4.4/0.1@44 6.7/4.7/0.1@43 6.5/4.6/0.1@41
+frame size, kB: median 0.19, p95 0.81, max 22.37 (n=798); keyframes, kB: 12 22
+bitrate: started at 2.1, lowest 2.1, last 6.6, highest allowed 4.7 Mbit/s; 28 changes
+frame-rate fit: the encoder (made for 60 fps) given up to 3.00 times its share, for the frames it really made
+estimate: started again 0 times after falling while little was sent, 0 times after falling while sending with the round trip steady, and 0 times at a change of path (0 undone: the link had narrowed); str0m's probes toward 4.7 Mbit/s at the end
+sharp pictures: the estimate started again from what the link carried 0 times (held nothing at the end); 0 keyframes of the still screen after motion (each only once the link carried it within 250 ms); 0 frames of the still picture again to sharpen it
+narrow link: 0 frames held back while the send queue was full (one made then would have waited over 60 ms); 0 keyframe requests answered by the keyframe still on its way, 0 waited for 600 ms after the last keyframe; 0 keyframes made at a lower bitrate to go within 250 ms
+first picture: sent 164 ms after connecting (the viewer's codec choice came); bandwidth estimates in the first 5 s (ms: Mbit/s): 104: 2.4, 209: 3.6, 3013: 4.3, 3167: 6.0
+input: 7 events, 0 refused; 0 pointer moves left out (a later one waiting)
+ended: time is up
+RESULT PASS

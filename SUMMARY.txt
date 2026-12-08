@@ -1,0 +1,12 @@
+run 81 of 99fa8b5063411bc9c297d95ba738cdc8cc586ec6
+check: success
+package: success (MACOS_PKG_PASS)
+e2e: success (MACOS_E2E_PASS)
+viewer by address: MACOS_VIEWER_PASS
+probes: success
+  media: MEDIA_PROBES_PASS
+  input: MAC_INPUT_PASS
+  sound: MAC_SOUND_PASS
+  microphone: a virtual cable: true
+  sound (with the feed): MAC_SOUND_PASS
+  viewer: MACOS_VIEWER_SMOKE_PASS

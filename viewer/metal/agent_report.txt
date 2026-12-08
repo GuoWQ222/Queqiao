@@ -1,0 +1,5 @@
+session: yes
+frames sent: 448
+input events: 0
+typed: 
+ended: the viewer left

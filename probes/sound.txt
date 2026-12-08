@@ -1,0 +1,10 @@
+outputs: ["Apple Virtual Sound Device", "Null Audio Device"]
+default output muted (it was muted before: false); put back: Ok(true)
+default output: Apple Virtual Sound Device (running somewhere: Some(0), rate Some(48000.0) Hz)
+  capture: 4 pictures, 155 sound buffers, 148800 frames taken (142968 not silent), format Some("48000 Hz, 2 channels, 32 bits, flags 0x29"), read through Some("its buffer list"), last not taken: None, stopped: None, own sound in it: true
+this process's tone into the default output: the output asked for 154112 frames; the tone heard
+  capture: 4 pictures, 150 sound buffers, 144000 frames taken (133334 not silent), format Some("48000 Hz, 2 channels, 32 bits, flags 0x29"), read through Some("its buffer list"), last not taken: None, stopped: None, own sound in it: false
+afplay's tone into the default output: the output asked for 0 frames; the tone heard
+sound from: the Mac's sound
+session capture from "the Mac's sound" (tone from this process into the default output): 387 packets, 3 silent frames
+MAC_SOUND_PASS

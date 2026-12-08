@@ -1,0 +1,54 @@
+event: {"logged_in":{"created":false,"device":"3c1946f71fc051d53c51b9f795d3db1b","route":"not a public address: as the routes say; as the routes say: from 127.0.0.1","user":"tester"}}
+event: {"devices":[{"controllable":true,"controlled_by":"","id":"3355ac33149bf571540bbf4a4f92d8dd","name":"iad20-eo1213-4f879fda-f453-42fd-b38a-a2f649ec9b45-B272C3C6BA77","online":true},{"controllable":false,"controlled_by":"","id":"3c1946f71fc051d53c51b9f795d3db1b","name":"core probe","online":true}]}
+event: {"session":{"device":"3355ac33149bf571540bbf4a4f92d8dd","state":"connecting"}}
+net: ICE Checking
+net: ICE Completed
+net: DTLS out 1150 bytes [hs1], 127.0.0.1:52914 -> 127.0.0.1:62244
+net: DTLS out 409 bytes [hs1], 127.0.0.1:52914 -> 127.0.0.1:62244
+event: {"transfers":[]}
+net: DTLS in 717 bytes [hs2 hs11 hs12 hs13 hs14], 127.0.0.1:62244 -> 127.0.0.1:52914
+net: DTLS out 623 bytes [hs11 hs16 hs15 ccs enc22], 127.0.0.1:52914 -> 127.0.0.1:62244
+net: DTLS in 634 bytes [hs4 ccs enc22], 127.0.0.1:62244 -> 127.0.0.1:52914
+net: DTLS out 77 bytes [enc23], 127.0.0.1:52914 -> 127.0.0.1:62244
+event: {"session":{"after_ms":1669,"device":"3355ac33149bf571540bbf4a4f92d8dd","state":"connected"}}
+event: {"session":{"metered":null,"network":"","path":"direct to 127.0.0.1:62244 (from 127.0.0.1:52914)","relay":"","relay_zh":"","relayed":false,"state":"path","transport":"UDP"}}
+event: {"devices":[{"controllable":true,"controlled_by":"core probe","id":"3355ac33149bf571540bbf4a4f92d8dd","name":"iad20-eo1213-4f879fda-f453-42fd-b38a-a2f649ec9b45-B272C3C6BA77","online":true},{"controllable":false,"controlled_by":"","id":"3c1946f71fc051d53c51b9f795d3db1b","name":"core probe","online":true}]}
+event: {"pointer":{"argb":"AAAAAAAAAAAAAAABAAAAAQAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAMAAAAFAAAABAAAAAIAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAADAAAAC/////9VVVVfAAAACQAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAcAAAAZ//////////9CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACQAAACP/////Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAKAAAAJ/////8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAoAAAAo/////wAAAP8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACgAAACj/////AAAA/wAAAP8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAKAAAAKP////8AAAD/AAAA/wAAAP8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAoAAAAo/////wAAAP8AAAD/AAAA/wAAAP8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAAAAAABAAAACgAAACj/////AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/Nzc3//7+/v5CQkJUAAAACgAAAAMAAAABAAAAAAAAAAEAAAAKAAAAKP////8AAAD/AAAA/wAAAP8AAAD/AAAA/wAAAP8AAAD/Nzc3//7+/v5DQ0NTAAAACAAAAAIAAAAAAAAAAQAAAAoAAAAo/v7+/gAAAP8AAAD/Nzc3/wAAAP83Nzf//v7+/v7+/v7+/v7+/v7+/v7+/v4AAAARAAAABAAAAAEAAAABAAAACgAAACj+/v7+AAAA/zc3N/+zs7PUNzc3/wAAAP+JiYngeXl5qwAAAFsAAABIAAAALwAAABMAAAAFAAAAAQAAAAEAAAAKAAAAKP7+/v43Nzf//v7+/nl5ea2Hh4ffAAAA/zc3N//+/v7+AAAAPAAAACgAAAAZAAAACwAAAAMAAAABAAAAAQAAAAoAAAAn/v7+/v7+/v4AAABaAAAAVf7+/v43Nzf/AAAA/4eHh9l0dHSLAAAAFQAAAAkAAAADAAAAAQAAAAAAAAABAAAACQAAACL+/v7+AAAASAAAADgAAAA4eHh4nYiIiN4AAAD/Nzc3/7CwsL8AAAAWAAAABQAAAAEAAAAAAAAAAAAAAAEAAAAHAAAAGAAAACsAAAAnAAAAGQAAAB4AAAA8/v7+/jc3N/8AAAD//v7+/gAAABwAAAAHAAAAAQAAAAAAAAAAAAAAAQAAAAMAAAAKAAAAEgAAAA4AAAAIAAAADwAAACh3d3eb/v7+/v7+/v52dnaWAAAAHQAAAAcAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAMAAAAEAAAAAwAAAAIAAAAGAAAAFwAAADIAAABIAAAARwAAADEAAAAUAAAABQAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAIAAAAJAAAAFQAAAB8AAAAfAAAAFQAAAAkAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAIAAAAFAAAACAAAAAgAAAAFAAAAAgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAABAAAAAQAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAA==","height":23,"hot_x":4,"hot_y":4,"width":17}}
+net: files: QUIC connected
+event: {"pointer_visible":true}
+event: {"screens":{"current":0,"sizes":[[1024,768]]}}
+event: {"input_kinds":{"gamepads":0,"touch":true}}
+event: {"notice":"picture: H.264 (VideoToolbox H.264 4:2:0 (hardware, low-latency))"}
+event: {"session":{"after_ms":1995,"state":"picture"}}
+net: path round trip (STUN), shortest so far: 0.3 ms
+event: {"stats":{"agent_ms":108.6,"fps":3.0,"loss":0.0,"mb_total":0.0,"mbps":0.05,"relayed":false,"rtt_ms":null}}
+net: video in: 342 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 1 came, 0 packets rebuilt, 0 groups not completed from it
+event: {"listing":{"entries":[{"kind":"file","label":"report.bin","modified":1796715927,"name":"report.bin","path":"/tmp/macos_results/e2e/pc_share/report.bin","size":2000000}],"error":"","parent":"/tmp/macos_results/e2e","path":"/tmp/macos_results/e2e/pc_share"}}
+event: {"stats":{"agent_ms":21.6,"fps":8.9,"loss":0.0,"mb_total":0.0,"mbps":0.17,"relayed":false,"rtt_ms":19.0}}
+event: {"pointer":{"argb":"ioqKivPz8/PDw8PDY2NjYwAAAABjY2Njw8PDw/Pz8/OKioqK8/Pz8wwMDP88PDz/nJyc/8zMzMycnJz/PDw8/wwMDP/z8/PzioqKivn5+f+xsbH/Gxsb/zMzM/8bGxv/sbGx//b29v+KioqKAAAAAAYGBgZ7e3t7xsbG/wAAAP/Gxsb/e3t7ewkJCQkAAAAAAAAAAAAAAAADAwMD/Pz8/wAAAP/8/Pz/AwMDAwAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAP//////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAP//////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAP//////AAAAAAAAAAAAAAAAAAAAAAAAAACWlpaW/////wAAAP//////lpaWlgAAAAAAAAAAAAAAAAAAAAD/////AAAA/wAAAP8AAAD//////wAAAAAAAAAAAAAAAAAAAACWlpaW/////wAAAP//////lpaWlgAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAP//////AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/////wAAAP//////AAAAAAAAAAAAAAAAAAAAAAAAAAADAwMD/Pz8/wAAAP/8/Pz/AwMDAwAAAAAAAAAAAAAAAAMDAwN7e3t7ycnJ/wAAAP/Jycn/e3t7ewMDAwMAAAAAkJCQkPz8/P+0tLT/Gxsb/zAwMP8bGxv/tLS0//z8/P+QkJCQ+fn5+QYGBv88PDz/nJyc/8/Pz8+cnJz/PDw8/wYGBv/5+fn5kJCQkPn5+fnDw8PDY2NjYwAAAABjY2Njw8PDw/n5+fmQkJCQ","height":18,"hot_x":4,"hot_y":9,"width":9}}
+event: {"transfers":[{"arrived":null,"bytes":3000000,"bytes_done":3000000,"can_pause":true,"files":1,"files_done":0,"from":"phone_upload.bin","id":1,"name":"phone_upload.bin","reason":"","sending":true,"state":"going","to":""},{"arrived":null,"bytes":0,"bytes_done":0,"can_pause":true,"files":0,"files_done":0,"from":"/tmp/macos_results/e2e/pc_share/report.bin","id":3,"name":"report.bin","reason":"","sending":false,"state":"waiting","to":"/tmp/macos_results/e2e/probe_received"}]}
+event: {"transfers":[{"arrived":null,"bytes":3000000,"bytes_done":3000000,"can_pause":true,"files":1,"files_done":1,"from":"phone_upload.bin","id":1,"name":"phone_upload.bin","reason":"","sending":true,"state":"done","to":""},{"arrived":null,"bytes":2000000,"bytes_done":0,"can_pause":true,"files":1,"files_done":0,"from":"/tmp/macos_results/e2e/pc_share/report.bin","id":3,"name":"report.bin","reason":"","sending":false,"state":"waiting","to":"/tmp/macos_results/e2e/probe_received"}]}
+event: {"transfers":[{"arrived":null,"bytes":3000000,"bytes_done":3000000,"can_pause":true,"files":1,"files_done":1,"from":"phone_upload.bin","id":1,"name":"phone_upload.bin","reason":"","sending":true,"state":"done","to":""},{"arrived":"/tmp/macos_results/e2e/probe_received/report.bin","bytes":2000000,"bytes_done":2000000,"can_pause":true,"files":1,"files_done":1,"from":"/tmp/macos_results/e2e/pc_share/report.bin","id":3,"name":"report.bin","reason":"","sending":false,"state":"done","to":"/tmp/macos_results/e2e/probe_received"}]}
+event: {"stats":{"agent_ms":20.7,"fps":35.0,"loss":0.0,"mb_total":0.0,"mbps":0.16,"relayed":false,"rtt_ms":15.3}}
+probe: fingers on that PC's screen
+event: {"stats":{"agent_ms":21.1,"fps":11.0,"loss":0.0,"mb_total":0.1,"mbps":0.02,"relayed":false,"rtt_ms":10.2}}
+event: {"stats":{"agent_ms":7.6,"fps":12.0,"loss":0.0,"mb_total":0.1,"mbps":0.02,"relayed":false,"rtt_ms":7.0}}
+event: {"stats":{"agent_ms":8.7,"fps":12.0,"loss":0.0,"mb_total":0.1,"mbps":0.02,"relayed":false,"rtt_ms":6.1}}
+net: video in: 812 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 5 came, 0 packets rebuilt, 0 groups not completed from it
+event: {"stats":{"agent_ms":null,"fps":0.0,"loss":0.0,"mb_total":0.1,"mbps":0.0,"relayed":false,"rtt_ms":24.4}}
+net: control channel: data again after 1011 ms
+event: {"stats":{"agent_ms":null,"fps":0.0,"loss":0.0,"mb_total":0.1,"mbps":0.0,"relayed":false,"rtt_ms":10.1}}
+event: {"stats":{"agent_ms":8.6,"fps":5.0,"loss":0.0,"mb_total":0.1,"mbps":0.2,"relayed":false,"rtt_ms":9.8}}
+event: {"stats":{"agent_ms":10.5,"fps":8.9,"loss":0.0,"mb_total":0.1,"mbps":0.01,"relayed":false,"rtt_ms":10.3}}
+event: {"stats":{"agent_ms":7.8,"fps":6.0,"loss":0.0,"mb_total":0.1,"mbps":0.01,"relayed":false,"rtt_ms":6.3}}
+net: video in: 1336 packets, 0 NACKs and 0 PLIs sent, loss 0.0 %; parity: 9 came, 0 packets rebuilt, 0 groups not completed from it
+event: {"stats":{"agent_ms":6.9,"fps":10.0,"loss":0.0,"mb_total":0.1,"mbps":0.01,"relayed":false,"rtt_ms":17.5}}
+event: {"stats":{"agent_ms":12.2,"fps":8.0,"loss":0.0,"mb_total":0.1,"mbps":0.01,"relayed":false,"rtt_ms":16.0}}
+event: {"stats":{"agent_ms":9.2,"fps":12.0,"loss":0.0,"mb_total":0.1,"mbps":0.01,"relayed":false,"rtt_ms":12.9}}
+event: {"transfers":[]}
+event: {"session":{"device":"3355ac33149bf571540bbf4a4f92d8dd","files_cut_off":false,"frames":133,"frames_dropped":0,"seconds":15,"state":"ended","why":"ended by the person"}}
+133 frames (0.09 MB), 2 keyframes, 0 sound packets
+13 seconds of figures with a round trip
+files: sent "phone_upload.bin" (3000000 bytes), fetched "report.bin" (2000000 bytes)
+paused 2500 ms: 0 frames meanwhile, a keyframe 11 ms after coming back
+CORE_PROBE_PASS frames=133 keyframes=2 audio=0

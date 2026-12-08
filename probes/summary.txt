@@ -1,0 +1,6 @@
+media: MEDIA_PROBES_PASS
+input: MAC_INPUT_PASS
+sound: MAC_SOUND_PASS
+microphone: a virtual cable: true
+sound (with the feed): MAC_SOUND_PASS
+viewer: MACOS_VIEWER_SMOKE_PASS

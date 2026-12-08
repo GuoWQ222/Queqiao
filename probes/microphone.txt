@@ -1,0 +1,7 @@
+/tmp/macos_driver/QueqiaoMicrophone.driver: replacing existing signature
+/tmp/macos_driver/QueqiaoMicrophone.driver
+virtual microphone: speaker "QueqiaoMicrophoneFeed", microphone "Queqiao Microphone"
+nothing played: Ok((0, 0)) (frames with sound, frames of the tone)
+the tone playing into the speaker: Ok((196, 194))
+heard: 190464 samples; channel 0: rms 0.1763, strongest 1000 Hz, the tone's share of that 1.00; channel 1: rms 0.1763, strongest 1000 Hz, the tone's share of that 1.00
+a virtual cable: true

@@ -1,0 +1,77 @@
+queqiao-agent 0.3.2 (protocol 1)
+without the Queqiao service: the Queqiao service is not installed or does not run
+permissions: Screen Recording granted, Accessibility granted, displays 1
+menu bar icon shown; this account's devices may control this Mac: yes; ask first: no
+clipboard shared, files accepted, command lines allowed
+logged in as tester at 127.0.0.1:47847 (route: not a public address: as the routes say; as the routes say: from 127.0.0.1); this device: iad20-eo1213-4f879fda-f453-42fd-b38a-a2f649ec9b45-B272C3C6BA77 (3355ac33149bf571540bbf4a4f92d8dd); 1 devices on the account
+notification: a new device, core probe
+session 1: viewer core probe (3c1946f71fc051d53c51b9f795d3db1b)
+keep awake: the Mac does not sleep during the session
+screen 1024x768 at 60 Hz on macOS
+captured through ScreenCaptureKit
+encoder: VideoToolbox H.264 4:2:0 (hardware, low-latency) (hardware) at 1024x768, 60 fps, 4.7 Mbit/s; convert: none (the encoder takes the captured surface)
+input through Quartz events
+viewer: core probe
+candidate host 127.0.0.1:62244
+gathered in 0 ms
+files: over QUIC (both sides offer it)
+video parity (FEC): on, the viewer rebuilds lost packets from it
+83 ms: ICE Checking
+pointer: shown at 0.1 s
+99 ms: ICE Completed
+99 ms: DTLS in 1150 bytes [hs1], 127.0.0.1:52914 -> 127.0.0.1:62244
+100 ms: DTLS in 409 bytes [hs1], 127.0.0.1:52914 -> 127.0.0.1:62244
+137 ms: DTLS out 717 bytes [hs2 hs11 hs12 hs13 hs14], 127.0.0.1:62244 -> 127.0.0.1:52914
+138 ms: DTLS in 623 bytes [hs11 hs16 hs15 ccs enc22], 127.0.0.1:52914 -> 127.0.0.1:62244
+171 ms: DTLS out 634 bytes [hs4 ccs enc22], 127.0.0.1:62244 -> 127.0.0.1:52914
+path after 186 ms: direct to 127.0.0.1:52914 (from 127.0.0.1:62244)
+touch taken; game controllers: game controllers are not played on this system yet
+286 ms: sound from: the Mac's sound
+command from the viewer: picture: H.264 (VideoToolbox H.264 4:2:0 (hardware, low-latency))
+407 ms: files: QUIC connected
+1085 ms: path round trip (STUN), shortest so far: 0.6 ms
+2117 ms: path round trip (STUN), shortest so far: 0.4 ms
+2117 ms: video out: 34 packets, 0 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 1 for 31 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+file data received: MB each second: 3.0; pauses of 150 ms or more: 0 (longest 0 ms, 0.0 s in all); kB each 100 ms (first 30 s): 3000
+file received: /tmp/macos_results/e2e/home/Downloads/Queqiao/phone_upload.bin (3000000 bytes, SHA-256 checked) after 2.2 s
+file data sent: MB each second: 2.0; pauses of 150 ms or more: 0 (longest 0 ms, 0.0 s in all); kB each 100 ms (first 30 s): 2000
+file sent: report.bin (2000000 bytes, checked by the viewer) after 2.3 s
+6393 ms: the viewer's app left its screen: no pictures until it is back
+the viewer turned this PC's sound off
+7079 ms: path round trip (STUN), shortest so far: 0.4 ms
+7079 ms: video out: 113 packets, 0 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 5 for 112 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+8133 ms: control channel: data again after 1011 ms
+8935 ms: the viewer's app is on its screen again: a keyframe now
+the viewer turned this PC's sound on
+9063 ms: sound from: the Mac's sound
+10149 ms: control channel: data again after 1006 ms
+11159 ms: control channel: data again after 1003 ms
+12097 ms: video out: 164 packets, 0 NACKs and 0 PLIs received, 0 lost by the other side's count; parity 5 %: 9 for 163 packets (0 of them left out while the link was full, 0 kept then for keyframes)
+12159 ms: control channel: data again after 1004 ms
+13085 ms: path round trip (STUN), shortest so far: 0.3 ms
+13167 ms: control channel: data again after 1004 ms
+14161 ms: control channel: data again after 1003 ms
+the viewer's app left its screen 1 times (no pictures meanwhile)
+connected after 171 ms
+14.4 s: 151 screen changes, 135 frames sent (2 keyframes, 0.09 MB, 0.0 Mbit/s), 0 keyframe requests
+screen change -> sent, ms: median 7.73, p95 58.46, max 213.61 (n=123)
+a frame's time, ms: waiting for the screen to change median 9.30, p95 19.02, max 24.09 (n=151); encoding (conversion, encoder, output) median 6.76, p95 19.53, max 189.46 (n=136); between frames median 41.97, p95 413.44, max 2832.91 (n=135)
+screen changes in each captured frame (more than 1: the others were not captured on their own): 1: 148, 2: 1, 3 or more: 2
+encoder at the end: VideoToolbox H.264 4:2:0 (hardware, low-latency) at 1024x768; convert: none (the encoder takes the captured surface)
+clipboard: 0 received, 0 sent; test text from the other side received: no
+clipboard images: 0 received, 0 sent; test image from the other side received: no
+sound: from the Mac's sound: 0 packets (0 kB) sent, 612 silent frames left out
+sound: from the Mac's sound: 0 packets (0 kB) sent, 538 silent frames left out
+pointer: 2 shapes sent
+bitrate course, every second (estimate/encoder/sent Mbit/s@frames, K a keyframe): 1.5/1.3/0.1@3K 1.5/1.3/0.2@10 1.1/1.3/0.1@34 4.4/3.7/0.0@11 4.4/3.7/0.0@12 4.4/3.7/0.0@12 6.1/4.5/0.0@0 6.1/4.5/0.0@0 6.1/1.6/0.2@5K 6.1/4.7/0.0@9 6.1/4.7/0.0@7 7.6/4.7/0.0@9 7.6/4.7/0.0@8 7.6/4.7/0.0@12
+frame size, kB: median 0.16, p95 2.49, max 23.16 (n=135); keyframes, kB: 7 23
+bitrate: started at 2.1, lowest 1.4, last 14.2, highest allowed 4.7 Mbit/s; 10 changes
+frame-rate fit: the encoder (made for 60 fps) given up to 3.00 times its share, for the frames it really made
+estimate: started again 0 times after falling while little was sent, 0 times after falling while sending with the round trip steady, and 0 times at a change of path (0 undone: the link had narrowed); str0m's probes toward 4.7 Mbit/s at the end
+sharp pictures: the estimate started again from what the link carried 0 times (held nothing at the end); 0 keyframes of the still screen after motion (each only once the link carried it within 250 ms); 11 frames of the still picture again to sharpen it
+narrow link: 0 frames held back while the send queue was full (one made then would have waited over 60 ms); 0 keyframe requests answered by the keyframe still on its way, 0 waited for 600 ms after the last keyframe; 0 keyframes made at a lower bitrate to go within 250 ms
+first picture: sent 326 ms after connecting (the viewer's codec choice came); bandwidth estimates in the first 5 s (ms: Mbit/s): 171: 2.4, 407: 1.6, 498: 1.5, 3087: 1.1, 3399: 1.3, 3452: 2.5, 3505: 3.4, 3552: 4.4
+input: 43 events, 0 refused; 0 pointer moves left out (a later one waiting)
+ended: the viewer left
+1 sessions
+RESULT PASS

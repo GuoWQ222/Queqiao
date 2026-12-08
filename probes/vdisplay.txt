@@ -1,0 +1,23 @@
+error[E0308]: mismatched types
+   --> crates/queqiao-vdisplay/examples/mac_vdisplay_probe.rs:272:34
+    |
+272 |                         taken == wanted && now.is_some_and(|m| m.pixels == (1920, 1080)),
+    |                         -----    ^^^^^^ expected `(u16, (u32, u32))`, found `u16`
+    |                         |
+    |                         expected because this is `(u16, (u32, u32))`
+    |
+    = note: expected tuple `(u16, (u32, u32))`
+                found type `u16`
+
+error[E0277]: `(u16, (u32, u32))` doesn't implement `std::fmt::Display`
+   --> crates/queqiao-vdisplay/examples/mac_vdisplay_probe.rs:273:39
+    |
+273 |                         format!("took {taken} %, mode now {now:?}"),
+    |                                       ^^^^^^^ `(u16, (u32, u32))` cannot be formatted with the default formatter
+    |
+    = help: the trait `std::fmt::Display` is not implemented for `(u16, (u32, u32))`
+    = note: in format strings you may be able to use `{:?}` (or `{:#?}` for pretty-print) instead
+
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
+error: could not compile `queqiao-vdisplay` (example "mac_vdisplay_probe") due to 2 previous errors

@@ -1,0 +1,8 @@
+online as mac-test-metal
+[OpenH264] this = 0x0x600003f96250, Warning:ParamValidation(), AdaptiveQuant(1) is not supported yet for screen content, auto turned off
+[OpenH264] this = 0x0x600003f96250, Warning:ParamValidation(), BackgroundDetection(1) is not supported yet for screen content, auto turned off
+session: yes
+frames sent: 448
+input events: 0
+typed: 
+ended: the viewer left

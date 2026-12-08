@@ -1,0 +1,59 @@
+ready 512 384
+mouse move for another app at 511 383 from the top left (pointer now 511 384 from the bottom left)
+mouse left down for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) clicks 1 window "Queqiao test window"
+click 511 384
+mouse wheel for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) window "Queqiao test window"
+wheel -3.0 precise false phase 0
+key 12
+text q
+key 0
+text qt
+key 0
+text qty
+key 0
+text qtyp
+key 0
+text qtype
+key 0
+text qtyped
+key 0
+text qtyped 
+key 0
+text qtyped 中
+key 0
+text qtyped 中文
+key 0
+text qtyped 中文 
+key 0
+text qtyped 中文 é
+key 36
+text qtyped 中文 é\n
+mouse move for this app at 460 306 from the top left (pointer now 460 461 from the bottom left) window "Queqiao test window"
+mouse move for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 15.0 precise true phase 1
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 31.0 precise true phase 4
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 15.0 precise true phase 4
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 46.0 precise true phase 4
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 46.0 precise true phase 4
+mouse wheel for this app at 511 322 from the top left (pointer now 511 445 from the bottom left) window "Queqiao test window"
+wheel 0.0 precise true phase 8
+mouse move for this app at 511 383 from the top left (pointer now 511 384 from the bottom left) window "Queqiao test window"
+magnify 0.19987793266773224 phase 1
+magnify 0.1665818989276886 phase 4
+magnify 0.37908071279525757 phase 4
+magnify 0.27429965138435364 phase 4
+magnify 0.14826758205890656 phase 4
+magnify 0.0 phase 8
+mouse move for this app at 409 383 from the top left (pointer now 409 384 from the bottom left) window "Queqiao test window"
+rotate 15.821952 phase 1
+rotate 5.097999 phase 4
+rotate 4.969401 phase 4
+rotate 4.8066115 phase 4
+rotate 9.102509 phase 4
+rotate 8.412607 phase 4
+rotate 0.0 phase 8
