@@ -3,51 +3,95 @@
 //! it ends, they go back to how the person left them, or stay muted the way the person's own volume control undoes when
 //! the viewer asked (`Command::RestoreSpeakersAfter(false)`). Before 2026-12-08 a session that an error ended early (a
 //! capture that failed, a display mode refused) skipped that and left them muted.
+//!
+//! An output Queqiao muted is noted in the data folder (`speakers_left_muted.txt`, by [`queqiao_audio::output_key`])
+//! until Queqiao puts it back: a later session that finds it still muted counts that mute as Queqiao's, not the
+//! person's, so its unmute (or end) plays the speakers again. Before 2026-12-08 it counted as the person's: a viewer
+//! that had asked them to stay muted after a session and unmuted them in the next heard nothing, and neither did that
+//! PC (a user's report; the capture follows the speakers back, whose loopback is silence while muted).
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// The note's file in the data folder: one output's key a line.
+const NOTE: &str = "speakers_left_muted.txt";
+
+/// One session at a time reads and writes the note.
+static NOTE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The sound system's calls: a stand-in in the tests.
 struct Calls {
     set_mute: fn(Option<&str>, bool) -> Result<bool, String>,
     restore_mute: fn(Option<&str>, bool) -> Result<(), String>,
     leave_muted: fn(Option<&str>) -> Result<(), String>,
+    output_key: fn(Option<&str>) -> Result<String, String>,
 }
 
 const SYSTEM: Calls = Calls {
     set_mute: queqiao_audio::set_mute,
     restore_mute: queqiao_audio::restore_mute,
     leave_muted: queqiao_audio::leave_muted,
+    output_key: queqiao_audio::output_key,
 };
 
 /// The speakers as this session left them so far: what [`MutedSpeakers::end`] does when the session ends, or, when it
 /// ends another way (an error leaves it early), the drop.
 pub(crate) struct MutedSpeakers {
     device: Option<String>,
-    /// Whether they were muted before this session first muted them: `Some` while its mute lasts.
+    /// Whether they were muted by the person before this session first muted them: `Some` while its mute lasts.
     before: Option<bool>,
+    /// The output's key while it is muted by Queqiao and noted so.
+    noted: Option<String>,
     /// Put back when the session ends (the viewer's "restore that PC's sound settings when the session ends", on unless
     /// it says otherwise); off, they stay muted after it.
     pub(crate) restore_after: bool,
+    /// The note's file (None: no data folder, nothing noted).
+    note: Option<PathBuf>,
     calls: &'static Calls,
 }
 
 impl MutedSpeakers {
     /// The speakers of `device` (None: the default), not muted by this session yet.
     pub(crate) fn new(device: Option<String>) -> Self {
-        Self::with(device, &SYSTEM)
+        let note = queqiao_core::config_folder()
+            .ok()
+            .map(|folder| folder.join(NOTE));
+        Self::with(device, note, &SYSTEM)
     }
 
-    fn with(device: Option<String>, calls: &'static Calls) -> Self {
+    fn with(device: Option<String>, note: Option<PathBuf>, calls: &'static Calls) -> Self {
         MutedSpeakers {
             device,
             before: None,
+            noted: None,
             restore_after: true,
+            note,
             calls,
         }
     }
 
-    /// Mutes them (the viewer asked): the first mute's "muted before" is the one kept for the end.
+    /// Mutes them (the viewer asked): the first mute's "muted before" is the one kept for the end, unless the mute it
+    /// found is one Queqiao left (module doc).
     pub(crate) fn mute(&mut self) -> Result<(), String> {
-        let before = (self.calls.set_mute)(self.device.as_deref(), true)?;
-        self.before.get_or_insert(before);
+        let device = self.device.as_deref();
+        let first = self.before.is_none();
+        // Read before the mute: on Linux a session's mute makes another output the default.
+        let key = if first {
+            (self.calls.output_key)(device)
+                .ok()
+                .filter(|key| !key.is_empty() && !key.contains(['\r', '\n']))
+        } else {
+            None
+        };
+        let before = (self.calls.set_mute)(device, true)?;
+        if first {
+            let queqiao_s = !before || key.as_deref().is_some_and(|key| self.is_noted(key));
+            self.before = Some(!queqiao_s);
+            if queqiao_s && let Some(key) = key {
+                self.set_noted(&key, true);
+                self.noted = Some(key);
+            }
+        }
         Ok(())
     }
 
@@ -60,10 +104,48 @@ impl MutedSpeakers {
     pub(crate) fn unmute(&mut self) -> bool {
         match self.before.take() {
             Some(before) => {
-                let _ = (self.calls.restore_mute)(self.device.as_deref(), before);
+                let restored = (self.calls.restore_mute)(self.device.as_deref(), before);
+                self.put_back(restored.is_ok());
                 true
             }
             None => false,
+        }
+    }
+
+    /// The note after the speakers were put back (`done`: they were): no longer Queqiao's mute.
+    fn put_back(&mut self, done: bool) {
+        if let Some(key) = self.noted.take()
+            && done
+        {
+            self.set_noted(&key, false);
+        }
+    }
+
+    fn is_noted(&self, key: &str) -> bool {
+        let _lock = NOTE_LOCK.lock();
+        self.note
+            .as_ref()
+            .and_then(|note| std::fs::read_to_string(note).ok())
+            .is_some_and(|text| text.lines().any(|line| line == key))
+    }
+
+    fn set_noted(&self, key: &str, on: bool) {
+        let Some(note) = &self.note else {
+            return;
+        };
+        let _lock = NOTE_LOCK.lock();
+        let text = std::fs::read_to_string(note).unwrap_or_default();
+        let mut keys: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.is_empty() && *line != key)
+            .collect();
+        if on {
+            keys.push(key);
+        }
+        if keys.is_empty() {
+            let _ = std::fs::remove_file(note);
+        } else {
+            let _ = std::fs::write(note, keys.join("\n") + "\n");
         }
     }
 
@@ -74,14 +156,18 @@ impl MutedSpeakers {
         let device = self.device.as_deref();
         Some(if self.restore_after {
             let restored = (self.calls.restore_mute)(device, before);
-            format!(
+            let line = format!(
                 "speakers: put back (muted: {before}){}",
                 if restored.is_ok() { "" } else { " - failed" }
-            )
+            );
+            self.put_back(restored.is_ok());
+            line
         } else {
             // Muted the way the person's own volume control undoes (on Linux the session's mute is a routing, which
             // must not outlive it).
             let left = (self.calls.leave_muted)(device);
+            // Still Queqiao's mute: the note stays for the next session.
+            self.noted = None;
             format!(
                 "speakers: left muted, as the viewer asked (muted before the session: {before}){}",
                 match left {
@@ -102,6 +188,8 @@ impl Drop for MutedSpeakers {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::{Calls, MutedSpeakers};
 
@@ -135,11 +223,32 @@ mod tests {
         Ok(())
     }
 
+    fn key(device: Option<&str>) -> Result<String, String> {
+        Ok(format!("key of {device:?}"))
+    }
+
     const STAND_IN: Calls = Calls {
         set_mute: set,
         restore_mute: restore,
         leave_muted: leave,
+        output_key: key,
     };
+
+    /// A note file of the test's own (the tests run side by side), none yet.
+    fn fresh_note() -> PathBuf {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let note = std::env::temp_dir().join(format!(
+            "queqiao-speakers-test-{}-{}.txt",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&note);
+        note
+    }
+
+    fn noted(note: &Path) -> String {
+        std::fs::read_to_string(note).unwrap_or_default()
+    }
 
     /// Fresh stand-in speakers, muted or not by the person: the calls made by what `run` does.
     fn calls_of(muted_by_the_person: bool, run: impl FnOnce()) -> Vec<String> {
@@ -151,7 +260,11 @@ mod tests {
     }
 
     fn speakers() -> MutedSpeakers {
-        MutedSpeakers::with(Some("Speakers".into()), &STAND_IN)
+        MutedSpeakers::with(Some("Speakers".into()), None, &STAND_IN)
+    }
+
+    fn speakers_noted_in(note: &Path) -> MutedSpeakers {
+        MutedSpeakers::with(Some("Speakers".into()), Some(note.to_path_buf()), &STAND_IN)
     }
 
     #[test]
@@ -238,6 +351,75 @@ mod tests {
                 ["set Some(\"Speakers\") true", "leave Some(\"Speakers\")"]
             );
         }
+    }
+
+    #[test]
+    fn a_mute_left_on_is_queqiao_s_in_the_next_session_and_its_unmute_plays_them() {
+        // The user's report of 2026-12-08: muted, asked to stay muted after the session; the next session's viewer
+        // mutes again (its box is still ticked), then unticks it.
+        let note = fresh_note();
+        calls_of(false, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.restore_after = false;
+            speakers.mute().unwrap();
+            speakers.end().unwrap();
+        });
+        assert!(MUTED.with(Cell::get));
+        assert_eq!(noted(&note), "key of Some(\"Speakers\")\n");
+        let calls = calls_of(true, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.mute().unwrap();
+            assert!(speakers.unmute());
+        });
+        assert_eq!(
+            calls,
+            [
+                "set Some(\"Speakers\") true",
+                "restore Some(\"Speakers\") false"
+            ]
+        );
+        assert!(!MUTED.with(Cell::get));
+        assert!(!note.exists(), "{}", noted(&note));
+    }
+
+    #[test]
+    fn the_note_lasts_while_queqiao_s_mute_does() {
+        let note = fresh_note();
+        // Put back at the end: no note left.
+        calls_of(false, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.mute().unwrap();
+            assert_eq!(noted(&note), "key of Some(\"Speakers\")\n");
+            assert_eq!(speakers.end().unwrap(), "speakers: put back (muted: false)");
+        });
+        assert!(!note.exists());
+        // An agent that stopped mid-session (no end, no drop): the next session's end puts them back.
+        calls_of(false, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.mute().unwrap();
+            std::mem::forget(speakers);
+        });
+        let calls = calls_of(true, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.mute().unwrap();
+        });
+        assert_eq!(calls[1], "restore Some(\"Speakers\") false");
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_person_s_own_mute_is_not_noted_and_another_output_s_note_stays() {
+        let note = fresh_note();
+        std::fs::write(&note, "key of Some(\"Headphones\")\n").unwrap();
+        let calls = calls_of(true, || {
+            let mut speakers = speakers_noted_in(&note);
+            speakers.mute().unwrap();
+            assert!(speakers.unmute());
+        });
+        assert_eq!(calls[1], "restore Some(\"Speakers\") true");
+        assert!(MUTED.with(Cell::get));
+        assert_eq!(noted(&note), "key of Some(\"Headphones\")\n");
+        let _ = std::fs::remove_file(&note);
     }
 
     #[test]

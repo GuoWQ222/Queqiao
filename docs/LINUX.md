@@ -50,7 +50,7 @@ flow; the interface list and one timer call are Windows), `queqiao-local`, `queq
 | Game mouse | Raw input, clipped cursor | Relative pointer + pointer constraints (Wayland), XInput2 raw motion + grab (X11) |
 | System sound | WASAPI loopback | PulseAudio / PipeWire: the default sink's monitor source |
 | Sound out | WASAPI | PulseAudio / PipeWire |
-| Mute that PC's speakers | Endpoint volume | The sound moved, not muted: a PulseAudio monitor follows its sink's mute (measured: muted, the capture got silence), so the streams (and what starts meanwhile) go to a null sink whose monitor is captured; moved back after |
+| Mute that PC's speakers | Endpoint volume | The sound moved, not muted: a PulseAudio monitor follows its sink's mute (measured: muted, the capture got silence), so the streams (and what starts meanwhile) go to a null sink whose monitor is captured; moved back after. Moved too when the sink's own switch is on already (the person's mute, or one Queqiao left), which stays on, or goes off when the mute was Queqiao's |
 | Microphone to the controlled PC | A virtual cable: VB-CABLE, which the installer puts in where none is | Queqiao makes its own: a null sink and a virtual source named "Queqiao microphone" for the session, removed after (no third-party driver) |
 | Clipboard | Text, images, CF_HDROP | X11 selections / Wayland data-control (or the portal's clipboard): `text/plain;charset=utf-8`, `image/png`, `text/uri-list` (+ `x-special/gnome-copied-files`) |
 | Files | Downloads\Queqiao | The XDG download folder + `/Queqiao` |

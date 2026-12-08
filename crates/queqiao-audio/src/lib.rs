@@ -48,8 +48,8 @@ pub use coreaudio::{
     mac_default_output, mac_sound_round,
 };
 pub use device::{
-    leave_muted, make_default_microphone, microphone_users, put_back_default_microphone,
-    render_devices, restore_mute, set_mute,
+    leave_muted, make_default_microphone, microphone_users, output_key,
+    put_back_default_microphone, render_devices, restore_mute, set_mute,
 };
 pub use microphone_use::{DefaultMicrophone, MicrophoneUsers, MicrophoneWatch};
 #[cfg(target_os = "macos")]
@@ -946,5 +946,31 @@ mod mute_measurement {
         println!(
             "PROBE capture while muted here: {taken:.4} ({taken_count} samples) from '{name}'"
         );
+    }
+
+    /// Run by hand on a real PC as `programs_while_muted` is: the default output muted the person's way (its switch,
+    /// not a session's mute here); a capture of it takes the programs' sound (2026-12-08; before, the output's
+    /// loopback, silence on a laptop's Realtek speakers), and the output's key. The switch is put back.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn programs_while_muted_by_the_person() {
+        struct PutBack(bool);
+        impl Drop for PutBack {
+            fn drop(&mut self) {
+                let _ = device::endpoint_mute(None, self.0);
+            }
+        }
+        let _com = device::Com::init();
+        let key = device::output_key(None).expect("the output's key");
+        let before = device::endpoint_mute(None, true).expect("mute");
+        let _put_back = PutBack(before);
+        let capture = device::Stream::loopback(None).expect("capture");
+        let name = capture.name.clone();
+        drop(capture);
+        println!("PROBE output key: {key}");
+        println!("PROBE muted before: {before}");
+        println!("PROBE capture of the output the person muted: '{name}'");
+        assert!(name.starts_with("the programs' own sound"), "{name}");
     }
 }

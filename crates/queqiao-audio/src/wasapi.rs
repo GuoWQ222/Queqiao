@@ -1,11 +1,13 @@
 //! WASAPI in shared mode at 48 kHz stereo float: the audio engine converts from and to each device's own format
 //! (AUTOCONVERTPCM), so no resampling of our own.
 //!
-//! The PC's sound is the default output's loopback, except while this process has muted that output (the viewer's
-//! "Mute that PC's speakers"): then it is the programs' own sound (process loopback, every process but this one's
-//! tree). The loopback of many a muted output is silence, the mute taken before it (a user's report, 2026-12-07: a
-//! laptop's Realtek speakers, which report a hardware mute all the same, so that cannot tell; the virtual speakers
-//! measured before mute after it); the programs' sound comes before any output's volume and mute.
+//! The PC's sound is the default output's loopback, except while that output is muted (the viewer's "Mute that PC's
+//! speakers", or the person's own mute when the capture opens): then it is the programs' own sound (process loopback,
+//! every process but this one's tree). The loopback of many a muted output is silence, the mute taken before it (a
+//! user's report, 2026-12-07: a laptop's Realtek speakers, which report a hardware mute all the same, so that cannot
+//! tell; the virtual speakers measured before mute after it); the programs' sound comes before any output's volume
+//! and mute. Before 2026-12-08 only this process's own mute counted: speakers muted already when the session began
+//! (the person's mute, or one an earlier session left on) gave the viewer silence.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -92,12 +94,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// What a render device (speakers, headphones) plays; for the default one while this process has it muted, the
-    /// programs' sound instead (module doc), or the device's loopback with the reason in its name when Windows has no
-    /// process loopback (before Windows 10 2004).
+    /// What a render device (speakers, headphones) plays; for the default one while it is muted (from here, or by
+    /// the person when this opens), the programs' sound instead (module doc), or the device's loopback with the reason
+    /// in its name when Windows has no process loopback (before Windows 10 2004).
     pub fn loopback(device: Option<&str>) -> Result<Stream, String> {
         let generation = MUTE_GENERATION.load(Ordering::SeqCst);
-        if device.is_none() && MUTED_HERE.load(Ordering::SeqCst) {
+        if device.is_none() && (MUTED_HERE.load(Ordering::SeqCst) || default_output_muted()) {
             match Stream::programs(std::process::id(), false) {
                 Ok(mut stream) => {
                     stream.generation = Some(generation);
@@ -106,7 +108,7 @@ impl Stream {
                 Err(error) => {
                     let mut stream = Stream::open(device, eRender, true)?;
                     stream.name = format!(
-                        "{} (muted here, and the programs' own sound could not be taken: {error})",
+                        "{} (muted, and the programs' own sound could not be taken: {error})",
                         stream.name
                     );
                     stream.generation = Some(generation);
@@ -388,15 +390,37 @@ pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
 }
 
 /// The output's mute switch; returns whether it was on before.
-fn endpoint_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
-    let (device, name) = find_device(eRender, device)?;
-    let volume: IAudioEndpointVolume = unsafe { device.Activate(CLSCTX_ALL, None) }
-        .map_err(|e| format!("{name}: {}", e.message()))?;
+pub(crate) fn endpoint_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
+    let volume = endpoint_volume(device)?;
     let before = unsafe { volume.GetMute() }
         .map_err(|e| e.message())?
         .as_bool();
     unsafe { volume.SetMute(mute, std::ptr::null()) }.map_err(|e| e.message())?;
     Ok(before)
+}
+
+fn endpoint_volume(device: Option<&str>) -> Result<IAudioEndpointVolume, String> {
+    let (device, name) = find_device(eRender, device)?;
+    unsafe { device.Activate(CLSCTX_ALL, None) }.map_err(|e| format!("{name}: {}", e.message()))
+}
+
+/// Whether the default output's mute switch is on now (false when that cannot be read).
+fn default_output_muted() -> bool {
+    endpoint_volume(None)
+        .and_then(|volume| unsafe { volume.GetMute() }.map_err(|e| e.message()))
+        .is_ok_and(|muted| muted.as_bool())
+}
+
+/// Which output `device` is (the default one with None), the same in every session and after a restart: its endpoint
+/// id.
+pub fn output_key(device: Option<&str>) -> Result<String, String> {
+    let _com = Com::init();
+    let (device, name) = find_device(eRender, device)?;
+    let id = device_id(&device);
+    if id.is_empty() {
+        return Err(format!("{name}: no endpoint id"));
+    }
+    Ok(id)
 }
 
 fn muted_here(on: bool) {

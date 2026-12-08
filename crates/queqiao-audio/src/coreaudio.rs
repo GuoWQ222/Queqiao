@@ -363,6 +363,15 @@ pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
     set_mute(device, muted).map(|_| ())
 }
 
+/// Which output `device` is (the default one with None), the same in every session: its name.
+pub fn output_key(device: Option<&str>) -> Result<String, String> {
+    let (_, name) = match device {
+        Some(wanted) => find(wanted, OUTPUT)?,
+        None => default_device(OUTPUT)?,
+    };
+    Ok(name)
+}
+
 /// Queqiao's own virtual microphone (drivers/queqiao-mac-mic), when installed: what is played into its hidden feed
 /// (by UID) comes out of the microphone programs see.
 pub fn virtual_microphone() -> Option<VirtualMicrophone> {

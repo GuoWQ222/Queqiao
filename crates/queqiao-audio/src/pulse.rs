@@ -409,11 +409,13 @@ fn playback_loop(api: &Api, simple: &Simple, shared: &Shared) {
 /// Where the sound goes while this PC's speakers are muted: a null sink of PulseAudio's own.
 const MUTED_SINK: &str = "queqiao_muted";
 
-/// The muted output: its sink, the default output before, the null sink's module.
+/// The muted output: its sink, the default output before, the null sink's module, and whether the sink's own mute
+/// switch was on already.
 struct Muted {
     sink: String,
     default: String,
     module: String,
+    switched: bool,
 }
 
 static MUTED: Mutex<Option<Muted>> = Mutex::new(None);
@@ -445,10 +447,11 @@ pub fn set_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
         Some(wanted) => find("sinks", wanted)?,
         None => default.clone(),
     };
-    // Muted by the person already: nothing to do (and nothing to put back).
-    if pactl(&["get-sink-mute", &sink]).is_ok_and(|state| state.trim().ends_with("yes")) {
-        return Ok(true);
-    }
+    // Its own switch on already (the person's mute, or one Queqiao left): routed all the same, so that the sound still
+    // comes to the viewer (a monitor follows its sink's mute: silence); the switch stays as it is. Before 2026-12-08
+    // nothing was done, and the viewer heard nothing.
+    let switched =
+        pactl(&["get-sink-mute", &sink]).is_ok_and(|state| state.trim().ends_with("yes"));
     let module = pactl(&[
         "load-module",
         "module-null-sink",
@@ -465,14 +468,49 @@ pub fn set_mute(device: Option<&str>, mute: bool) -> Result<bool, String> {
         sink,
         default,
         module,
+        switched,
     });
     MUTE_GENERATION.fetch_add(1, Ordering::Relaxed);
-    moved.map(|()| false)
+    moved.map(|()| switched)
 }
 
-/// Ends a session's mute: the output back to `muted`, how it was before the session muted it.
+/// Ends a session's mute: the output back to `muted`, how it was before the session muted it. The routing is undone;
+/// back to unmuted, the sink's own switch goes off too when it was on: a mute Queqiao left before ([`leave_muted`]),
+/// which the session counted as its own (the person's own mute is put back as muted).
 pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
-    set_mute(device, muted).map(|_| ())
+    let switched = MUTED
+        .lock()
+        .map_err(|_| "the mute state is poisoned".to_string())?
+        .as_ref()
+        .map(|state| state.switched);
+    match (switched, muted) {
+        (Some(switched), _) => {
+            let sink = output_key(device)?;
+            set_mute(device, false)?;
+            if switched && !muted {
+                pactl(&["set-sink-mute", &sink, "0"])?;
+            }
+            Ok(())
+        }
+        // No routing (another session's end undid it): the switch alone.
+        (None, false) => pactl(&["set-sink-mute", &output_key(device)?, "0"]).map(|_| ()),
+        (None, true) => Ok(()),
+    }
+}
+
+/// Which output `device` is (the default one with None), the same in every session: its sink's name (while a
+/// session's mute routes the sound away, the sink it muted).
+pub fn output_key(device: Option<&str>) -> Result<String, String> {
+    let routed = MUTED
+        .lock()
+        .map_err(|_| "the mute state is poisoned".to_string())?
+        .as_ref()
+        .map(|state| state.sink.clone());
+    match (routed, device) {
+        (Some(sink), None) => Ok(sink),
+        (_, Some(wanted)) => find("sinks", wanted),
+        (None, None) => default_sink(),
+    }
 }
 
 /// Ends a session's mute but leaves the speakers muted the person's own way (`set-sink-mute`, which their volume
@@ -480,17 +518,7 @@ pub fn restore_mute(device: Option<&str>, muted: bool) -> Result<(), String> {
 /// the moved streams and the changed default output must not outlive the session. The real sink is muted first, so
 /// nothing is heard while the streams move back.
 pub fn leave_muted(device: Option<&str>) -> Result<(), String> {
-    let routed = MUTED
-        .lock()
-        .map_err(|_| "the mute state is poisoned".to_string())?
-        .as_ref()
-        .map(|state| state.sink.clone());
-    let sink = match (routed, device) {
-        (Some(sink), _) => sink,
-        (None, Some(wanted)) => find("sinks", wanted)?,
-        (None, None) => default_sink()?,
-    };
-    let muted = pactl(&["set-sink-mute", &sink, "1"]).map(|_| ());
+    let muted = pactl(&["set-sink-mute", &output_key(device)?, "1"]).map(|_| ());
     set_mute(device, false)?;
     muted
 }
