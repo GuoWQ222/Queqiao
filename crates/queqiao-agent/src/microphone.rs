@@ -1,8 +1,10 @@
 //! The viewer's microphone on this PC beyond playing it into the virtual microphone (session.rs does that): the virtual
-//! microphone made this PC's default microphone while it comes, unless the viewer asks otherwise
-//! (`Command::MicrophoneAsDefault`), and put back when it stops, when the session ends, and at the next start of an
-//! agent that ended in a session (a record file says what to put back); and who records, told to the viewer
-//! (`Message::MicrophoneUse`) on each change.
+//! microphone made this PC's default microphone when it comes, unless the viewer asks otherwise
+//! (`Command::MicrophoneAsDefault`), and put back when the session ends, when the viewer turns that off, and at the
+//! next start of an agent that ended in a session (a record file says what to put back). Not when the microphone stops:
+//! it stays the default, silent, so that turning the microphone off and on does not move the programs recording (a
+//! program that follows the default stopped recording at the second change, 2026-12-08). And who records, told to the
+//! viewer (`Message::MicrophoneUse`) on each change while it comes.
 
 use std::path::PathBuf;
 
