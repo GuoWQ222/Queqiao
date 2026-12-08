@@ -225,3 +225,38 @@ pub extern "system" fn Java_com_queqiao_app_Core_checkUpdate(
         .map(|text| text.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+/// `Core.microphone`: what the app recorded of the phone's microphone, `frames` mono 16-bit samples (native byte order)
+/// at `rate` Hz in `pcm` (direct). True while the phone records for the PC (the "microphone" event's "record"); false
+/// when it does not (the app stops recording), or for a bad buffer.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_microphone(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    pcm: JByteBuffer,
+    frames: jint,
+    rate: jint,
+) -> jboolean {
+    let Some(core) = core(handle) else {
+        return 0;
+    };
+    let Some(length) = (frames.max(0) as usize).checked_mul(2) else {
+        return 0;
+    };
+    let (Ok(address), Ok(capacity)) = (
+        env.get_direct_buffer_address(&pcm),
+        env.get_direct_buffer_capacity(&pcm),
+    ) else {
+        return 0;
+    };
+    if capacity < length || rate <= 0 {
+        return 0;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(address.cast_const(), length) };
+    let samples: Vec<f32> = bytes
+        .chunks_exact(2)
+        .map(|pair| f32::from(i16::from_ne_bytes([pair[0], pair[1]])) / 32768.0)
+        .collect();
+    jboolean::from(core.microphone_pcm(&samples, rate as u32))
+}

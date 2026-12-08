@@ -207,3 +207,26 @@ pub unsafe extern "C" fn qq_pull_audio(core: *mut Core, out: *mut i16, frames: u
     let pcm = unsafe { std::slice::from_raw_parts_mut(out, frames.saturating_mul(2)) };
     i32::from(core.playout().pull_i16(pcm))
 }
+
+/// What the app recorded of the phone's microphone (iOS): `frames` mono float samples (-1..1) at `rate` Hz. Sent to the
+/// PC while the phone records for it (the "microphone" event's "record"): 1; 0 when it does not (the app stops
+/// recording), or for a null core or buffer.
+///
+/// # Safety
+/// `core` from `qq_start`; `pcm` holds `frames` floats (or is null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qq_microphone_pcm(
+    core: *mut Core,
+    pcm: *const f32,
+    frames: usize,
+    rate: u32,
+) -> i32 {
+    let Some(core) = (unsafe { core.as_ref() }) else {
+        return 0;
+    };
+    if pcm.is_null() {
+        return 0;
+    }
+    let pcm = unsafe { std::slice::from_raw_parts(pcm, frames) };
+    i32::from(core.microphone_pcm(pcm, rate))
+}

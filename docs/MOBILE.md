@@ -72,6 +72,7 @@ Controlling a PC (both apps):
       (H.264, H.265, AV1 where the phone decodes it), resolution
 - [x] Several screens: switch between them
 - [x] The PC's sound on the phone; mute the PC's speakers
+- [x] The phone's microphone on the PC (Peripherals › Microphone; Android and iOS; HarmonyOS: not yet)
 - [ ] Privacy screen, lock the PC, restart it, end the session; lock after the session (done: privacy screen, lock,
       end; not yet: restart, lock after)
 - [ ] Clipboard both ways (text: done; images: not yet)
@@ -447,6 +448,33 @@ Status (this file records what is done as it lands):
   binding and the address choice in `interfaces.rs` (on a Mac), the list from the system's monitors in
   `mobile/ios/tests/PhoneNetworksTest.swift` (on a Mac: no mobile data there, as on an iPad without a SIM; the
   system lists an interface twice, the app once).
+- 2026-12-08: the phone's microphone on the PC, in the Android and iOS apps (the user: "add the same microphone
+  features and functions to Android and iPhone"; HarmonyOS
+  later). The desktop viewer's "Send my microphone" (PARITY.md, Sound) from a phone: Peripherals › Microphone has
+  "Send my microphone", "Make it that PC's default microphone" (on) and "Show in the toolbar" (a microphone button on
+  the rail, gold while on, with a green dot while the phone records; off), and a line saying how it is now (waiting
+  for a program there, who hears it, that PC could not take it). Kept as the desktop keeps it: the microphone and the
+  default for each PC, on again from its next session's first picture; the toolbar button for the phone. The phone
+  records only while a program on that PC records from the virtual microphone (`Message::MicrophoneUse`; a PC whose
+  Queqiao does not say who records within 4 s gets it the whole time): the core's `microphone.rs` keeps that gate and says "record" in its "microphone" event, with the programs that
+  hear it ("On that PC, ... can hear your microphone", said once) and those still recording from another microphone
+  (asked once to restart there); the agent's notices about it (no virtual microphone there, a helper from another
+  account) in the phone's words. The app hands the core what it records (`qq_microphone_pcm`, JNI `Core.microphone`:
+  any rate, mono), which makes it 10 ms Opus packets (VOIP, 32 kbit/s; other rates than Opus's made 48 kHz) on the
+  session's audio channel, their time on the clock after a gap (a piece longer than 40 ms past the last one's own
+  length) and frames of digital silence left out. Recorded as calls are, so the PC's sound from the phone's own
+  speaker is not sent back: Android `VOICE_COMMUNICATION` with its echo canceller, noise suppressor and gain control
+  where the phone has them (`MicRecorder.kt`, 10 ms reads); iOS the session's own sound engine in play-and-record with
+  voice processing (`AudioPlayer.swift`: the PC's sound it plays is the echo canceller's reference; a tap of about
+  100 ms pieces), back to playing only when it stops. The permission is asked when it is first turned on (refused:
+  it stays off, and where to allow it is said); on Android the session's service is a microphone service too once it
+  is allowed, so the microphone goes on with the app out of sight; iOS records out of sight under the audio
+  background mode (a start iOS refuses there is tried again when the app comes back). Tested:
+  `scripts/run_mobile_core_probe.sh` (the core as a phone, a 1 kHz tone as its microphone, an agent with
+  `--mic-check` on Linux with a PulseAudio null sink and a recorder on its monitor: recorded from 94 ms after it was
+  asked, "parecord" said to hear it, the tone heard on the virtual microphone in 299 of 299 frames); unit tests of the
+  gate, the packets at 8, 16, 44.1 and 48 kHz, 100 ms pieces as one stream, and a gap. The echo canceller is the
+  phone's own: not tested on real phones here.
 
 ## HarmonyOS (HarmonyOS NEXT, API 12 and later)
 

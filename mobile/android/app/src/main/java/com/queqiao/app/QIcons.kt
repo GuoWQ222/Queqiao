@@ -186,6 +186,26 @@ object QIcons {
         lineTo(12f, 16.5f)
     }
 
+    /** A microphone: its capsule, the cradle below it, and its stand. */
+    val Microphone = icon("microphone") { microphone() }
+
+    /** The microphone struck through: off. */
+    val MicrophoneOff = icon("microphone_off") {
+        microphone()
+        moveTo(4f, 4f)
+        lineTo(20f, 20f)
+    }
+
+    private fun PathBuilder.microphone() {
+        box(9f, 3f, 15f, 14f, 3f)
+        moveTo(5.5f, 11f)
+        arcTo(6.5f, 6.5f, 0f, false, false, 18.5f, 11f)
+        moveTo(12f, 17.5f)
+        lineTo(12f, 21f)
+        moveTo(8.5f, 21f)
+        lineTo(15.5f, 21f)
+    }
+
     /** The end of the session: an open ring and a bar (a power button). */
     val Power = icon("power") {
         moveTo(12f, 3.5f)

@@ -14,6 +14,9 @@
 //! QQ_PROBE_LOCK non-empty (never on CI: nobody there unlocks it), that PC is locked after the pause ("lock now"), then
 //! three letters are typed at its lock screen and taken back with Backspace, never Return: the frame each step came
 //! at is printed, for a test to look at the pictures after it (the lock screen, then its password field's dots).
+//! With QQ_PROBE_MIC, the phone's microphone is turned on with the input: a 1 kHz tone (the agent's --mic-check listens
+//! for it on its virtual microphone) is recorded in 10 ms steps on the clock while the core's "microphone" event says
+//! to record (a program there records from it); it must have recorded.
 //! With QQ_PROBE_LEFT (scripts/run_session_end_probe.sh), the probe's run before was killed during its session: that PC
 //! must still list this device as its controller, and the probe ends that session first (as the Android app does when
 //! it starts again), then connects as always.
@@ -200,6 +203,12 @@ fn main() {
     const TYPE_AT_LOCK: Duration = Duration::from_secs(5);
     const CLEAR_AT_LOCK: Duration = Duration::from_secs(9);
     let lock_test = std::env::var("QQ_PROBE_LOCK").is_ok_and(|v| !v.is_empty()) && help.is_none();
+    // QQ_PROBE_MIC: the microphone asked for (when), recording (since when, the samples recorded), what that PC said.
+    let mic_test = std::env::var_os("QQ_PROBE_MIC").is_some() && help.is_none();
+    let (mut mic_asked, mut mic_from, mut mic_samples) = (None::<Instant>, None::<Instant>, 0u64);
+    // The samples recorded since recording last began.
+    let mut mic_run = 0u64;
+    let (mut mic_first_after, mut mic_last_event) = (None::<Duration>, Value::Null);
     let (mut lock_at, mut lock_step, mut frames_after_lock) = (None::<Instant>, 0u8, 0u64);
     while started.elapsed() < Duration::from_secs(seconds) {
         if files_test && sent_input && !files_started {
@@ -272,6 +281,18 @@ fn main() {
                 return;
             }
             let value: Value = serde_json::from_str(&event).unwrap_or(Value::Null);
+            if let Some(microphone) = value.get("microphone") {
+                if microphone["record"] == true && mic_from.is_none() {
+                    mic_from = Some(Instant::now());
+                    mic_run = 0;
+                    if let Some(asked) = mic_asked {
+                        mic_first_after.get_or_insert(asked.elapsed());
+                    }
+                } else if microphone["record"] != true {
+                    mic_from = None;
+                }
+                mic_last_event = microphone.clone();
+            }
             if value["input_kinds"]["touch"] == true {
                 touch_taken = true;
             }
@@ -343,6 +364,22 @@ fn main() {
         while core.next_audio(Duration::ZERO).is_some() {
             audio += 1;
         }
+        // The phone's microphone: the tone's samples due on the clock since recording began, 10 ms at a time.
+        if let Some(from) = mic_from {
+            let due = from.elapsed().as_micros() as u64 * 48 / 1000;
+            while mic_run + 480 <= due {
+                let tone: Vec<f32> = (mic_run..mic_run + 480)
+                    .map(|i| {
+                        0.3 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48_000.0).sin()
+                    })
+                    .collect();
+                if !core.microphone_pcm(&tone, 48_000) {
+                    break;
+                }
+                mic_run += 480;
+                mic_samples += 480;
+            }
+        }
         if frames > 10 && !sent_input {
             sent_input = true;
             for command in [
@@ -358,6 +395,11 @@ fn main() {
             }
             if touch_test {
                 touch_from = Some(Instant::now() + TOUCH_AFTER);
+            }
+            if mic_test {
+                println!("probe: the phone's microphone on");
+                core.command(&json!({ "microphone": true }).to_string());
+                mic_asked = Some(Instant::now());
             }
         }
         if touch_taken && let Some(from) = touch_from {
@@ -444,6 +486,17 @@ fn main() {
         );
         if relay_at.is_none() || relayed_after.is_none() || frames_relayed < 30 {
             println!("CORE_PROBE_FAIL relay switch");
+            return;
+        }
+    }
+    if mic_test {
+        println!(
+            "microphone: recorded {} ms, from {} after it was asked; that PC said {mic_last_event}",
+            mic_samples / 48,
+            mic_first_after.map_or("never".to_string(), |d| format!("{} ms", d.as_millis()))
+        );
+        if mic_samples < 48 * 2000 {
+            println!("CORE_PROBE_FAIL microphone: less than 2 s recorded");
             return;
         }
     }

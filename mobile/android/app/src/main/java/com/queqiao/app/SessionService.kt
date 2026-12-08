@@ -18,7 +18,9 @@ import android.os.IBinder
  * that has no such service, Xiaomi's HyperOS within seconds, and the phone then answered nothing: the PC ended the
  * session 40 s later (a user's tablet, 2026-12-04: six sessions of seventeen ended so, each about 5 s after the app
  * left the screen). Its quiet notification names the PC, goes back to the session when tapped and has Disconnect;
- * taking the app out of the recent apps ends the session.
+ * taking the app out of the recent apps ends the session. Where the person let Queqiao use the microphone it is a
+ * microphone service too: the phone's microphone goes on to the PC with the app out of sight (Android 11 and later
+ * give an app in the background silence otherwise); allowed during a session, it is told so ([microphone]).
  */
 class SessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -31,10 +33,19 @@ class SessionService : Service() {
         }
         try {
             val notification = notification(this, pc)
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            } else {
-                startForeground(NOTIFICATION, notification)
+            when {
+                Build.VERSION.SDK_INT >= 30 && MicRecorder.granted(this) -> try {
+                    startForeground(
+                        NOTIFICATION, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                    )
+                } catch (_: Exception) {
+                    // Not as a microphone service (Android refuses one started with the app out of sight): as before.
+                    startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                }
+                Build.VERSION.SDK_INT >= 29 ->
+                    startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                else -> startForeground(NOTIFICATION, notification)
             }
             running = true
         } catch (_: Exception) {
@@ -92,6 +103,18 @@ class SessionService : Service() {
                 context.startForegroundService(Intent(context, SessionService::class.java))
             } catch (_: Exception) {
                 wanted = false
+            }
+        }
+
+        /**
+         * The person let Queqiao use the microphone during a session (the app on the screen): the service becomes a
+         * microphone service too, so the microphone goes on with the app out of sight.
+         */
+        fun microphone(context: Context) {
+            if (!wanted || !running || Build.VERSION.SDK_INT < 30) return
+            try {
+                context.startForegroundService(Intent(context, SessionService::class.java))
+            } catch (_: Exception) {
             }
         }
 

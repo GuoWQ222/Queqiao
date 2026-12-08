@@ -99,6 +99,31 @@
     <string name="pc_password_text">那台电脑已锁定。请输入它的账户密码来验证身份（这不会解锁它：之后请在它的锁屏上解锁）。</string>
     <string name="pc_password_signed_out">那台电脑上没有人登录。请输入在那里设置 Queqiao 的账户的密码来验证身份。</string>
     <string name="pc_password_owner_only">那台电脑已锁定：只有那台电脑前的人才能解锁。</string>
+    <!-- The phone's microphone to the PC (Peripherals > Microphone). -->
+    <string name="peripherals_microphone">麦克风</string>
+    <string name="rail_microphone">麦克风</string>
+    <string name="mic_send">发送我的麦克风</string>
+    <string name="caption_mic_send">那台电脑上的程序能听到这台手机的麦克风；只有程序在使用时才会录音</string>
+    <string name="mic_default">设为那台电脑的默认麦克风</string>
+    <string name="caption_mic_default">发送期间，那里使用默认麦克风的程序都能听到；停止后恢复原来的默认麦克风</string>
+    <string name="mic_on_rail">显示在工具栏</string>
+    <string name="caption_mic_on_rail">一个麦克风按钮，一点即可开关</string>
+    <string name="mic_status_on">已开启：会话开始后生效</string>
+    <string name="mic_status_waiting">已开启：等待那台电脑上的程序使用</string>
+    <string name="mic_status_recording">正在录音：那台电脑能听到这台手机</string>
+    <string name="mic_status_heard">正在录音：%1$s 能听到你</string>
+    <string name="mic_status_refused">那台电脑无法接收</string>
+    <string name="mic_a_program">某个程序</string>
+    <string name="mic_heard">那台电脑上，%1$s 能听到你的麦克风。</string>
+    <string name="mic_restart">那台电脑上，%1$s 仍在从“%2$s”录音，而不是你的麦克风：在那里重新启动它，它就会改用你的麦克风。</string>
+    <string name="mic_restart_choose">那台电脑上，%1$s 仍在从“%2$s”录音，而不是你的麦克风：请在那里的这个程序中选择虚拟麦克风。</string>
+    <string name="mic_plays">你的麦克风已发送到那台电脑：那里的程序从麦克风“%1$s”听到它。</string>
+    <string name="mic_no_virtual">那台电脑没有虚拟麦克风，无法发送你的麦克风。请在那台电脑上重新安装鹊桥（安装程序会添加虚拟麦克风）。</string>
+    <string name="mic_no_mac">那台 Mac 未安装鹊桥的虚拟麦克风：它由鹊桥服务安装（服务在运行吗？）。</string>
+    <string name="mic_helper">从其他账号协助的人不能向那台电脑发送麦克风。</string>
+    <string name="mic_no_permission">鹊桥无权使用这台手机的麦克风：请在 设置 › 应用 › 鹊桥 › 权限 中允许。</string>
+    <string name="mic_unavailable">现在无法录制这台手机的麦克风（可能有其他应用正在使用）。</string>
+    <string name="mic_not_sent">你的麦克风没有发送：鹊桥已无权使用它。请在 外设 › 麦克风 中重新开启。</string>
     <plurals name="pc_password_wrong">
         <item quantity="other">密码错误，还可以再试 %1$d 次。</item>
     </plurals>

@@ -35,6 +35,9 @@ intptr_t qq_next_audio_pcm(QqCore *core, uint32_t timeout_ms, float *out, size_t
 // The PC's sound through the core's jitter buffer: frames stereo 16-bit frames (48 kHz, interleaved) into out, always
 // all of them. 1 while sound plays, 0 when idle a while (the player may pause), -1 for a null core or buffer.
 int32_t qq_pull_audio(QqCore *core, int16_t *out, size_t frames);
+// The phone's microphone as the app recorded it: frames mono float samples (-1..1) at rate Hz. 1 while the phone records
+// for the PC (the "microphone" event's "record"), 0 when it does not (stop recording) or for a null core or buffer.
+int32_t qq_microphone_pcm(QqCore *core, const float *pcm, size_t frames, uint32_t rate);
 
 #ifdef __cplusplus
 }

@@ -35,6 +35,13 @@ object Core {
      */
     @JvmStatic external fun pullAudio(handle: Long, out: ByteBuffer, frames: Int): Int
 
+    /**
+     * What the app recorded of the phone's microphone: [frames] mono 16-bit samples (native byte order) at [rate] Hz in
+     * [pcm] (direct). True while the phone records for the PC (the "microphone" event's "record"); false when it does
+     * not (the recorder stops when the event says so).
+     */
+    @JvmStatic external fun microphone(handle: Long, pcm: ByteBuffer, frames: Int, rate: Int): Boolean
+
     /** The update feed's address: the APK's manifest is the feed and its name (Updates.kt), its signature beside it. */
     @JvmStatic external fun updateFeed(): String
 

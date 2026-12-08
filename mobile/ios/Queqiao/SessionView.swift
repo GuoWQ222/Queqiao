@@ -62,6 +62,13 @@ struct KeptChoices {
     /// kept beside the mute, as the phone's choice.
     var restoreSpeakers: Bool { store.object(forKey: "restoreSpeakers") as? Bool ?? true }
     func restoreSpeakers(_ on: Bool) { store.set(on, forKey: "restoreSpeakers") }
+    /// The phone's microphone goes to this PC (the Peripherals page), kept for this PC only, as the desktop viewer
+    /// keeps it: on again from its next session's first picture, never carried to another PC.
+    var microphone: Bool { store.bool(forKey: mine("microphone")) }
+    func microphone(_ on: Bool) { store.set(on, forKey: mine("microphone")) }
+    /// While it goes there, that PC's default microphone is the one it comes out of (kept for this PC; on).
+    var microphoneDefault: Bool { store.object(forKey: mine("microphoneDefault")) as? Bool ?? true }
+    func microphoneDefault(_ on: Bool) { store.set(on, forKey: mine("microphoneDefault")) }
     var quality: String { store.string(forKey: mine("quality")) ?? store.string(forKey: "quality") ?? "balanced" }
     var fps: Int { int(mine("fps")) ?? int("fps") ?? 60 }
     var resolution: Int { int(mine("resolution")) ?? int("resolution") ?? 0 }
@@ -186,6 +193,11 @@ struct SessionView: View {
     /// The PC's monitors dark for the session (starts off).
     @State private var privacy = false
     @State private var restoreSpeakers = true
+    /// The phone's microphone to this PC, and whether that PC makes it its default one (kept for this PC).
+    @State private var microphoneOn = false
+    @State private var microphoneDefault = true
+    /// A microphone button on the rail, to turn it on and off at once (kept for the phone; off).
+    @AppStorage("microphoneOnRail") private var microphoneOnRail = false
     @State private var clipboardNote: LocalizedStringKey?
     @State private var toolsHeight: CGFloat = 0
     /// The whole screen's size, keyboard or not.
@@ -221,6 +233,8 @@ struct SessionView: View {
         _speakersMuted = State(initialValue: kept.speakersMuted)
         _privacy = State(initialValue: kept.privacy)
         _restoreSpeakers = State(initialValue: kept.restoreSpeakers)
+        _microphoneOn = State(initialValue: kept.microphone)
+        _microphoneDefault = State(initialValue: kept.microphoneDefault)
         _quality = State(initialValue: kept.quality)
         _fps = State(initialValue: kept.fps)
         _resolution = State(initialValue: kept.resolution)
@@ -259,10 +273,66 @@ struct SessionView: View {
         // The PC puts its speakers back unless told otherwise (also when they are muted later on).
         if !restoreSpeakers { engine.restoreSpeakers(false) }
         if privacy { engine.remote("privacy_on") }
+        // This PC's microphone as last left with it: only where Queqiao may still use the microphone (never asked for
+        // here: the person is told, and turning it on again asks).
+        if !microphoneDefault { engine.microphoneDefault(false) }
+        if microphoneOn {
+            if MicrophonePermission.granted {
+                engine.microphone(true)
+            } else {
+                engine.say(NSLocalizedString(
+                    "Your microphone was not sent: Queqiao may no longer use it. Turn it on again on the Peripherals page.",
+                    comment: ""))
+            }
+        }
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if kept.superOn { superScreen(true) }
         let (zoom, at) = kept.zoom
         if zoom > 1 { screenView?.restoreZoom(zoom, at) }
+    }
+
+    /// The phone's microphone to this PC, or not (kept for it): on only where Queqiao may use the microphone (the
+    /// system asks the first time; refused, the person is told where to allow it).
+    private func setMicrophone(_ on: Bool) {
+        let kept = KeptChoices(pc: device.id)
+        microphoneOn = on
+        guard on else {
+            kept.microphone(false)
+            engine.microphone(false)
+            return
+        }
+        MicrophonePermission.ask { granted in
+            guard microphoneOn else { return }
+            guard granted else {
+                microphoneOn = false
+                kept.microphone(false)
+                engine.say(NSLocalizedString(
+                    "Queqiao may not use this phone's microphone: allow it in Settings › Queqiao › Microphone.", comment: ""))
+                return
+            }
+            kept.microphone(true)
+            engine.microphone(true)
+        }
+    }
+
+    /// Whether that PC makes the microphone its default one while it goes there (kept for this PC).
+    private func setMicrophoneDefault(_ on: Bool) {
+        microphoneDefault = on
+        KeptChoices(pc: device.id).microphoneDefault(on)
+        engine.microphoneDefault(on)
+    }
+
+    /// How the phone's microphone is now, in a few words: waiting for a program there, heard there, or refused.
+    private var microphoneStatus: String {
+        let state = engine.microphoneState
+        if !state.on { return NSLocalizedString("On: starts with the session", comment: "") }
+        if state.refused { return NSLocalizedString("That PC could not take it", comment: "") }
+        if state.record && state.tells == true {
+            return String(format: NSLocalizedString("Recording: %@ can hear you", comment: ""),
+                          Engine.programs(state.listening))
+        }
+        if state.record { return NSLocalizedString("Recording: that PC hears this phone", comment: "") }
+        return NSLocalizedString("On: waiting for a program on that PC to use it", comment: "")
     }
 
     /// `shortSide` on trial until the session has gone on with pictures for 8 s with it.
@@ -426,6 +496,7 @@ struct SessionView: View {
             UIApplication.shared.isIdleTimerDisabled = true
             audio = AudioPlayer()
             audio?.muted = muted
+            engine.player = audio
             turning.apply()
             controllers.limit = engine.inputKinds.gamepads
             controllers.start()
@@ -856,6 +927,18 @@ struct SessionView: View {
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
         Spacer(minLength: 0)
+        // The microphone, where the person put it on the rail (the Peripherals page): gold while on, with a green dot
+        // while the phone records (a program there uses it).
+        if microphoneOnRail {
+            QRailButton(title: "Mic", image: Image(systemName: microphoneOn ? "mic.fill" : "mic.slash"), symbol: true,
+                        on: microphoneOn, width: 64, id: "rail_microphone") { setMicrophone(!microphoneOn) }
+                .overlay(alignment: .top) {
+                    if microphoneOn && engine.microphoneState.record {
+                        Circle().fill(Q.online).frame(width: 7, height: 7).offset(x: 12, y: 6)
+                    }
+                }
+            Spacer(minLength: 0)
+        }
         hideButton
     }
 
@@ -1323,6 +1406,33 @@ struct SessionView: View {
                 .font(.system(size: 12))
                 .foregroundColor(Q.nightMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            // The phone's microphone to that PC: programs there hear it on a virtual microphone; the phone records
+            // only while one of them uses it.
+            sectionTitle("Microphone")
+            VStack(spacing: 0) {
+                QSwitchRow(title: "Send my microphone",
+                           caption: "Programs on that PC hear this phone's microphone; it records only while one of them uses it",
+                           isOn: Binding(get: { microphoneOn }, set: { setMicrophone($0) }), id: "microphone_switch")
+                if microphoneOn {
+                    Text(microphoneStatus)
+                        .font(.system(size: 13))
+                        .foregroundColor(engine.microphoneState.record ? Q.online : Q.nightMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .accessibilityIdentifier("microphone_status")
+                }
+                QRowDivider()
+                QSwitchRow(title: "Make it that PC's default microphone",
+                           caption: "While it is sent, programs there that use the default microphone hear it; the old default comes back when it stops",
+                           isOn: Binding(get: { microphoneDefault }, set: { setMicrophoneDefault($0) }),
+                           id: "microphone_default_switch")
+                QRowDivider()
+                QSwitchRow(title: "Show in the toolbar", caption: "A microphone button to turn it on and off at once",
+                           isOn: $microphoneOnRail, id: "microphone_rail_switch")
+            }
+            .background(Q.nightChip)
+            .cornerRadius(12)
         }
     }
 

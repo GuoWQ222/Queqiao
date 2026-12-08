@@ -1,0 +1,4 @@
+/* The system's questions for Queqiao's permissions (project.yml's usage descriptions), in Chinese. */
+"NSLocalNetworkUsageDescription" = "鹊桥能直连时，会在这个网络上直接连接你自己的电脑。";
+"NSPhotoLibraryAddUsageDescription" = "在你要求时，鹊桥会把电脑上的图片和视频保存到“照片”。";
+"NSMicrophoneUsageDescription" = "你开启后，鹊桥会在电脑上的程序使用麦克风时，把你的麦克风发送到你的电脑。";

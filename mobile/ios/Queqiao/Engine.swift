@@ -95,6 +95,30 @@ struct Note: Equatable {
     let at = Date()
 }
 
+/// The phone's microphone to the PC (the core's microphone.rs), as the core last said: on, recording now (a program
+/// there records from the virtual microphone, or that PC does not say who does), whether that PC says who records
+/// (nil: not yet), whether it could not take it, and the programs recording there from it and, as [program,
+/// microphone], from others.
+struct MicrophoneState: Equatable {
+    var on = false
+    var record = false
+    var tells: Bool?
+    var refused = false
+    var listening: [String] = []
+    var elsewhere: [[String]] = []
+
+    init() {}
+
+    init(_ m: [String: Any]) {
+        on = m["on"] as? Bool ?? false
+        record = m["record"] as? Bool ?? false
+        tells = m["tells"] as? Bool
+        refused = m["refused"] as? Bool ?? false
+        listening = m["listening"] as? [String] ?? []
+        elsewhere = (m["elsewhere"] as? [[String]] ?? []).filter { $0.count == 2 }
+    }
+}
+
 /// The picture as the decoder reads it from the stream: its codec ("H.264", "H.265") and size in pixels.
 struct StreamInfo: Equatable {
     var codec: String
@@ -146,6 +170,11 @@ final class Engine: ObservableObject {
         server: UserDefaults.standard.string(forKey: "relayServer") ?? "")
     /// The relay servers the account offers (`askRelays`).
     @Published private(set) var relays: [RelayServer] = []
+    /// The phone's microphone to the PC as the core last said (`microphone(_:)` turns it on and off).
+    @Published private(set) var microphoneState = MicrophoneState()
+    /// The session's sound engine (SessionView's): it records the microphone while the core says so, also with the app
+    /// out of sight (so not through a view).
+    weak var player: AudioPlayer?
     private(set) var ownDeviceId = ""
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
@@ -381,6 +410,12 @@ final class Engine: ObservableObject {
     func showScreen(_ n: Int) { command(["screen": n]) }
 
     func muteSpeakers(_ mute: Bool) { command(["mute_speakers": mute]) }
+
+    /// The phone's microphone to the PC: the phone records once a program there records from it.
+    func microphone(_ on: Bool) { command(["microphone": on]) }
+
+    /// While the microphone goes there, that PC's default microphone is the one it comes out of (on unless off).
+    func microphoneDefault(_ on: Bool) { command(["microphone_default": on]) }
     /// Off: the PC's speakers muted from here stay muted after the session.
     func restoreSpeakers(_ on: Bool) { command(["restore_speakers": on]) }
 
@@ -415,7 +450,39 @@ final class Engine: ObservableObject {
             return String(format: NSLocalizedString(
                 "That picture size did not work on that PC: it is back to %lld × %lld.", comment: ""), n.0, n.1)
         }
+        // The phone's microphone as that PC took it, or could not (the agent's session.rs). Its stop is the person's
+        // own doing: nothing said.
+        if let regex = try? NSRegularExpression(
+            pattern: #"^your microphone plays into "[^"]*" on that PC; its programs hear it on the microphone "([^"]*)"$"#),
+           let match = regex.firstMatch(in: said, range: NSRange(said.startIndex..., in: said)),
+           let name = Range(match.range(at: 1), in: said) {
+            return String(format: NSLocalizedString(
+                "Your microphone goes to that PC: its programs hear it on the microphone “%@”.", comment: ""),
+                String(said[name]))
+        }
+        if said == "the microphone from you stopped" { return "" }
+        if said.hasPrefix("that PC has no virtual microphone") {
+            return NSLocalizedString(
+                "That PC has no virtual microphone, so your microphone cannot go there. Reinstall Queqiao on it (its installer adds one).",
+                comment: "")
+        }
+        if said.hasPrefix("Queqiao's virtual microphone is not installed on that Mac") {
+            return NSLocalizedString(
+                "Queqiao's virtual microphone is not installed on that Mac: the Queqiao service installs it (is it running?).",
+                comment: "")
+        }
+        if said.hasPrefix("someone helping from another account cannot send a microphone") {
+            return NSLocalizedString("Someone helping from another account cannot send a microphone to that PC.",
+                                     comment: "")
+        }
         return said
+    }
+
+    /// Programs' names as the person reads them ("a program" where that PC's system does not name them).
+    static func programs(_ names: [String]?) -> String {
+        var named: [String] = []
+        for name in names ?? [] where !name.isEmpty && !named.contains(name) { named.append(name) }
+        return named.isEmpty ? NSLocalizedString("a program", comment: "") : named.joined(separator: ", ")
     }
 
     /// The two numbers `pattern`'s groups find in `text`, or nil.
@@ -558,6 +625,23 @@ final class Engine: ObservableObject {
             notice = said
             let text = Engine.noticeText(said)
             if !text.isEmpty { say(text) }
+        } else if let m = event["microphone"] as? [String: Any] {
+            // The phone's microphone: recorded while the core says so; what that PC says of it in the phone's words.
+            let state = MicrophoneState(m)
+            microphoneState = state
+            player?.microphone(state.record)
+            if let restart = m["restart"] as? [String: Any] {
+                let asDefault = m["as_default"] as? Bool ?? true
+                say(String(format: NSLocalizedString(
+                    asDefault
+                        ? "On that PC, %@ still records from “%@”, not from your microphone: restart it there and it takes yours."
+                        : "On that PC, %@ still records from “%@”, not from your microphone: choose the virtual microphone in it there.",
+                    comment: ""),
+                    Engine.programs(restart["programs"] as? [String]), restart["microphone"] as? String ?? ""))
+            } else if let heard = m["heard"] as? [String] {
+                say(String(format: NSLocalizedString("On that PC, %@ can hear your microphone.", comment: ""),
+                           Engine.programs(heard)))
+            }
         } else if let s = event["stats"] as? [String: Any] {
             figures = Figures(
                 fps: s["fps"] as? Double ?? 0,

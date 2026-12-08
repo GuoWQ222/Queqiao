@@ -116,6 +116,20 @@ data class Screens(val sizes: List<Pair<Int, Int>> = emptyList(), val current: I
 }
 
 /** Super Screen as the PC last told it: on (a virtual screen of that size) or off; `note`: why it did not change. */
+/**
+ * The phone's microphone to the PC (the core's microphone.rs), as the core last said: on, recording now (a program
+ * there records from the virtual microphone, or that PC does not say who does), whether that PC says who records
+ * (null: not yet), whether it could not take it, and the programs recording there from it and from others.
+ */
+data class MicrophoneState(
+    val on: Boolean = false,
+    val record: Boolean = false,
+    val tells: Boolean? = null,
+    val refused: Boolean = false,
+    val listening: List<String> = emptyList(),
+    val elsewhere: List<Pair<String, String>> = emptyList(),
+)
+
 data class SuperScreen(val on: Boolean = false, val width: Int = 0, val height: Int = 0, val note: String = "")
 
 /**
@@ -204,6 +218,11 @@ class Engine private constructor(context: Context) {
     private val _relays = MutableStateFlow<List<RelayServer>>(emptyList())
     /** The relay servers the account offers ([askRelays]). */
     val relays: StateFlow<List<RelayServer>> = _relays
+    private val _microphone = MutableStateFlow(MicrophoneState())
+    /** The phone's microphone to the PC as the core last said ([microphone]). */
+    val microphone: StateFlow<MicrophoneState> = _microphone
+    /** Records while the core says so; a problem is said over the picture. */
+    private val recorder by lazy { MicRecorder(handle, app) { problem -> say(app.getString(problem)) } }
     private val _helping = MutableStateFlow(false)
     /** A help request is waiting for its answer. */
     val helping: StateFlow<Boolean> = _helping
@@ -658,6 +677,12 @@ class Engine private constructor(context: Context) {
     fun resolution(shortSide: Int) = command(JSONObject().put("resolution", shortSide))
 
     fun muteSpeakers(mute: Boolean) = command(JSONObject().put("mute_speakers", mute))
+
+    /** The phone's microphone to the PC: the phone records once a program there records from it. */
+    fun microphone(on: Boolean) = command(JSONObject().put("microphone", on))
+
+    /** While the microphone goes there, that PC's default microphone is the one it comes out of (on unless off). */
+    fun microphoneDefault(on: Boolean) = command(JSONObject().put("microphone_default", on))
     /** Off: the PC's speakers muted from here stay muted after the session. */
     fun restoreSpeakers(on: Boolean) = command(JSONObject().put("restore_speakers", on))
 
@@ -682,6 +707,12 @@ class Engine private constructor(context: Context) {
             endedLeft = device.id
             endControl(device)
         }
+    }
+
+    /** Programs' names as the person reads them ("a program" where that PC's system does not name them). */
+    private fun programs(names: org.json.JSONArray?): String {
+        val named = (0 until (names?.length() ?: 0)).map { names!!.optString(it) }.filter { it.isNotEmpty() }.distinct()
+        return if (named.isEmpty()) app.getString(R.string.mic_a_program) else named.joinToString(", ")
     }
 
     private fun onEvent(event: JSONObject) {
@@ -863,6 +894,7 @@ class Engine private constructor(context: Context) {
                 val said = event.optString("notice")
                 val failed = SCREEN_FAILED.matchEntire(said)
                 val sizeFailed = SIZE_FAILED.matchEntire(said)
+                val micPlays = MIC_PLAYS.matchEntire(said)
                 val text = when {
                     // The core's protocol.rs NO_SCREEN_STAND_IN, in the phone's language.
                     said == "That PC has no screen on (a laptop with its lid closed, or no monitor plugged in): " +
@@ -877,9 +909,45 @@ class Engine private constructor(context: Context) {
                     sizeFailed != null -> app.getString(
                         R.string.size_failed, sizeFailed.groupValues[1].toInt(), sizeFailed.groupValues[2].toInt(),
                     )
+                    // The phone's microphone as that PC took it, or could not (the agent's session.rs). Its stop is
+                    // the person's own doing: nothing said.
+                    micPlays != null -> app.getString(R.string.mic_plays, micPlays.groupValues[1])
+                    said == MIC_STOPPED -> ""
+                    said.startsWith(MIC_NO_VIRTUAL) -> app.getString(R.string.mic_no_virtual)
+                    said.startsWith(MIC_NO_MAC) -> app.getString(R.string.mic_no_mac)
+                    said.startsWith(MIC_HELPER) -> app.getString(R.string.mic_helper)
                     else -> said
                 }
                 if (text.isNotEmpty()) say(text)
+            }
+            // The phone's microphone: recorded while the core says so; what that PC says of it in the phone's words.
+            event.has("microphone") -> {
+                val m = event.getJSONObject("microphone")
+                val listening = m.optJSONArray("listening")
+                val elsewhere = m.optJSONArray("elsewhere")
+                val state = MicrophoneState(
+                    on = m.optBoolean("on"),
+                    record = m.optBoolean("record"),
+                    tells = if (m.has("tells") && !m.isNull("tells")) m.optBoolean("tells") else null,
+                    refused = m.optBoolean("refused"),
+                    listening = (0 until (listening?.length() ?: 0)).map { listening!!.optString(it) },
+                    elsewhere = (0 until (elsewhere?.length() ?: 0)).mapNotNull { i ->
+                        elsewhere!!.optJSONArray(i)?.let { it.optString(0) to it.optString(1) }
+                    },
+                )
+                _microphone.value = state
+                recorder.record(state.record)
+                val restart = m.optJSONObject("restart")
+                val heard = m.optJSONArray("heard")
+                when {
+                    restart != null -> say(
+                        app.getString(
+                            if (m.optBoolean("as_default", true)) R.string.mic_restart else R.string.mic_restart_choose,
+                            programs(restart.optJSONArray("programs")), restart.optString("microphone"),
+                        ),
+                    )
+                    heard != null -> say(app.getString(R.string.mic_heard, programs(heard)))
+                }
             }
             event.has("relays") -> {
                 val list = event.getJSONArray("relays")
@@ -910,6 +978,13 @@ class Engine private constructor(context: Context) {
         private const val SCREEN_NOT_NOW = "the screen can be changed once this PC's own desktop takes input again"
         private val SCREEN_FAILED = Regex("screen (\\d{1,3}) cannot be shown; screen (\\d{1,3}) again")
         private val SIZE_FAILED = Regex("that picture size failed on this PC: (\\d{1,5})x(\\d{1,5}) again")
+        // The agent's words for the viewer's microphone (its session.rs).
+        private val MIC_PLAYS =
+            Regex("your microphone plays into \"[^\"]*\" on that PC; its programs hear it on the microphone \"([^\"]*)\"")
+        private const val MIC_STOPPED = "the microphone from you stopped"
+        private const val MIC_NO_VIRTUAL = "that PC has no virtual microphone"
+        private const val MIC_NO_MAC = "Queqiao's virtual microphone is not installed on that Mac"
+        private const val MIC_HELPER = "someone helping from another account cannot send a microphone"
         private const val RELAY_ALWAYS = "relay_always"
         private const val RELAY_SERVER = "relay_server"
         /** The PC of the session going on now (its id), kept while it lasts ([leftSession]). */

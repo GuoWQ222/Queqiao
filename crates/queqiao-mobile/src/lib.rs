@@ -35,6 +35,7 @@ mod android;
 pub mod ffi;
 pub mod files;
 pub mod jitter;
+pub mod microphone;
 pub mod pcm;
 pub mod update;
 
@@ -466,6 +467,12 @@ enum Request {
     },
     CancelTransfer(u32),
     ClearTransfers,
+    /// The phone's microphone to the PC (the person's switch, kept for each PC by the app and sent with the session's
+    /// kept choices): the phone records only while a program there records from it (microphone.rs).
+    Microphone(bool),
+    /// While it is sent, that PC's default microphone is the one it comes out of (the desktop viewer's "Make it that
+    /// PC's default microphone"; on until the app says otherwise).
+    MicrophoneDefault(bool),
     Stop,
 }
 
@@ -479,6 +486,8 @@ pub struct Core {
     stopped: Arc<AtomicBool>,
     #[cfg(not(target_os = "android"))]
     opus: Mutex<Option<pcm::Decoder>>,
+    /// While the phone records for the PC: where the app's recording goes (made and dropped by the engine).
+    microphone: Arc<Mutex<Option<microphone::Sink>>>,
 }
 
 impl Core {
@@ -496,6 +505,7 @@ impl Core {
         let audio = Arc::new(Queue::new());
         let playout = Arc::new(jitter::Playout::new());
         let stopped = Arc::new(AtomicBool::new(false));
+        let microphone = Arc::new(Mutex::new(None));
         let engine = Engine {
             requests: incoming,
             events: events_out,
@@ -514,6 +524,8 @@ impl Core {
             },
             relay: RelayChoice::default(),
             reconnect: None,
+            microphone: microphone.clone(),
+            microphone_default: true,
         };
         let stop = stopped.clone();
         std::thread::Builder::new()
@@ -532,6 +544,7 @@ impl Core {
             stopped,
             #[cfg(not(target_os = "android"))]
             opus: Mutex::new(None),
+            microphone,
         }
     }
 
@@ -552,7 +565,9 @@ impl Core {
     /// Files (files.rs): {"files_folder": path} (where they go), {"send_files": {"files": [{"fd", "name"} or {"path"}],
     /// "folder": the PC's folder or ""}} (an "fd" detached by the app: the core owns it from here), {"list_folder":
     /// the PC's path or ""}, {"fetch": {"paths": [...]}}, {"pause_transfer": {"id", "paused"}}, {"cancel_transfer":
-    /// id}, {"clear_transfers": {}}. False for something it does not know.
+    /// id}, {"clear_transfers": {}}. The phone's microphone (microphone.rs): {"microphone": bool}, {"microphone_default":
+    /// bool}; the "microphone" event says when to record ([`Core::microphone_pcm`]). False for something it does not
+    /// know.
     pub fn command(&self, json: &str) -> bool {
         match parse(json) {
             Some(request) => self.requests.send(request).is_ok(),
@@ -592,6 +607,22 @@ impl Core {
             .and_then(|d| d.decode(&packet.data, pcm).ok())
             .unwrap_or(0);
         Some((samples, packet.time_48khz))
+    }
+
+    /// What the app recorded of the phone's microphone: `pcm` mono samples (-1..1) at `rate` Hz, as they come. Sent to
+    /// the PC while the phone records for it (the "microphone" event's "record"); false when it does not (the app
+    /// stops recording).
+    pub fn microphone_pcm(&self, pcm: &[f32], rate: u32) -> bool {
+        let Ok(mut sink) = self.microphone.lock() else {
+            return false;
+        };
+        match sink.as_mut() {
+            Some(sink) => {
+                sink.push(pcm, rate, Instant::now());
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the engine has ended (after `stop`).
@@ -842,6 +873,8 @@ fn parse(json: &str) -> Option<Request> {
         },
         "cancel_transfer" => Request::CancelTransfer(u32::try_from(body.as_u64()?).ok()?),
         "clear_transfers" => Request::ClearTransfers,
+        "microphone" => Request::Microphone(body.as_bool()?),
+        "microphone_default" => Request::MicrophoneDefault(body.as_bool()?),
         _ => return None,
     })
 }
@@ -940,6 +973,8 @@ struct Session {
     frames_dropped: u64,
     /// Files both ways (files.rs).
     files: files::PhoneFiles,
+    /// The phone's microphone to that PC: on, and recording or not (microphone.rs).
+    microphone: microphone::Gate,
 }
 
 struct Engine {
@@ -962,6 +997,10 @@ struct Engine {
     /// caused connection abort", os error 103, 2026-12-02): when to log in again with the saved login, and how often
     /// that failed. Before, the app said "not logged in" until it was started again.
     reconnect: Option<(Instant, u32)>,
+    /// The app's recording goes here while the phone records for the PC (shared with `Core`).
+    microphone: Arc<Mutex<Option<microphone::Sink>>>,
+    /// The app's "microphone_default" (on until it says otherwise).
+    microphone_default: bool,
 }
 
 /// The first try to log in again after the connection was lost, and the longest wait between tries (1, 2, 4... s).
@@ -1015,6 +1054,15 @@ impl Engine {
                 }
             }
             self.restart_step();
+            // A PC that had its time to say who records and did not: the phone records the whole time it is on.
+            if self
+                .session
+                .as_mut()
+                .is_some_and(|session| session.microphone.tick(Instant::now()))
+            {
+                trace("microphone: that PC does not say who records; recording while it is on");
+                self.microphone_changed(&microphone::News::default());
+            }
             // A pointer move waiting its turn (the move gate) goes once it is due.
             let due = match self.session.as_mut() {
                 Some(session) => session.move_gate.due(Instant::now()),
@@ -1342,8 +1390,74 @@ impl Engine {
                     session.files.clear_finished();
                 }
             }
+            // The phone's microphone, asked of the PC (or stopped): recorded once a program there records from it.
+            Request::Microphone(on) => {
+                let Some(session) = self.session.as_mut().filter(|session| session.channel_open)
+                else {
+                    return;
+                };
+                // That PC's default microphone left alone, as chosen: said first (as the desktop viewer does).
+                if on && !self.microphone_default {
+                    session.peer.send_data(
+                        Message::Command(RemoteCommand::MicrophoneAsDefault(false)).encode(),
+                    );
+                }
+                session.microphone.turn(on, Instant::now());
+                session
+                    .peer
+                    .send_data(Message::Command(RemoteCommand::Microphone(on)).encode());
+                trace(&format!(
+                    "microphone: {}",
+                    if on { "asked of that PC" } else { "stopped" }
+                ));
+                self.microphone_changed(&microphone::News::default());
+            }
+            Request::MicrophoneDefault(on) => {
+                self.microphone_default = on;
+                self.send(Message::Command(RemoteCommand::MicrophoneAsDefault(on)));
+                if self.session.is_some() {
+                    self.microphone_changed(&microphone::News::default());
+                }
+            }
             Request::Stop => {}
         }
+    }
+
+    /// The phone records for the PC, or not, as the session's microphone says now (where the app's recording goes made
+    /// or dropped), and the app told ("microphone": `Gate::event`, or off without a session).
+    fn microphone_changed(&mut self, news: &microphone::News) {
+        let (record, event) = match self.session.as_ref() {
+            Some(session) => (
+                session.microphone.record(),
+                session.microphone.event(self.microphone_default, news),
+            ),
+            None => (false, json!({"microphone": {"on": false, "record": false}})),
+        };
+        let mut line = None;
+        if let Ok(mut sink) = self.microphone.lock() {
+            if record && sink.is_none() {
+                if let Some(sender) = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.peer.audio_sender().ok())
+                {
+                    *sink = Some(microphone::Sink::new(sender));
+                    line = Some("microphone: recording for that PC".to_string());
+                }
+            } else if !record && let Some(old) = sink.take() {
+                line = Some(format!(
+                    "microphone: not recording; {} packets sent{}",
+                    old.packets,
+                    old.failed
+                        .map(|error| format!(" ({error})"))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+        if let Some(line) = line {
+            trace(&line);
+        }
+        self.emit(event);
     }
 
     fn send(&self, message: Message) {
@@ -1707,6 +1821,7 @@ impl Engine {
                     bytes_total: 0,
                     frames_dropped: 0,
                     files: files::PhoneFiles::new(self.files_folder.clone()),
+                    microphone: microphone::Gate::default(),
                 });
             }
             Err(error) => {
@@ -1879,6 +1994,8 @@ impl Engine {
                 // over the picture; a refusal or a failure is.
                 Some(Message::Notice(text)) => {
                     session.last_notice = Some((text.clone(), Instant::now()));
+                    // A PC that cannot take the microphone: the phone does not record for it.
+                    let microphone_refused = session.microphone.notice(&text);
                     let shown = match screen_notice(&text) {
                         Some(ScreenNotice::Shown(index)) => Some(index),
                         Some(ScreenNotice::Failed { back }) => Some(back),
@@ -1894,6 +2011,9 @@ impl Engine {
                     }
                     if !matches!(screen_notice(&text), Some(ScreenNotice::Shown(_))) {
                         self.emit(json!({"notice": text}));
+                    }
+                    if microphone_refused {
+                        self.microphone_changed(&microphone::News::default());
                     }
                 }
                 Some(Message::PasswordNeeded { reason, tries_left }) => {
@@ -1938,6 +2058,14 @@ impl Engine {
                     self.emit(json!({"pointer_visible": visible}));
                 }
                 Some(Message::Leave) => return Some(pc_left(session.last_notice.as_ref())),
+                // Who records there, from the virtual microphone and from others: the phone records while one does.
+                Some(Message::MicrophoneUse {
+                    listening,
+                    elsewhere,
+                }) => {
+                    let news = session.microphone.said(listening, elsewhere);
+                    self.microphone_changed(&news);
+                }
                 _ => {}
             },
             // Files (files.rs): the PC's messages answered on their stream.
@@ -1995,6 +2123,15 @@ impl Engine {
                     drop(peer);
                 });
             self.frames.clear();
+            // The phone's microphone stops with it.
+            if session.microphone.on() {
+                if let Ok(mut sink) = self.microphone.lock()
+                    && let Some(sink) = sink.take()
+                {
+                    trace(&format!("microphone: {} packets sent", sink.packets));
+                }
+                self.emit(json!({"microphone": {"on": false, "record": false}}));
+            }
             // Files still on their way are cut off (what arrived of them is removed); the app's list empties.
             let files_cut_off = session.files.busy();
             drop(session.files);
@@ -2335,6 +2472,25 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The microphone's switch and its "that PC's default" choice; anything but a boolean is not understood.
+    #[test]
+    fn the_microphone_requests_are_read() {
+        assert!(matches!(
+            parse(r#"{"microphone": true}"#),
+            Some(Request::Microphone(true))
+        ));
+        assert!(matches!(
+            parse(r#"{"microphone": false}"#),
+            Some(Request::Microphone(false))
+        ));
+        assert!(matches!(
+            parse(r#"{"microphone_default": false}"#),
+            Some(Request::MicrophoneDefault(false))
+        ));
+        assert!(parse(r#"{"microphone": "on"}"#).is_none());
+        assert!(parse(r#"{"microphone_default": {}}"#).is_none());
     }
 
     #[test]

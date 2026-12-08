@@ -6,7 +6,9 @@
 # connects (2026-12-02: it said "not logged in" until the app was started again). Then the server with a relay of its
 # own (STUN/TURN on 127.0.0.1, probe-relay): during a session the core turns "always through a relay server" on as the
 # app's Network page does; the path must become relayed and the pictures go on (2026-12-02: on phones the picture froze
-# and the path stayed direct). Output in /tmp/queqiao_core_probe.
+# and the path stayed direct). The first session also turns the phone's microphone on (where PulseAudio is): a program
+# records from the agent's virtual microphone, so the core records, and the agent must hear the probe's tone there.
+# Output in /tmp/queqiao_core_probe.
 # Prints CORE_PROBE_PASS ... and MOBILE_CORE_PASS, or MOBILE_CORE_FAIL <why>.
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -20,7 +22,13 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; mkdir -m 700 "$XDG_RUNTIME_DIR"
     && nice -n 10 cargo build -q --release -p queqiao-mobile --example core_probe; } > "$out/build.log" 2>&1 || { grep -E "^error" -A6 "$out/build.log" | head -30; echo MOBILE_CORE_FAIL build; exit 0; }
 bin=$CARGO_TARGET_DIR/release
 pids=()
-finish() { kill "${pids[@]}" 2> /dev/null; echo "$1"; exit 0; }
+pulse_started=''
+finish() {
+    kill "${pids[@]}" 2> /dev/null
+    [ -n "$pulse_started" ] && pulseaudio --kill 2> /dev/null
+    echo "$1"
+    exit 0
+}
 pgrep -f "Xvfb :93 " > /dev/null || { Xvfb :93 -screen 0 1280x720x24 -noreset > "$out/xvfb.log" 2>&1 & pids+=($!); }
 sleep 1
 DISPLAY=:93 xclock -update 1 -geometry 300x300+100+100 > /dev/null 2>&1 &
@@ -49,8 +57,24 @@ printf 'XDG_DOWNLOAD_DIR="%s"\n' "$out/agent_dl" > "$XDG_CONFIG_HOME/user-dirs.d
 mkdir -p "$out/pc_share" "$out/probe_received"
 head -c 3000000 /dev/urandom > "$out/phone_upload.bin"
 head -c 2000000 /dev/urandom > "$out/pc_share/report.bin"
+# The phone's microphone: PulseAudio (of this run's own runtime folder) with the agent's virtual microphone made first
+# (its null sink, as the agent makes it) and a program recording from it, as a call there would: the core records only
+# while one does. The agent's --mic-check listens there for the probe's tone. Left out without PulseAudio.
+mic_args=()
+mic_env=()
+if command -v pulseaudio > /dev/null && command -v parecord > /dev/null; then
+    pulseaudio --check 2> /dev/null || { pulseaudio --start --exit-idle-time=-1 --log-target=file:"$out/pulse.log" 2> /dev/null && pulse_started=1; }
+    pactl list short sinks 2> /dev/null | grep -q "	queqiao_microphone	" \
+        || pactl load-module module-null-sink sink_name=queqiao_microphone sink_properties=device.description=Queqiao-microphone > /dev/null
+    parecord --device=queqiao_microphone.monitor --raw /dev/null > /dev/null 2>&1 &
+    pids+=($!)
+    mic_args=(--mic-check)
+    mic_env=(QQ_PROBE_MIC=1)
+else
+    echo "microphone: left out (no PulseAudio here)"
+fi
 DISPLAY=:93 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user tester --password "$password" \
-    --sessions 1 --seconds 90 --report "$out/agent_report.txt" > "$out/agent.txt" 2>&1 &
+    --sessions 1 --seconds 90 --report "$out/agent_report.txt" "${mic_args[@]}" > "$out/agent.txt" 2>&1 &
 agent=$!
 pids+=($agent)
 sleep 3
@@ -63,7 +87,7 @@ sleep 1
 # The probe's own folder: its device key apart from the agent's.
 probe_folder=$out/probe
 mkdir -p "$probe_folder"
-QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_PROBE_RECEIVED=$out/probe_received \
+env "${mic_env[@]}" QQ_PROBE_SEND=$out/phone_upload.bin QQ_PROBE_FETCH=$out/pc_share/report.bin QQ_PROBE_RECEIVED=$out/probe_received \
     "$bin/examples/core_probe" "$probe_folder" "127.0.0.1:$port" "$pin" tester "$password" "$device" "${SECONDS_RUN:-14}" \
     > "$out/probe.txt" 2>&1
 for _ in $(seq 40); do [ -s "$out/agent_report.txt" ] && break; sleep 0.5; done
@@ -75,6 +99,12 @@ grep -q CORE_PROBE_PASS "$out/probe.txt" || finish "MOBILE_CORE_FAIL probe"
 cmp -s "$out/phone_upload.bin" "$out/agent_dl/Queqiao/phone_upload.bin" || finish "MOBILE_CORE_FAIL the phone's file did not arrive whole: $(ls -l "$out/agent_dl/Queqiao" 2>&1 | tail -3)"
 cmp -s "$out/pc_share/report.bin" "$out/probe_received/report.bin" || finish "MOBILE_CORE_FAIL the fetched file did not arrive whole: $(ls -l "$out/probe_received" 2>&1 | tail -3)"
 grep '^files: ' "$out/probe.txt"
+# The phone's microphone: recorded by the core while a program there recorded, heard there as the probe's tone.
+if [ ${#mic_args[@]} -gt 0 ]; then
+    grep '^microphone: ' "$out/probe.txt"
+    grep 'microphone' "$out/agent_report.txt" | head -6
+    grep -q "microphone check: PASS" "$out/agent_report.txt" || finish "MOBILE_CORE_FAIL the phone's microphone was not heard on that PC's virtual microphone"
+fi
 # The app left the screen halfway: the agent made no pictures meanwhile (its report says so).
 grep -q "the viewer's app left its screen 1 times" "$out/agent_report.txt" || finish "MOBILE_CORE_FAIL the agent did not pause"
 

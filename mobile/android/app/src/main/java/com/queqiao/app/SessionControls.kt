@@ -100,12 +100,13 @@ import kotlinx.coroutines.launch
 
 /** The control center's pages. */
 enum class ControlPage {
-    Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network, Peripherals, Controllers, Keyboards, Mice;
+    Main, SuperScreen, Screens, Display, Security, More, Shortcuts, Network, Peripherals, Controllers, Keyboards, Mice,
+    Microphone;
 
-    /** The page a back goes to: the one it opens from (Peripherals for its three, the main page for the others). */
+    /** The page a back goes to: the one it opens from (Peripherals for its four, the main page for the others). */
     val parent: ControlPage
         get() = when (this) {
-            Controllers, Keyboards, Mice -> Peripherals
+            Controllers, Keyboards, Mice, Microphone -> Peripherals
             else -> Main
         }
 }
@@ -166,6 +167,37 @@ class SessionChoices(context: Context, private val pc: String) {
     fun privacy(on: Boolean) {
         privacy = on
         prefs.edit().putBoolean(mine(PRIVACY), on).apply()
+    }
+
+    /**
+     * The phone's microphone goes to this PC (Peripherals > Microphone). Kept for this PC only, as the desktop viewer
+     * keeps it: on again from its next session's first picture, never carried to another PC; kept as chosen, also
+     * when it could not go.
+     */
+    var microphone by mutableStateOf(prefs.getBoolean(mine(MICROPHONE), false))
+        private set
+
+    fun microphone(on: Boolean) {
+        microphone = on
+        prefs.edit().putBoolean(mine(MICROPHONE), on).apply()
+    }
+
+    /** While it goes there, that PC's default microphone is the one it comes out of (kept for this PC; on). */
+    var microphoneDefault by mutableStateOf(prefs.getBoolean(mine(MICROPHONE_DEFAULT), true))
+        private set
+
+    fun microphoneDefault(on: Boolean) {
+        microphoneDefault = on
+        prefs.edit().putBoolean(mine(MICROPHONE_DEFAULT), on).apply()
+    }
+
+    /** A microphone button on the rail, to turn it on and off at once (kept for the phone; off). */
+    var microphoneOnRail by mutableStateOf(prefs.getBoolean(MICROPHONE_ON_RAIL, false))
+        private set
+
+    fun microphoneOnRail(on: Boolean) {
+        microphoneOnRail = on
+        prefs.edit().putBoolean(MICROPHONE_ON_RAIL, on).apply()
     }
     // The picture's choices, kept for the next sessions (the user, 2026-12-02: "Queqiao should retain the values the
     // user selected next time when they connect"); sent to the PC with the first picture ([SessionActions.sendKept]).
@@ -348,6 +380,9 @@ class SessionChoices(context: Context, private val pc: String) {
         private const val PC_MUTED = "pc_muted"
         private const val RESTORE_PC_SOUND = "restore_pc_sound"
         private const val PRIVACY = "privacy"
+        private const val MICROPHONE = "microphone"
+        private const val MICROPHONE_DEFAULT = "microphone_default"
+        private const val MICROPHONE_ON_RAIL = "microphone_on_rail"
         private const val QUALITY = "quality"
         private const val FPS = "fps"
         const val RESOLUTION = "resolution"
@@ -462,6 +497,31 @@ class SessionActions(
         choices.keep()
     }
 
+    /** The phone's microphone as the core last said (on, recording, who records there). */
+    val microphoneState get() = engine.microphone
+
+    /**
+     * The phone's microphone to this PC, or not (kept for it). Turned on only where Queqiao may use the microphone
+     * ([rememberMicrophoneSwitch] asks first); the session's service then goes on recording out of sight.
+     */
+    fun microphone(on: Boolean) {
+        choices.microphone(on)
+        if (on) SessionService.microphone(context)
+        engine.microphone(on)
+    }
+
+    /** Whether that PC makes the microphone its default one while it goes there (kept for this PC). */
+    fun microphoneDefault(on: Boolean) {
+        choices.microphoneDefault(on)
+        engine.microphoneDefault(on)
+    }
+
+    /** The person did not let Queqiao use the microphone: it stays off, and they are told where to allow it. */
+    fun microphoneRefused() {
+        choices.microphone(false)
+        engine.say(context.getString(R.string.mic_no_permission))
+    }
+
     /** The input mode (touch or mouse), kept. */
     fun mode(mode: SessionView.Mode) {
         choices.mode = mode
@@ -497,6 +557,16 @@ class SessionActions(
         // The PC puts its speakers back unless told otherwise (also when they are muted later on).
         if (!choices.restorePcSound) engine.restoreSpeakers(false)
         if (choices.privacy) engine.remote("privacy_on")
+        // This PC's microphone as last left with it: only where Queqiao may still use the microphone (never asked for
+        // here: the person is told, and turning it on again on its page asks).
+        if (!choices.microphoneDefault) engine.microphoneDefault(false)
+        if (choices.microphone) {
+            if (MicRecorder.granted(context)) {
+                engine.microphone(true)
+            } else {
+                engine.say(context.getString(R.string.mic_not_sent))
+            }
+        }
         // This PC's Super Screen, on when its last session ended (the person agreed to it then), and its zoom.
         if (choices.superScreenOn) superScreen(true)
         val (zoom, cx, cy) = choices.zoom
@@ -667,6 +737,25 @@ fun QuickRail(
         RailItem(stringResource(R.string.rail_windows), false, "rail_windows", enabled = input, onClick = {
             actions.keys(Keys.WIN, Keys.TAB)
         }) { RailIcon(QIcons.Windows, false) }
+        // The microphone, where the person put it on the rail (Peripherals > Microphone): gold while on, with a green
+        // dot while the phone records (a program there uses it).
+        if (choices.microphoneOnRail) {
+            val microphone by actions.microphoneState.collectAsState()
+            val switch = rememberMicrophoneSwitch(actions)
+            RailItem(
+                stringResource(R.string.rail_microphone), choices.microphone, "rail_microphone",
+                onClick = { switch(!choices.microphone) },
+            ) {
+                Box {
+                    RailIcon(if (choices.microphone) QIcons.Microphone else QIcons.MicrophoneOff, choices.microphone)
+                    if (choices.microphone && microphone.record) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(Q.Online),
+                        )
+                    }
+                }
+            }
+        }
     }
     val hide: @Composable () -> Unit = {
         Box(
@@ -1044,7 +1133,8 @@ fun ControlCenter(
             ControlPage.More -> MorePage(choices, actions)
             ControlPage.Shortcuts -> ShortcutGrid(3, 54.dp, actions)
             ControlPage.Network -> NetworkPage(engine, device, connectedAt, choices)
-            ControlPage.Peripherals -> PeripheralsPage(onPage)
+            ControlPage.Peripherals -> PeripheralsPage(choices, actions, onPage)
+            ControlPage.Microphone -> MicrophonePage(choices, actions)
             ControlPage.Controllers -> ControllersPage(engine, actions)
             ControlPage.Keyboards -> KeyboardsPage()
             ControlPage.Mice -> MicePage(actions)
@@ -1079,6 +1169,7 @@ private fun PageBar(page: ControlPage, onBack: () -> Unit) {
                     ControlPage.Controllers -> R.string.peripherals_controllers
                     ControlPage.Keyboards -> R.string.peripherals_keyboards
                     ControlPage.Mice -> R.string.peripherals_mice
+                    ControlPage.Microphone -> R.string.peripherals_microphone
                     else -> R.string.page_network
                 },
             ),
@@ -1893,9 +1984,12 @@ private fun rememberAttached(): Controllers.Attached {
     return attached
 }
 
-/** The peripherals: controllers, keyboards and mice attached to the phone, each with how many are there now. */
+/**
+ * The peripherals: controllers, keyboards and mice attached to the phone, each with how many are there now, and the
+ * phone's microphone to the PC, with how it is now.
+ */
 @Composable
-private fun PeripheralsPage(onPage: (ControlPage) -> Unit) {
+private fun PeripheralsPage(choices: SessionChoices, actions: SessionActions, onPage: (ControlPage) -> Unit) {
     val attached = rememberAttached()
     val resources = LocalContext.current.resources
     val count = { n: Int ->
@@ -1912,10 +2006,81 @@ private fun PeripheralsPage(onPage: (ControlPage) -> Unit) {
         ) { onPage(ControlPage.Keyboards) }
         PageRow(
             QIcons.Mouse, stringResource(R.string.peripherals_mice), count(attached.mice.size), "page_mice",
-            last = true,
         ) { onPage(ControlPage.Mice) }
+        val microphone by actions.microphoneState.collectAsState()
+        PageRow(
+            QIcons.Microphone, stringResource(R.string.peripherals_microphone),
+            microphoneSummary(choices.microphone, microphone), "page_microphone", last = true,
+        ) { onPage(ControlPage.Microphone) }
     }
     Text(stringResource(R.string.caption_peripherals), color = Q.NightMuted, fontSize = 12.sp)
+}
+
+/** How the phone's microphone is now, in a few words: off, waiting for a program there, heard there, or refused. */
+@Composable
+private fun microphoneSummary(on: Boolean, state: MicrophoneState): String {
+    val resources = LocalContext.current.resources
+    return when {
+        !on -> stringResource(R.string.summary_off)
+        !state.on -> stringResource(R.string.mic_status_on)
+        state.refused -> stringResource(R.string.mic_status_refused)
+        state.record && state.tells == true -> {
+            val named = state.listening.filter { it.isNotEmpty() }.distinct()
+            resources.getString(
+                R.string.mic_status_heard,
+                if (named.isEmpty()) resources.getString(R.string.mic_a_program) else named.joinToString(", "),
+            )
+        }
+        state.record -> stringResource(R.string.mic_status_recording)
+        else -> stringResource(R.string.mic_status_waiting)
+    }
+}
+
+/**
+ * The microphone switch's action: turning it on asks for the microphone first where Queqiao may not use it yet (and,
+ * refused, says where to allow it); off, or allowed, it goes to the PC at once.
+ */
+@Composable
+fun rememberMicrophoneSwitch(actions: SessionActions): (Boolean) -> Unit {
+    val context = LocalContext.current
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (granted) actions.microphone(true) else actions.microphoneRefused() }
+    return { on ->
+        if (on && !MicRecorder.granted(context)) {
+            ask.launch(android.Manifest.permission.RECORD_AUDIO)
+        } else {
+            actions.microphone(on)
+        }
+    }
+}
+
+/**
+ * The phone's microphone to that PC: programs there hear it on a virtual microphone (made that PC's default one unless
+ * chosen otherwise); the phone records only while one of them uses it. Its button on the rail, if wanted.
+ */
+@Composable
+private fun MicrophonePage(choices: SessionChoices, actions: SessionActions) {
+    val state by actions.microphoneState.collectAsState()
+    val switch = rememberMicrophoneSwitch(actions)
+    SwitchRow(
+        stringResource(R.string.mic_send), stringResource(R.string.caption_mic_send), choices.microphone,
+        "microphone_switch",
+    ) { switch(it) }
+    if (choices.microphone) {
+        Text(
+            microphoneSummary(true, state), color = if (state.record) Q.Online else Q.NightMuted, fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 4.dp).testTag("microphone_status"),
+        )
+    }
+    SwitchRow(
+        stringResource(R.string.mic_default), stringResource(R.string.caption_mic_default), choices.microphoneDefault,
+        "microphone_default_switch",
+    ) { actions.microphoneDefault(it) }
+    SwitchRow(
+        stringResource(R.string.mic_on_rail), stringResource(R.string.caption_mic_on_rail), choices.microphoneOnRail,
+        "microphone_rail_switch",
+    ) { choices.microphoneOnRail(it) }
 }
 
 /** The devices of one kind attached to the phone, by name (and [note] for each, when there is one). */
