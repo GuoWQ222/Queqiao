@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use queqiao_core::account::NamedRelay;
+use queqiao_core::account::{NamedRelay, relay_list_order};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::ToRelay;
@@ -143,43 +143,6 @@ pub fn rank(mut candidates: Vec<Candidate>, own_last: bool) -> Vec<String> {
     candidates.into_iter().map(|c| c.name).collect()
 }
 
-/// The places listed first, in this order (the user, 2026-12-01: "relay list reorganized: china server first, then
-/// hongkong, then outseas"): mainland China's (as the README names them, then other cities), then Hong Kong. Every other
-/// place is overseas and comes after them, by name.
-const LISTED_FIRST: [&str; 12] = [
-    "beijing",
-    "shanghai",
-    "guangzhou",
-    "chengdu",
-    "shenzhen",
-    "chongqing",
-    "hangzhou",
-    "nanjing",
-    "wuhan",
-    "xian",
-    "qingdao",
-    "hong-kong",
-];
-
-/// Where a relay server goes in the list the programs show (`named`): by its place in [`LISTED_FIRST`], else after them,
-/// then by name. A number after the place ("los-angeles-2") keeps a place's servers together, in order.
-fn listed_order(name: &str) -> (usize, String) {
-    let name = name.to_ascii_lowercase().replace(['_', ' '], "-");
-    let place = match name.rsplit_once('-') {
-        Some((place, number))
-            if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
-        {
-            place
-        }
-        _ => name.as_str(),
-    };
-    let rank = LISTED_FIRST
-        .iter()
-        .position(|first| *first == place)
-        .unwrap_or(LISTED_FIRST.len());
-    (rank, name)
-}
-
 /// The order given to a session (its two device ids, in order), and when.
 /// A pair's order: the relays' names, when it was made, and whether a viewer's choice put its relay first in it.
 type Choices = HashMap<(String, String), (Vec<String>, Instant, bool)>;
@@ -299,7 +262,7 @@ impl Relays {
             })
             .filter(|relay| !relay.name.is_empty())
             .collect();
-        named.sort_by_cached_key(|relay| listed_order(&relay.name));
+        NamedRelay::sort_for_display(&mut named);
         named
     }
 
@@ -607,7 +570,7 @@ impl Relays {
                 usage: if name == MAIN { own_usage } else { relay.usage },
             })
             .collect();
-        statuses.sort_by_cached_key(|relay| listed_order(&relay.name));
+        statuses.sort_by_cached_key(|relay| relay_list_order(&relay.name));
         statuses
     }
 
@@ -821,7 +784,7 @@ mod tests {
             "wuhan",
             "hong_kong-2",
         ];
-        names.sort_by_cached_key(|name| listed_order(name));
+        names.sort_by_cached_key(|name| relay_list_order(name));
         assert_eq!(
             names,
             [

@@ -350,6 +350,48 @@ pub struct NamedRelay {
     pub tcp: bool,
 }
 
+impl NamedRelay {
+    /// The order shown in desktop and phone menus. Never applied to a session's TURN candidates.
+    pub fn sort_for_display(relays: &mut [Self]) {
+        relays.sort_by_cached_key(|relay| relay_list_order(&relay.name));
+    }
+}
+
+/// Mainland cities in the README's order, then other mainland cities, Hong Kong and finally overseas by name.
+/// The server's list and status and the clients' menus use the same key, including for relays learned later.
+pub fn relay_list_order(name: &str) -> (usize, String, Option<u64>) {
+    const LISTED_FIRST: [&str; 12] = [
+        "beijing",
+        "shanghai",
+        "guangzhou",
+        "chengdu",
+        "shenzhen",
+        "chongqing",
+        "hangzhou",
+        "nanjing",
+        "wuhan",
+        "xian",
+        "qingdao",
+        "hong-kong",
+    ];
+    let mut place = name.to_ascii_lowercase().replace(['_', ' '], "-");
+    // Keep the unnumbered relay first and compare suffixes as numbers (2 before 10).
+    let number = if let Some((city, suffix)) = place.rsplit_once('-')
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(number) = suffix.parse::<u64>()
+    {
+        place.truncate(city.len());
+        Some(number)
+    } else {
+        None
+    };
+    let rank = LISTED_FIRST
+        .iter()
+        .position(|first| *first == place)
+        .unwrap_or(LISTED_FIRST.len());
+    (rank, place, number)
+}
+
 /// Relay access for one device: TURN long-term credentials that the server's TURN part accepts for new
 /// allocations until `expires` (Unix seconds); an allocation made in time lives on while it is refreshed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +567,35 @@ pub fn signed_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_menu_groups_places_and_keeps_numbered_relays_with_their_addresses() {
+        let expected = [
+            "beijing",
+            "beijing-2",
+            "beijing-3",
+            "Beijing 10",
+            "shanghai",
+            "guangzhou",
+            "chengdu",
+            "wuhan",
+            "hong-kong",
+            "hong_kong-2",
+            "los-angeles-1",
+            "los-angeles-2",
+            "tokyo",
+        ]
+        .map(|name| NamedRelay {
+            name: name.into(),
+            address: format!("{name}.example:3478"),
+            tcp: name.ends_with('2'),
+        });
+        // In the old A-Z menu Shanghai and Wuhan followed Los Angeles.
+        let mut relays = expected.clone();
+        relays.sort_by(|a, b| a.name.cmp(&b.name));
+        NamedRelay::sort_for_display(&mut relays);
+        assert_eq!(relays, expected);
+    }
 
     #[test]
     fn messages_round_trip_as_tagged_json() {

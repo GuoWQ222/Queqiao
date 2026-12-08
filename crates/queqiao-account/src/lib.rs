@@ -629,14 +629,14 @@ impl Account {
         self
     }
 
-    /// The relay servers the account offers, by name, A to Z: the viewer's control center offers them as its choice
+    /// The relay servers the account offers, in display order: the viewer's control center offers them as its choice
     /// of relay server (the user, 2026-11-29). All the server hands out, from a server that lists them at login; from
     /// one before that, those this PC's sessions were given (the nearest few).
     pub fn relays(&self) -> Vec<NamedRelay> {
         self.relays.clone()
     }
 
-    /// Relays by name (from the server's list, or a session's relays): each name once, the latest address, A to Z.
+    /// Relays by name (from the server's list, or a session's relays): each name once, the latest address, by place.
     fn learn_relays(&mut self, named: impl IntoIterator<Item = NamedRelay>) {
         for relay in named {
             if relay.name.is_empty() {
@@ -651,7 +651,7 @@ impl Account {
                 None => self.relays.push(relay),
             }
         }
-        self.relays.sort_by(|a, b| a.name.cmp(&b.name));
+        NamedRelay::sort_for_display(&mut self.relays);
     }
 
     /// How to ask the server for the relay `wanted` (a name, or already an address): by its IP address where its name
