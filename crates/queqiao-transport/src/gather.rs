@@ -46,6 +46,46 @@ const NAT_GRACE: Duration = Duration::from_millis(200);
 /// Between the NAT's probes (the relay's allocation first): the order they leave in is the order the NAT numbers them.
 const PROBE_GAP: Duration = Duration::from_millis(25);
 
+/// Verified China Telecom (AS4134) STUN servers (`stun.hitv.com` and `stun.chat.bilibili.com`), probed right at the
+/// end of `gather()` so a multi-egress campus NAT reports its fresh China Telecom public IP and latest sequential port.
+pub(crate) const TELECOM_STUN: [SocketAddr; 2] = [
+    SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(175, 6, 157, 111)),
+        3478,
+    ),
+    SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(106, 12, 251, 193)),
+        3478,
+    ),
+];
+
+/// Two distinct STUN server IPs in the same `/24` as `106.12.251.193` (`stun.chat.bilibili.com`) that are never
+/// contacted during `gather()`, so the symmetric CGNAT allocates brand-new 5-tuple ports right before and after the
+/// first punch packet in `Network::run()`.
+pub(crate) const SANDWICH_STUN: [SocketAddr; 2] = [
+    SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(106, 12, 251, 52)),
+        3478,
+    ),
+    SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(106, 12, 251, 31)),
+        3478,
+    ),
+];
+
+pub(crate) fn has_public_v4(servers: &IceServers) -> bool {
+    servers
+        .turn
+        .iter()
+        .chain(&servers.backups)
+        .map(|server| server.address)
+        .chain(servers.stun)
+        .any(|addr| match addr {
+            SocketAddr::V4(v4) => !v4.ip().is_loopback() && !v4.ip().is_private(),
+            SocketAddr::V6(_) => false,
+        })
+}
+
 /// The servers a socket asks to learn what its NAT does: the relays and the STUN server, each address once, three at
 /// most, in the server's order.
 pub(crate) fn nat_servers(servers: &IceServers) -> Vec<SocketAddr> {
@@ -77,6 +117,10 @@ pub(crate) struct Gathered {
     pub notes: Vec<String>,
     /// What the socket's NAT does (none without an answer, or when only the relay is offered).
     pub nat: Option<NatInfo>,
+    /// Public address seen by the primary `nat_servers` before `TELECOM_STUN`, so `line_probes` compares like with like.
+    pub base_public: Option<SocketAddr>,
+    /// Extra sequential-prediction NAT entries for the China Telecom / CERNET egresses when behind a multi-egress NAT.
+    pub extra_nats: Vec<NatInfo>,
     /// The port on the router that leads to the socket (removed when this is dropped).
     pub mapping: Option<Mapping>,
 }
@@ -267,21 +311,8 @@ pub(crate) fn gather(
             }),
     );
     seen.sort_by_key(|(at, index, _)| (*at, *index));
-    let in_order: Vec<SocketAddr> = seen.into_iter().map(|(_, _, mapped)| mapped).collect();
-    let nat = if relay_only || !host.is_ipv4() {
-        None
-    } else {
-        punch::classify(host, &in_order)
-    };
-    if let Some(info) = &nat {
-        notes.push(format!(
-            "NAT of {host}: {} ({} answer{}{})",
-            info.nat.describe(),
-            in_order.len(),
-            if in_order.len() == 1 { "" } else { "s" },
-            answers(&in_order)
-        ));
-    }
+    let mut in_order: Vec<SocketAddr> = seen.into_iter().map(|(_, _, mapped)| mapped).collect();
+    let base_public = in_order.last().copied();
 
     // The first relay in the server's order that gave an address; any other that did gets it back now.
     let chosen = turns
@@ -375,6 +406,116 @@ pub(crate) fn gather(
         }
         None => None,
     };
+
+    // Final China Telecom STUN probe right before gather() finishes, so `telecom_answers` has the freshest ports on the
+    // China Telecom egress with zero portmap wait after it.
+    let mut telecom_answers: Vec<SocketAddr> = Vec::new();
+    if !relay_only && host.is_ipv4() && has_public_v4(servers) {
+        let telecom_start = Instant::now();
+        let telecom_deadline = telecom_start + Duration::from_millis(240);
+        let mut telecom_probes: Vec<Binding> = TELECOM_STUN
+            .into_iter()
+            .enumerate()
+            .map(|(index, server)| {
+                let mut b = Binding::new(server);
+                b.next_send = telecom_start + Duration::from_millis(20 * index as u64);
+                b
+            })
+            .collect();
+        loop {
+            let now = Instant::now();
+            for probe in &mut telecom_probes {
+                probe.send_if_due(socket, now);
+            }
+            let all_done = telecom_probes.iter().all(|p| p.mapped.is_some());
+            if all_done || now >= telecom_deadline {
+                break;
+            }
+            let next_send = telecom_probes
+                .iter()
+                .filter(|p| p.mapped.is_none() && p.tries < 2)
+                .map(|p| p.next_send)
+                .min()
+                .unwrap_or(telecom_deadline);
+            let wait = next_send
+                .min(telecom_deadline)
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(20))
+                .max(Duration::from_millis(1));
+            let _ = socket.set_read_timeout(Some(wait));
+            match socket.recv_from(&mut buffer) {
+                Ok((length, from)) => {
+                    let packet = &buffer[..length];
+                    let _ = telecom_probes.iter_mut().any(|p| p.accept(from, packet));
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                        || crate::icmp_report(&error) => {}
+                Err(_) => break,
+            }
+        }
+        for probe in &telecom_probes {
+            if let Some(mapped) = probe.mapped
+                && mapped.is_ipv4()
+            {
+                telecom_answers.push(mapped);
+                in_order.push(mapped);
+                if mapped != host
+                    && !candidates
+                        .iter()
+                        .any(|candidate| candidate.addr() == mapped)
+                {
+                    candidates.push(Candidate::server_reflexive(mapped, host, "udp").map_err(err)?);
+                    notes.push(format!(
+                        "candidate server-reflexive {mapped} (Telecom STUN server {})",
+                        probe.server
+                    ));
+                }
+            }
+        }
+    }
+
+    let nat = if relay_only || !host.is_ipv4() {
+        None
+    } else {
+        punch::classify(host, &in_order)
+    };
+    let turn_mapped = turn
+        .as_ref()
+        .and_then(|client| client.mapped)
+        .filter(SocketAddr::is_ipv4);
+    let mut extra_nats = Vec::new();
+    if let (Some(info), Some(&mapped)) = (&nat, telecom_answers.last())
+        && !matches!(info.nat, punch::Nat::Open | punch::Nat::Cone)
+    {
+        let mut push_linear = |ip: std::net::IpAddr, port: u16| {
+            let public = SocketAddr::new(ip, port.max(1024));
+            if extra_nats.len() < 4 && !extra_nats.iter().any(|n: &NatInfo| n.public == public) {
+                extra_nats.push(NatInfo {
+                    base: host,
+                    nat: punch::Nat::Linear(1),
+                    public,
+                    others: Vec::new(),
+                });
+            }
+        };
+        let p = mapped.port();
+        push_linear(mapped.ip(), p.saturating_sub(1));
+        push_linear(mapped.ip(), p.saturating_add(49));
+        push_linear(mapped.ip(), p.saturating_add(99));
+        push_linear(mapped.ip(), p.saturating_add(149));
+        let _ = turn_mapped;
+    }
+    if let Some(info) = &nat {
+        notes.push(format!(
+            "NAT of {host}: {} ({} answer{}{})",
+            info.nat.describe(),
+            in_order.len(),
+            if in_order.len() == 1 { "" } else { "s" },
+            answers(&in_order)
+        ));
+    }
+
     let turn = match turn {
         Some(client) => match client.relayed {
             Some(relayed) => {
@@ -417,6 +558,8 @@ pub(crate) fn gather(
         turn,
         notes,
         nat,
+        base_public,
+        extra_nats,
         mapping,
     })
 }
@@ -457,7 +600,7 @@ pub(crate) struct ExtraDeadline {
 }
 
 /// How long the extra sockets may go on once the main socket's gathering is done.
-const EXTRA_GRACE: Duration = Duration::from_millis(300);
+const EXTRA_GRACE: Duration = Duration::from_millis(20);
 
 impl ExtraDeadline {
     pub(crate) fn new(started: Instant) -> ExtraDeadline {
@@ -612,18 +755,18 @@ fn answers(in_order: &[SocketAddr]) -> String {
 }
 
 /// One STUN Binding request, retransmitted until answered.
-struct Binding {
-    server: SocketAddr,
+pub(crate) struct Binding {
+    pub(crate) server: SocketAddr,
     transaction: [u8; 12],
     next_send: Instant,
     tries: u32,
-    mapped: Option<SocketAddr>,
+    pub(crate) mapped: Option<SocketAddr>,
     /// When the first request left (the NAT made the mapping then).
     first_sent: Option<Instant>,
 }
 
 impl Binding {
-    fn new(server: SocketAddr) -> Binding {
+    pub(crate) fn new(server: SocketAddr) -> Binding {
         Binding {
             server,
             transaction: transaction(),
@@ -634,7 +777,7 @@ impl Binding {
         }
     }
 
-    fn send_if_due(&mut self, socket: &UdpSocket, now: Instant) {
+    pub(crate) fn send_if_due(&mut self, socket: &UdpSocket, now: Instant) {
         if self.mapped.is_some() || now < self.next_send || self.tries >= 5 {
             return;
         }
@@ -647,7 +790,7 @@ impl Binding {
     }
 
     /// True if `packet` was the answer to this request.
-    fn accept(&mut self, from: SocketAddr, packet: &[u8]) -> bool {
+    pub(crate) fn accept(&mut self, from: SocketAddr, packet: &[u8]) -> bool {
         if from != self.server || !stun::is_stun(packet) {
             return false;
         }
