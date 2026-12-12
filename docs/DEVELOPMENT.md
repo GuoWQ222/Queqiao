@@ -169,6 +169,17 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
 - `--prefer-tcp` is for a relay whose provider sends UDP from it by a slower route than TCP. Its sessions' programs
   reach it over TCP (TCP 3478 must be open), both ends on it, and it relays only between its own allocations, so none
   of its traffic leaves as UDP. It goes only to sessions whose two programs can do so (programs from 2026-12-01 on).
+- On the standby, run `queqiao-server init --data <its folder>` and verify its certificate fingerprint through the
+  administrative connection. On the account server, run
+  `queqiao-server approve-standby <relay-name> <IP:accounts-port> <certificate-SHA-256> --data <primary folder>`.
+  This grants access to account replication and publishes that exact fallback address and certificate to clients.
+  Upgrade the standbys and account server, then explicitly approve each intended standby. Old relay advertisements
+  have no administrative approval. Confirm a complete synchronized copy before relying on automatic takeover.
+  Reissuing a relay key clears approval. Reapprove the new key after verifying the node and its certificate.
+  `queqiao-server revoke-standby <relay-name> --data <primary folder>` stops new replication batches and removes
+  the address from subsequent primary welcomes. A batch already in flight and previously copied data can remain.
+  When retiring a standby, also stop its candidate service and remove its address and pin from all witness relays'
+  `--central` configurations. A disconnected witness or candidate retains its last local configuration.
 - `--standby` also keeps a live copy of the accounts in its folder: a full copy first, then each change as it is made
   (a change log written by triggers, so the command-line tools' changes are in it too; the operator's settings too).
   The programs are told of the standby and keep it with their login. To make it the account server by hand: stop its
@@ -186,7 +197,10 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
   of a lower term after), and it runs `serve` on its copy with its relay options, its accounts port, and
   `--allow-signup` / `--relay-name` when given to its `relay` command; it starts so from then on. A relay counts only
   once its link has held 15 s, so none counts at two servers at once. The old account server, when it is back, hears
-  of the new term from the relays and never serves again (make it a standby of the new one). Copy the account server's
+  of the new term from a majority of the current voters. Each report is authenticated with the current relay key and
+  both handshake nonces. Older relays can still carry traffic but do not provide these reports. Upgrade a majority of
+  the voting relays before enabling automatic failover. A superseded primary never serves again (make it a standby
+  of the new one). Copy the account server's
   `update` folder to each standby's folder, so a standby that takes over hands out updates. `failover on` checks that a
   majority of the voters is linked with this version (`--force`: anyway). Without `--voters`, every relay of the server
   votes, so `add-relay` and `remove-relay` change how many are needed.

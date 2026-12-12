@@ -387,7 +387,14 @@ impl VplDecoder {
         time: i64,
         out: &mut Vec<DecodedFrame>,
     ) -> Result<()> {
-        check(unsafe { (self.api.sync)(self.session, sync, 1000) }, "sync")?;
+        let status = unsafe { (self.api.sync)(self.session, sync, 100) };
+        check(status, "sync")?;
+        if status != sys::MFX_ERR_NONE {
+            return Err(Error::new(
+                E_FAIL,
+                format!("oneVPL frame not ready after sync ({status})"),
+            ));
+        }
         let mut handle: sys::mfxHDL = null_mut();
         let mut kind: sys::mfxResourceType = 0;
         let (width, height) = unsafe {

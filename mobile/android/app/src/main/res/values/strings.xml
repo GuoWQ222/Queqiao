@@ -403,10 +403,11 @@
     <string name="none_attached">None attached to this phone</string>
     <string name="section_attached">Attached to this phone</string>
     <string name="section_on_pc">On that PC</string>
-    <string name="controller_on_pc">Controller %1$d on the PC</string>
+    <string name="controller_on_pc">Sending as controller %1$d</string>
+    <string name="controller_input_seen">Input detected</string>
     <string name="controller_press">Press a button to use it</string>
     <string name="controllers_pc_yes">That PC plays this phone\'s controllers, each as a virtual Xbox controller (at most %1$d).</string>
-    <string name="controllers_pc_no">That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam\'s controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.</string>
+    <string name="controllers_pc_no">That PC reported no game controller support. On Windows, reinstall the full Queqiao installer to install or repair ViGEmBus, then reconnect. On Linux, check access to /dev/uinput. On macOS 13 or later, update Queqiao on the Mac, install OpenJoystickDriver 0.7.1 or later in Applications, open it and finish setup with virtual gamepad output enabled, then reconnect.</string>
     <string name="controllers_pc_older">That PC\'s Queqiao does not play controllers yet: update Queqiao on that PC.</string>
     <string name="controllers_how">Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC\'s controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.</string>
     <string name="keyboards_how">Keys go to the PC as keys, never to this phone\'s input method: the PC\'s own keyboard layout and input method make the characters (switch them on the PC as there: Win+Space on Windows, or Shift in a Chinese input method). Ctrl+Alt+Enter keeps the mouse inside the picture or lets it out.</string>

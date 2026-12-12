@@ -22,6 +22,14 @@ pub fn lock() -> Result<(), String> {
 }
 
 pub fn restart() -> Result<(), String> {
+    schedule_power("reboot")
+}
+
+pub fn shut_down() -> Result<(), String> {
+    schedule_power("poweroff")
+}
+
+fn schedule_power(operation: &str) -> Result<(), String> {
     // A reboot in RESTART_DELAY seconds, so the notice reaches the viewer first: systemd-run starts the timer as a
     // transient unit of this user's manager, which outlives the agent.
     run(
@@ -30,7 +38,7 @@ pub fn restart() -> Result<(), String> {
             "--user",
             &format!("--on-active={RESTART_DELAY}"),
             "systemctl",
-            "reboot",
+            operation,
         ],
     )
 }

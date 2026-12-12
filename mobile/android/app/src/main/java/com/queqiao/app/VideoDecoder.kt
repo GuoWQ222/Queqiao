@@ -85,10 +85,14 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
     private val feeder = thread(name = "queqiao-video", isDaemon = true) { feedLoop() }
     private val drainer = thread(name = "queqiao-video-out", isDaemon = true) { drainLoop() }
 
-    fun stop() {
+    fun stopFeeding() {
         running = false
-        feeder.join(1000)
-        drainer.join(1000)
+    }
+
+    fun close() {
+        stopFeeding()
+        feeder.join()
+        drainer.join()
         release()
         output.release()
         texture.release()
@@ -324,7 +328,7 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
             codec.queueInputBuffer(index, 0, length, presentationUs, 0)
             // When it went in, for the time to its picture (the figures' decode time).
             if (queuedAt.size > 256) queuedAt.clear()
-            queuedAt[presentationUs] = SystemClock.elapsedRealtimeNanos()
+            if (!keyframe) queuedAt[presentationUs] = SystemClock.elapsedRealtimeNanos()
         } catch (e: Exception) {
             val fault = classify(e)
             if (fault != null) {
@@ -408,21 +412,29 @@ class VideoDecoder(private val handle: Long, private val onSize: (Int, Int) -> U
                 return
             }
             if (newest < 0) return
+            var newestTime = info.presentationTimeUs
+            var skipped = false
             var changed = false
             while (true) {
                 val next = codec.dequeueOutputBuffer(info, 0)
                 if (next >= 0) {
                     // Superseded before it was shown.
                     codec.releaseOutputBuffer(newest, false)
+                    queuedAt.remove(newestTime)
+                    skipped = true
                     newest = next
+                    newestTime = info.presentationTimeUs
                     continue
                 }
                 changed = next == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
                 break
             }
             codec.releaseOutputBuffer(newest, true)
-            queuedAt.remove(info.presentationTimeUs)?.let { at ->
-                val ms = (SystemClock.elapsedRealtimeNanos() - at) / 1e6
+            queuedAt.remove(newestTime)?.let { at ->
+                val now = SystemClock.elapsedRealtimeNanos()
+                val ms = (now - at) / 1e6
+                val delayed = skipped || queuedAt.values.any { now - it >= 25_000_000L }
+                Core.videoDecoded(handle, ((now - at) / 1000).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), delayed)
                 // Smoothed over about 16 pictures.
                 decodeMs = if (decodeMs == 0.0) ms else decodeMs + (ms - decodeMs) / 16
             }

@@ -81,6 +81,7 @@ pub struct Presence {
     help_status: Option<HWND>,
     prompt: Option<Prompt>,
     /// The main window, made when it is first opened.
+    tools: Option<crate::mapping_window::DeviceTools>,
     main: Option<MainWindow>,
     /// What it shows, kept also while it is closed.
     user: String,
@@ -165,6 +166,7 @@ impl Presence {
             menu: Tray::new(
                 allow, ask, clipboard, files, terminal, autostart, lock_after,
             ),
+            tools: None,
             main: None,
             user: String::new(),
             devices: Vec::new(),
@@ -379,6 +381,8 @@ impl Presence {
     pub fn hide_help(&mut self) {
         self.help = None;
         self.help_now = None;
+        self.help_status = None;
+        self.help_invitation.clear();
         if let Some(main) = self.main.as_mut() {
             main.set_help(None);
         }
@@ -561,6 +565,10 @@ impl Presence {
 
     /// The account's devices, as the main window shows them.
     pub fn set_devices(&mut self, devices: Vec<MainDevice>) {
+        if let Some(tools)=self.tools.as_mut() {
+            if let Some(device)=devices.iter().find(|d|d.id==tools.id && !d.this_pc) {tools.refresh(device);}
+            else {self.tools=None;}
+        }
         if let Some(main) = self.main.as_mut() {
             main.set_devices(devices.clone());
         }
@@ -639,41 +647,19 @@ impl Presence {
             MainAction::EndControl(id) => Some(PresenceEvent::EndControl(id)),
             MainAction::Files(id) => Some(PresenceEvent::SendFiles(id)),
             MainAction::Terminal(id) => Some(PresenceEvent::OpenCommandLine(id)),
+            MainAction::Watch(id) => Some(PresenceEvent::Watch(id)),
             MainAction::Wake(id) => Some(PresenceEvent::Wake(id)),
             MainAction::More(id) => {
                 let owner = self.main.as_ref()?.hwnd;
-                let name = self
+                let device = self
                     .devices
                     .iter()
-                    .find(|device| device.id == id)
-                    .map_or(id.clone(), |device| device.name.clone());
-                let chosen = crate::forms::popup_menu(
-                    owner,
-                    &[
-                        (2, tr("Rename..."), false),
-                        (1, tr("Remove from this account..."), false),
-                    ],
-                )?;
-                if chosen == 2 {
-                    return crate::forms::ask_text(
-                        tr("Rename"),
-                        &trf(
-                            "A new name for {name} (empty: its own):",
-                            &[("name", &name)],
-                        ),
-                        &name,
-                    )
-                    .map(|typed| PresenceEvent::RenameDevice {
-                        device_id: id,
-                        name: typed.trim().to_string(),
-                    });
+                    .find(|device| device.id == id && !device.this_pc)?;
+                match crate::mapping_window::DeviceTools::new(owner,device) {
+                    Ok(tools)=>self.tools=Some(tools),
+                    Err(error)=>crate::forms::show_error(tr("Device tools"),&error.to_string()),
                 }
-                let question = trf(
-                    "Take {name} out of your account? It can no longer control your devices or be controlled until it logs in again.",
-                    &[("name", &name)],
-                );
-                (chosen == 1 && crate::forms::confirm(owner, tr("Queqiao"), &question))
-                    .then_some(PresenceEvent::RemoveDevice(id))
+                None
             }
             MainAction::HelpSomeone { help_id, code } => {
                 Some(PresenceEvent::HelpSomeone { help_id, code })
@@ -689,7 +675,12 @@ impl Presence {
                 }
                 None
             }
+            MainAction::HelpNewCode => Some(PresenceEvent::HelpNewCode),
             MainAction::NewHelpId => Some(PresenceEvent::NewHelpId),
+            MainAction::HelpClose => {
+                self.hide_help();
+                Some(PresenceEvent::HelpClose)
+            }
             MainAction::OpenReceived => Some(PresenceEvent::OpenReceivedFiles),
             MainAction::ClearTransfers => Some(PresenceEvent::ClearTransfers),
             MainAction::Account => match self.menu.account {
@@ -712,6 +703,43 @@ impl Presence {
         }
     }
 
+    fn tool_event(&mut self, hit: crate::mapping::Hit, id:String)->Option<PresenceEvent>{
+        use crate::device_tools::Tool;
+        let crate::mapping::Hit::DeviceTool(tool)=hit else{return None};
+        let owner=self.main.as_ref()?.hwnd;
+        let device=self.devices.iter().find(|d| d.id==id && !d.this_pc)?;
+        if !tool.enabled(device.online){return None;}
+        let name=device.name.clone();
+        match tool {
+            Tool::Mapping=>Some(PresenceEvent::OpenPortMapping(id)),
+            Tool::Wake=>Some(PresenceEvent::Wake(id)),
+            Tool::Restart=>Some(PresenceEvent::RestartDevice(id)),
+            Tool::ShutDown=>Some(PresenceEvent::ShutDownDevice(id)),
+            Tool::Rename=>{
+                    crate::forms::ask_text(
+                        tr("Rename"),
+                        &trf(
+                            "A new name for {name} (empty: its own):",
+                            &[("name", &name)],
+                        ),
+                        &name,
+                    )
+                    .map(|typed| PresenceEvent::RenameDevice {
+                        device_id: id,
+                        name: typed.trim().to_string(),
+                    })
+            },
+            Tool::Remove=>{
+                let question = trf(
+                    "Take {name} out of your account? It can no longer control your devices or be controlled until it logs in again.",
+                    &[("name", &name)],
+                );
+                crate::forms::confirm(owner, tr("Queqiao"), &question)
+                    .then_some(PresenceEvent::RemoveDevice(id))
+            }
+        }
+    }
+
     pub fn help_window(&self) -> Option<HWND> {
         self.help.as_ref().map(|form| form.hwnd)
     }
@@ -723,10 +751,15 @@ impl Presence {
             (None, Some(banner)) => banner.next_command(wait_ms),
             (None, None) => {
                 // With keyboard navigation (Tab, Enter) for the main window.
-                crate::forms::pump_for(wait_ms, self.main.as_ref().map(|main| main.hwnd));
+                crate::forms::pump_for(wait_ms, self.tools.as_ref().map(|w|w.hwnd()).or_else(||self.main.as_ref().map(|main| main.hwnd)));
                 None
             }
         };
+        if let Some(hit)=self.tools.as_ref().and_then(|w|w.take()) {
+            let id=self.tools.as_ref()?.id.clone();
+            self.tools=None;
+            if let Some(event)=self.tool_event(hit,id){return Some(event);}
+        }
         while let Some(action) = self.main.as_mut().and_then(MainWindow::take) {
             if let Some(event) = self.main_event(action) {
                 return Some(event);
@@ -748,7 +781,7 @@ impl Presence {
                     }
                     ID_NEW_CODE => return Some(PresenceEvent::HelpNewCode),
                     ID_HELP_CLOSE | crate::forms::ID_CANCEL | crate::forms::CLOSED => {
-                        self.help = None;
+                        self.hide_help();
                         return Some(PresenceEvent::HelpClose);
                     }
                     _ => {}
@@ -892,6 +925,11 @@ impl Presence {
         }
     }
 
+    pub fn set_autostart(&mut self, on: bool) {
+        self.menu.autostart = on;
+        self.refresh_main();
+    }
+
     /// The settings password's check (None: no password).
     pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
         self.menu.password_check = check;
@@ -942,6 +980,7 @@ impl Presence {
             // The main window made again in the new language, on Settings as it was.
             crate::tray::Local::Language => {
                 let open = self.main.as_ref().is_some_and(MainWindow::visible);
+                self.tools = None;
                 self.main = None;
                 if open {
                     let _ = self.show_main(Some(Page::Settings));

@@ -169,6 +169,7 @@ pub struct Window {
     repaint: Cell<bool>,
     /// The GPU's window over the picture (gl.rs), whose exposures ask for a repaint too; 0 without one.
     picture_window: Cell<u32>,
+    pub(super) video_child: std::sync::Arc<std::sync::atomic::AtomicU32>,
     closed: Cell<bool>,
     full_screen: bool,
     on_top: Cell<bool>,
@@ -393,6 +394,7 @@ impl Window {
             hidden: Cell::new(false),
             repaint: Cell::new(false),
             picture_window: Cell::new(0),
+            video_child: Default::default(),
             closed: Cell::new(false),
             full_screen: false,
             on_top: Cell::new(false),
@@ -502,6 +504,10 @@ impl Window {
     /// Tests: the control center's item `id` chosen, as the control center gives it (the window's menu command).
     pub fn choose_for_test(&self, id: u16) {
         self.events.borrow_mut().push(WindowEvent::Menu(id));
+    }
+
+    pub fn panel_offers(&self, id: u16) -> bool {
+        self.panel.borrow().iter().any(|item| item.contains_enabled_action(id))
     }
 
     /// Opens the control center (tests: with `groups` open: a group of the column, then one inside it), or closes it
@@ -1257,7 +1263,12 @@ impl Window {
     }
 
     pub fn needs_repaint(&self) -> bool {
-        self.repaint.replace(false)
+        let child = self.video_child.load(std::sync::atomic::Ordering::Acquire);
+        let changed = self.picture_window.replace(child) != child;
+        if changed && child != 0 {
+            self.watch_exposure(child);
+        }
+        self.repaint.replace(false) || changed
     }
 
     /// Game mouse: the pointer is held in the window (hidden, put back in the middle after each move) and moves go

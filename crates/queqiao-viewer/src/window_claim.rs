@@ -27,6 +27,10 @@ pub(crate) enum Ask {
     Front,
     Files,
     Terminal,
+    PortMapping,
+    Restart,
+    ShutDown,
+    Watch,
 }
 
 impl Ask {
@@ -36,6 +40,10 @@ impl Ask {
             None => Ask::Front,
             Some(Then::Files) => Ask::Files,
             Some(Then::Terminal) => Ask::Terminal,
+            Some(Then::Restart) => Ask::Restart,
+            Some(Then::ShutDown) => Ask::ShutDown,
+            Some(Then::PortMapping) => Ask::PortMapping,
+            Some(Then::Watch) => Ask::Watch,
         }
     }
 
@@ -44,6 +52,10 @@ impl Ask {
             Ask::Front => "front",
             Ask::Files => "files",
             Ask::Terminal => "terminal",
+            Ask::Restart => "restart",
+            Ask::ShutDown => "shut-down",
+            Ask::PortMapping => "port-mapping",
+            Ask::Watch => "watch",
         }
     }
 
@@ -52,6 +64,10 @@ impl Ask {
             "front" => Some(Ask::Front),
             "files" => Some(Ask::Files),
             "terminal" => Some(Ask::Terminal),
+            "restart" => Some(Ask::Restart),
+            "shut-down" => Some(Ask::ShutDown),
+            "port-mapping" => Some(Ask::PortMapping),
+            "watch" => Some(Ask::Watch),
             _ => None,
         }
     }
@@ -82,7 +98,12 @@ impl Claim {
         let _ = std::fs::remove_file(&taking);
         let mut asks = Vec::new();
         for ask in text.lines().filter_map(Ask::from_word) {
-            if !asks.contains(&ask) {
+            // A control request after a watch request (or vice versa) changes the mode again.
+            if matches!(ask, Ask::Front | Ask::Watch) {
+                if asks.last() != Some(&ask) {
+                    asks.push(ask);
+                }
+            } else if !asks.contains(&ask) {
                 asks.push(ask);
             }
         }
@@ -204,14 +225,24 @@ mod tests {
             .unwrap()
             .expect("the first viewer has the window");
         // Clicked again, Send files, Command line, Connect again: handed over, nothing opened.
-        for ask in [Ask::Front, Ask::Files, Ask::Terminal, Ask::Front] {
+        for ask in [
+            Ask::Front,
+            Ask::Files,
+            Ask::Terminal,
+            Ask::PortMapping,
+            Ask::Watch,
+            Ask::Front,
+        ] {
             assert!(claim_in(&folder, "abc123", ask).unwrap().is_none());
         }
         // Another device: a window of its own.
         let other = claim_in(&folder, "def456", Ask::Front).unwrap();
         assert!(other.is_some());
         first.next = Instant::now();
-        assert_eq!(first.take(), vec![Ask::Front, Ask::Files, Ask::Terminal]);
+        assert_eq!(
+            first.take(),
+            vec![Ask::Front, Ask::Files, Ask::Terminal, Ask::PortMapping, Ask::Watch, Ask::Front]
+        );
         // Read once.
         first.next = Instant::now();
         assert!(first.take().is_empty());

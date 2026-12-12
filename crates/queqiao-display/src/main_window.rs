@@ -151,7 +151,7 @@ const GLYPH_RECEIVED: &str = "\u{E896}";
 const GLYPH_SENT: &str = "\u{E898}";
 const GLYPH_FILES: &str = "\u{E8B7}";
 const GLYPH_TERMINAL: &str = "\u{E756}";
-const GLYPH_WAKE: &str = "\u{E7E8}";
+const GLYPH_WATCH: &str = "\u{E890}";
 const GLYPH_MORE: &str = "\u{E712}";
 const GLYPH_RECENT: &str = "\u{E823}";
 
@@ -174,6 +174,7 @@ const ID_ACCOUNT: u16 = 310;
 const ID_DEVICES: u16 = 311;
 const ID_CONNECT: u16 = 312;
 const ID_WAKE: u16 = 313;
+const ID_WATCH: u16 = 319;
 const ID_MORE: u16 = 314;
 const ID_FILES: u16 = 315;
 const ID_TERMINAL: u16 = 316;
@@ -221,13 +222,16 @@ pub(crate) enum MainAction {
     /// Connect, then open a command line on it.
     Terminal(String),
     Wake(String),
-    /// More... for that device: a menu (`more_menu`).
+    Watch(String),
+    /// More... for that device: the device tools popup.
     More(String),
     HelpSomeone {
         help_id: String,
         code: String,
     },
     CopyInvitation,
+    HelpNewCode,
+    HelpClose,
     /// A new help ID (the old one stops working).
     NewHelpId,
     OpenReceived,
@@ -959,6 +963,7 @@ impl MainWindow {
             ID_FILES => self.selected_device().map(MainAction::Files),
             ID_TERMINAL => self.selected_device().map(MainAction::Terminal),
             ID_WAKE => self.selected_device().map(MainAction::Wake),
+            ID_WATCH => self.selected_device().map(MainAction::Watch),
             ID_MORE => self.selected_device().map(MainAction::More),
             ID_HELP_GO => {
                 let help_id: String = crate::forms::text_of(self.help_id)
@@ -989,7 +994,9 @@ impl MainWindow {
                 None
             }
             ID_HELP_COPY => Some(MainAction::CopyInvitation),
+            crate::presence::ID_NEW_CODE => Some(MainAction::HelpNewCode),
             ID_NEW_HELP_ID => Some(MainAction::NewHelpId),
+            crate::presence::ID_HELP_CLOSE => Some(MainAction::HelpClose),
             ID_OPEN_RECEIVED => Some(MainAction::OpenReceived),
             ID_CLEAR_TRANSFERS => Some(MainAction::ClearTransfers),
             other => Some(MainAction::Choose(other)),
@@ -2074,10 +2081,10 @@ fn action_cells(state: &State) -> [([i32; 4], u16, &'static str, &'static str, b
         ),
         (
             cell(2),
-            ID_WAKE,
-            GLYPH_WAKE,
-            tr("Wake up"),
-            other && !online,
+            ID_WATCH,
+            GLYPH_WATCH,
+            tr("Viewing mode"),
+            other && online,
         ),
         (cell(3), ID_MORE, GLYPH_MORE, tr("More"), other),
     ]
@@ -3873,7 +3880,7 @@ fn paint_card(dc: HDC, state: &State, card: &Card) {
                 Signal::Allowed => ONLINE,
                 Signal::Missing => CLOSE_RED,
                 Signal::Optional => 0x0008_66A8,
-                Signal::Unknown => SECONDARY,
+                Signal::Unknown | Signal::ManualCheck => SECONDARY,
             };
             text(
                 dc,
@@ -3967,6 +3974,23 @@ fn choose_from(hwnd: HWND, state: &State, index: usize, place: [i32; 4]) -> Opti
 mod tests {
     use super::*;
 
+    #[test]
+    fn help_buttons_do_not_fall_through_to_the_tray() {
+        let mut main = MainWindow::new().unwrap();
+        assert!(matches!(
+            main.action_for(crate::presence::ID_NEW_CODE),
+            Some(MainAction::HelpNewCode)
+        ));
+        assert!(matches!(
+            main.action_for(ID_NEW_HELP_ID),
+            Some(MainAction::NewHelpId)
+        ));
+        assert!(matches!(
+            main.action_for(crate::presence::ID_HELP_CLOSE),
+            Some(MainAction::HelpClose)
+        ));
+    }
+
     /// Every command of the window has an id of its own, apart from the tray menu's (the Settings page sends those):
     /// two sharing one do what comes first in `action_for` (2026-12-07: Disconnect chose a Settings tab).
     #[test]
@@ -3976,6 +4000,7 @@ mod tests {
             ID_DEVICES,
             ID_CONNECT,
             ID_WAKE,
+            ID_WATCH,
             ID_MORE,
             ID_FILES,
             ID_TERMINAL,

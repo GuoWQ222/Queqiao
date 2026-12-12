@@ -1459,6 +1459,7 @@ mod tests {
                 codec: Codec::H265,
                 chroma444: false,
                 ten_bit: false,
+                hdr: false,
             },
         ] {
             let codec = match format.codec {

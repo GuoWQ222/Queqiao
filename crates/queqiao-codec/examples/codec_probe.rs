@@ -138,6 +138,7 @@ fn run(
             codec: Codec::H265,
             chroma444: false,
             ten_bit: false,
+            hdr: false,
         });
     }
     if let Some(bitrate) = bitrate {

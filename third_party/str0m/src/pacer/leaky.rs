@@ -24,6 +24,7 @@ const MAX_BURST_SIZE: DataSize = DataSize::bytes(63_000);
 pub struct LeakyBucketPacer {
     /// Pacing bitrate.
     pacing_bitrate: Bitrate,
+    application_limit: Option<Bitrate>,
     /// Adjusted pacing bitrate for when we need to drain queues.
     adjusted_bitrate: Bitrate,
     /// The bitrate at which to send padding packets when the pacing rate isn't being achieved.
@@ -97,6 +98,9 @@ impl Pacer for LeakyBucketPacer {
 
         self.clear_debt(elapsed);
         self.maybe_update_adjusted_bitrate(now);
+        if let Some(limit) = self.application_limit {
+            self.adjusted_bitrate = self.adjusted_bitrate.min(limit);
+        }
 
         if let Some(request) = self.maybe_create_padding_request(now) {
             self.next_poll_queue = Some(request.midrid);
@@ -170,6 +174,7 @@ impl LeakyBucketPacer {
         Self {
             pacing_bitrate: initial_pacing_bitrate,
             adjusted_bitrate: Bitrate::ZERO,
+            application_limit: None,
             padding_bitrate: Bitrate::ZERO,
             last_handle_time: None,
             last_emitted: None,
@@ -192,6 +197,15 @@ impl LeakyBucketPacer {
     pub(crate) fn start_probe(&mut self, config: ProbeClusterConfig) {
         trace!(?config, "Probe start");
         self.probe_queue.push_back(ProbeClusterState::new(config));
+        self.request_immediate_timeout();
+    }
+
+    pub(crate) fn set_application_limit(&mut self, limit: Option<Bitrate>) {
+        self.application_limit = limit;
+        if let Some(rate) = limit {
+            self.probe_queue
+                .retain(|probe| probe.config().target_bitrate() <= rate);
+        }
         self.request_immediate_timeout();
     }
 
@@ -487,6 +501,23 @@ mod test {
     use crate::rtp_::{DataSize, Mid, RtpHeader};
     use queue::{PacketKind, Queue, QueuedPacket};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn lowering_the_delivery_limit_cancels_an_active_probe_above_it() {
+        use crate::bwe_::ProbeKind;
+
+        let estimate = Bitrate::kbps(500);
+        let cap = Bitrate::kbps(800);
+        let proposed = ProbeClusterConfig::new(7.into(), Bitrate::kbps(1500), ProbeKind::Stagnant);
+        let mut pacer = LeakyBucketPacer::new(estimate);
+        pacer.set_application_limit(Some(cap));
+        pacer.start_probe(ProbeClusterConfig::new(7.into(), cap, ProbeKind::Stagnant));
+        pacer.set_application_limit(Some(estimate));
+        assert_eq!(pacer.active_cluster(), None);
+        pacer.set_application_limit(None);
+        pacer.start_probe(proposed);
+        assert_eq!(pacer.active_cluster(), Some(proposed.cluster()));
+    }
 
     #[test]
     fn probe_deadline_without_media_or_regular_padding() {

@@ -16,6 +16,9 @@ const VALUE: &str = "Queqiao";
 
 /// Whether this agent (this program file) starts with Windows.
 pub fn enabled() -> bool {
+    if service_runs() {
+        return queqiao_core::platform::own_service_autostart_enabled();
+    }
     read(RUN_KEY, VALUE).is_some_and(|command| command.eq_ignore_ascii_case(&this_command()))
 }
 

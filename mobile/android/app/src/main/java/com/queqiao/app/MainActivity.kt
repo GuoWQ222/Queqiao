@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -81,6 +83,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
+    internal var sessionControllers: Controllers? = null
+
+    // A Compose overlay can take focus away from the video, including the page used to test a pad.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        sessionControllers?.key(event) == true || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        sessionControllers?.motion(event) == true || super.dispatchGenericMotionEvent(event)
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         SmallWindow.shown.value = isInPictureInPictureMode
@@ -747,6 +758,18 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     val pointerVisible by engine.pointerVisible.collectAsState()
     // The small window: its shape follows the picture, and it opens by itself on leaving the app when chosen.
     val small by SmallWindow.shown.collectAsState()
+    val routePad = focused && state.stage == "picture" && !files && !guide && !small &&
+        (!panel || page == ControlPage.Controllers)
+    androidx.compose.runtime.DisposableEffect(view, routePad) {
+        val activity = context as? MainActivity
+        val controllers = view?.controllers
+        controllers?.active = routePad
+        activity?.sessionControllers = if (routePad) controllers else null
+        onDispose {
+            activity?.sessionControllers = null
+            controllers?.active = false
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(choices.smallWindowAuto, state.stage) {
         // Files only: no picture for a small window.
         SmallWindow.auto = choices.smallWindowAuto && state.stage == "picture" && !filesOnly

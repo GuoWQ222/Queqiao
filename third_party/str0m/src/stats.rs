@@ -19,6 +19,7 @@ pub(crate) struct StatsSnapshot {
     pub peer_tx: u64,
     pub peer_rx: u64,
     pub tx: u64,
+    pub acknowledged_bytes: u64,
     pub rx: u64,
     pub egress_loss_fraction: Option<f32>,
     pub ingress_loss_fraction: Option<f32>,
@@ -36,6 +37,7 @@ impl StatsSnapshot {
             peer_rx: 0,
             peer_tx: 0,
             tx: 0,
+            acknowledged_bytes: 0,
             rx: 0,
             egress_loss_fraction: None,
             ingress_loss_fraction: None,
@@ -71,6 +73,8 @@ pub struct PeerStats {
     pub bytes_rx: u64,
     /// Total bytes received, only counting media traffic (rtp payload).
     pub bytes_tx: u64,
+    /// Cumulative non-probe RTP bytes acknowledged by the remote TWCC receiver.
+    pub acknowledged_bytes: u64,
     /// Timestamp when this event was generated.
     pub timestamp: Instant,
     /// The last egress bandwidth estimate from the BWE subsystem, if enabled.
@@ -303,6 +307,7 @@ impl Stats {
             bytes_tx: snapshot.tx,
             timestamp: snapshot.timestamp,
             bwe_tx: snapshot.bwe_tx,
+            acknowledged_bytes: snapshot.acknowledged_bytes,
             egress_loss_fraction: snapshot.egress_loss_fraction,
             ingress_loss_fraction: snapshot.ingress_loss_fraction,
             rtt: snapshot.rtt,

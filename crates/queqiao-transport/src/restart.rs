@@ -41,6 +41,8 @@
 //!
 //! The session loops hand it the events it uses ([`Restarter::on_event`]) and call [`Restarter::step`] on each pass.
 
+use std::net::IpAddr;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::peer::{PathVia, Peer, PeerEvent, Role};
@@ -99,6 +101,11 @@ pub struct Restarter {
     offer_coming: bool,
     /// The viewer: the coming restart is for a change of the relay choice (the agent is told to follow).
     choice_changed: bool,
+    quality_check: Option<std::net::IpAddr>,
+    last_quality_check: Option<Instant>,
+    quality_pending: Option<(IpAddr, Receiver<crate::IceServers>)>,
+    // Tell the agent which relay the viewer actually allocated after an automatic switch.
+    quality_follow: bool,
     /// The viewer: whether the agent's relays were checked against this side's at the session's start, and when the
     /// check began to wait for the connection.
     start_checked: bool,
@@ -124,6 +131,10 @@ impl Restarter {
             follow: None,
             offer_coming: false,
             choice_changed: false,
+            quality_check: None,
+            last_quality_check: None,
+            quality_pending: None,
+            quality_follow: false,
             start_checked: false,
             start_at: None,
             restarts: 0,
@@ -215,6 +226,9 @@ impl Restarter {
                     // own allocations), or goes back to the automatic choice with this side.
                     let follow = match (peer.tcp_relay(), self.choice_changed) {
                         (Some(relay), _) => Some(relay.to_string()),
+                        (None, true) if self.quality_follow => {
+                            peer.relay_ip().map(|ip| ip.to_string())
+                        }
                         (None, true) => Some(
                             peer.relay_wanted()
                                 .and(peer.relay_ip())
@@ -222,6 +236,7 @@ impl Restarter {
                         ),
                         (None, false) => None,
                     };
+                    self.quality_follow = false;
                     self.choice_changed = false;
                     if let Some(relay) = follow {
                         let _ = signal.send("restart-relay", &relay);
@@ -243,9 +258,18 @@ impl Restarter {
         true
     }
 
+    /// The sender saw sustained loss or queuing. Recheck the named path once on the next pass.
+    pub fn check_relay(&mut self, current: std::net::IpAddr) {
+        self.quality_check = Some(current);
+    }
+
     /// The viewer's relay choice changed ([`Peer::set_relay_choice`]): gathers again with it and starts ICE again, as
     /// after a network change; after a restart under way, which gathered with the choice before.
     pub fn gather_again(&mut self, lines: &mut Vec<String>) {
+        self.quality_check = None;
+        self.quality_follow = false;
+        self.quality_pending = None;
+        self.last_quality_check = Some(Instant::now());
         self.follow = None;
         self.choice_changed = true;
         if self.stage == Stage::Idle {
@@ -351,6 +375,37 @@ impl Restarter {
                 }
                 _ => {}
             }
+        }
+        if let Some(current) = self.quality_check.take()
+            && self.role == Role::Viewer
+            && online
+            && !self.busy()
+            && peer.path_via() == Some(PathVia::Relay(current))
+            && peer.relay_wanted().is_none()
+            && self
+                .last_quality_check
+                .is_none_or(|last| now - last >= Duration::from_secs(60))
+        {
+            self.last_quality_check = Some(now);
+            let (reply, response) = mpsc::channel();
+            signal.ask_better_relay(current, reply);
+            self.quality_pending = Some((current, response));
+        }
+        if let Some((current, servers)) = self.take_quality_reply(now)
+            && let Some(next) = servers.turn.as_ref().map(|turn| turn.address.ip())
+            && next != current
+            && online
+            && !self.busy()
+            && peer.relay_wanted().is_none()
+            && peer.path_via() == Some(PathVia::Relay(current))
+            && let Ok(ip) = signal.local_ip()
+            && this_pc_has(ip)
+        {
+            peer.regather(ip, servers);
+            self.quality_follow = true;
+            self.choice_changed = true;
+            self.stage = Stage::Gathering(now);
+            lines.push(format!("automatic relay: {current} is constrained; trying {next} after recent healthy video"));
         }
         let gathering = matches!(self.stage, Stage::Gathering(_));
         if self.changed && !gathering && online {
@@ -493,6 +548,21 @@ impl Restarter {
         }
     }
 
+    fn take_quality_reply(&mut self, now: Instant) -> Option<(IpAddr, crate::IceServers)> {
+        let (current, response) = self.quality_pending.take()?;
+        if now.duration_since(self.last_quality_check?) >= Duration::from_secs(5) {
+            return None;
+        }
+        match response.try_recv() {
+            Ok(servers) => Some((current, servers)),
+            Err(TryRecvError::Empty) => {
+                self.quality_pending = Some((current, response));
+                None
+            }
+            Err(TryRecvError::Disconnected) => None,
+        }
+    }
+
     /// Again from the start, gathering first this time (the relay allocation, say, may be gone).
     fn retry(&mut self) {
         self.stage = Stage::Idle;
@@ -511,7 +581,34 @@ fn this_pc_has(ip: std::net::IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::this_pc_has;
+    use super::*;
+
+    #[test]
+    fn only_a_fresh_reply_to_the_pending_automatic_check_is_used() {
+        let start = Instant::now();
+        let current = "192.0.2.1".parse().unwrap();
+        let mut restarter = Restarter::new(Role::Viewer);
+        let ask = |r: &mut Restarter| {
+            let (tx, rx) = mpsc::channel();
+            r.last_quality_check = Some(start);
+            r.quality_pending = Some((current, rx));
+            tx
+        };
+        let tx = ask(&mut restarter);
+        assert!(restarter.take_quality_reply(start).is_none());
+        tx.send(crate::IceServers::default()).unwrap();
+        assert_eq!(restarter.take_quality_reply(start).unwrap().0, current);
+        let tx = ask(&mut restarter);
+        tx.send(crate::IceServers::default()).unwrap();
+        assert!(
+            restarter
+                .take_quality_reply(start + Duration::from_secs(5))
+                .is_none()
+        );
+        let tx = ask(&mut restarter);
+        restarter.gather_again(&mut Vec::new());
+        assert!(tx.send(crate::IceServers::default()).is_err());
+    }
 
     /// Gathering waits only for an address that is gone: a documentation address (192.0.2.1, never a PC's) is not this
     /// PC's; the loopback and the unspecified address (tests, a connection as the routes say) count as its own.

@@ -124,6 +124,11 @@ pub(crate) struct Cuda {
     _library: Library,
 }
 
+// SAFETY: CUDA driver calls are thread-safe. current() scopes the driver context
+// to the caller's thread, and shared pictures keep the context and library alive.
+unsafe impl Send for Cuda {}
+unsafe impl Sync for Cuda {}
+
 impl Cuda {
     /// A context on GPU `ordinal` (0: the first).
     pub(crate) fn open(ordinal: c_int) -> Result<Cuda, String> {

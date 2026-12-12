@@ -18,14 +18,8 @@
 //!   the send queue. When it waits over UNDO_QUEUE within UNDO_WITHIN of a start again, the guard was wrong: the
 //!   estimate goes back to what str0m had found, and the guard does nothing for SUPPRESS. Without that, the emulated
 //!   link froze for 2.5 s.
-//! - [`Guard::path_changed`]: a session whose path changed (an ICE restart: another relay, or direct again) had its
-//!   estimate measured on the old path, and the switch itself (packets in flight there, little sent while ICE
-//!   checked) looks like congestion to str0m. A session moved from a direct path (3 ms) to a relay in Hong Kong
-//!   (90 ms) fell from 29.4 to 0.4 Mbit/s, its frames waiting up to 762 ms, and took 10 s to come back (2026-12-01).
-//!   At a change of path str0m's estimator is made anew (its delay trend and losses), from the higher of its estimate
-//!   and 0.85 of the highest of the PATH_LOOKBACK before; within PATH_SETTLE a fall to under half of that starts it
-//!   again once more (the old path's packets are still being reported then). A new path that really is narrower
-//!   shows as the video waiting in the send queue: the undo above puts back what str0m had found.
+//! - [`Guard::path_changed`]: a newly selected path starts with fresh estimates and probing.
+//!   Its first rate is bounded by the session startup rate and the previous working rate.
 //! - [`Guard::carried`]: str0m's estimate is the lower of a delay-based one and a loss-based one (WebRTC's, which
 //!   cannot be tuned from outside), and both fall to near what was acknowledged lately. After 15 s of a still screen
 //!   the estimate went from 26.6 to 0.4 Mbit/s in the second the picture moved again, while 10.9 Mbit/s went out with
@@ -66,16 +60,9 @@ const RTT_LOOKBACK: Duration = Duration::from_secs(20);
 const CARRIED_SPACING: Duration = Duration::from_secs(2);
 /// A start again from what went out is undone when the loss reported then grows by this much (and at least doubles).
 const LOSS_GROWTH: f32 = 0.05;
-/// At a change of path: the estimates looked back on (an ICE restart takes a few hundred ms, during which the
-/// estimate may fall already), and how long after it a fall still counts as the switch's.
-const PATH_LOOKBACK: Duration = Duration::from_secs(3);
-const PATH_SETTLE: Duration = Duration::from_secs(2);
-
-/// The "desired" bitrate for str0m's probes: twice the encoder's bitrate, at least `start`, at most `ceiling`.
+/// The probe target is expressed in available bandwidth. The ceiling is expressed in video bits.
 pub(crate) fn desired(encoder_bitrate: u32, start: u64, ceiling: u32) -> u64 {
-    (u64::from(encoder_bitrate) * 2)
-        .max(start)
-        .min(u64::from(ceiling).max(start))
+    super::session::capacity_for_picture(encoder_bitrate.saturating_mul(2).min(ceiling)).max(start)
 }
 
 #[derive(Default)]
@@ -88,11 +75,7 @@ pub(crate) struct Guard {
     /// The last start again and the estimate str0m had then, until UNDO_WITHIN has passed.
     undo: Option<(Instant, u64)>,
     suppressed_until: Option<Instant>,
-    /// The estimates of the last PATH_LOOKBACK, the session's changes of path seen, and the last one's start again
-    /// (when, from what, whether it was started again once more within PATH_SETTLE).
-    recent: VecDeque<(Instant, u64)>,
-    paths: u32,
-    path_start: Option<(Instant, u64, bool)>,
+    seen_path: bool,
     /// The path's round trips of the last RTT_LOOKBACK, and the loss reported when the estimate last started again
     /// from what went out (until UNDO_WITHIN has passed).
     rtts: VecDeque<(Instant, Duration)>,
@@ -106,6 +89,14 @@ pub(crate) struct Guard {
 }
 
 impl Guard {
+    /// A quiet encoder during loss or backpressure cannot establish spare bandwidth.
+    /// Let transport feedback drive the next estimates until this episode has passed.
+    pub(crate) fn receiver_loss(&mut self, at: Instant, loss: f32) {
+        if loss >= CARRIED_LOSS {
+            self.suppressed_until = Some(at + SUPPRESS);
+        }
+    }
+
     /// Bytes sent now.
     pub(crate) fn sent(&mut self, now: Instant, bytes: usize) {
         self.sent.push_back((now, bytes));
@@ -119,14 +110,6 @@ impl Guard {
             .is_some_and(|(at, _)| now.saturating_duration_since(*at) > WINDOW)
         {
             self.sent.pop_front();
-        }
-        while self.recent.len() > 1
-            && self
-                .recent
-                .front()
-                .is_some_and(|(at, _)| now.saturating_duration_since(*at) > PATH_LOOKBACK)
-        {
-            self.recent.pop_front();
         }
         // The last estimate stays, however old: str0m reports only changes.
         while self.estimates.len() > 1
@@ -151,7 +134,6 @@ impl Guard {
         self.prune(now);
         let highest = self.estimates.iter().map(|(_, value)| *value).max();
         self.estimates.push_back((now, estimate));
-        self.recent.push_back((now, estimate));
         let highest = highest?;
         let sent_bits: u64 = self.sent.iter().map(|(_, bytes)| *bytes as u64 * 8).sum();
         let collapsed = estimate.saturating_mul(2) < highest;
@@ -232,37 +214,20 @@ impl Guard {
         Some(start)
     }
 
-    /// The session's path changed (`PeerEvent::Path`): the estimate to make str0m's estimator anew from, but not for
-    /// the session's first path, nor while the guard rests.
-    pub(crate) fn path_changed(&mut self, now: Instant) -> Option<u64> {
-        self.paths += 1;
-        self.prune(now);
-        let current = self.recent.back().map(|(_, value)| *value)?;
-        if self.paths == 1 || self.suppressed_until.is_some_and(|until| now < until) {
+    /// Keep session counters but discard rate, queue and RTT history from the old path.
+    pub(crate) fn path_changed(&mut self, previous: u64) -> Option<u64> {
+        if !std::mem::replace(&mut self.seen_path, true) {
             return None;
         }
-        let highest = self.recent.iter().map(|(_, value)| *value).max()?;
-        let start = (highest / 100 * 85).max(current);
-        self.path_start = Some((now, start, false));
-        self.start_again(now, start, current);
-        self.path_restarts += 1;
-        Some(start)
-    }
-
-    /// A new estimate within PATH_SETTLE of a change of path, fallen to under half of where it started again then:
-    /// started again once more (the old path's packets were still being reported). Before [`Guard::estimate`]; when
-    /// this gives none, that one is asked.
-    pub(crate) fn after_path(&mut self, now: Instant, estimate: u64) -> Option<u64> {
-        let (at, start, again) = self.path_start?;
-        let settling = now.saturating_duration_since(at) < PATH_SETTLE;
-        let suppressed = self.suppressed_until.is_some_and(|until| now < until);
-        if again || !settling || suppressed || estimate.saturating_mul(2) >= start {
-            return None;
-        }
-        self.path_start = Some((at, start, true));
-        self.start_again(now, start, estimate);
-        self.path_restarts += 1;
-        Some(start)
+        *self = Self {
+            seen_path: true,
+            restarts: self.restarts,
+            undone: self.undone,
+            carried_restarts: self.carried_restarts,
+            path_restarts: self.path_restarts + 1,
+            ..Self::default()
+        };
+        Some(previous.min(queqiao_transport::start_bitrate()))
     }
 
     /// The estimate starts again from `start`; `fallen` is what str0m had (an undo goes back to it).
@@ -272,7 +237,6 @@ impl Guard {
         self.undo_loss = None;
         self.estimates.clear();
         self.estimates.push_back((now, start));
-        self.recent.push_back((now, start));
     }
 
     /// Each pass: how long the video waits in the send queue now, how long of that a keyframe being sent takes there
@@ -286,6 +250,12 @@ impl Guard {
         keyframe_drain: Duration,
         loss: Option<f32>,
     ) -> Option<u64> {
+        if backlog >= UNDO_QUEUE + keyframe_drain {
+            // The queue may drain just before the next estimate. Frames held back
+            // in this send window still explain why the encoder produced little.
+            let until = now + WINDOW;
+            self.suppressed_until = Some(self.suppressed_until.map_or(until, |old| old.max(until)));
+        }
         let (at, fallen) = self.undo?;
         let since = now.saturating_duration_since(at);
         if since > UNDO_WITHIN {
@@ -316,6 +286,32 @@ mod tests {
     /// The encoder's bitrate and a short send queue, unless a test says otherwise.
     const ENCODER: u32 = 5_000_000;
     const QUIET: Duration = Duration::from_millis(10);
+
+    #[test]
+    fn a_just_drained_queue_and_recent_loss_are_not_an_idle_screen() {
+        let start = Instant::now();
+        for lose_packets in [false, true] {
+            let mut guard = Guard::default();
+            guard.estimate(start, 10_000_000, ENCODER, QUIET);
+            let hold = if lose_packets {
+                guard.receiver_loss(start, 0.35);
+                SUPPRESS
+            } else {
+                guard.queue(start, UNDO_QUEUE, Duration::ZERO, None);
+                WINDOW
+            };
+            assert_eq!(
+                guard.estimate(start + WINDOW / 2, 500_000, ENCODER, QUIET),
+                None
+            );
+            let later = start + hold + WINDOW;
+            guard.estimate(later, 10_000_000, ENCODER, QUIET);
+            assert_eq!(
+                guard.estimate(later + WINDOW / 2, 500_000, ENCODER, QUIET),
+                Some(8_500_000)
+            );
+        }
+    }
 
     #[test]
     fn a_collapse_while_little_is_sent_starts_again_from_most_of_the_estimate() {
@@ -429,75 +425,25 @@ mod tests {
         );
     }
 
-    /// The session of 2026-12-01 23:27: direct (3 ms), then the relay in Hong Kong (90 ms); the estimate fell from 29.4
-    /// to 0.7 and 0.4 Mbit/s around the switch, the queue timed at that rate (434 and 762 ms).
     #[test]
-    fn a_change_of_path_starts_the_estimate_again_from_before_it() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
+    fn new_paths_forget_old_estimates_without_raising_a_narrow_link() {
+        let now = Instant::now();
         let mut guard = Guard::default();
-        // The session's first path: nothing to start again from.
-        assert_eq!(guard.path_changed(at(300)), None);
-        assert_eq!(guard.estimate(at(11_000), 27_600_000, ENCODER, QUIET), None);
-        assert_eq!(guard.estimate(at(13_000), 29_400_000, ENCODER, QUIET), None);
-        // ICE restarted: falling already when the new path is taken.
-        assert_eq!(guard.after_path(at(14_000), 14_900_000), None);
-        assert_eq!(guard.estimate(at(14_000), 14_900_000, ENCODER, QUIET), None);
-        assert_eq!(guard.path_changed(at(14_247)), Some(24_990_000));
-        // The old path's packets still being reported: once more.
-        assert_eq!(guard.after_path(at(15_000), 700_000), Some(24_990_000));
-        // Not a third time for that change, nor by the quiet-screen rule within its second.
-        assert_eq!(guard.after_path(at(15_500), 400_000), None);
+        assert_eq!(guard.path_changed(25_000_000), None);
+        guard.estimate(now, 25_000_000, ENCODER, QUIET);
         assert_eq!(
-            guard.estimate(at(15_500), 400_000, ENCODER, Duration::from_millis(762)),
-            None
+            guard.path_changed(25_000_000),
+            Some(queqiao_transport::start_bitrate())
         );
-        assert_eq!(guard.path_restarts, 2);
-        // Past PATH_SETTLE a fall is not the switch's.
-        let mut guard = Guard::default();
-        guard.path_changed(at(0));
-        assert_eq!(guard.estimate(at(1_000), 20_000_000, ENCODER, QUIET), None);
-        assert_eq!(guard.path_changed(at(2_000)), Some(20_000_000));
-        assert_eq!(guard.after_path(at(4_500), 1_000_000), None);
-        // An estimate higher than 0.85 of the highest stays as it was (only str0m's state is made anew).
-        let mut guard = Guard::default();
-        guard.path_changed(at(0));
-        assert_eq!(guard.estimate(at(1_000), 10_000_000, ENCODER, QUIET), None);
-        assert_eq!(guard.estimate(at(1_500), 9_500_000, ENCODER, QUIET), None);
-        assert_eq!(guard.path_changed(at(2_000)), Some(9_500_000));
-    }
-
-    /// A new path that really is narrower: the video waits in the send queue, the estimate goes back to str0m's and
-    /// the guard rests (a change of path then is left to str0m too).
-    #[test]
-    fn a_narrower_new_path_undoes_its_start_again() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut guard = Guard::default();
-        guard.path_changed(at(0));
-        assert_eq!(guard.estimate(at(1_000), 20_000_000, ENCODER, QUIET), None);
-        assert_eq!(
-            guard.estimate(at(2_000), 3_000_000, ENCODER, Duration::from_millis(150)),
-            None
-        );
-        assert_eq!(guard.path_changed(at(2_100)), Some(17_000_000));
-        assert_eq!(
-            guard.queue(at(2_200), Duration::from_millis(50), Duration::ZERO, None),
-            None
-        );
-        assert_eq!(
-            guard.queue(at(2_600), Duration::from_millis(300), Duration::ZERO, None),
-            Some(3_000_000)
-        );
-        assert_eq!(guard.after_path(at(2_700), 1_000_000), None);
-        assert_eq!(guard.path_changed(at(5_000)), None);
+        assert_eq!(guard.estimate(now, 500_000, ENCODER, QUIET), None);
+        assert_eq!(guard.path_changed(500_000), Some(500_000));
     }
 
     #[test]
     fn the_desired_bitrate_follows_the_encoder() {
         assert_eq!(desired(1_000_000, 2_500_000, 18_800_000), 2_500_000);
-        assert_eq!(desired(5_000_000, 2_500_000, 18_800_000), 10_000_000);
-        assert_eq!(desired(15_000_000, 2_500_000, 18_800_000), 18_800_000);
+        assert_eq!(desired(5_000_000, 2_500_000, 18_800_000), 11_764_706);
+        assert_eq!(desired(15_000_000, 2_500_000, 18_800_000), 22_117_648);
         // A ceiling under the start (a small picture): the start.
         assert_eq!(desired(1_000_000, 2_500_000, 1_000_000), 2_500_000);
     }

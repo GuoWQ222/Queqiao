@@ -5,6 +5,7 @@ import SwiftUI
 struct RemoteScreen: UIViewRepresentable {
     let mode: RemoteScreenView.Mode
     let keyboard: Bool
+    let hardwareInput: Bool
     let tabletTouch: Bool
     let virtualMouse: Bool
     let gameMouse: Bool
@@ -21,7 +22,7 @@ struct RemoteScreen: UIViewRepresentable {
 
     func updateUIView(_ view: RemoteScreenView, context: Context) {
         if view.mode != mode { view.mode = mode }
-        if view.keyboardShown != keyboard { view.keyboardShown = keyboard }
+        view.configureInput(active: hardwareInput, keyboardPanel: keyboard)
         if view.tabletTouch != tabletTouch { view.tabletTouch = tabletTouch }
         if view.virtualMouse != virtualMouse { view.virtualMouse = virtualMouse }
         view.gameMouse = gameMouse
@@ -385,7 +386,7 @@ struct SessionView: View {
         let short = Int(min(pixels.width, pixels.height)) & ~1
         let width = min(max(long, 640), 7680)
         let height = min(max(short, 480), 4320)
-        engine.superScreen(width: width, height: height, refresh: fps,
+        engine.superScreen(width: width, height: height, refresh: SessionView.frameRates.last ?? 60,
                            scale: kept.superScale ?? SessionView.superScaleFor(height))
     }
 
@@ -393,21 +394,15 @@ struct SessionView: View {
     private func superScale(_ scale: Int) {
         KeptChoices(pc: device.id).superScale(scale)
         let now = engine.superScreen
-        if now.on { engine.superScreen(width: now.width, height: now.height, refresh: fps, scale: scale) }
+        if now.on { engine.superScreen(width: now.width, height: now.height, refresh: SessionView.frameRates.last ?? 60, scale: scale) }
     }
 
-    /// The frame rate or quality chosen: kept, to the PC, and a Super Screen that is on refreshes at the new rate.
+    /// A pacing change keeps the current virtual display and its contents.
     private func setPicture(fps newFps: Int? = nil, quality newQuality: String? = nil) {
-        let fpsChanged = newFps != nil && newFps != fps
         if let newFps { fps = newFps }
         if let newQuality { quality = newQuality }
         engine.picture(fps: fps, quality: quality)
         keepChoices()
-        let now = engine.superScreen
-        if fpsChanged && now.on {
-            engine.superScreen(width: now.width, height: now.height, refresh: fps,
-                               scale: KeptChoices(pc: device.id).superScale ?? SessionView.superScaleFor(now.height))
-        }
     }
 
     /// UI tests start the app with this argument: the gesture guide never shows.
@@ -435,6 +430,11 @@ struct SessionView: View {
     /// The phone on its side (or a wide window): the rail stands at the right edge, else it lies along the bottom.
     private var wide: Bool { screenSize.width > screenSize.height }
 
+    private var hardwareInput: Bool {
+        scenePhase == .active && engine.session.stage == "picture" && !engine.viewOnly
+            && !tools && !guideShown && !filesShown && !engine.session.passwordNeeded && !askingSuper
+    }
+
     var body: some View {
         if engine.filesOnly {
             // For files only: the files screen is the session, and leaving it ends it.
@@ -461,7 +461,7 @@ struct SessionView: View {
             }
             .ignoresSafeArea()
             .onPreferenceChange(ScreenSize.self) { screenSize = $0 }
-            RemoteScreen(mode: mode, keyboard: phoneKeyboard, tabletTouch: tabletTouch,
+            RemoteScreen(mode: mode, keyboard: phoneKeyboard, hardwareInput: hardwareInput, tabletTouch: tabletTouch,
                          virtualMouse: mode == .touch && virtualMouseChoice, gameMouse: gameMouse,
                          sensitivity: CGFloat(sensitivity), coveredBottom: coveredBottom,
                          smallWindowAuto: smallWindowAuto && engine.session.stage == "picture") { [device] view in
@@ -1388,7 +1388,7 @@ struct SessionView: View {
                 ForEach(Array(controllers.attached.enumerated()), id: \.offset) { i, controller in
                     if i > 0 { QRowDivider() }
                     QValueRow(title: LocalizedStringKey(controller.vendorName ?? "Controller"),
-                              value: controllerNote(controller, kinds), id: "controller_\(i + 1)")
+                              value: controllerNote(controller), id: "controller_\(i + 1)")
                 }
             }
             .background(Q.nightChip)
@@ -1397,11 +1397,15 @@ struct SessionView: View {
             Text(kinds.gamepads > 0
                  ? String(format: NSLocalizedString("That PC plays this phone's controllers, each as a virtual Xbox controller (at most %lld).", comment: ""), kinds.gamepads)
                  : kinds.told
-                 ? NSLocalizedString("That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam's controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.", comment: "")
+                 ? NSLocalizedString("That PC reported no game controller support. On Windows, reinstall the full Queqiao installer to install or repair ViGEmBus, then reconnect. On Linux, check access to /dev/uinput. On macOS 13 or later, update Queqiao on the Mac, install OpenJoystickDriver 0.7.1 or later in Applications, open it and finish setup with virtual gamepad output enabled, then reconnect.", comment: "")
                  : NSLocalizedString("That PC's Queqiao does not play controllers yet: update Queqiao on that PC.", comment: ""))
                 .font(.system(size: 13))
                 .foregroundColor(Q.nightMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            if kinds.told && kinds.gamepads == 0, let releases = URL(string: "https://gitlab.com/xte/openjoystickdriver/OpenJoystickDriver/-/releases") {
+                Link("Get OpenJoystickDriver for Mac", destination: releases)
+                    .font(.system(size: 13))
+            }
             Text("Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC's controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.")
                 .font(.system(size: 13))
                 .foregroundColor(Q.nightMuted)
@@ -1448,10 +1452,12 @@ struct SessionView: View {
     }
 
     /// Which of the PC's controllers `controller` is, or how to make it one.
-    private func controllerNote(_ controller: GCController, _ kinds: InputKinds) -> String {
-        guard kinds.gamepads > 0 else { return "" }
-        if let n = controllers.assigned[ObjectIdentifier(controller)] {
-            return String(format: NSLocalizedString("Controller %lld on the PC", comment: ""), n + 1)
+    private func controllerNote(_ controller: GCController) -> String {
+        if !engine.viewOnly, let n = controllers.assigned[ObjectIdentifier(controller)] {
+            return String(format: NSLocalizedString("Sending as controller %lld", comment: ""), n + 1)
+        }
+        if controllers.received.contains(ObjectIdentifier(controller)) {
+            return NSLocalizedString("Input detected", comment: "")
         }
         return NSLocalizedString("Press a button to use it", comment: "")
     }

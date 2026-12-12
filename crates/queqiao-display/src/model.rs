@@ -127,6 +127,11 @@ pub enum PresenceEvent {
     SendFiles(String),
     /// The main window: connect to this device and open a command line on it.
     OpenCommandLine(String),
+    /// Open this device's TCP port mappings in its account session.
+    OpenPortMapping(String),
+    RestartDevice(String),
+    ShutDownDevice(String),
+    Watch(String),
     /// The main window: wake this device up (Wake-on-LAN through a device of the account next to it).
     Wake(String),
     /// The main window: take this device out of the account (after the person confirmed it).
@@ -284,6 +289,8 @@ pub enum WindowEvent {
     FilesDropped(Vec<PathBuf>),
     /// An item added with [`Window::add_menu_items`] was chosen.
     Menu(u16),
+    /// Screen command forwarded with the originating window's client area in pixels.
+    ScreenMenu { id: u16, size: (u32, u32), dpi: u32 },
     /// Game mouse: the mouse moved by this much (raw counts), while the pointer is held in the window.
     MouseDelta {
         dx: i32,
@@ -478,6 +485,13 @@ pub enum FileWindowEvent {
     Closed,
 }
 
+/// Open hand for the viewing toolbar. Draw the same outline at each platform's icon scale.
+pub(crate) const PAN_HAND: &[(i32, i32)] = &[
+    (5, 9), (5, 4), (6, 3), (7, 4), (7, 7), (7, 2), (8, 1), (9, 2),
+    (9, 7), (9, 3), (10, 2), (11, 3), (11, 8), (11, 5), (12, 4), (13, 5),
+    (13, 11), (11, 14), (6, 14), (2, 10), (1, 8), (2, 7), (5, 9),
+];
+
 /// A button of the bar: its glyph (Segoe MDL2 Assets), its label, the menu id it sends to the session window, and how
 /// it looks. `MORE` opens the session window's menu, `END` closes the session window.
 #[derive(Clone, Debug, Default)]
@@ -488,15 +502,29 @@ pub struct BarButton {
     pub look: ButtonLook,
 }
 
-/// How a bar button looks: an action, or a switch (the microphone) off, on, or on and in use there.
+impl BarButton {
+    pub(crate) fn microphone_off(&self) -> bool {
+        self.glyph == "\u{E720}" && self.look == ButtonLook::Off
+    }
+
+    pub(crate) fn glyph_colour(&self, action: u32) -> u32 {
+        match self.look {
+            ButtonLook::Off => 0x00FF_8278,
+            ButtonLook::On | ButtonLook::InUse => 0x006F_D3A0,
+            ButtonLook::Plain => action,
+        }
+    }
+}
+
+/// A bar action or the current state of a switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonLook {
     /// An action: its glyph gold.
     #[default]
     Plain,
-    /// A switch that is off: its glyph grey and struck through.
+    /// A switch that is off: coral red. A muted microphone also has a diagonal stroke.
     Off,
-    /// A switch that is on: gold.
+    /// A switch that is on: green.
     On,
     /// On and in use there (a program on that PC hears the microphone): green, with a dot.
     InUse,

@@ -86,6 +86,7 @@ struct LoginView: View {
     @State private var user = ""
     @State private var password = ""
     @State private var repeatPassword = ""
+    @FocusState private var focusedField: String?
     /// The sign-up page (else the login page).
     @State private var signUp = false
     private let showServer = LoginView.builtInServer.isEmpty || LoginView.builtInPin.isEmpty
@@ -100,12 +101,14 @@ struct LoginView: View {
                     field("User name", text: $user, id: "user")
                     // The keyboard's Go key sends the form (the button may sit under the keyboard).
                     SecureField("Password", text: $password)
+                        .focused($focusedField, equals: "password")
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.go)
                         .onSubmit(submit)
                         .accessibilityIdentifier("password")
                     if signUp {
                         SecureField("Repeat the password", text: $repeatPassword)
+                            .focused($focusedField, equals: "repeat")
                             .textFieldStyle(.roundedBorder)
                             .submitLabel(.go)
                             .onSubmit(submit)
@@ -162,6 +165,7 @@ struct LoginView: View {
 
     private func submit() {
         guard ready else { return }
+        focusedField = nil
         if signUp {
             engine.signUp(server: server, pin: pin, user: user, password: password, repeatPassword: repeatPassword)
         } else {
@@ -179,6 +183,7 @@ struct LoginView: View {
     private func field(_ title: LocalizedStringKey, text: Binding<String>, id: String,
                        keyboard: UIKeyboardType = .default) -> some View {
         TextField(title, text: text)
+            .focused($focusedField, equals: id)
             .textFieldStyle(.roundedBorder)
             .keyboardType(keyboard)
             .textInputAutocapitalization(.never)

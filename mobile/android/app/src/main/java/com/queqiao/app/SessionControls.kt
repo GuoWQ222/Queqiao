@@ -593,16 +593,10 @@ class SessionActions(
     }
 
     fun picture(fps: Int = choices.fps, quality: String = choices.quality) {
-        val fpsChanged = fps != choices.fps
         choices.fps = fps
         choices.quality = quality
         choices.keep()
         engine.picture(fps, quality)
-        // A Super Screen on refreshes at the session's frame rate: changed with it.
-        val now = engine.superScreen.value
-        if (fpsChanged && now.on) {
-            engine.superScreen(now.width, now.height, fps, choices.superScale ?: superScaleFor(now.height))
-        }
     }
 
     /** The highest bitrate in kbit/s (0: the quality's). */
@@ -676,13 +670,13 @@ class SessionActions(
         val (long, short) = phoneScreen()
         val width = (long and 1.inv()).coerceIn(640, 7680)
         val height = (short and 1.inv()).coerceIn(480, 4320)
-        engine.superScreen(width, height, choices.fps, choices.superScale ?: superScaleFor(height))
+        engine.superScreen(width, height, frameRates(phoneMaxRefresh(context)).last(), choices.superScale ?: superScaleFor(height))
     }
 
     /** A new scale: at once on the Super Screen that is on (the virtual screen stays). */
     fun superScale(scale: Int, now: SuperScreen) {
         choices.superScale(scale)
-        if (now.on) engine.superScreen(now.width, now.height, choices.fps, scale)
+        if (now.on) engine.superScreen(now.width, now.height, frameRates(phoneMaxRefresh(context)).last(), scale)
     }
 
     /** The phone's whole screen in pixels, long side first. */
@@ -2119,10 +2113,12 @@ private fun ControllersPage(engine: Engine, actions: SessionActions) {
     val kinds by engine.inputKinds.collectAsState()
     val controllers = actions.sessionView?.controllers
     val assigned by (controllers?.assigned ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap())).collectAsState()
+    val received by (controllers?.received ?: kotlinx.coroutines.flow.MutableStateFlow(emptySet())).collectAsState()
+    val seen = stringResource(R.string.controller_input_seen)
     val onPc = stringResource(R.string.controller_on_pc)
     val press = stringResource(R.string.controller_press)
     AttachedList(attached.controllers) { device ->
-        if (kinds.gamepads == 0) "" else assigned[device.id]?.let { onPc.format(it + 1) } ?: press
+        assigned[device.id]?.let { onPc.format(it + 1) } ?: if (device.id in received) seen else press
     }
     SectionTitle(stringResource(R.string.section_on_pc))
     Note(

@@ -125,6 +125,14 @@ pub trait Signaling {
         Ok(IceServers::default())
     }
 
+    /// Ask without blocking the active session. Ordinary ICE requests have no check ID.
+    fn ask_better_relay(&mut self, _current: IpAddr, _reply: std::sync::mpsc::Sender<IceServers>) {}
+
+    /// Returns true if this account server accepts recent relay quality.
+    fn report_relay_quality(&mut self, _relay: IpAddr, _kbps: u32, _constrained: bool) -> bool {
+        false
+    }
+
     /// The relay servers the account offers, by name (the viewer's control center offers them as its choice); none for
     /// a direct connection.
     fn relays(&mut self) -> Vec<queqiao_core::account::NamedRelay> {
@@ -236,8 +244,13 @@ pub fn hello_body(role: &str) -> String {
     } else {
         ""
     };
+    let keyboard = if role == "agent" && cfg!(target_os = "macos") {
+        " mac-keyboard"
+    } else {
+        ""
+    };
     format!(
-        "queqiao {} {role} fec{viewer_words}",
+        "queqiao {} {role} fec{viewer_words}{keyboard}",
         queqiao_core::PROTOCOL_VERSION
     )
 }
@@ -246,6 +259,8 @@ pub fn hello_body(role: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
     pub role: String,
+    /// This agent accepts native Mac keyboard shortcuts. Older agents can be identified by their account device.
+    pub mac_keyboard: bool,
     /// It rebuilds lost video packets from parity: send it parity.
     pub fec: bool,
     /// A viewer that sends its codec choice first thing on the control channel: the picture may wait for it.
@@ -273,6 +288,7 @@ pub fn check_hello(body: &str, role: &str) -> Result<Hello, Error> {
     let words: Vec<&str> = parts.collect();
     Ok(Hello {
         role: their_role,
+        mac_keyboard: words.contains(&"mac-keyboard"),
         fec: words.contains(&"fec"),
         codec: words.contains(&"codec"),
         shapes: words.contains(&"shapes"),
@@ -312,6 +328,12 @@ mod hello_tests {
         let earlier = format!("queqiao {} viewer", queqiao_core::PROTOCOL_VERSION);
         let earlier_hello = check_hello(&earlier, "agent").unwrap();
         assert!(!earlier_hello.fec && !earlier_hello.codec && !earlier_hello.shapes);
+        assert!(!earlier_hello.mac_keyboard);
+        let mac = format!(
+            "queqiao {} agent fec mac-keyboard",
+            queqiao_core::PROTOCOL_VERSION
+        );
+        assert!(check_hello(&mac, "viewer").unwrap().mac_keyboard);
         // Earlier programs read the first three words: they are as before.
         assert!(ours.starts_with(&format!("{earlier} ")));
         assert!(check_hello(&ours, "viewer").is_err());

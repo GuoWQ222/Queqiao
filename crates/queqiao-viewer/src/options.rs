@@ -11,6 +11,10 @@ pub(crate) enum Then {
     Files,
     /// A command line on that PC.
     Terminal,
+    PortMapping,
+    Restart,
+    ShutDown,
+    Watch,
 }
 
 #[derive(Default, Clone)]
@@ -227,6 +231,10 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
                 options.then = Some(match args.next()?.as_str() {
                     "files" => Then::Files,
                     "terminal" => Then::Terminal,
+                    "restart" => Then::Restart,
+                    "shut-down" => Then::ShutDown,
+                    "port-mapping" => Then::PortMapping,
+                    "watch" => Then::Watch,
                     _ => return None,
                 })
             }
@@ -404,6 +412,14 @@ mod option_tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn viewing_opens_the_selected_device() {
+        let parsed = parse(args(&["--open", "pc-7", "--then", "watch"]).into_iter()).unwrap();
+        assert!(parsed.opened);
+        assert_eq!(parsed.device.as_deref(),Some("pc-7"));
+        assert_eq!(parsed.then,Some(super::Then::Watch));
     }
 
     #[test]

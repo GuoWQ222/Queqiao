@@ -57,6 +57,7 @@ for name in s r1 r2 r3; do
     "$bin/queqiao-server" add-relay "$name" --data "$a" 2> /dev/null \
         | "$bin/queqiao-server" relay-key --data "$out/$name" > "$out/${name}_key.txt" 2>&1
 done
+"$bin/queqiao-server" approve-standby s "127.0.0.1:$ps_" "$pin_s" --data "$a" || finish "FAILOVER_FAIL standby approval"
 centrals=(--central "127.0.0.1:$pa" --pin "$pin_a" --central "127.0.0.1:$ps_" --pin "$pin_s")
 start_a() {
     "$bin/queqiao-server" serve --listen "127.0.0.1:$pa" --data "$a" --public-ip 127.0.0.1 --turn-port $(( base + 2 )) \
@@ -99,7 +100,7 @@ fi
 sleep 3
 list alice "$alice" list1
 check "$out/list1.txt" "RESULT PASS" "alice logs in to the account server" login1
-check "$XDG_CONFIG_HOME/queqiao/standbys_test.json" "127.0.0.1:$ps_" "the login keeps the standby" standby-kept
+check "$XDG_CONFIG_HOME/queqiao/approved_standbys_test.json" "127.0.0.1:$ps_" "the login keeps the approved standby" standby-kept
 
 # 2. Two relays stop: fenced after the lease; back: serving after holding a majority.
 stamp "two relays stop"

@@ -6,6 +6,10 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+    SetThreadExecutionState,
+};
 use windows::Win32::System::Shutdown::{
     InitiateSystemShutdownExW, LockWorkStation, SHTDN_REASON_FLAG_PLANNED,
     SHTDN_REASON_MAJOR_OTHER, SHUTDOWN_REASON,
@@ -20,6 +24,36 @@ pub fn lid_present() -> bool {
     known && capabilities.LidPresent
 }
 
+/// A remote session's request to wake the display and keep it available for capture.
+/// Windows attaches execution state to the calling thread, including its restoration.
+pub(crate) struct SessionAwake {
+    previous: EXECUTION_STATE,
+    _same_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl SessionAwake {
+    pub(crate) fn start(lines: &mut Vec<String>) -> Option<Self> {
+        let previous = unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
+        };
+        if previous.0 == 0 {
+            lines.push("session startup: Windows declined the display wake request".into());
+            return None;
+        }
+        lines.push("session startup: Windows accepted the display wake request".into());
+        Some(Self {
+            previous,
+            _same_thread: std::marker::PhantomData,
+        })
+    }
+}
+
+impl Drop for SessionAwake {
+    fn drop(&mut self) {
+        unsafe { SetThreadExecutionState(self.previous | ES_CONTINUOUS) };
+    }
+}
+
 /// Seconds Windows shows its restart notice before restarting.
 pub const RESTART_DELAY: u32 = 10;
 
@@ -29,14 +63,22 @@ pub fn lock() -> Result<(), String> {
 
 /// Restarts the PC after [`RESTART_DELAY`] seconds; programs may still ask to save their work.
 pub fn restart() -> Result<(), String> {
+    schedule_power(true)
+}
+
+pub fn shut_down() -> Result<(), String> {
+    schedule_power(false)
+}
+
+fn schedule_power(restart: bool) -> Result<(), String> {
     enable_shutdown_privilege()?;
     unsafe {
         InitiateSystemShutdownExW(
             PCWSTR::null(),
-            w!("Queqiao: this PC restarts at the request of the controlling device."),
+            if restart { w!("Queqiao: this PC restarts at the request of the controlling device.") } else { w!("Queqiao: this PC shuts down at the request of the controlling device.") },
             RESTART_DELAY,
             false,
-            true,
+            restart,
             SHUTDOWN_REASON(SHTDN_REASON_MAJOR_OTHER.0 | SHTDN_REASON_FLAG_PLANNED.0),
         )
     }
@@ -77,6 +119,20 @@ fn enable_shutdown_privilege() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capture_restores_the_threads_previous_power_request() {
+        use super::*;
+        let before = ES_SYSTEM_REQUIRED | ES_CONTINUOUS;
+        let saved = unsafe { SetThreadExecutionState(before) };
+        assert_ne!(saved.0, 0);
+        let awake = SessionAwake::start(&mut Vec::new()).unwrap();
+        let active = unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | before) };
+        drop(awake);
+        let restored = unsafe { SetThreadExecutionState(saved | ES_CONTINUOUS) };
+        assert!(active.contains(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED));
+        assert_eq!(restored, before);
+    }
+
     /// Only the privilege, never a restart: the account running the tests holds it (disabled) like any user.
     #[test]
     fn the_shutdown_privilege_can_be_enabled() {

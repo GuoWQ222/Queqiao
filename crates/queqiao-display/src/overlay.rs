@@ -63,6 +63,7 @@ const TAB_REACH: (i32, i32) = (16, 20);
 
 /// What the bar's window procedure needs: its layout and the session window it serves.
 struct BarState {
+    fixed: bool,
     owner: HWND,
     /// Where its buttons' commands go: the window it is on, or the session window for a bar on a screen's own window
     /// (`commands_to`), but for the commands in `own`.
@@ -128,6 +129,8 @@ pub struct SessionOverlay {
     name: String,
     buttons: Vec<BarButton>,
     bar: HWND,
+    center: HWND,
+    watch_tools: Option<bool>,
     card: HWND,
     /// The label of the button under the pointer, under the bar, when the bar shows no labels.
     tip: HWND,
@@ -188,6 +191,8 @@ impl SessionOverlay {
         // The card takes the mouse: it is dragged about and has a close button.
         let card = make(WINDOW_EX_STYLE(0))?;
         let tip = make(WS_EX_TRANSPARENT)?;
+        let center = make(WINDOW_EX_STYLE(0))?;
+        unsafe { SetWindowLongPtrW(center, GWLP_USERDATA, 1); }
         let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
         let scale = f64::from(dpi) / 96.0;
         let font = |size: i32, weight: i32, face: PCWSTR| unsafe {
@@ -217,6 +222,7 @@ impl SessionOverlay {
         );
         BAR.with_borrow_mut(|state| {
             *state = Some(BarState {
+                fixed: false,
                 owner,
                 target: owner,
                 own: Vec::new(),
@@ -249,6 +255,8 @@ impl SessionOverlay {
             scale,
             name: name.to_string(),
             buttons,
+            center,
+            watch_tools: None,
             bar,
             card,
             tip,
@@ -603,8 +611,31 @@ impl SessionOverlay {
         });
     }
 
-    /// The bar's button `id` with a new label and look (the microphone's, as it goes on and off and a program there
-    /// listens): measured and drawn again at once (the next tick fits as much of the bar as there is room for).
+    /// None restores remote control. Some(false) leaves only the viewing control center.
+    pub fn set_viewing(&mut self, toolbar: Option<bool>, buttons: Vec<BarButton>) {
+        crate::title_bar::set_viewing(self.owner, toolbar.is_some());
+        self.watch_tools = toolbar;
+        self.buttons = buttons;
+        self.measure();
+        self.placed.1 = false;
+        self.hover_drawn = None;
+        self.last_near = Instant::now();
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.fixed = toolbar.is_some();
+                state.press = None;
+                state.dragging = false;
+                state.hover = None;
+                state.places.clear();
+            }
+        });
+        if toolbar.is_none() {
+            let _ = unsafe { ShowWindow(self.center, SW_HIDE) };
+        }
+        self.tick();
+    }
+
+    /// The bar's button with a new label and look.
     pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
         let Some(button) = self.buttons.iter_mut().find(|button| button.id == id) else {
             return;
@@ -647,7 +678,7 @@ impl SessionOverlay {
             if IsIconic(self.owner).as_bool() || !IsWindowVisible(self.owner).as_bool() {
                 // Hidden with it (Windows left the card on the desktop: hidden here, not left to it); all drawn and
                 // shown again once it is back.
-                for window in [self.bar, self.card, self.tip] {
+                for window in [self.bar, self.card, self.tip, self.center] {
                     if IsWindowVisible(window).as_bool() {
                         let _ = ShowWindow(window, SW_HIDE);
                     }
@@ -670,6 +701,7 @@ impl SessionOverlay {
         let level = (0..2)
             .find(|&level| self.width_at(level) <= room)
             .unwrap_or(2);
+        let level = if self.watch_tools.is_some() {2} else {level};
         let relaid = level != self.level;
         self.level = level;
         let mut cursor = POINT::default();
@@ -702,7 +734,7 @@ impl SessionOverlay {
         if over_bar || near_tab || dragging {
             self.last_near = Instant::now();
         }
-        let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
+        let out = self.watch_tools.is_some() || self.keep_out || self.last_near.elapsed() < BAR_STAYS;
         let hover = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.hover));
         let moved = self.placed.0 != area;
         // A drag moves the bar's window itself; drawn again at its place once it ends.
@@ -791,6 +823,27 @@ impl SessionOverlay {
         let s = self.scale;
         let place = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.place));
         self.drawn_place = place;
+        if let Some(shown) = self.watch_tools {
+            // Full screen has no title bar. Keep its control center reachable even with the tools hidden.
+            if crate::title_bar::height(self.owner) == 0 {
+                let h = px(30,s);
+                let dc = unsafe { GetDC(None) };
+                let width = text_width(dc, tr("Control center"), self.fonts.0) + px(42,s);
+                unsafe { ReleaseDC(None,dc) };
+                let left = (area.right - width - px(8,s)).max(area.left);
+                paint_layered(self.center,left,area.top+px(6,s),width,h,px(10,s),|dc,w,h| {
+                    fill(dc,0,0,w,h,INK);
+                    text(dc,"\u{E713}",rect(0,0,px(30,s),h),self.fonts.2,GOLD,DT_CENTER.0);
+                    text(dc,tr("Control center"),rect(px(30,s),0,w-px(32,s),h),self.fonts.0,TEXT,DT_LEFT.0);
+                });
+            } else {
+                let _ = unsafe { ShowWindow(self.center, SW_HIDE) };
+            }
+            if !shown {
+                unsafe {let _=ShowWindow(self.bar,SW_HIDE);let _=ShowWindow(self.tip,SW_HIDE);}
+                return;
+            }
+        }
         if !self.bar_out {
             // The tab: a small gold-edged pill where the bar's top centre is (the top centre until it is dragged).
             let (width, height) = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
@@ -816,7 +869,9 @@ impl SessionOverlay {
             return;
         }
         let (width, height) = self.bar_size();
-        let (left, top) = bar_place::origin(place, parts(area), (width, height), px(BAR_TOP, s));
+        let (left,top) = if self.watch_tools.is_some() {
+            (area.left+((area.right-area.left-width)/2).max(0), (area.bottom-height-px(12,s)).max(area.top))
+        } else {bar_place::origin(place, parts(area), (width, height), px(BAR_TOP, s))};
         BAR.with_borrow_mut(|state| {
             if let Some(state) = state {
                 state.area = area;
@@ -882,50 +937,44 @@ impl SessionOverlay {
                     bottom: h - px(4, s),
                 };
                 let end = button.id == BAR_END;
-                if end || hover == Some(index) {
+                let selected = self.watch_tools.is_some() && button.look == ButtonLook::On;
+                if self.watch_tools.is_some() && matches!(index, 2 | 4 | 5) {
+                    fill(dc, x, h/2-px(7,s), 1, px(14,s), 0x003A_4370);
+                }
+                if selected || end || hover == Some(index) {
                     let color = match (end, hover == Some(index)) {
                         (true, true) => 0x00DE_5C4C,
                         (true, false) => END_RED,
+                        _ if selected => GOLD,
                         _ => 0x0026_3169,
                     };
-                    fill_round(dc, &place, px(14, s), color);
+                    let mut highlight = place;
+                    if self.watch_tools.is_some() {
+                        highlight.left += px(4,s);
+                        highlight.right -= px(4,s);
+                    }
+                    fill_round(dc, &highlight, px(14, s), color);
                 }
                 let color = if end { 0x00FF_FFFF } else { TEXT };
                 let mut cx = x + px(12, s);
-                let glyph_color = match button.look {
-                    _ if end => color,
-                    ButtonLook::Off => MUTED,
-                    ButtonLook::InUse => GOOD,
-                    ButtonLook::Plain | ButtonLook::On => GOLD,
-                };
-                text(
-                    dc,
-                    button.glyph,
-                    rect(cx, 0, px(16, s), h),
-                    fonts.2,
-                    glyph_color,
-                    DT_CENTER.0,
-                );
-                // A switch off: struck through; on and in use there: a dot at its top right.
-                let glyph_top = h / 2 - px(8, s);
-                match button.look {
-                    ButtonLook::Off => stroke(
+                let glyph_color = if selected { INK } else if end { color } else { button.glyph_colour(GOLD) };
+                if button.glyph == "\u{ECE9}" {
+                    pan_hand(dc, cx, h / 2 - px(8,s), s, glyph_color);
+                } else {
+                    text(dc, button.glyph, rect(cx, 0, px(16,s), h), fonts.2, glyph_color, DT_CENTER.0);
+                }
+                if button.microphone_off() {
+                    let backing = if hover == Some(index) { HOVER } else { INK };
+                    microphone_slash(dc, cx, h / 2 - px(8, s), s, glyph_color, backing);
+                } else if button.look == ButtonLook::InUse {
+                    let glyph_top = h / 2 - px(8, s);
+                    let size = px(6, s);
+                    fill_round(
                         dc,
-                        (cx + px(1, s), glyph_top + px(1, s)),
-                        (cx + px(15, s), glyph_top + px(15, s)),
-                        px(2, s),
+                        &rect(cx + px(17, s) - size, glyph_top - px(1, s), size, size),
+                        size,
                         glyph_color,
-                    ),
-                    ButtonLook::InUse => {
-                        let size = px(6, s);
-                        fill_round(
-                            dc,
-                            &rect(cx + px(17, s) - size, glyph_top - px(1, s), size, size),
-                            size,
-                            glyph_color,
-                        );
-                    }
-                    ButtonLook::Plain | ButtonLook::On => {}
+                    );
                 }
                 cx += px(16, s);
                 if level == 0 && !button.label.is_empty() {
@@ -935,7 +984,7 @@ impl SessionOverlay {
                         &button.label,
                         rect(cx, 0, w - cx, h),
                         fonts.0,
-                        color,
+                        if button.look == ButtonLook::Plain { color } else { glyph_color },
                         DT_LEFT.0,
                     );
                 }
@@ -1176,6 +1225,7 @@ impl Drop for SessionOverlay {
             let _ = DestroyWindow(self.bar);
             let _ = DestroyWindow(self.card);
             let _ = DestroyWindow(self.tip);
+            let _ = DestroyWindow(self.center);
             for font in [
                 self.fonts.0,
                 self.fonts.1,
@@ -1218,24 +1268,40 @@ pub(crate) fn colorref(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
+// A thin cutout keeps the diagonal distinct where it crosses the microphone.
+fn pan_hand(dc: HDC, x: i32, y: i32, scale: f64, colour: u32) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, Polyline, PS_SOLID};
+    let points: Vec<_> = crate::model::PAN_HAND.iter().map(|&(a,b)| POINT {
+        x:x+px(a,scale), y:y+px(b,scale),
+    }).collect();
+    unsafe {
+        let pen = CreatePen(PS_SOLID, px(1,scale).max(1), colorref(colour));
+        let previous = SelectObject(dc,pen.into());
+        let _ = Polyline(dc,&points);
+        SelectObject(dc,previous);
+        let _ = DeleteObject(pen.into());
+    }
+}
+
+fn microphone_slash(dc: HDC, x: i32, y: i32, scale: f64, colour: u32, backing: u32) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
+    unsafe {
+        for (width, rgb) in [(3.7, backing), (1.7, colour)] {
+            let pen = CreatePen(PS_SOLID, (width * scale).round().max(1.0) as i32, colorref(rgb));
+            let previous = SelectObject(dc, pen.into());
+            let _ = MoveToEx(dc, x + px(1, scale), y + px(1, scale), None);
+            let _ = LineTo(dc, x + px(15, scale), y + px(15, scale));
+            SelectObject(dc, previous);
+            let _ = DeleteObject(pen.into());
+        }
+    }
+}
+
 pub(crate) fn fill(dc: HDC, x: i32, y: i32, width: i32, height: i32, rgb: u32) {
     unsafe {
         let brush = CreateSolidBrush(colorref(rgb));
         FillRect(dc, &rect(x, y, width, height), brush);
         let _ = DeleteObject(brush.into());
-    }
-}
-
-/// A straight line `width` pixels wide from `from` to `to`.
-fn stroke(dc: HDC, from: (i32, i32), to: (i32, i32), width: i32, rgb: u32) {
-    use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
-    unsafe {
-        let pen = CreatePen(PS_SOLID, width.max(1), colorref(rgb));
-        let old = SelectObject(dc, pen.into());
-        let _ = MoveToEx(dc, from.0, from.1, None);
-        let _ = LineTo(dc, to.0, to.1);
-        SelectObject(dc, old);
-        let _ = DeleteObject(pen.into());
     }
 }
 
@@ -1473,6 +1539,21 @@ extern "system" fn overlay_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if unsafe { GetWindowLongPtrW(hwnd,GWLP_USERDATA) } == 1 {
+        if message==WM_LBUTTONUP {
+            unsafe {
+                if let Ok(owner)=GetWindow(hwnd,GW_OWNER) {
+                    let mut r=RECT::default();
+                    let _=GetWindowRect(hwnd,&mut r);
+                    let packed=((r.bottom as u32 & 65535)<<16) | (r.right as u32 & 65535);
+                    let _=PostMessageW(Some(owner), WM_SYSCOMMAND, WPARAM(BAR_MORE as usize), LPARAM(packed as i32 as isize));
+                }
+            }
+            return LRESULT(0);
+        }
+        if message==WM_MOUSEACTIVATE {return LRESULT(MA_NOACTIVATE as isize);}
+        return unsafe {DefWindowProcW(hwnd,message,wparam,lparam)};
+    }
     if CARD.with_borrow(|state| state.as_ref().is_some_and(|state| state.card == hwnd)) {
         return card_proc(hwnd, message, wparam, lparam);
     }
@@ -1671,6 +1752,7 @@ fn parts(area: RECT) -> (i32, i32, i32, i32) {
 fn bar_drag(cursor: POINT) -> Option<(i32, i32)> {
     BAR.with_borrow_mut(|state| {
         let state = state.as_mut()?;
+        if state.fixed {return None;}
         let (start, origin) = state.press?;
         let (dx, dy) = (cursor.x - start.x, cursor.y - start.y);
         if !state.dragging {

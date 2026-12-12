@@ -28,6 +28,7 @@ int32_t qq_command(QqCore *core, const char *json);
 intptr_t qq_next_event(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity);
 // The next frame (Annex B) into out: its length, 0 if none came, minus its length if out is too small (it is dropped).
 intptr_t qq_next_frame(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity, QqFrameInfo *info);
+void qq_video_decoded(QqCore *core, uint32_t micros, uint32_t delayed);
 // The next Opus packet: as qq_next_frame; time in 48 kHz units.
 intptr_t qq_next_audio(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity, uint64_t *time_48khz);
 // The next sound packet decoded: 48 kHz stereo float samples, interleaved; returns samples per channel, 0 if none.

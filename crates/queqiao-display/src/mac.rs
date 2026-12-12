@@ -21,6 +21,7 @@ mod metal;
 mod overlay;
 pub(crate) mod permissions;
 mod present;
+pub use present::{PresentGeometry, PresenterTarget};
 mod privacy;
 mod status_item;
 mod window;

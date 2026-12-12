@@ -195,11 +195,13 @@
 "None attached to this phone" = "这部手机没有连接";
 "On that PC" = "在那台电脑上";
 "That PC plays this phone's controllers, each as a virtual Xbox controller (at most %lld)." = "那台电脑可以使用这部手机上的手柄，每个都作为一个虚拟 Xbox 手柄（最多 %lld 个）。";
-"That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam's controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension." = "那台电脑不支持鹊桥的手柄。鹊桥在 Linux 电脑上支持手柄，前提是登录的账号可以创建输入设备（/dev/uinput，Steam 的手柄规则会允许）。在 Windows 上这需要一个虚拟手柄驱动，鹊桥暂时还没有；在 macOS 上则需要系统扩展。";
+"That PC reported no game controller support. On Windows, reinstall the full Queqiao installer to install or repair ViGEmBus, then reconnect. On Linux, check access to /dev/uinput. On macOS 13 or later, update Queqiao on the Mac, install OpenJoystickDriver 0.7.1 or later in Applications, open it and finish setup with virtual gamepad output enabled, then reconnect." = "电脑报告无法接收手柄。在 Windows 上，请重新运行鹊桥完整安装包以安装或修复 ViGEmBus，然后重新连接。在 Linux 上，请检查 /dev/uinput 权限。在 macOS 13 或更高版本上，请更新 Mac 上的鹊桥，将 OpenJoystickDriver 0.7.1 或更高正式版本安装到“应用程序”，打开并完成设置，启用虚拟手柄输出后重新连接。";
 "That PC's Queqiao does not play controllers yet: update Queqiao on that PC." = "那台电脑上的鹊桥版本还不支持手柄：请在那台电脑上更新鹊桥。";
 "Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC's controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet." = "通过蓝牙或 USB 把手柄连接到这部手机，然后按任意键：按首次使用的顺序，它们成为那台电脑上的手柄 1 到 4。按键、扳机、摇杆和十字键按位置对应（下方的面键是 A）。暂不支持把震动传回手机。";
 "A controller, keyboard or mouse attached to this phone (Bluetooth, USB, a tablet's keyboard cover) works on the PC during the session." = "连接到这部手机的手柄、键盘或鼠标（蓝牙、USB、平板的键盘保护套）在会话中直接作用于电脑。";
-"Controller %lld on the PC" = "电脑上的手柄 %lld";
+"Sending as controller %lld" = "正在发送为手柄 %lld";
+"Get OpenJoystickDriver for Mac" = "获取 Mac 版 OpenJoystickDriver";
+"Input detected" = "已检测到输入";
 "Press a button to use it" = "按任意键开始使用";
 "%lld attached" = "已连接 %lld 个";
 "Controller" = "手柄";

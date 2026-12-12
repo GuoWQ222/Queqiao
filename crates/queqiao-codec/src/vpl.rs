@@ -251,7 +251,8 @@ pub(crate) struct VplEncoder {
     params: sys::mfxVideoParam,
     /// The coding options given with `params` (their ExtParam points here while the encoder lives).
     coding: Box<sys::mfxExtCodingOption>,
-    extra: Box<[*mut sys::mfxExtBuffer; 1]>,
+    signal: Box<sys::mfxExtVideoSignalInfo>,
+    extra: Box<[*mut sys::mfxExtBuffer; 2]>,
     context: ID3D11DeviceContext,
     buffer: Vec<u8>,
     ready: Vec<EncodedFrame>,
@@ -285,7 +286,8 @@ impl VplEncoder {
             session: null_mut(),
             params: unsafe { zeroed() },
             coding: coding_option(),
-            extra: Box::new([null_mut()]),
+            signal: Box::new(unsafe { zeroed() }),
+            extra: Box::new([null_mut();2]),
             context: unsafe { device.GetImmediateContext() }?,
             buffer: Vec::new(),
             ready: Vec::new(),
@@ -321,6 +323,22 @@ impl VplEncoder {
         self.extra[0] = (&raw mut *self.coding).cast::<sys::mfxExtBuffer>();
         self.params.ExtParam = self.extra.as_mut_ptr();
         self.params.NumExtParam = 1;
+        if self.format.hdr {
+            *self.signal = sys::mfxExtVideoSignalInfo {
+                Header: sys::mfxExtBuffer {
+                    BufferId: sys::MFX_EXTBUFF_VIDEO_SIGNAL_INFO as u32,
+                    BufferSz: size_of::<sys::mfxExtVideoSignalInfo>() as u32,
+                },
+                VideoFormat: 5,
+                VideoFullRange: 0,
+                ColourDescriptionPresent: 1,
+                ColourPrimaries: 9,
+                TransferCharacteristics: 16,
+                MatrixCoefficients: 9,
+            };
+            self.extra[1] = &raw mut self.signal.Header;
+            self.params.NumExtParam = 2;
+        }
         let mut checked = self.params;
         check(
             unsafe { (self.api.query)(self.session, &mut self.params, &mut checked) },
@@ -483,15 +501,14 @@ impl VplEncoder {
             start_new_sequence: sys::MFX_CODINGOPTION_OFF as u16,
             reserved: [0; 11],
         };
-        let mut buffers = [
-            (&raw mut *self.coding).cast::<sys::mfxExtBuffer>(),
-            (&raw mut option).cast::<sys::mfxExtBuffer>(),
-        ];
+        let count = self.params.NumExtParam;
+        let mut buffers = self.extra[..usize::from(count)].to_vec();
+        buffers.push((&raw mut option).cast::<sys::mfxExtBuffer>());
         self.params.ExtParam = buffers.as_mut_ptr();
-        self.params.NumExtParam = 2;
+        self.params.NumExtParam = count + 1;
         let status = unsafe { (self.api.reset)(self.session, &mut self.params) };
         self.params.ExtParam = self.extra.as_mut_ptr();
-        self.params.NumExtParam = 1;
+        self.params.NumExtParam = count;
         check(status, "reset (bitrate)").map(|_| ())
     }
 }

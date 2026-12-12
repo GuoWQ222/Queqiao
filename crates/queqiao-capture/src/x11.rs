@@ -15,7 +15,7 @@ use std::time::Instant;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::damage::{self, ConnectionExt as _};
-use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::randr::{ConnectionExt as _, ModeFlag, ModeInfo, Output};
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ImageFormat};
@@ -297,12 +297,66 @@ impl Duplicator {
     }
 }
 
+/// Channel positions in the root visual's ZPixmap. Both 24- and 30-bit roots
+/// usually occupy four bytes per pixel, with different bit positions.
+struct RootPixels {
+    big_endian: bool,
+    shifts: [u32; 3],
+}
+
+impl RootPixels {
+    fn new(setup: &xproto::Setup, screen: &xproto::Screen) -> Result<Self> {
+        let packed = setup.pixmap_formats.iter().any(|f| {
+            f.depth == screen.root_depth && f.bits_per_pixel == 32 && f.scanline_pad <= 32
+        });
+        let visual = screen
+            .allowed_depths
+            .iter()
+            .flat_map(|d| &d.visuals)
+            .find(|v| v.visual_id == screen.root_visual)
+            .ok_or_else(|| Error::new("the X screen has no root visual".into()))?;
+        let masks = [visual.blue_mask, visual.green_mask, visual.red_mask];
+        if !packed
+            || masks.iter().any(|mask| {
+                let bits = mask.count_ones();
+                !(8..=10).contains(&bits) || mask >> mask.trailing_zeros() != (1 << bits) - 1
+            })
+        {
+            return Err(Error::new(format!(
+                "unsupported X11 root pixel layout at depth {}",
+                screen.root_depth
+            )));
+        }
+        Ok(Self {
+            big_endian: setup.image_byte_order == xproto::ImageOrder::MSB_FIRST,
+            shifts: masks.map(|m| 32 - m.leading_zeros() - 8),
+        })
+    }
+
+    fn is_bgrx(&self) -> bool {
+        !self.big_endian && self.shifts == [0, 8, 16]
+    }
+
+    fn unpack(&self, pixels: &mut [u8]) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let value = if self.big_endian {
+                u32::from_be_bytes(*pixel)
+            } else {
+                u32::from_le_bytes(*pixel)
+            };
+            let [b, g, r] = self.shifts.map(|shift| (value >> shift) as u8);
+            *pixel = [b, g, r, 255];
+        }
+    }
+}
+
 /// The X server's screen: MIT-SHM, DAMAGE for changes, XFixes for the pointer.
 pub(crate) struct X11Duplicator {
     connection: RustConnection,
     root: u32,
     info: OutputInfo,
     segment: Segment,
+    layout: RootPixels,
     damage: u32,
     /// DAMAGE reports not yet in a frame, and when the first of them came.
     changes: u32,
@@ -322,7 +376,9 @@ impl X11Duplicator {
     /// Monitor `index` of `screens()` (`usize::MAX`: the primary one).
     fn new(index: usize) -> Result<Self> {
         let (connection, screen_number) = x11rb::connect(None).map_err(Error::from_x11)?;
-        let root = connection.setup().roots[screen_number].root;
+        let screen = &connection.setup().roots[screen_number];
+        let root = screen.root;
+        let layout = RootPixels::new(connection.setup(), screen)?;
         for (name, extension) in [
             ("MIT-SHM", x11rb::protocol::shm::X11_EXTENSION_NAME),
             ("DAMAGE", damage::X11_EXTENSION_NAME),
@@ -379,6 +435,7 @@ impl X11Duplicator {
             connection,
             root,
             info,
+            layout,
             segment,
             damage,
             changes: 0,
@@ -410,7 +467,8 @@ impl X11Duplicator {
             .damage_subtract(self.damage, x11rb::NONE, x11rb::NONE)
             .map_err(Error::from_x11)?;
         let (width, height) = (self.info.width, self.info.height);
-        self.connection
+        let reply = self
+            .connection
             .shm_get_image(
                 self.root,
                 self.info.left as i16,
@@ -425,6 +483,18 @@ impl X11Duplicator {
             .map_err(Error::from_x11)?
             .reply()
             .map_err(Error::from_x11)?;
+        if reply.size as usize != self.segment.size {
+            return Err(Error::new(format!(
+                "X11 image has {} bytes, expected {}",
+                reply.size, self.segment.size
+            )));
+        }
+        if !self.layout.is_bgrx() {
+            // GetImage has completed. The server next writes here on the following acquire.
+            let bytes =
+                unsafe { std::slice::from_raw_parts_mut(self.segment.address, self.segment.size) };
+            self.layout.unpack(bytes);
+        }
         let present = if self.first {
             qpc_now()
         } else {
@@ -473,8 +543,12 @@ impl X11Duplicator {
         }
         let mut pixels = reply.data;
         pixels.truncate(size);
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel[3] = 255;
+        if self.layout.is_bgrx() {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+        } else {
+            self.layout.unpack(&mut pixels);
         }
         Ok(BgraImage {
             width: info.width,
@@ -586,12 +660,43 @@ pub struct Monitor {
     pub refresh_hz: f64,
 }
 
+fn mode_refresh(mode: &ModeInfo) -> Option<f64> {
+    if mode.dot_clock == 0 || mode.htotal == 0 || mode.vtotal == 0 {
+        return None;
+    }
+    let mut hz = f64::from(mode.dot_clock) / f64::from(mode.htotal) / f64::from(mode.vtotal);
+    if mode.mode_flags.contains(ModeFlag::INTERLACE) {
+        hz *= 2.0;
+    }
+    if mode.mode_flags.contains(ModeFlag::DOUBLE_SCAN) {
+        hz /= 2.0;
+    }
+    Some(hz)
+}
+
+fn output_rates(connection: &RustConnection, root: u32) -> std::collections::HashMap<Output, f64> {
+    let mut rates = std::collections::HashMap::new();
+    let Some(resources) = connection.randr_get_screen_resources_current(root).ok().and_then(|c| c.reply().ok()) else {
+        return rates;
+    };
+    for crtc in resources.crtcs {
+        let Some(info) = connection.randr_get_crtc_info(crtc, resources.config_timestamp).ok().and_then(|c| c.reply().ok()) else {
+            continue;
+        };
+        if let Some(hz) = resources.modes.iter().find(|mode| mode.id == info.mode).and_then(mode_refresh) {
+            rates.extend(info.outputs.into_iter().map(|output| (output, hz)));
+        }
+    }
+    rates
+}
+
 /// The monitors (RandR 1.5's list; without RandR, the whole screen as one).
 pub fn monitors(connection: &RustConnection, root: u32) -> Result<Vec<Monitor>> {
     let listed = connection
         .randr_get_monitors(root, true)
         .ok()
         .and_then(|cookie| cookie.reply().ok());
+    let rates = output_rates(connection, root);
     let mut found: Vec<Monitor> = listed
         .map(|reply| {
             reply
@@ -605,7 +710,7 @@ pub fn monitors(connection: &RustConnection, root: u32) -> Result<Vec<Monitor>> 
                     width: u32::from(monitor.width),
                     height: u32::from(monitor.height),
                     primary: monitor.primary,
-                    refresh_hz: 60.0,
+                    refresh_hz: monitor.outputs.iter().find_map(|output| rates.get(output)).copied().unwrap_or(60.0),
                 })
                 .collect()
         })
@@ -732,4 +837,21 @@ pub fn qpc_now() -> i64 {
 /// Ticks of `qpc_now` per second.
 pub fn qpc_frequency() -> i64 {
     1_000_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_randr_mode_gives_the_scan_rate() {
+        let mut mode = ModeInfo { dot_clock: 356_400_000, htotal: 2200, vtotal: 1125, ..Default::default() };
+        assert_eq!(mode_refresh(&mode), Some(144.0));
+        mode.mode_flags = ModeFlag::INTERLACE;
+        assert_eq!(mode_refresh(&mode), Some(288.0));
+        mode.mode_flags = ModeFlag::DOUBLE_SCAN;
+        assert_eq!(mode_refresh(&mode), Some(72.0));
+        mode.dot_clock = 0;
+        assert_eq!(mode_refresh(&mode), None);
+    }
 }

@@ -1,5 +1,5 @@
 //! What a vendor encoder (NVENC, oneVPL) makes, the choices a session offers: H.264 or H.265, 4:2:0 or 4:4:4 chroma,
-//! 8 or 10 bits. Also the YUV texture the converter makes for it (BT.709 limited range, as for every format):
+//! 8 or 10 bits. Also the YUV texture the converter makes for it (limited range, BT.709 for SDR or BT.2020/PQ for HDR):
 //! NV12, P010, AYUV (4:4:4) or Y410 (4:4:4 10-bit). RGB input instead, converted by the encoder, was measured
 //! wrong on Intel (2026-11-23): 8-bit RGB came out as 4:2:0, 10-bit RGB with red and blue swapped.
 
@@ -19,6 +19,8 @@ pub struct EncodeFormat {
     pub codec: Codec,
     pub chroma444: bool,
     pub ten_bit: bool,
+    /// Limited-range BT.2020 YCbCr with the ST 2084 transfer function.
+    pub hdr: bool,
 }
 
 impl EncodeFormat {
@@ -26,6 +28,7 @@ impl EncodeFormat {
         codec: Codec::H264,
         chroma444: false,
         ten_bit: false,
+        hdr: false,
     };
 
     /// The formats by name: "h264", "h264_444", "hevc", "hevc10", "hevc444", "hevc444_10". (H.264 10-bit is
@@ -35,6 +38,7 @@ impl EncodeFormat {
             codec,
             chroma444,
             ten_bit,
+            hdr: false,
         };
         Some(match name {
             "h264" => format(Codec::H264, false, false),
@@ -58,13 +62,14 @@ impl EncodeFormat {
     /// "H.265 4:4:4 10-bit", "H.264 4:2:0".
     pub fn name(self) -> String {
         format!(
-            "{} {}{}",
+            "{} {}{}{}",
             match self.codec {
                 Codec::H264 => "H.264",
                 Codec::H265 => "H.265",
             },
             if self.chroma444 { "4:4:4" } else { "4:2:0" },
-            if self.ten_bit { " 10-bit" } else { "" }
+            if self.ten_bit { " 10-bit" } else { "" },
+            if self.hdr { " HDR (PQ)" } else { "" }
         )
     }
 

@@ -13,7 +13,7 @@
 //! What str0m sends from the relayed address goes through the TURN client, and what the TURN server
 //! forwards is handed to str0m as received on the relayed address.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Control messages waiting for the channel at most (a few seconds of input and commands).
 const MAX_CONTROL_PENDING: usize = 4096;
@@ -32,6 +32,36 @@ use str0m::channel::ChannelId;
 use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
+
+const VIDEO_QUEUE_COUNT: usize = MAX_SCREEN_STREAMS as usize + 1;
+
+#[derive(Default)]
+struct VideoBacklog {
+    waiting: AtomicUsize,
+    limit: AtomicUsize,
+    dropped: AtomicUsize,
+}
+
+impl VideoBacklog {
+    // The network thread is the sole producer. The consumer can only lower the pending count.
+    fn admit(&self) -> bool {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if limit != 0 && self.waiting.load(Ordering::Relaxed) >= limit {
+            self.dropped.fetch_add(1, Ordering::Release);
+            return false;
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+}
+
+fn video_queue(event: &PeerEvent) -> Option<usize> {
+    match event {
+        PeerEvent::Video { .. } => Some(0),
+        PeerEvent::TrackVideo { track, .. } => Some(usize::from(*track)),
+        _ => None,
+    }
+}
 
 use crate::fec;
 use crate::flow::{self, Flow};
@@ -87,6 +117,75 @@ pub enum Role {
     Viewer,
 }
 
+/// A single TWCC sampling window uses these cumulative counters from the same network thread.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliverySample {
+    pub at: Instant,
+    pub acknowledged: u64,
+    pub offered_video: u64,
+    pub loss: Option<f32>,
+    /// Fresh primary-video RTCP receiver report, independent of the TWCC history.
+    pub receiver_loss: Option<f32>,
+    /// None for direct paths, or when the two TURN allocations belong to different relays.
+    pub relay: Option<IpAddr>,
+}
+
+impl DeliverySample {
+    /// The higher reported loss fraction, or zero when neither source reported a loss.
+    pub fn loss_fraction(&self) -> f32 {
+        self.loss
+            .unwrap_or_default()
+            .max(self.receiver_loss.unwrap_or_default())
+    }
+}
+
+/// Two consecutive, fresh receiver-stat intervals with packets and NACKs but no frame.
+/// After the first request, keep the fallback alive while packets still arrive.
+#[derive(Default)]
+struct PictureProgress {
+    sample: Option<(Instant, u64, u64)>,
+    frame_seen: bool,
+    missing: u8,
+    waiting: bool,
+}
+
+impl PictureProgress {
+    fn frame(&mut self, contiguous: bool) {
+        self.frame_seen = true;
+        self.missing = 0;
+        self.waiting = !contiguous;
+    }
+
+    fn stalled(&mut self, at: Instant, packets: u64, nacks: u64) -> bool {
+        let frame = std::mem::take(&mut self.frame_seen);
+        let Some((last, before, requests)) = self.sample.replace((at, packets, nacks)) else {
+            return false;
+        };
+        if !(Duration::from_millis(500)..=Duration::from_secs(2))
+            .contains(&at.saturating_duration_since(last))
+            || packets <= before
+            || nacks < requests
+        {
+            self.waiting = false;
+            self.missing = 0;
+            return false;
+        }
+        if frame {
+            return false;
+        }
+        if self.waiting {
+            return true;
+        }
+        self.missing = if nacks > requests {
+            self.missing + 1
+        } else {
+            0
+        };
+        self.waiting = self.missing >= 2;
+        self.waiting
+    }
+}
+
 pub enum PeerEvent {
     /// ICE and DTLS are up.
     Connected,
@@ -111,6 +210,8 @@ pub enum PeerEvent {
         received: Instant,
         codec: VideoCodec,
     },
+    /// Incoming video and loss feedback advanced without a complete primary picture.
+    PictureStalled,
     Data(Vec<u8>),
     /// A stream's channel is open (sending on it may start).
     StreamOpen(Stream),
@@ -127,6 +228,8 @@ pub enum PeerEvent {
     Note(String),
     /// The estimated bandwidth towards the other side, bits per second (the sender adapts its bitrate).
     Bitrate(u64),
+    /// Once per second on the sender. Loss is absent when no recent TWCC reports arrived.
+    Delivery(DeliverySample),
     /// One Opus packet of the controlled PC's sound; `time_48khz` counts samples at 48 kHz.
     Audio {
         data: Arc<[u8]>,
@@ -183,6 +286,7 @@ enum Command {
     },
     /// The bandwidth estimate starts again from this (the bitrate the encoder gets, bit/s).
     ResetBitrate(u64),
+    DeliveryLimit(Option<u64>),
     /// After a network change, or a new relay choice: gather on these (the server connection's address now, the
     /// session's servers, the relay choice). Boxed: the servers are the largest thing a command carries, and rare.
     Regather(IpAddr, Box<IceServers>, RelayChoice),
@@ -242,7 +346,7 @@ pub struct Peer {
     commands: Sender<Command>,
     events: Receiver<PeerEvent>,
     /// How many of the picture's frames (`PeerEvent::Video`) are in `events`, not taken yet.
-    videos_waiting: Arc<AtomicUsize>,
+    video_backlogs: Arc<[VideoBacklog; VIDEO_QUEUE_COUNT]>,
     wake: Wake,
     thread: Option<JoinHandle<()>>,
     notes: Vec<String>,
@@ -582,7 +686,7 @@ impl Peer {
                 .spawn(move || receive_extra(socket, local, wake, arrivals, stop))?;
         }
         let in_flight: Arc<[InFlight; STREAMS]> = Arc::new(Default::default());
-        let videos_waiting = Arc::new(AtomicUsize::new(0));
+        let video_backlogs = Arc::new(std::array::from_fn(|_| VideoBacklog::default()));
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
         let sending = Arc::new(Sending::default());
@@ -618,11 +722,13 @@ impl Peer {
             wake_from,
             mid,
             video_mids,
+            picture_progress: HashMap::new(),
             audio_mid,
             audio_time: AudioTime::default(),
             channel,
             events: event_sender,
-            videos_waiting: videos_waiting.clone(),
+            video_backlogs: video_backlogs.clone(),
+            video_discarded: [false; VIDEO_QUEUE_COUNT],
             commands: command_receiver,
             last_keyframe_request: Vec::new(),
             turn,
@@ -656,6 +762,9 @@ impl Peer {
             connected: false,
             dtls_notes: (0, 0),
             path: None,
+            offered_video: 0,
+            pacing_limit: None,
+            receiver_loss: None,
             clock: Instant::now(),
             streams: [None; STREAMS],
             in_flight: in_flight.clone(),
@@ -706,7 +815,7 @@ impl Peer {
             role,
             commands: command_sender,
             events: event_receiver,
-            videos_waiting,
+            video_backlogs,
             wake,
             thread: Some(thread),
             notes,
@@ -797,6 +906,11 @@ impl Peer {
     /// The bitrate range the sender wants: the bandwidth estimate probes up to `desired` (str0m's BWE).
     pub fn set_bitrate_range(&self, minimum: u64, desired: u64) {
         self.command(Command::BitrateRange { minimum, desired });
+    }
+
+    /// Apply the measured ceiling to the RTP pacer, including repair traffic.
+    pub fn set_delivery_limit(&self, limit: Option<u64>) {
+        self.command(Command::DeliveryLimit(limit));
     }
 
     /// The bandwidth estimate starts again from `bitrate` (what the encoder gets, as `PeerEvent::Bitrate` gives it):
@@ -960,16 +1074,40 @@ impl Peer {
     }
 
     fn taken(&self, event: Option<PeerEvent>) -> Option<PeerEvent> {
-        if let Some(PeerEvent::Video { .. }) = &event {
-            self.videos_waiting.fetch_sub(1, Ordering::Relaxed);
+        if let Some(queue) = event.as_ref().and_then(video_queue).and_then(|track| self.video_backlogs.get(track)) {
+            queue.waiting.fetch_sub(1, Ordering::Relaxed);
         }
         event
+    }
+
+    /// Bound the primary video queue for consumers which can discard its stale frames and request
+    /// a fresh keyframe. The reliable messages and other tracks keep their normal ordering.
+    pub fn limit_video_backlog(&self, frames: usize) {
+        self.video_backlogs[0].limit.store(frames, Ordering::Relaxed);
+    }
+
+    /// Frames rejected at the source of the queue since the previous call.
+    pub fn take_video_overflow(&self) -> usize {
+        self.video_backlogs[0].dropped.swap(0, Ordering::AcqRel)
+    }
+
+    /// Bound each extra track for consumers with their own keyframe recovery.
+    pub fn limit_track_video_backlogs(&self, frames: usize) {
+        for queue in &self.video_backlogs[1..] {
+            queue.limit.store(frames, Ordering::Relaxed);
+        }
+    }
+
+    /// Frames dropped before reaching the consumer of this screen.
+    pub fn take_track_video_overflow(&self, track: u8) -> usize {
+        self.video_backlogs.get(usize::from(track))
+            .map_or(0, |queue| queue.dropped.swap(0, Ordering::AcqRel))
     }
 
     /// How many frames of the picture (`PeerEvent::Video`) came in after the ones taken and wait to be taken: a
     /// viewer behind shows only the newest of them (it decodes them all).
     pub fn videos_waiting(&self) -> usize {
-        self.videos_waiting.load(Ordering::Relaxed)
+        self.video_backlogs[0].waiting.load(Ordering::Relaxed)
     }
 
     /// A handle another thread can send sound with (sound is captured on its own thread, and waiting for
@@ -1754,6 +1892,7 @@ struct Network {
     /// Every video track in the order offered: the last is the picture's (`mid`), those before it show more of the
     /// agent's screens (track 1, 2, ...).
     video_mids: Vec<Mid>,
+    picture_progress: HashMap<Mid, PictureProgress>,
     audio_mid: Option<Mid>,
     /// The sound sent: its time never goes back (see [`AudioTime`]).
     audio_time: AudioTime,
@@ -1770,7 +1909,9 @@ struct Network {
     stream_pending: [VecDeque<Vec<u8>>; STREAMS],
     events: Sender<PeerEvent>,
     /// The picture's frames sent in `events` and not taken yet (counted up before each is sent).
-    videos_waiting: Arc<AtomicUsize>,
+    video_backlogs: Arc<[VideoBacklog; VIDEO_QUEUE_COUNT]>,
+    /// A local drop breaks prediction just like a lost network frame.
+    video_discarded: [bool; VIDEO_QUEUE_COUNT],
     commands: Receiver<Command>,
     /// When a keyframe was last asked for on each video track.
     last_keyframe_request: Vec<(Mid, Instant)>,
@@ -1799,6 +1940,9 @@ struct Network {
     relay_names: Vec<(std::net::IpAddr, String)>,
     /// The latest time given to str0m: inputs never go back in time (deadlines are served up to 1 ms early).
     clock: Instant,
+    offered_video: u64,
+    pacing_limit: Option<u64>,
+    receiver_loss: Option<(Instant, f32)>,
     /// How much the streams may have in flight, from what the path delivers ([`crate::flow`]); the cap is shared
     /// with the peer's `room`.
     flow: Flow,
@@ -1889,6 +2033,7 @@ impl Network {
                         self.path.as_deref().unwrap_or("selected"),
                         silent.as_millis()
                     ));
+                    self.picture_progress.clear();
                     let _ = self.events.send(PeerEvent::Stalled);
                 }
                 if let Some(at) = self.stall.next() {
@@ -2170,6 +2315,9 @@ impl Network {
                                 *now = Some(via);
                             }
                             self.path = Some(path.clone());
+                            self.picture_progress.clear();
+                            self.receiver_loss = None;
+                            self.losses.clear();
                             let _ = self.events.send(PeerEvent::Path(path));
                         }
                     }
@@ -2199,6 +2347,7 @@ impl Network {
                         RESTART_LIMIT.as_secs()
                     ));
                 }
+                self.picture_progress.clear();
                 Some(PeerEvent::Disconnected)
             }
             Event::IceConnectionStateChange(
@@ -2213,6 +2362,7 @@ impl Network {
                     "ICE {state:?} again after {} ms",
                     since.elapsed().as_millis()
                 ));
+                self.picture_progress.clear();
                 Some(PeerEvent::Reconnected)
             }
             Event::IceConnectionStateChange(state) => {
@@ -2242,6 +2392,10 @@ impl Network {
                 time_48khz: data.time.numer(),
             }),
             Event::MediaData(data) => {
+                self.picture_progress
+                    .entry(data.mid)
+                    .or_default()
+                    .frame(data.contiguous);
                 let recovers = Some(data.mid) == self.mid
                     && self.sending.picture_recovers.load(Ordering::Relaxed);
                 if !data.contiguous && !recovers {
@@ -2310,6 +2464,32 @@ impl Network {
                 }
             }
             Event::PeerStats(stats) => {
+                if self.restart.role == Role::Agent {
+                    let via = self.path_via.lock().ok().and_then(|via| *via);
+                    let relay = match (via, self.quic_pair) {
+                        (Some(PathVia::Relay(ip)), Some((_, remote)))
+                            if !self.remote_relays.contains(&remote) || remote.ip() == ip =>
+                        {
+                            Some(ip)
+                        }
+                        _ => None,
+                    };
+                    let _ = self.events.send(PeerEvent::Delivery(DeliverySample {
+                        at: stats.timestamp,
+                        acknowledged: stats.acknowledged_bytes,
+                        offered_video: self.offered_video,
+                        loss: stats.egress_loss_fraction,
+                        receiver_loss: self
+                            .receiver_loss
+                            .take()
+                            .filter(|(at, _)| {
+                                stats.timestamp.saturating_duration_since(*at)
+                                    <= Duration::from_secs(2)
+                            })
+                            .map(|(_, loss)| loss),
+                        relay,
+                    }));
+                }
                 let rtt = stats
                     .selected_candidate_pair
                     .and_then(|pair| pair.current_round_trip_time);
@@ -2335,6 +2515,7 @@ impl Network {
                 // How much parity: the worst loss the other side reported in the last 10 s.
                 let now = Instant::now();
                 if let Some(loss) = stats.loss {
+                    self.receiver_loss = Some((stats.timestamp, loss));
                     self.losses.push_back((now, loss));
                     self.sending.loss_out.store(
                         (f64::from(loss.clamp(0.0, 1.0)) * 10_000.0) as u64 + 1,
@@ -2353,7 +2534,11 @@ impl Network {
                     .fold(0.0, f64::max);
                 let fec = match self.fec_tx.as_mut() {
                     Some(sender) => {
-                        sender.set_rate(fec::rate_for_loss(worst));
+                        sender.set_rate(if self.pacing_limit.is_some() {
+                            fec::MIN_RATE
+                        } else {
+                            fec::rate_for_loss(worst)
+                        });
                         format!(
                             "; parity {:.0} %: {} for {} packets ({} of them left out while the link was full, {} kept then for keyframes)",
                             sender.rate() * 100.0,
@@ -2395,7 +2580,25 @@ impl Network {
                     )
                 })
             }
-            Event::MediaIngressStats(stats) if Some(stats.mid) == self.mid => {
+            Event::MediaIngressStats(stats) if self.video_mids.contains(&stats.mid) => {
+                if self.restart.disconnected_since.is_none()
+                    && self.restart.pending.is_none()
+                    && !self.restart.main_gone
+                    && self.picture_progress.entry(stats.mid).or_default().stalled(
+                        stats.timestamp,
+                        stats.packets,
+                        stats.nacks,
+                    )
+                {
+                    if Some(stats.mid) == self.mid {
+                        let _ = self.events.send(PeerEvent::PictureStalled);
+                    } else {
+                        self.ask_keyframe(stats.mid);
+                    }
+                }
+                if Some(stats.mid) != self.mid {
+                    return true;
+                }
                 if let Some(loss) = stats.loss {
                     let hundredths = (f64::from(loss).clamp(0.0, 1.0) * 10_000.0).round() as u64;
                     self.sending
@@ -2440,9 +2643,22 @@ impl Network {
             }
             _ => None,
         };
-        if let Some(event) = forward {
-            if matches!(event, PeerEvent::Video { .. }) {
-                self.videos_waiting.fetch_add(1, Ordering::Relaxed);
+        if let Some(mut event) = forward {
+            if let Some(track) = video_queue(&event)
+                && let Some(queue) = self.video_backlogs.get(track)
+            {
+                if !queue.admit() {
+                    self.video_discarded[track] = true;
+                    return true;
+                }
+                if std::mem::take(&mut self.video_discarded[track]) {
+                    match &mut event {
+                        PeerEvent::Video { contiguous, .. } | PeerEvent::TrackVideo { contiguous, .. } => {
+                            *contiguous = false;
+                        }
+                        _ => {}
+                    }
+                }
             }
             let _ = self.events.send(event);
         }
@@ -2480,6 +2696,7 @@ impl Network {
                     return Ok(true);
                 };
                 let time = MediaTime::from_90khz(time_90khz);
+                self.offered_video += data.len() as u64;
                 writer.write(pt, now, time, data).map_err(err)?;
             }
             Command::TrackVideo {
@@ -2512,6 +2729,7 @@ impl Network {
                     return Ok(true);
                 };
                 let time = MediaTime::from_90khz(time_90khz);
+                self.offered_video += data.len() as u64;
                 writer.write(pt, now, time, data).map_err(err)?;
             }
             Command::RequestKeyframeOn(track) => {
@@ -2557,9 +2775,26 @@ impl Network {
                 self.flush_channels();
             }
             Command::BitrateRange { minimum, desired } => {
+                // The agent receives estimates after parity's share was removed. Convert its desired
+                // estimate back to wire bits, as for ResetBitrate. Keep the padding floor unchanged.
+                let parity = self.fec_tx.as_ref().map_or(0.0, fec::Sender::rate);
+                let desired = (desired as f64 * (1.0 + parity)).ceil() as u64;
                 self.rtc
                     .bwe()
                     .set_bitrate(Bitrate::bps(minimum), Bitrate::bps(desired));
+            }
+            Command::DeliveryLimit(limit) => {
+                // Reserve room for parity outside str0m. Original and RTX packets share a pacer.
+                self.pacing_limit = limit.map(|rate| rate.saturating_mul(9) / 10);
+                if self.pacing_limit.is_some() {
+                    self.losses.clear();
+                    if let Some(sender) = self.fec_tx.as_mut() {
+                        sender.set_rate(fec::MIN_RATE);
+                    }
+                }
+                self.rtc
+                    .bwe()
+                    .set_pacing_limit(self.pacing_limit.map(Bitrate::bps));
             }
             Command::ResetBitrate(bitrate) => {
                 // The estimate covers the parity too (the encoder got the rest, PeerEvent::Bitrate).
@@ -2836,9 +3071,11 @@ impl Network {
             .and_then(|stream| stream.queue_info())
             .map_or((0, None), |queue| (queue.byte_size(), queue.first_unsent()));
         let waited = oldest.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
-        let ahead = Duration::from_secs_f64(
-            bytes as f64 * 8.0 / (PACING_FACTOR * self.estimate.max(1) as f64),
-        );
+        let mut pace = PACING_FACTOR * self.estimate.max(1) as f64;
+        if let Some(limit) = self.pacing_limit {
+            pace = pace.min(limit.max(1) as f64);
+        }
+        let ahead = Duration::from_secs_f64(bytes as f64 * 8.0 / pace);
         self.sending
             .backlog_us
             .store(waited.max(ahead).as_micros() as u64, Ordering::Relaxed);
@@ -2862,6 +3099,7 @@ impl Network {
                 "this PC's network changed: the session's socket on {} failed ({error})",
                 self.local
             ));
+            self.picture_progress.clear();
             let _ = self.events.send(PeerEvent::NetworkChanged);
         }
     }
@@ -2913,6 +3151,7 @@ impl Network {
             } else {
                 "this PC's network changed (QUEQIAO_FORCE=move)".into()
             });
+            self.picture_progress.clear();
             let _ = self.events.send(PeerEvent::NetworkChanged);
         }
         Ok(())
@@ -3041,6 +3280,7 @@ impl Network {
     /// ICE started again (`offer` and `answer` of the restart, `remote` the other side's): what the other side offers
     /// now (its candidates, relays and NATs), and punching anew with the new key.
     fn restarted(&mut self, offer: &str, answer: &str, remote: &str) {
+        self.picture_progress.clear();
         self.stall.restarted(Instant::now());
         self.remote_relays = relayed_candidates(remote);
         if let Ok(mut ips) = self.remote_relay_ips.lock() {
@@ -3457,6 +3697,45 @@ impl Network {
 
 #[cfg(test)]
 mod tests {
+    use super::{Duration, Instant, PictureProgress};
+
+    #[test]
+    fn repeated_missing_pictures_start_and_retry_recovery() {
+        let mut progress = PictureProgress::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!progress.stalled(start, 200, 0));
+        assert!(!progress.stalled(at(1), 350, 3));
+        assert!(progress.stalled(at(2), 500, 6));
+        // The recovery frame may itself be lost even after NACKs stop.
+        assert!(progress.stalled(at(3), 650, 6));
+        progress.frame(true);
+        assert!(!progress.stalled(at(4), 800, 8));
+        assert!(!progress.stalled(at(5), 950, 8));
+        assert!(!progress.stalled(at(6), 1100, 10));
+    }
+
+    #[test]
+    fn silence_reset_or_stale_samples_break_a_run_of_losses() {
+        let mut progress = PictureProgress::default();
+        let start = Instant::now();
+        let mut sample =
+            |s, packets, nacks| progress.stalled(start + Duration::from_secs(s), packets, nacks);
+        assert!(!sample(0, 10, 0));
+        assert!(!sample(1, 20, 1));
+        assert!(!sample(2, 20, 5));
+        assert!(!sample(3, 30, 7));
+        assert!(!sample(7, 70, 11));
+        assert!(!sample(8, 80, 12));
+        assert!(!sample(9, 5, 0));
+        assert!(!sample(10, 15, 1));
+        assert!(!sample(11, 30, 1));
+        assert!(!sample(12, 40, 2));
+        assert!(sample(13, 50, 3));
+        assert!(!sample(14, 50, 4));
+        assert!(!sample(15, 60, 4));
+    }
+
     /// The sound's time goes on after a sender starts again from 0, never back; forward it stays as the sender's.
     #[test]
     fn audio_time_never_goes_back() {
@@ -3613,5 +3892,26 @@ mod tests {
             ]
         );
         assert!(super::relayed_candidates("v=0\r\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod video_backlog_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_video_queue_stops_growing_and_reports_drops() {
+        let queue = VideoBacklog::default();
+        queue.limit.store(2, Ordering::Relaxed);
+        assert!(queue.admit());
+        assert!(queue.admit());
+        for _ in 0..100 {
+            assert!(!queue.admit());
+        }
+        assert_eq!(queue.waiting.load(Ordering::Relaxed), 2);
+        assert_eq!(queue.dropped.swap(0, Ordering::AcqRel), 100);
+        queue.waiting.fetch_sub(1, Ordering::Relaxed);
+        assert!(queue.admit());
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
     }
 }

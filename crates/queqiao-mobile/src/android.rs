@@ -87,6 +87,15 @@ pub extern "system" fn Java_com_queqiao_app_Core_nextEvent(
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_videoDecoded(
+    _env: JNIEnv, _class: JClass, handle: jlong, micros: jint, delayed: jboolean,
+) {
+    if let Some(core) = core(handle) {
+        core.video_decoded(micros.max(0) as u32, delayed != 0);
+    }
+}
+
 /// The next frame into `out` (a direct ByteBuffer): its length, 0 if none came, minus its length if `out` is too
 /// small. `info`: [codec (0 H.264, 1 AV1, 2 H.265), after a loss (0/1), time in 90 kHz units].
 #[unsafe(no_mangle)]

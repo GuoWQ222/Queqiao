@@ -278,7 +278,6 @@ enum Stream {
 pub struct Duplicator {
     info: OutputInfo,
     display: Display,
-    settings: StreamSettings,
     shared: Arc<Shared>,
     stream: Stream,
     /// The pointer's shape apart (None: it is drawn into the pictures, where this macOS gives no shape).
@@ -319,7 +318,9 @@ impl Duplicator {
             display: display.id,
             width: display.width,
             height: display.height,
-            fps: (display.refresh_hz.round() as u32).clamp(1, 60),
+            // CGDisplayStream fixes the ceiling at creation. Keep this stream alive
+            // across menu changes and let the session pace its latest surface.
+            fps: if display.refresh_hz > 0.0 { (display.refresh_hz.round() as u32).clamp(1, 240) } else { 240 },
             format,
             shows_cursor: !pointer_apart,
         };
@@ -372,7 +373,6 @@ impl Duplicator {
             pointer: pointer_apart.then(|| pointer::PointerWatch::new(display.scale)),
             pointer_hidden_untold: !pointer_apart,
             display,
-            settings,
             shared,
             stream,
             excluded_generation,
@@ -405,27 +405,13 @@ impl Duplicator {
         matches!(self.stream, Stream::ScreenCaptureKit(_))
     }
 
-    /// At most `fps` pictures a second from now on (the capture starts at the screen's rate, at most 60).
+    /// Polls an in-place change on ScreenCaptureKit. CGDisplayStream keeps its native ceiling.
     pub fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
         let fps = fps.clamp(1, 240);
-        if fps == self.settings.fps {
-            return Ok(());
-        }
         match &mut self.stream {
-            Stream::ScreenCaptureKit(stream) => stream.set_frame_rate(fps)?,
-            Stream::DisplayStream { .. } => {
-                // CGDisplayStream takes its rate when made: a new one.
-                let settings = StreamSettings {
-                    fps,
-                    ..self.settings
-                };
-                let shared = Shared::new();
-                let stream = display_stream::DisplayStream::start(settings, shared.clone())?;
-                (self.stream, self.shared) = (Stream::DisplayStream { _stream: stream }, shared);
-            }
+            Stream::ScreenCaptureKit(stream) => stream.set_frame_rate(fps),
+            Stream::DisplayStream { .. } => Ok(()),
         }
-        self.settings.fps = fps;
-        Ok(())
     }
 
     /// The next frame: at once if the screen changed since the last one, else after waiting up to `timeout_ms` for a

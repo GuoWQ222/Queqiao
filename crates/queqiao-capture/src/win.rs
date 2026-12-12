@@ -13,6 +13,9 @@ use windows::core::{Error, Interface, Result};
 
 use crate::{BgraImage, OutputInfo, PointerShapeRaw, ScreenSummary};
 
+#[path = "win_hdr.rs"]
+mod hdr;
+
 /// The GPU device frames live on, by its platform-neutral name (Linux has its own `Device`): what the encoder and
 /// the converter are opened on.
 pub type Device = ID3D11Device;
@@ -36,6 +39,8 @@ pub struct Duplicator {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
+    hdr_output: bool,
+    hdr: Option<hdr::SdrDesktop>,
     info: OutputInfo,
     holding_frame: bool,
     /// Why a frame could not be given back: from then on the duplication takes none (see [`Duplicator::release`]).
@@ -87,6 +92,9 @@ impl Duplicator {
         let desc = unsafe { duplication.GetDesc() };
         let adapter_desc = unsafe { adapter.GetDesc1() }?;
         let output_desc = unsafe { output.GetDesc() }?;
+        let hdr = (desc.ModeDesc.Format == Common::DXGI_FORMAT_R16G16B16A16_FLOAT)
+            .then(|| hdr::SdrDesktop::new(&device, &desc.ModeDesc, output_desc.DeviceName))
+            .transpose()?;
         let rate = desc.ModeDesc.RefreshRate;
         let info = OutputInfo {
             adapter: wide_to_string(&adapter_desc.Description),
@@ -103,6 +111,14 @@ impl Duplicator {
             device,
             context,
             duplication,
+            hdr_output: output
+                .cast::<IDXGIOutput6>()
+                .ok()
+                .and_then(|output| unsafe { output.GetDesc1() }.ok())
+                .is_some_and(|desc| {
+                    desc.ColorSpace == Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                }),
+            hdr,
             info,
             holding_frame: false,
             lost: None,
@@ -119,13 +135,44 @@ impl Duplicator {
         })
     }
 
+    /// The cached, un-tonemapped scRGB desktop of this duplication's HDR target.
+    pub fn hdr_picture(&self) -> Option<ID3D11Texture2D> {
+        if !self.hdr_output {
+            return None;
+        }
+        self.hdr.as_ref()?.linear_picture()
+    }
+
     pub fn info(&self) -> &OutputInfo {
         &self.info
     }
 
     /// The screen's current picture through GDI, in memory. Desktop duplication only delivers changes
     /// (and its first frame can be empty), so on a still screen this is the way to a first picture.
-    pub fn snapshot_image(&self) -> Result<BgraImage> {
+    pub fn snapshot_image(&mut self) -> Result<BgraImage> {
+        if self.hdr.is_some() {
+            // GDI cannot recover the SDR desktop white from an HDR scan-out. Use the same
+            // normalized picture as the live encoder, including for the first still frame.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                if let Some(frame) = self.acquire(50)?
+                    && frame.present_qpc != 0
+                {
+                    let image = self.copy_to_cpu(&frame);
+                    self.release()?;
+                    return image;
+                }
+                if let Some(texture) = self.hdr.as_ref().and_then(|hdr| hdr.last_picture()) {
+                    return self.read_bgra(&texture);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(Error::new(
+                        DXGI_ERROR_WAIT_TIMEOUT,
+                        "waiting for first HDR desktop frame",
+                    ));
+                }
+            }
+        }
         let (width, height) = (self.info.width as i32, self.info.height as i32);
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -193,6 +240,19 @@ impl Duplicator {
         if let Some(error) = &self.lost {
             return Err(error.clone());
         }
+        if let Some(texture) = self
+            .hdr
+            .as_mut()
+            .and_then(|hdr| hdr.refresh_white(&self.context))
+        {
+            let now = qpc_now();
+            return Ok(Some(Frame {
+                texture,
+                present_qpc: now,
+                acquired_qpc: now,
+                accumulated: 1,
+            }));
+        }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         let dup = &self.duplication;
@@ -242,8 +302,13 @@ impl Duplicator {
             }
         }
         let resource = resource.ok_or_else(|| Error::from(E_UNEXPECTED))?;
+        let texture: ID3D11Texture2D = resource.cast()?;
+        let texture = match &mut self.hdr {
+            Some(hdr) => hdr.picture(&self.context, &texture, info.LastPresentTime != 0),
+            None => texture,
+        };
         Ok(Some(Frame {
-            texture: resource.cast()?,
+            texture,
             present_qpc: info.LastPresentTime,
             acquired_qpc,
             accumulated: info.AccumulatedFrames,
@@ -319,12 +384,16 @@ impl Duplicator {
 
     /// Copies a frame into memory. Slow path, for checks, thumbnails and a software encoder.
     pub fn copy_to_cpu(&mut self, frame: &Frame) -> Result<BgraImage> {
+        self.read_bgra(&frame.texture)
+    }
+
+    fn read_bgra(&mut self, texture: &ID3D11Texture2D) -> Result<BgraImage> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { frame.texture.GetDesc(&mut desc) };
+        unsafe { texture.GetDesc(&mut desc) };
         let staging = self.staging_texture(&desc)?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
-            self.context.CopyResource(&staging, &frame.texture);
+            self.context.CopyResource(&staging, texture);
             self.context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         }
@@ -646,14 +715,16 @@ fn create_device(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceC
     Ok((device.ok_or_else(missing)?, context.ok_or_else(missing)?))
 }
 
-/// Starts the duplication. `DuplicateOutput1` asks for BGRA explicitly and needs per-monitor DPI
-/// awareness; `DuplicateOutput` is the fallback.
+/// Let DXGI keep the native desktop precision. Inspect the negotiated format in open().
 fn duplicate(
     output: &IDXGIOutput,
     device: &ID3D11Device,
 ) -> Result<(IDXGIOutputDuplication, &'static str)> {
     if let Ok(output5) = output.cast::<IDXGIOutput5>() {
-        let formats = [Common::DXGI_FORMAT_B8G8R8A8_UNORM];
+        let formats = [
+            Common::DXGI_FORMAT_R16G16B16A16_FLOAT,
+            Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        ];
         if let Ok(duplication) = unsafe { output5.DuplicateOutput1(device, 0, &formats) } {
             return Ok((duplication, "DuplicateOutput1"));
         }

@@ -61,6 +61,8 @@ fn pc_left(notice: Option<&(String, Instant)>) -> String {
     }
 }
 
+use queqiao_core::video_backlog::{DECODER_FRAMES as FRAME_QUEUE, MAX_FRAME_AGE, TRANSPORT_FRAMES, VideoProtection};
+
 /// One frame of the picture, as it came.
 pub struct Frame {
     pub data: Arc<[u8]>,
@@ -69,6 +71,7 @@ pub struct Frame {
     pub time_90khz: u64,
     /// After a loss (frames missing before it): the app's decoder should wait for a keyframe.
     pub after_loss: bool,
+    received: Instant,
 }
 
 /// One Opus packet of the controlled PC's sound (48 kHz).
@@ -122,11 +125,32 @@ impl<T> Queue<T> {
     }
 }
 
-/// Frames waiting for the app's decoder at most (2 s at 60 fps). A decoder that far behind gets none of them: they
-/// are dropped together and the picture starts again from a keyframe (`Engine::on_peer`). Dropping only the oldest,
-/// as the queue did before 2026-11-29, gave the decoder frames whose predecessors it never got: broken pictures that
-/// nothing repaired until the next keyframe.
-const FRAME_QUEUE: usize = 120;
+impl Queue<Frame> {
+    fn pop_video(&self, timeout: Duration) -> (Option<Frame>, usize) {
+        let items = self.items.lock().unwrap();
+        let (mut items, _) = self.ready.wait_timeout_while(items, timeout, |items| items.is_empty()).unwrap();
+        if items.front().is_some_and(|frame| frame.received.elapsed() > MAX_FRAME_AGE) {
+            let dropped = items.len();
+            items.clear();
+            (None, dropped)
+        } else {
+            (items.pop_front(), 0)
+        }
+    }
+
+    /// Dropping an encoded picture invalidates the dependency chain behind it.
+    fn discard_backlog(&self, received: Instant) -> usize {
+        let mut items = self.items.lock().unwrap();
+        if items.len() < FRAME_QUEUE
+            && items.front().is_none_or(|frame| received.saturating_duration_since(frame.received) <= MAX_FRAME_AGE)
+        {
+            return 0;
+        }
+        let count = items.len();
+        items.clear();
+        count
+    }
+}
 
 /// The login form's fields, as the app sends them (the desktop's `LoginFields`).
 struct LoginFields {
@@ -449,6 +473,8 @@ enum Request {
     /// A keyframe from the PC now: the app's decoder lost its pictures (a surface made again, the phone turned, a
     /// decoder that stalled). The transport spaces the requests 600 ms apart.
     Keyframe,
+    VideoOverload(usize),
+    VideoDecoded { at: Instant, elapsed: Duration, delayed: bool },
     /// Where files from the PC go (the app's choice: the phone's Download/Queqiao where it may write there).
     FilesFolder(PathBuf),
     /// The phone's files to the PC's folder `folder` ("" : its Queqiao downloads folder): opened by the app (picked
@@ -491,6 +517,17 @@ pub struct Core {
 }
 
 impl Core {
+    /// Called from the native decoder's output thread. The session thread owns rate changes.
+    pub fn video_decoded(&self, micros: u32, delayed: bool) {
+        if micros > 0 {
+            let _ = self.requests.send(Request::VideoDecoded {
+                at: Instant::now(),
+                elapsed: Duration::from_micros(u64::from(micros)),
+                delayed,
+            });
+        }
+    }
+
     /// Starts the engine. `folder`: where this device keeps its identity, key and saved login (the app's own files);
     /// `device_name`: as the device list shows this phone.
     pub fn start(folder: &str, device_name: &str) -> Core {
@@ -581,7 +618,11 @@ impl Core {
     }
 
     pub fn next_frame(&self, timeout: Duration) -> Option<Frame> {
-        self.frames.pop(timeout)
+        let (frame, dropped) = self.frames.pop_video(timeout);
+        if dropped != 0 {
+            let _ = self.requests.send(Request::VideoOverload(dropped));
+        }
+        frame
     }
 
     pub fn next_audio(&self, timeout: Duration) -> Option<AudioPacket> {
@@ -845,6 +886,7 @@ fn parse(json: &str) -> Option<Request> {
         "restore_speakers" => Request::Remote(RemoteCommand::RestoreSpeakersAfter(body.as_bool()?)),
         "lock_after" => Request::Remote(RemoteCommand::LockAfter(body.as_bool()?)),
         "keyframe" => Request::Keyframe,
+        "video_overload" => Request::VideoOverload(0),
         "files_folder" => Request::FilesFolder(
             Some(PathBuf::from(body.as_str()?)).filter(|path| path.is_absolute())?,
         ),
@@ -940,6 +982,10 @@ struct Session {
     /// decoder waits), so one is asked for with each of them, as the desktop viewer does (the transport spaces the
     /// requests 600 ms apart). The PCs send keyframes only when asked since 2026-11-29.
     needs_keyframe: bool,
+    video_cutoff: Option<Instant>,
+    first_picture_queued: bool,
+    video_protection: VideoProtection,
+    quality: Quality,
     /// The session's id (its signaling goes on through the account during the session) and its ICE restarts after a
     /// network change (a phone moving between Wi-Fi and mobile data, most of all).
     id: String,
@@ -975,6 +1021,23 @@ struct Session {
     files: files::PhoneFiles,
     /// The phone's microphone to that PC: on, and recording or not (microphone.rs).
     microphone: microphone::Gate,
+}
+
+impl Session {
+    fn overrun(&mut self, dropped: usize) {
+        let now = Instant::now();
+        self.frames_dropped += dropped as u64;
+        if self.video_cutoff.is_none() {
+            self.video_cutoff = Some(now);
+            self.needs_keyframe = true;
+            self.peer.request_keyframe();
+        }
+        let cap = if self.fps == 0 { 60 } else { self.fps };
+        if let Some(fps) = self.video_protection.overrun(now, cap) {
+            trace(&format!("decoder behind: limiting the stream to {fps} fps"));
+            self.peer.send_data(Message::Command(RemoteCommand::Picture { fps, quality: self.quality }).encode());
+        }
+    }
 }
 
 struct Engine {
@@ -1040,6 +1103,14 @@ impl Engine {
             }
             let mut busy = false;
             // The session's events.
+            if let Some(session) = self.session.as_mut() {
+                let dropped = session.peer.take_video_overflow();
+                if dropped != 0 && !session.paused {
+                    let pending = self.frames.len();
+                    self.frames.clear();
+                    session.overrun(dropped + pending);
+                }
+            }
             let events: Vec<PeerEvent> = match &self.session {
                 Some(session) => std::iter::from_fn(|| session.peer.try_event())
                     .take(256)
@@ -1275,6 +1346,28 @@ impl Engine {
                     session.peer.request_keyframe();
                 }
             }
+            Request::VideoOverload(dropped) => {
+                if let Some(session) = self.session.as_mut().filter(|session| !session.paused) {
+                    let pending = self.frames.len();
+                    self.frames.clear();
+                    session.overrun(pending + dropped);
+                }
+            }
+            Request::VideoDecoded { at, elapsed, delayed } => {
+                if let Some(session) = self.session.as_mut()
+                    && !session.paused && !session.needs_keyframe
+                    && at.saturating_duration_since(session.started) >= elapsed
+                    && at.elapsed() < Duration::from_millis(150)
+                {
+                    let queue = self.frames.items.lock().unwrap();
+                    let waiting = queue.len() > 1 && queue.front().is_some_and(|frame|
+                        at.saturating_duration_since(frame.received) >= Duration::from_millis(25));
+                    drop(queue);
+                    if let Some(fps) = session.video_protection.decoded(at, session.fps, elapsed, !waiting && !delayed) {
+                        session.peer.send_data(Message::Command(RemoteCommand::Picture { fps, quality: session.quality }).encode());
+                    }
+                }
+            }
             Request::Remote(command) => {
                 // A Super Screen no larger than the phone decodes as fast as the PC shows it.
                 let command = match (command, self.session.as_ref()) {
@@ -1287,7 +1380,9 @@ impl Engine {
                         },
                         Some(session),
                     ) => {
-                        let fps = if session.fps == 0 {
+                        let fps = if cfg!(any(target_os = "android", target_os = "ios")) {
+                            60
+                        } else if session.fps == 0 {
                             refresh
                         } else {
                             session.fps.min(refresh.max(1))
@@ -1303,6 +1398,21 @@ impl Engine {
                     }
                     (command, _) => command,
                 };
+                if let RemoteCommand::Picture { fps, quality } = command
+                    && let Some(session) = self.session.as_mut()
+                    && cfg!(any(target_os = "android", target_os = "ios"))
+                {
+                    let previous = session.fps;
+                    session.fps = fps;
+                    session.quality = quality;
+                    let effective = if fps == previous {
+                        session.video_protection.cap().unwrap_or(fps)
+                    } else {
+                        session.video_protection.select(Instant::now(), previous, fps)
+                    };
+                    self.send(Message::Command(RemoteCommand::Picture { fps: effective, quality }));
+                    return;
+                }
                 self.send(Message::Command(command));
                 // Another screen asked for: marked shown at once (the PC's answer, or its notice, corrects it).
                 if let RemoteCommand::Screen(index) = command
@@ -1315,10 +1425,12 @@ impl Engine {
                     self.screens_changed();
                 }
                 // A new frame rate: the decoder's limit is for it.
-                if let RemoteCommand::Picture { fps, .. } = command
+                if let RemoteCommand::Picture { fps, quality } = command
                     && let Some(session) = self.session.as_mut()
                 {
                     session.fps = fps;
+                    session.quality = quality;
+                    session.video_protection = VideoProtection::default();
                     self.apply_short_side();
                 }
             }
@@ -1522,8 +1634,10 @@ impl Engine {
         if !session.channel_open {
             return;
         }
-        let decoder =
-            decoder_short_side(session.screen, &session.limits, session.hevc, session.fps);
+        // On the adaptive clients FPS changes affect pacing. Size remains stable
+        // until the screen, codec limits or the person's resolution choice changes.
+        let size_rate = if cfg!(any(target_os = "android", target_os = "ios")) { 60 } else { session.fps };
+        let decoder = decoder_short_side(session.screen, &session.limits, session.hevc, size_rate);
         let wanted = wanted_short_side(session.app_short_side, decoder);
         if session.sent_short_side == Some(wanted)
             || (session.sent_short_side.is_none() && wanted == 0)
@@ -1786,6 +1900,7 @@ impl Engine {
         }
         match peer {
             Ok(peer) => {
+                peer.limit_video_backlog(TRANSPORT_FRAMES);
                 self.frames.clear();
                 self.audio.clear();
                 self.playout.clear();
@@ -1803,6 +1918,10 @@ impl Engine {
                     relayed: false,
                     hevc: self.hevc,
                     needs_keyframe: true,
+                    video_cutoff: None,
+                    first_picture_queued: false,
+                    video_protection: VideoProtection::default(),
+                    quality: Quality::Balanced,
                     id: id.clone(),
                     restarter: Restarter::new(Role::Viewer),
                     move_gate: MoveGate::new(),
@@ -1906,16 +2025,8 @@ impl Engine {
                 }
                 self.apply_short_side();
             }
-            PeerEvent::Video {
-                data,
-                time_90khz,
-                contiguous,
-                codec,
-                ..
-            } => {
+            PeerEvent::Video { data, time_90khz, contiguous, codec, received } => {
                 session.bytes_total += data.len() as u64;
-                // Paused (the app is not on the screen): a PC from before Command::Pause still sends; nothing is shown,
-                // so nothing is kept, and the picture starts again from a keyframe.
                 if session.paused {
                     session.needs_keyframe = true;
                     return None;
@@ -1923,31 +2034,27 @@ impl Engine {
                 session.frames += 1;
                 session.second_frames += 1;
                 session.second_bytes += data.len();
-                let mut after_loss = !contiguous;
-                if self.frames.len() >= FRAME_QUEUE {
-                    self.frames.clear();
-                    session.frames_dropped += FRAME_QUEUE as u64;
-                    after_loss = true;
+                let dropped = self.frames.discard_backlog(Instant::now());
+                if dropped != 0 || received.elapsed() > MAX_FRAME_AGE {
+                    session.overrun(dropped + 1);
+                    return None;
                 }
-                if after_loss {
-                    session.needs_keyframe = true;
+                if session.video_cutoff.is_some_and(|cutoff| received < cutoff) {
+                    session.frames_dropped += 1;
+                    return None;
                 }
+                let after_loss = !contiguous || session.needs_keyframe;
                 if is_keyframe(codec, &data) {
                     session.needs_keyframe = false;
-                } else if session.needs_keyframe {
+                    session.video_cutoff = None;
+                } else if after_loss {
+                    session.needs_keyframe = true;
                     session.peer.request_keyframe();
+                    return None;
                 }
-                let first = session.frames == 1;
-                self.frames.push(
-                    Frame {
-                        data,
-                        codec,
-                        time_90khz,
-                        after_loss,
-                    },
-                    FRAME_QUEUE,
-                );
-                if first {
+                self.frames.push(Frame { data, codec, time_90khz, after_loss, received }, FRAME_QUEUE);
+                if !session.first_picture_queued {
+                    session.first_picture_queued = true;
                     let after = session.started.elapsed().as_millis() as u64;
                     self.emit(json!({"session": {"state": "picture", "after_ms": after}}));
                 }
@@ -1957,6 +2064,15 @@ impl Engine {
                 if !session.paused {
                     self.playout.push(data.clone(), time_48khz);
                     self.audio.push(AudioPacket { data, time_48khz }, 100);
+                }
+            }
+            PeerEvent::PictureStalled => {
+                if !session.paused && !session.restarter.busy() {
+                    if !session.needs_keyframe {
+                        trace("video packets and NACKs without a frame: requesting a keyframe");
+                    }
+                    session.needs_keyframe = true;
+                    session.peer.request_keyframe();
                 }
             }
             PeerEvent::Path(path) => {
@@ -1980,6 +2096,7 @@ impl Engine {
                 self.emit(json!({"session": {"state": "path", "path": path, "relayed": path.starts_with("relayed"), "relay": relay, "relay_zh": relay_zh, "transport": transport, "network": kind, "metered": metered}}));
             }
             PeerEvent::Data(bytes) => match Message::decode(&bytes) {
+                Some(Message::RecheckRelay(ip)) => session.restarter.check_relay(ip),
                 Some(Message::Pong { id, sent_us }) if id == session.ping_id => {
                     let now = session.started.elapsed().as_micros() as u64;
                     session.rtt_ms = Some(now.saturating_sub(sent_us) as f64 / 1000.0);

@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{
+    PKEY_Device_EnumeratorName, PKEY_Device_FriendlyName, PKEY_Device_MatchingDeviceId,
+};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -81,7 +83,7 @@ enum Client {
 
 pub struct Stream {
     pub name: String,
-    /// The device's id; empty for the programs' sound (no device to follow).
+    /// Default endpoint to watch, including when playing on a fallback. Empty for process loopback.
     id: String,
     flow: EDataFlow,
     client: IAudioClient,
@@ -225,8 +227,34 @@ impl Stream {
     }
 
     fn open(device: Option<&str>, flow: EDataFlow, loopback: bool) -> Result<Stream, String> {
-        let (device, name) = find_device(flow, device)?;
+        let automatic_playback = device.is_none() && flow == eRender && !loopback;
+        Self::open_endpoint(
+            find_device(flow, device)?,
+            flow,
+            loopback,
+            automatic_playback,
+        )
+    }
+
+    fn open_endpoint(
+        (device, name): (IMMDevice, String),
+        flow: EDataFlow,
+        loopback: bool,
+        automatic_playback: bool,
+    ) -> Result<Stream, String> {
         let id = device_id(&device);
+        let (device, name) = if automatic_playback && is_vb_cable(&device) {
+            let speaker = physical_speaker().ok_or_else(|| {
+                format!("Windows selected {name}; waiting for speakers or headphones")
+            })?;
+            let speaker_name = friendly_name(&speaker);
+            (
+                speaker,
+                format!("{speaker_name} (Windows default is {name})"),
+            )
+        } else {
+            (device, name)
+        };
         // A recording (loopback or a microphone) refused to this program though the device is there: said as such
         // (crate::RECORDING_REFUSED), for the session to tell the viewer why the PC's sound does not come.
         let recording = loopback || flow == eCapture;
@@ -498,6 +526,89 @@ fn friendly_name(device: &IMMDevice) -> String {
         .and_then(|store| unsafe { store.GetValue(&PKEY_Device_FriendlyName) })
         .map(|value| value.to_string())
         .unwrap_or_else(|_| "unnamed sound device".into())
+}
+
+/// Both render pins of the bundled VB-CABLE report this hardware ID, even after a rename.
+fn is_vb_cable(device: &IMMDevice) -> bool {
+    unsafe { device.OpenPropertyStore(STGM_READ) }
+        .and_then(|store| unsafe { store.GetValue(&PKEY_Device_MatchingDeviceId) })
+        .is_ok_and(|id| id.to_string().eq_ignore_ascii_case("VBAudioVACWDM"))
+}
+
+/// A software cable can also describe itself as speakers. Check the adapter enumerator first.
+fn physical_speaker() -> Option<IMMDevice> {
+    use windows::Win32::Media::Audio::{
+        Headphones, Headset, PKEY_AudioEndpoint_FormFactor, Speakers,
+    };
+    let enumerator = enumerator().ok()?;
+    let devices = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }.ok()?;
+    let rank = |device: &IMMDevice| -> Option<bool> {
+        let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;
+        let bus = unsafe { store.GetValue(&PKEY_Device_EnumeratorName) }
+            .ok()?
+            .to_string();
+        if ![
+            "USB",
+            "HDAUDIO",
+            "INTELAUDIO",
+            "BTHENUM",
+            "BTHHFENUM",
+            "BTHA2DP",
+            "BTHLEDEVICE",
+            "BTHLEAUDIO",
+            "PCI",
+            "ACPI",
+        ]
+        .iter()
+        .any(|name| bus.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let form = unsafe { store.GetValue(&PKEY_AudioEndpoint_FormFactor) }
+            .ok()
+            .and_then(|value| u32::try_from(&value).ok());
+        Some(
+            [Speakers, Headphones, Headset]
+                .iter()
+                .all(|kind| Some(kind.0 as u32) != form),
+        )
+    };
+    for role in [eMultimedia, eCommunications] {
+        if let Ok(device) = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) }
+            && rank(&device).is_some()
+        {
+            return Some(device);
+        }
+    }
+    (0..unsafe { devices.GetCount() }.ok()?)
+        .filter_map(|index| unsafe { devices.Item(index) }.ok())
+        .filter_map(|device| Some((rank(&device)?, device)))
+        .min_by_key(|(other, _)| *other)
+        .map(|(_, device)| device)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires an active VB-CABLE render endpoint and a physical audio output"]
+fn vb_cable_and_physical_fallback_have_distinct_endpoint_ids() {
+    let _com = Com::init();
+    let (cable, name) = find_device(eRender, Some("VB-Audio Virtual Cable")).unwrap();
+    assert!(is_vb_cable(&cable));
+    let speaker = physical_speaker().expect("an active physical output");
+    assert!(!is_vb_cable(&speaker));
+    assert_ne!(device_id(&speaker), device_id(&cable));
+
+    // Give the normal open path an actual cable as its default without changing Windows settings.
+    let stream =
+        Stream::open_endpoint((cable.clone(), name.clone()), eRender, false, true).unwrap();
+    assert_eq!(stream.id, device_id(&cable));
+    assert!(stream.name.starts_with(&friendly_name(&speaker)));
+    stream.write(&[0.0; 960]).unwrap();
+    println!("Automatic playback: {}", stream.name);
+    let pinned = Stream::render(Some(&name)).unwrap();
+    assert_eq!(pinned.id, device_id(&cable));
+    assert_eq!(pinned.name, name);
+    pinned.write(&[0.0; 960]).unwrap();
 }
 
 fn device_id(device: &IMMDevice) -> String {

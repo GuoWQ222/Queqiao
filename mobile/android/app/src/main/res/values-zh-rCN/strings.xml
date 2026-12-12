@@ -397,10 +397,11 @@
     <string name="none_attached">这部手机没有连接</string>
     <string name="section_attached">已连接到这部手机</string>
     <string name="section_on_pc">在那台电脑上</string>
-    <string name="controller_on_pc">电脑上的手柄 %1$d</string>
+    <string name="controller_on_pc">正在发送为手柄 %1$d</string>
+    <string name="controller_input_seen">已检测到输入</string>
     <string name="controller_press">按任意键开始使用</string>
     <string name="controllers_pc_yes">那台电脑可以使用这部手机上的手柄，每个都作为一个虚拟 Xbox 手柄（最多 %1$d 个）。</string>
-    <string name="controllers_pc_no">那台电脑不支持鹊桥的手柄。鹊桥在 Linux 电脑上支持手柄，前提是登录的账号可以创建输入设备（/dev/uinput，Steam 的手柄规则会允许）。在 Windows 上这需要一个虚拟手柄驱动，鹊桥暂时还没有；在 macOS 上则需要系统扩展。</string>
+    <string name="controllers_pc_no">电脑报告无法接收手柄。在 Windows 上，请重新运行鹊桥完整安装包以安装或修复 ViGEmBus，然后重新连接。在 Linux 上，请检查 /dev/uinput 权限。在 macOS 13 或更高版本上，请更新 Mac 上的鹊桥，将 OpenJoystickDriver 0.7.1 或更高正式版本安装到“应用程序”，打开并完成设置，启用虚拟手柄输出后重新连接。</string>
     <string name="controllers_pc_older">那台电脑上的鹊桥版本还不支持手柄：请在那台电脑上更新鹊桥。</string>
     <string name="controllers_how">通过蓝牙或 USB 把手柄连接到这部手机，然后按任意键：按首次使用的顺序，它们成为那台电脑上的手柄 1 到 4。按键、扳机、摇杆和十字键按位置对应（下方的面键是 A）。暂不支持把震动传回手机。</string>
     <string name="keyboards_how">按键作为按键发送给电脑，不会交给这部手机的输入法：字符由电脑自己的键盘布局和输入法生成（像在电脑上一样切换：Windows 上用 Win+空格，中文输入法中按 Shift 切换中英文）。Ctrl+Alt+Enter 把鼠标锁定在画面内或解除锁定。</string>

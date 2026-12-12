@@ -34,6 +34,8 @@ mod gamecontroller;
 mod mac;
 #[cfg(any(target_os = "macos", test))]
 mod mac_event;
+#[cfg(any(target_os = "macos", test))]
+mod mac_gamepads;
 pub mod mac_keymap;
 #[cfg(any(target_os = "macos", test))]
 mod pasteboard;
@@ -80,6 +82,8 @@ pub use gamecontroller::{GameControllers, foreground_is_ours};
 #[cfg(target_os = "macos")]
 pub use mac::*;
 #[cfg(target_os = "macos")]
+pub use mac_gamepads::Gamepads;
+#[cfg(target_os = "macos")]
 pub use touch_mac::Touch;
 pub use touch_mouse::TouchAsMouse;
 #[cfg(windows)]
@@ -124,13 +128,12 @@ impl Touch {
     pub fn lift_all(&mut self, _cancel: bool) {}
 }
 
-/// A viewer's game controllers played on this PC (`Message::Gamepad`): Linux (uinput.rs) and Windows (vigem.rs) so
-/// far. macOS has no way to make one without a DriverKit extension.
-#[cfg(not(any(target_os = "linux", windows)))]
+/// A viewer's game controllers on systems without a virtual gamepad backend.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[derive(Default)]
 pub struct Gamepads;
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl Gamepads {
     pub fn new() -> Gamepads {
         Gamepads

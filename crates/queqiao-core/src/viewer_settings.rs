@@ -109,6 +109,9 @@ pub struct SessionChoices {
     pub chroma444: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ten_bit: Option<bool>,
+    /// Prefer native HDR when the current source and viewing displays support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
     /// The picture's short side at most this (0: the screen's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<u16>,
@@ -187,6 +190,7 @@ struct PictureChoices {
     codec: Option<String>,
     chroma444: Option<bool>,
     ten_bit: Option<bool>,
+    hdr: Option<bool>,
     resolution: Option<u16>,
     display: Option<String>,
     screen: Option<u8>,
@@ -198,6 +202,7 @@ impl PictureChoices {
             codec: choices.codec.clone(),
             chroma444: choices.chroma444,
             ten_bit: choices.ten_bit,
+            hdr: choices.hdr,
             resolution: choices.resolution,
             display: choices.display.clone(),
             screen: choices.screen,
@@ -208,6 +213,7 @@ impl PictureChoices {
         choices.codec = self.codec.clone();
         choices.chroma444 = self.chroma444;
         choices.ten_bit = self.ten_bit;
+        choices.hdr = self.hdr;
         choices.resolution = self.resolution;
         choices.display = self.display.clone();
         choices.screen = self.screen;
@@ -329,6 +335,7 @@ impl SessionChoices {
             codec: self.codec.clone().or_else(|| under.codec.clone()),
             chroma444: self.chroma444.or(under.chroma444),
             ten_bit: self.ten_bit.or(under.ten_bit),
+            hdr: self.hdr.or(under.hdr),
             resolution: self.resolution.or(under.resolution),
             sound: self.sound.or(under.sound),
             volume: self.volume.or(under.volume),
@@ -379,6 +386,7 @@ impl SessionChoices {
             codec: pick(&kept.codec, &start.codec, &now.codec),
             chroma444: pick(&kept.chroma444, &start.chroma444, &now.chroma444),
             ten_bit: pick(&kept.ten_bit, &start.ten_bit, &now.ten_bit),
+            hdr: pick(&kept.hdr, &start.hdr, &now.hdr),
             resolution: pick(&kept.resolution, &start.resolution, &now.resolution),
             sound: pick(&kept.sound, &start.sound, &now.sound),
             volume: pick(&kept.volume, &start.volume, &now.volume),

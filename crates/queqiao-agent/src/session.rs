@@ -64,6 +64,28 @@ pub(crate) fn adapted_bitrate(estimate: u64, max: u32) -> u32 {
         .clamp(u64::from(MIN_BITRATE), u64::from(max.max(MIN_BITRATE))) as u32
 }
 
+/// Total estimated capacity needed to give the picture its requested rate after reserving
+/// bandwidth for other traffic. The transport accounts for parity separately.
+pub(crate) fn capacity_for_picture(picture: u32) -> u64 {
+    (f64::from(picture) / BANDWIDTH_SHARE).ceil() as u64
+}
+
+fn picture_ceiling(
+    size: u32,
+    format: queqiao_codec::EncodeFormat,
+    quality: f64,
+    custom: Option<u32>,
+) -> u32 {
+    // Full chroma preserves twice as many samples as 4:2:0 at the same dimensions.
+    // Give balanced and sharp room for moving coloured detail. Smooth keeps its low-data budget.
+    let chroma = if format.chroma444 && quality >= 1.0 {
+        2.0
+    } else {
+        1.0
+    };
+    custom.unwrap_or(((f64::from(size) * chroma * quality) as u32).max(MIN_BITRATE))
+}
+
 /// The encoders give each frame its share of their bitrate at the frame rate they were made for (oneVPL's
 /// FrameRateExtN, NVENC's frameRateNum): a screen changes fewer times a second (30 to 40 while a window is dragged,
 /// measured 2026-11-27 on the test laptop), so they sent about 60 % of their target, and the bandwidth estimate, which
@@ -76,6 +98,7 @@ pub(crate) fn adapted_bitrate(estimate: u64, max: u32) -> u32 {
 pub(crate) struct RateFit {
     frames: VecDeque<Instant>,
     factor: f64,
+    delivery: crate::delivery::Delivery,
     /// The picture's share of the estimate: 1, or less while more screens are shown in windows of their own
     /// (streams.rs: each has as much).
     pub(crate) share: f64,
@@ -93,6 +116,7 @@ impl RateFit {
         RateFit {
             frames: VecDeque::new(),
             factor: 1.0,
+            delivery: Default::default(),
             share: 1.0,
             highest: 1.0,
         }
@@ -128,8 +152,14 @@ impl RateFit {
 
     /// The encoder's bitrate for `estimate`: the share of it the picture may use, raised by the factor.
     pub(crate) fn target(&self, estimate: u64, max: u32) -> u32 {
-        let estimate = (estimate as f64 * self.share) as u64;
+        let estimate = (self.limited(estimate) as f64 * self.share) as u64;
         (f64::from(adapted_bitrate(estimate, max)) * self.factor).min(f64::from(u32::MAX)) as u32
+    }
+
+    fn limited(&self, estimate: u64) -> u64 {
+        self.delivery
+            .limit
+            .map_or(estimate, |limit| estimate.min(limit))
     }
 
     /// What an encoder set to `bitrate` really sends now.
@@ -369,7 +399,7 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
     match event {
         PeerEvent::Connected => "connected",
         PeerEvent::ChannelOpen => "channel open",
-        PeerEvent::Video { .. } => "video",
+        PeerEvent::PictureStalled | PeerEvent::Video { .. } => "video",
         PeerEvent::Data(_) => "a message",
         PeerEvent::StreamOpen(_) => "stream open",
         PeerEvent::StreamData(..) => "stream data",
@@ -379,6 +409,7 @@ pub(crate) fn peer_event_name(event: &PeerEvent) -> &'static str {
         PeerEvent::Path(_) => "path",
         PeerEvent::Note(_) => "note",
         PeerEvent::Bitrate(_) => "bitrate",
+        PeerEvent::Delivery(_) => "receiver feedback",
         PeerEvent::Audio { .. } => "audio",
         PeerEvent::Closed(_) => "closed",
         PeerEvent::NetworkChanged => "network changed",
@@ -436,6 +467,7 @@ pub(crate) fn hevc_format(can_decode: u8, chroma444: bool, ten_bit: bool) -> Enc
         codec: queqiao_codec::Codec::H265,
         chroma444,
         ten_bit,
+        hdr: false,
     }
 }
 
@@ -451,6 +483,13 @@ pub(crate) fn fallbacks(
         return vec![format];
     }
     let mut list = vec![format];
+    let format = EncodeFormat {
+        hdr: false,
+        ..format
+    };
+    if list[0].hdr {
+        list.push(format);
+    }
     for next in [
         EncodeFormat {
             ten_bit: false,
@@ -624,6 +663,7 @@ fn waits_for_gate(command: &Command) -> bool {
         | Command::TrackDisplayMode { width, height, .. } => width > 0 && height > 0,
         Command::PrivacyOn
         | Command::Restart
+        | Command::ShutDown
         | Command::RestartQueqiao
         | Command::CtrlAltDel
         | Command::AddScreen { .. }
@@ -680,6 +720,11 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
             Ok(()) => "the PC is locked".into(),
             Err(error) => format!("locking failed: {error}"),
         },
+        Command::ShutDown if dry_run => format!("the PC would shut down in {} s (test run)",power::RESTART_DELAY),
+        Command::ShutDown => match power::shut_down() {
+            Ok(()) => format!("the PC shuts down in {} s", power::RESTART_DELAY),
+            Err(error) => format!("shutdown failed: {error}"),
+        },
         Command::Restart if dry_run => format!(
             "the PC would restart in {} s (test run)",
             power::RESTART_DELAY
@@ -715,6 +760,25 @@ pub(crate) fn run_command(command: Command, dry_run: bool) -> String {
     }
 }
 
+/// Encoders restart their local time at zero. Keep RTP times ordered across screen changes.
+#[derive(Default)]
+struct VideoClock {
+    offset: u64,
+    last: Option<u64>,
+}
+
+impl VideoClock {
+    fn next(&self) -> u64 {
+        self.last.map_or(0, |last| last + 1)
+    }
+    fn stamp(&mut self, raw: u64) -> u64 {
+        let time = (raw + self.offset).max(self.next());
+        self.offset = time - raw;
+        self.last = Some(time);
+        time
+    }
+}
+
 /// Everything that belongs to the screen being shown.
 pub(crate) struct OpenedScreen {
     pub(crate) duplicator: Duplicator,
@@ -725,6 +789,23 @@ pub(crate) struct OpenedScreen {
     pub(crate) screen: (u32, u32),
     pub(crate) encoder: ScreenEncoder,
     pub(crate) injector: Injector,
+}
+
+/// Select the matching capture surface whenever an encoder is used, including recovery attempts.
+fn encode_screen(
+    encoder: &mut ScreenEncoder,
+    _duplicator: Option<&Duplicator>,
+    latest: &Latest,
+    keyframe: bool,
+) -> Result<Vec<queqiao_codec::EncodedFrame>, String> {
+    #[cfg(windows)]
+    if encoder.format().hdr {
+        let linear = _duplicator
+            .and_then(Duplicator::hdr_picture)
+            .ok_or_else(|| "HDR capture is unavailable".to_owned())?;
+        return encoder.encode(&linear, keyframe).map_err(describe);
+    }
+    encoder.encode(latest, keyframe).map_err(describe)
 }
 
 /// Opens screen `index`: capture (on the GPU that drives it), a first picture, an encoder for its size (within
@@ -741,12 +822,17 @@ pub(crate) fn open_screen(
     codec: queqiao_core::protocol::VideoCodec,
     format: queqiao_codec::EncodeFormat,
 ) -> Result<OpenedScreen, String> {
-    let duplicator = Duplicator::new(index).map_err(describe)?;
+    let mut duplicator = Duplicator::new(index).map_err(describe)?;
     let info = duplicator.info().clone();
     let (device, context) = (duplicator.device().clone(), duplicator.context().clone());
     let snapshot = duplicator.snapshot_image().map_err(describe)?;
     let latest = upload(&device, &snapshot)?;
     let screen = (snapshot.width, snapshot.height);
+    #[cfg(windows)]
+    let format = EncodeFormat {
+        hdr: format.hdr && duplicator.hdr_picture().is_some(),
+        ..format
+    };
     let encoder = encoder_for(
         &device, &context, screen, fps, fixed_fps, limit, codec, format,
     )?;
@@ -795,6 +881,11 @@ fn encoder_for(
 
 /// A still-screen refresh keyframe goes only when the link carries the last keyframe within this long.
 const REFRESH_KEYFRAME_TIME: Duration = Duration::from_millis(250);
+
+pub(crate) fn refresh_affordable(last_keyframe_bytes: usize, estimate: u64) -> bool {
+    (last_keyframe_bytes as u64 * 8 * 1000) / estimate.max(1)
+        <= REFRESH_KEYFRAME_TIME.as_millis() as u64
+}
 
 /// How long a change the viewer asked for (a picture size, a codec, a format) is on trial: an encode error in that time
 /// goes back to the setup before.
@@ -921,7 +1012,7 @@ fn track_display_modes_message(
 }
 
 /// What a session may do: the person's settings, and less for someone helping from another account.
-pub(crate) struct Permissions {
+pub(crate) struct Permissions<'a> {
     pub(crate) clipboard: bool,
     pub(crate) files: bool,
     pub(crate) terminal: bool,
@@ -938,9 +1029,7 @@ pub(crate) struct Permissions {
     /// The controlling device's name as the account's other devices see it (one controller at a time: they are shown
     /// it, and a device asking for a session meanwhile is told it is busy with it).
     pub(crate) controller: String,
-    /// The account's connection for the main window's Rename chosen during the session, and this device's id (the
-    /// session holds the account itself).
-    pub(crate) server: Option<(queqiao_account::Messenger, String)>,
+    pub(crate) help: Option<&'a mut crate::account::HelpOffer>,
 }
 
 /// Files copied to the clipboard go over at once up to this many bytes in all.
@@ -1005,8 +1094,6 @@ pub(crate) struct ClipboardStats {
     pub(crate) sent: u32,
     pub(crate) test_received: bool,
     pub(crate) test_sent: bool,
-    /// The last text from the other side (not sent back, not set again).
-    pub(crate) last_in: Option<String>,
 }
 
 impl ClipboardStats {
@@ -1080,7 +1167,6 @@ impl Drop for LeaveOnDrop {
 /// viewer showed the notice before it, "picture: H.265 4:2:0 10-bit (AMD AMF ...)", as the reason).
 #[derive(Default)]
 struct Connection {
-    connecting: bool,
     /// The viewer was connected at some time (its first `Connected`).
     connected: bool,
     // Dropped in this order: the Leave goes out before the peer closes.
@@ -1097,18 +1183,34 @@ impl Drop for BannerGuard<'_> {
     }
 }
 
+pub(crate) trait AgentSignal: Signaling {
+    fn account(&mut self) -> Option<&mut queqiao_account::Account>;
+}
+
+impl AgentSignal for queqiao_transport::Signal {
+    fn account(&mut self) -> Option<&mut queqiao_account::Account> {
+        None
+    }
+}
+
+impl AgentSignal for queqiao_account::SessionSignal<'_> {
+    fn account(&mut self) -> Option<&mut queqiao_account::Account> {
+        Some(self.account_mut())
+    }
+}
+
 /// One session with one viewer: capture, encode and send the screen, inject the viewer's input. The banner
 /// shows it on this PC the whole time; tray and banner actions that are not about the session are put in
 /// `deferred`. What the session's lines said is kept afterwards (ui::record_session_details).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn session(
     options: &Options,
-    signal: &mut dyn Signaling,
+    signal: &mut dyn AgentSignal,
     viewer: &str,
     viewer_id: &str,
     end: Option<Instant>,
     ui: &ui::Ui,
-    permissions: Permissions,
+    permissions: Permissions<'_>,
     links: &mut Links,
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
@@ -1131,10 +1233,9 @@ pub(crate) fn session(
     );
     if let Err(error) = &outcome {
         lines.push(format!("the session ended: {error}"));
-        // It failed before the connection was being made (the banner, the screen's first picture, the encoder): the
-        // viewer waits for this PC's answer, and is told why now instead of "no answer" after its 30 s (a phone to a
-        // Mac, 2026-12-07: the Mac's banner came and went, the phone said "no answer from the other side within 30 s").
-        if !connection.connecting {
+        // Capture, encoding and negotiation can all fail before a peer exists. The viewer is still
+        // waiting on signaling in that case and cannot receive a notice over the data channel.
+        if connection.peer.is_none() {
             let _ = signal.send("error", &viewer_reason(error));
         } else if let Some(leave) = connection.leave.as_ref().filter(|leave| leave.armed) {
             // Connected: the viewer shows the notice that comes right before the Leave as the reason (its
@@ -1147,8 +1248,7 @@ pub(crate) fn session(
     let connected = connection.connected;
     // The viewer hears of the end now (the Leave), then the connection closes.
     drop(connection);
-    // Super Screen ends with the session, however it ended: the virtual monitor goes (Windows shows the PC's own
-    // screens again) and the display may sleep again.
+    // Remove the virtual monitor so Windows shows the PC's own screens again.
     #[cfg(windows)]
     leave_super_screen(links);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1189,8 +1289,10 @@ const SUPER_REFRESH_LEAST: u32 = 24;
 const SUPER_REFRESH_MOST: u32 = 240;
 
 /// The most frames a second a screen refreshing at `hz` gives (a 143.9 Hz screen: 144).
-fn screen_rate(hz: f64) -> u32 {
-    (hz.round() as u32).clamp(1, 240)
+pub(crate) fn screen_rate(hz: f64) -> u32 {
+    // Variable refresh sources can omit the rate. The capture still produces
+    // only actual pictures, paced by the viewer's request (60 at startup).
+    if hz.is_finite() && hz > 0.0 { (hz.round() as u32).clamp(1, 240) } else { 240 }
 }
 
 /// The picture's frame rate: what the viewer asked for (0: all the screen shows), at most what the screen gives.
@@ -1346,21 +1448,41 @@ fn leave_super_screen(links: &mut Links) {
     if let Ok(mut owed) = SCALE_OWED.lock() {
         owed.take();
     }
-    keep_display_on(false);
 }
 
-/// While Super Screen is on, the display stays on: Windows gives a virtual monitor no frames while the display sleeps.
+/// Windows may briefly enumerate the removed virtual output with the same index and size
+/// as the ordinary monitor. Wait for the display path to disappear before reopening capture.
 #[cfg(windows)]
-fn keep_display_on(on: bool) {
-    use windows::Win32::System::Power::{
-        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
-    };
-    let flags = if on {
-        ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
-    } else {
-        ES_CONTINUOUS
-    };
-    let _ = unsafe { SetThreadExecutionState(flags) };
+fn restore_ordinary_screen(
+    links: &mut Links,
+    before: usize,
+    stand_in: bool,
+    lines: &mut Vec<String>,
+) -> Result<usize, String> {
+    let virtual_monitor = SUPER_MONITOR.lock().ok().and_then(|monitor| *monitor);
+    leave_super_screen(links);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let gone = virtual_monitor.is_none_or(|monitor| {
+            matches!(queqiao_vdisplay::topology::gdi_name(&monitor), Ok(None))
+        });
+        if gone && let Ok(screens) = queqiao_capture::screens() {
+            if !screens.is_empty() {
+                return Ok(if before < screens.len() { before } else { 0 });
+            }
+            if stand_in {
+                return stand_in_screen(links, None, lines);
+            }
+            if links.desktop.as_ref().is_some_and(|link| !link.closed) && virtual_monitor.is_none()
+            {
+                return Ok(before);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("ordinary screen topology did not return".into());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
 }
 
 /// Super Screen on: the service adds the virtual monitor (only it may open the display driver), this session makes it
@@ -1621,7 +1743,6 @@ fn only_screen(
     if let Ok(mut monitor) = SUPER_MONITOR.lock() {
         *monitor = Some(*info);
     }
-    keep_display_on(true);
     Ok(index)
 }
 
@@ -1652,12 +1773,12 @@ fn super_screen_kept_only() -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn session_with(
     options: &Options,
-    signal: &mut dyn Signaling,
+    signal: &mut dyn AgentSignal,
     viewer: &str,
     viewer_id: &str,
     end: Option<Instant>,
     ui: &ui::Ui,
-    permissions: Permissions,
+    permissions: Permissions<'_>,
     links: &mut Links,
     deferred: &mut Vec<PresenceEvent>,
     lines: &mut Vec<String>,
@@ -1672,10 +1793,13 @@ fn session_with(
         codec_first,
         shapes_again,
         controller,
-        server,
+        mut help,
     } = permissions;
     // Told once per secure desktop that someone helping cannot operate it.
     let mut secure_refused_told = false;
+    let startup = Instant::now();
+    #[cfg(windows)]
+    let _awake = power::SessionAwake::start(lines);
     ui.session_started(viewer)
         .map_err(|e| format!("the banner could not be shown, so the session is refused: {e}"))?;
     let _banner = BannerGuard(ui);
@@ -1711,6 +1835,7 @@ fn session_with(
     }
     // Linux: a session that starts on the lock or sign-in screen goes to the helper at once (this PC's own capture
     // would work there too, and on GNOME would ask the person through the portal, on a screen nobody can answer).
+    #[cfg(not(windows))]
     let off_own_desktop = cfg!(target_os = "linux")
         && links
             .desktop
@@ -1727,21 +1852,34 @@ fn session_with(
     #[cfg(windows)]
     let mut stand_in = false;
     #[cfg(windows)]
-    if may_stand_in && no_screen_on() {
-        stand_in_tried = Some(Instant::now());
-        stand_in = stand_in_screen(links, None, lines).is_ok();
-    }
-    // The viewer is told once its channel is open.
-    #[cfg(windows)]
-    let mut stand_in_untold = stand_in;
+    let own = {
+        let retry = !options.logon && self::off_own_desktop(links.desktop.as_mut()).is_none();
+        let mut picture = crate::win::first_desktop_picture(retry, lines);
+        if picture.is_err() && may_stand_in && no_screen_on() {
+            stand_in_tried = Some(Instant::now());
+            stand_in = stand_in_screen(links, None, lines).is_ok();
+            if stand_in {
+                picture = crate::win::first_desktop_picture(retry, lines);
+            }
+        }
+        picture
+    };
+    #[cfg(not(windows))]
     let own = if off_own_desktop {
         Err("another screen takes input".to_string())
     } else {
-        Duplicator::primary().map_err(describe)
+        match Duplicator::primary() {
+            Ok(mut own) => {
+                let snapshot = own.snapshot_image().map_err(describe)?;
+                Ok((own, snapshot))
+            }
+            Err(error) => Err(describe(error)),
+        }
     };
+    #[cfg(windows)]
+    let mut stand_in_untold = stand_in;
     let (mut duplicator, mut info, mut device, mut context, snapshot) = match own {
-        Ok(own) => {
-            let snapshot = own.snapshot_image().map_err(describe)?;
+        Ok((own, snapshot)) => {
             let (info, device, context) = (
                 own.info().clone(),
                 own.device().clone(),
@@ -1753,6 +1891,9 @@ fn session_with(
             let Some(link) = links.desktop.as_mut() else {
                 return Err(error);
             };
+            lines.push(format!(
+                "session startup: trying the desktop helper after {error}"
+            ));
             // No screens to see from here (the agent at the sign-in screen runs in session 0): a device on the first
             // GPU, and the screen's place as the helper says.
             let opened = queqiao_capture::screen_device(None)
@@ -1776,10 +1917,15 @@ fn session_with(
             (None, info, opened.device, opened.context, snapshot)
         }
     };
-    let mut latest = upload(&device, &snapshot)?;
+    let mut latest = upload(&device, &snapshot)
+        .map_err(|error| format!("upload first desktop picture: {error}"))?;
+    lines.push(format!(
+        "session startup: first desktop picture ready after {} ms",
+        startup.elapsed().as_millis()
+    ));
     let fps = options
         .fps
-        .unwrap_or((info.refresh_hz.round() as u32).clamp(1, 60));
+        .unwrap_or(screen_rate(info.refresh_hz).min(60));
     let mut screen = (snapshot.width, snapshot.height);
     // Encoders keep long-term references only for a viewer whose decoder takes recovery frames (it says so: recover.rs).
     queqiao_codec::want_recovery(false);
@@ -1793,8 +1939,13 @@ fn session_with(
     let mut preset_step: Option<crate::preset::Step> = None;
     let mut preset_encoder = String::new();
     let mut preset_steps: Vec<String> = Vec::new();
+    let encoder_start = Instant::now();
     let mut encoder = ScreenEncoder::new(&device, &context, screen, fps, options.fps.is_some())
         .map_err(|e| format!("encoder: {}", describe(e)))?;
+    lines.push(format!(
+        "session startup: encoder opened in {} ms",
+        encoder_start.elapsed().as_millis()
+    ));
     let config = encoder.config().clone();
     lines.push(format!(
         "screen {}x{} at {:.0} Hz on {}",
@@ -1846,7 +1997,6 @@ fn session_with(
     let mut touch_mouse = queqiao_input::TouchAsMouse::new();
     let mut secure_touches = 0u32;
     let mut gamepads = queqiao_input::Gamepads::new();
-    let mut gamepad_errors: u32 = 0;
     let gamepads_here = queqiao_input::Gamepads::available();
     // The viewer's Caps Lock, followed here (Message::CapsLock).
     let mut caps_lock = CapsLockFollow::default();
@@ -1863,6 +2013,10 @@ fn session_with(
     let mut trial = ChangeTrial::<Setup>::default();
     let mut last_good: Option<Setup> = None;
     let mut viewer_hevc = 0u8;
+    #[cfg(windows)]
+    let mut hdr_offer: Option<(bool, Command)> = None;
+    let mut automatic_video = true;
+    let mut video_clock = VideoClock::default();
     macro_rules! setup_now {
         () => {
             Setup {
@@ -1882,11 +2036,38 @@ fn session_with(
     } else {
         Addresses::All
     };
-    // From here on the viewer hears of a failure through the connection (or its own end of it), not from session().
-    connection.connecting = true;
-    let peer: &Peer = connection
-        .peer
-        .insert(Peer::start_with(Role::Agent, signal, addresses).map_err(|e| e.to_string())?);
+    let peer: &Peer = connection.peer.insert(
+        Peer::start_with(Role::Agent, signal, addresses).map_err(|e| {
+            format!(
+                "connection negotiation after {} ms: {e}",
+                started.elapsed().as_millis()
+            )
+        })?,
+    );
+    let mut gamepad_errors = 0u32;
+    let mut gamepad_error = |index: u8,
+                             error: String,
+                             stats: &mut Stats,
+                             lines: &mut Vec<String>| {
+        stats.inject_failures += 1;
+        gamepad_errors = gamepad_errors.saturating_add(1);
+        #[cfg(target_os = "macos")]
+        if gamepad_errors == 1 {
+            let notice = queqiao_core::text::tr(
+                "OpenJoystickDriver could not deliver gamepad input. Open it on the Mac, check virtual gamepad output and reconnect.",
+            );
+            peer.send_data(Message::Notice(notice.to_owned()).encode());
+        }
+        if gamepad_errors <= GAMEPAD_ERROR_LINES {
+            lines.push(format!("game controller {}: {error}", index + 1));
+        }
+        stats.last_inject_error = error;
+    };
+    lines.push(format!(
+        "session startup: connection negotiated in {} ms ({} ms since startup)",
+        started.elapsed().as_millis(),
+        startup.elapsed().as_millis()
+    ));
     // Dropped before the peer (Connection): the viewer hears of the end at once, an end by an error too (with its
     // reason, from `session`).
     let leave = connection.leave.insert(LeaveOnDrop {
@@ -1968,7 +2149,12 @@ fn session_with(
     let mut quality_factor = 1.0f64;
     // A bitrate ceiling the viewer typed in (bit/s), instead of the preset's share of the size-based one.
     let mut custom_bitrate: Option<u32> = None;
-    let mut max_bitrate = size_bitrate;
+    let mut max_bitrate = picture_ceiling(
+        size_bitrate,
+        encoder.format(),
+        quality_factor,
+        custom_bitrate,
+    );
     let mut last_estimate = start_bitrate();
     // The last keyframe's size: a still-screen refresh waits until the link carries one quickly (see below).
     let mut last_keyframe_bytes = 0usize;
@@ -1989,6 +2175,7 @@ fn session_with(
                 queqiao_transport::start_bitrate(),
                 max_bitrate,
             );
+            last_desired = rate_fit.limited(last_desired);
             peer.set_bitrate_range(u64::from(MIN_BITRATE), last_desired);
         }};
     }
@@ -2160,8 +2347,7 @@ fn session_with(
                 peer.send_data(Message::Notice(notice).encode());
             }
             size_bitrate = encoder.config().bitrate;
-            max_bitrate = custom_bitrate
-                .unwrap_or(((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE));
+            max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
             set_range!();
             let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
             force_keyframe = true;
@@ -2185,21 +2371,39 @@ fn session_with(
     // The capture opened again at screen `index` (Super Screen on or off: the screens change under it), trying while
     // Windows settles.
     macro_rules! reopen {
-        ($index:expr, $why:expr) => {{
+        ($index:expr, $why:expr) => {
+            reopen!($index, $why, false)
+        };
+        ($index:expr, $why:expr, $allow_h264:expr) => {{
             drop(duplicator.take());
             let mut reopened = Err(String::new());
+            let mut compatible = false;
             for _ in 0..25 {
+                let (codec, format) = if compatible {
+                    (queqiao_core::protocol::VideoCodec::H264, EncodeFormat::H264)
+                } else {
+                    (encoder.codec(), encoder.format())
+                };
                 reopened = open_screen(
                     $index,
                     fps,
                     options.fps.is_some(),
                     resolution_limit,
-                    encoder.codec(),
-                    encoder.format(),
+                    codec,
+                    format,
                 )
                 .map_err(|e| e.to_string());
                 if reopened.is_ok() {
                     break;
+                }
+                if $allow_h264
+                    && automatic_video
+                    && encoder.codec() != queqiao_core::protocol::VideoCodec::H264
+                    && reopened
+                        .as_ref()
+                        .is_err_and(|reason| reason.starts_with("encoder:"))
+                {
+                    compatible = true;
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -2226,6 +2430,19 @@ fn session_with(
     // go when the session ends (with Super Screen's, leave_super_screen) or when Super Screen comes on.
     #[cfg(windows)]
     let mut added_screens: Vec<(u32, queqiao_vdisplay::MonitorInfo)> = Vec::new();
+    macro_rules! restore_screen {
+        ($before:expr) => {{
+            #[cfg(windows)]
+            let result = restore_ordinary_screen(links, $before, stand_in, lines);
+            #[cfg(not(windows))]
+            let result: Result<usize, String> = {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::super_screen::leave(lines);
+                Ok($before)
+            };
+            result
+        }};
+    }
     // More screens shown at once, each in a window of its own on the viewer's side, on video tracks of their own
     // (streams.rs; Command::StreamScreen). They end with the session or when Super Screen comes on.
     let mut streams = crate::streams::Streams::new();
@@ -2424,6 +2641,10 @@ fn session_with(
         // the session: a device taken out of the account is logged out.
         if trust_checked.elapsed() >= Duration::from_secs(1) {
             trust_checked = Instant::now();
+            #[cfg(target_os = "macos")]
+            while let Some((index, error)) = gamepads.take_failure() {
+                gamepad_error(index, error, &mut stats, lines);
+            }
             if !signal.peer_trusted() {
                 closed = Some(
                     "the viewer's device is no longer on this account, or this PC's login ended"
@@ -2438,6 +2659,9 @@ fn session_with(
         // this session from its device list ("Disconnect").
         if interruptions_checked.elapsed() >= Duration::from_millis(250) {
             interruptions_checked = Instant::now();
+            if let (Some(help), Some(account)) = (help.as_deref_mut(), signal.account()) {
+                help.during_session(account, ui, options, lines);
+            }
             while let Some(interruption) = signal.interruption() {
                 match interruption {
                     Interruption::Ended { by } => {
@@ -2537,31 +2761,35 @@ fn session_with(
                 | PresenceEvent::TakeOver(_)
                 | PresenceEvent::SendFiles(_)
                 | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::Watch(_)
+                | PresenceEvent::OpenPortMapping(_)
+                | PresenceEvent::RestartDevice(_)
+                | PresenceEvent::ShutDownDevice(_)
                 | PresenceEvent::HelpSomeone { .. })
                     if !helper =>
                 {
                     crate::account::open_viewer_for(&event, lines);
                 }
-                // Rename only sends a word to the server: at once too (the user, the same day: "I changed the Mac's
-                // device name under Settings → Account, but Queqiao still shows the old name"), the list the server
-                // sends then shown meanwhile (Account::on_devices_during_session). Held as before where the account's
-                // connection changed under the session.
-                PresenceEvent::RenameDevice { device_id, name } if !helper && server.is_some() => {
-                    let (messenger, this) = server.as_ref().expect("checked above");
-                    let device = if device_id.is_empty() {
-                        this.clone()
-                    } else {
-                        device_id.clone()
-                    };
-                    let message = queqiao_core::account::ClientMessage::RenameDevice {
-                        device_id: device.clone(),
-                        name: name.clone(),
-                    };
-                    if messenger.send(message) {
-                        lines.push(format!("main window: {device} renamed (during the session)"));
-                    } else {
-                        deferred.push(PresenceEvent::RenameDevice { device_id, name });
+                event @ (PresenceEvent::OpenHelp | PresenceEvent::HelpNewCode | PresenceEvent::NewHelpId | PresenceEvent::HelpClose)
+                    if !helper || event == PresenceEvent::HelpClose => {
+                    if let Some(offer) = help.as_deref_mut() {
+                        let account = signal.account().filter(|a| a.online());
+                        offer.button(event, account.as_deref(), queqiao_display::AccountState::Offline, ui, lines);
                     }
+                }
+                PresenceEvent::RenameDevice { device_id, name } if !helper => {
+                    if let Some(account) = signal.account().filter(|a| a.online()) {
+                        let id = if device_id.is_empty() { &account.device_id } else { &device_id };
+                        let message = queqiao_account::ClientMessage::RenameDevice {
+                            device_id: id.clone(),
+                            name: name.clone(),
+                        };
+                        if account.messenger().send(message) {
+                            lines.push(format!("main window: {id} renamed (during the session)"));
+                            continue;
+                        }
+                    }
+                    deferred.push(PresenceEvent::RenameDevice { device_id, name });
                 }
                 // The main window's account and device actions, chosen while someone of another account controls the
                 // mouse (the security check of 2026-12-02: queued, they ran once the session ended, as the owner:
@@ -2572,9 +2800,19 @@ fn session_with(
                 | PresenceEvent::EndControl(_)
                 | PresenceEvent::SendFiles(_)
                 | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::Watch(_)
+                | PresenceEvent::OpenPortMapping(_)
+                | PresenceEvent::RestartDevice(_)
+                | PresenceEvent::ShutDownDevice(_)
                 | PresenceEvent::Wake(_)
                 | PresenceEvent::RemoveDevice(_)
                 | PresenceEvent::RenameDevice { .. }
+                | PresenceEvent::OpenHelp
+                | PresenceEvent::HelpNewCode
+                | PresenceEvent::NewHelpId
+                | PresenceEvent::SetFixedHelpCode(_)
+                | PresenceEvent::SetHelpMode(_)
+                | PresenceEvent::SetHelpFiles(_)
                 | PresenceEvent::CheckPassword { .. }
                 | PresenceEvent::ChangePassword { .. }
                 | PresenceEvent::HelpSomeone { .. }
@@ -2630,6 +2868,17 @@ fn session_with(
         // The viewer's messages waiting now, at most MESSAGES_A_PASS: those that come meanwhile wait for the next pass,
         // so a flood of them never keeps the screen from being taken. The one after each tells whether a pointer move
         // is needed at all (pointer.rs).
+        #[cfg(windows)]
+        if let Some((previous, command)) = &mut hdr_offer {
+            let active = duplicator
+                .as_ref()
+                .and_then(Duplicator::hdr_picture)
+                .is_some();
+            if active != *previous {
+                *previous = active;
+                inbox.push_front(PeerEvent::Data(Message::Command(command.clone()).encode()));
+            }
+        }
         while inbox.len() < MESSAGES_A_PASS
             && let Some(event) = peer.try_event()
         {
@@ -2840,12 +3089,7 @@ fn session_with(
                     }
                     Some(Message::Gamepad { index, state }) => {
                         if let Err(error) = gamepads.state(index, &state) {
-                            stats.inject_failures += 1;
-                            gamepad_errors = gamepad_errors.saturating_add(1);
-                            if gamepad_errors <= GAMEPAD_ERROR_LINES {
-                                lines.push(format!("game controller {}: {error}", index + 1));
-                            }
-                            stats.last_inject_error = error;
+                            gamepad_error(index, error, &mut stats, lines);
                         }
                     }
                     Some(Message::GamepadGone(index)) => gamepads.gone(index),
@@ -2977,6 +3221,7 @@ fn session_with(
                     Some(Message::Command(
                         Command::PrivacyOn
                         | Command::Restart
+                        | Command::ShutDown
                         | Command::RestartQueqiao
                         | Command::CtrlAltDel,
                     )) if helper => {
@@ -3051,13 +3296,17 @@ fn session_with(
                         let frames = picture_rate(asked_fps, screen_fps);
                         interval = Duration::from_secs_f64(1.0 / f64::from(frames));
                         picture_fps = frames;
-                        quality_factor = quality.bitrate_factor();
-                        max_bitrate = custom_bitrate.unwrap_or(
-                            ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
-                        );
-                        set_range!();
-                        let target = rate_fit.target(last_estimate, max_bitrate);
-                        let changed = encoder.set_bitrate(target).is_ok();
+                        queqiao_codec::want_nvenc_frame_rate(frames);
+                        // A pacing change keeps the active encoder and its reference chain. Some
+                        // backends restart even for a bitrate write, so only write on a quality change.
+                        let mut changed = true;
+                        if quality.bitrate_factor() != quality_factor {
+                            quality_factor = quality.bitrate_factor();
+                            max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
+                            set_range!();
+                            let target = rate_fit.target(last_estimate, max_bitrate);
+                            changed = target == encoder.bitrate() || encoder.set_bitrate(target).is_ok();
+                        }
                         let notice = format!(
                             "picture: up to {frames} fps, quality {quality:?}: up to {:.1} Mbit/s{}",
                             f64::from(max_bitrate) / 1e6,
@@ -3112,15 +3361,11 @@ fn session_with(
                         } else {
                             scale.clamp(100, 500)
                         };
+                        let only_scale = super_screen.is_some() && asked_scale > 0 && (info.width, info.height) == (mode.0, mode.1) && super_refresh == mode.2 && !cfg!(target_os = "macos");
+                        let mut ordinary = super_screen.unwrap_or(screen_index);
                         let outcome: Result<Option<(usize, &str)>, String> = if helper {
                             Err("someone helping from another account cannot turn this PC's screens off".into())
-                        } else if super_screen.is_some()
-                            && asked_scale > 0
-                            && (info.width, info.height) == (mode.0, mode.1)
-                            && super_refresh == mode.2
-                            // macOS draws a scale between 100 % and 200 % at another size (super_screen::drawn_at):
-                            // made again for it there, and captured anew.
-                            && !cfg!(target_os = "macos")
+                        } else if only_scale
                         {
                             // On at this size and refresh rate already: only the scale changes (the virtual screen
                             // stays). Another refresh rate (the viewer's frame rate changed) makes it again.
@@ -3137,45 +3382,7 @@ fn session_with(
                             })
                         } else if width == 0 || height == 0 {
                             match super_screen.take() {
-                                Some(before) => {
-                                    #[cfg(windows)]
-                                    let before = {
-                                        leave_super_screen(links);
-                                        // Windows takes a moment to remove the virtual screen and bring this PC's own
-                                        // back: the capture opens again once the screen there is no longer the
-                                        // virtual one's size (or after 4 s, when both are the same size).
-                                        let virtual_size = (info.width, info.height);
-                                        let waited = Instant::now();
-                                        while waited.elapsed() < Duration::from_secs(4) {
-                                            let now = queqiao_capture::screens().ok().and_then(
-                                                |screens| {
-                                                    screens
-                                                        .get(before)
-                                                        .map(|screen| (screen.width, screen.height))
-                                                },
-                                            );
-                                            if now.is_some_and(|size| size != virtual_size)
-                                                || (stand_in && no_screen_on())
-                                            {
-                                                break;
-                                            }
-                                            std::thread::sleep(Duration::from_millis(200));
-                                        }
-                                        // Still no screen of this PC's own on: the virtual one that stood in before
-                                        // Super Screen comes back.
-                                        if stand_in && no_screen_on() {
-                                            stand_in_screen(links, None, lines).unwrap_or(before)
-                                        } else {
-                                            before
-                                        }
-                                    };
-                                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                                    crate::super_screen::leave(lines);
-                                    Ok(Some((
-                                        before,
-                                        "Super Screen off, this PC's own screens back",
-                                    )))
-                                }
+                                Some(before) => restore_screen!(before).map(|index| Some((index, "Super Screen off, this PC's own screens back"))),
                                 None => Ok(None),
                             }
                         } else {
@@ -3212,6 +3419,7 @@ fn session_with(
                                     }
                                 }
                                 let before = super_screen.unwrap_or(screen_index);
+                                ordinary = before;
                                 enter_super_screen(links, mode, scale, lines).map(|index| {
                                     super_screen = Some(before);
                                     super_refresh = mode.2;
@@ -3258,15 +3466,18 @@ fn session_with(
                                 ));
                                 String::new()
                             }
-                            Ok(Some((index, why))) => match reopen!(index, why) {
+                            Ok(Some((index, why))) => match reopen!(index, why, true) {
                                 Ok(()) => {
                                     screen_index = index;
                                     String::new()
                                 }
                                 Err(error) => {
-                                    return Err(format!(
-                                        "the screen cannot be captured after Super Screen changed: {error}"
-                                    ));
+                                    lines.push(format!("{why}: {error}"));
+                                    if error.starts_with("encoder:") {
+                                        queqiao_core::protocol::SUPER_ENCODER_FAILED.into()
+                                    } else {
+                                        queqiao_core::protocol::SUPER_CAPTURE_FAILED.into()
+                                    }
                                 }
                             },
                             Ok(None) => String::new(),
@@ -3276,6 +3487,29 @@ fn session_with(
                                 queqiao_core::text::tr_known(&error)
                             }
                         };
+                        let mut note = note;
+                        if !note.is_empty() && !helper && !only_scale {
+                            super_screen = None;
+                            super_refresh = 0;
+                            let restored = restore_screen!(ordinary).and_then(|index| {
+                                if by_helper {
+                                    if let Some(link) = links.desktop.as_mut() { link.capture(index); }
+                                } else { reopen!(index, "ordinary screen after failed switch", true)?; }
+                                Ok(index)
+                            });
+                            match restored {
+                                Ok(index) => screen_index = index,
+                                Err(error) => {
+                                    lines.push(format!("ordinary screen recovery failed: {error}"));
+                                    note = queqiao_core::protocol::SUPER_RESTORE_FAILED.into();
+                                }
+                            }
+                        }
+                        if !by_helper && !helper {
+                            peer.send_data(Message::SuperScreenVideoFrom(video_clock.next()).encode());
+                            force_keyframe = true;
+                            waiting = Some((0, qpc_now()));
+                        }
                         let size = if super_screen.is_some() {
                             (info.width.min(65535) as u16, info.height.min(65535) as u16)
                         } else {
@@ -3711,10 +3945,7 @@ fn session_with(
                                 encoder = new;
                                 force_keyframe = true;
                                 size_bitrate = encoder.config().bitrate;
-                                max_bitrate = custom_bitrate.unwrap_or(
-                                    ((f64::from(size_bitrate) * quality_factor) as u32)
-                                        .max(MIN_BITRATE),
-                                );
+                                max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
                                 set_range!();
                                 let _ = encoder
                                     .set_bitrate(rate_fit.target(last_estimate, max_bitrate));
@@ -3746,12 +3977,26 @@ fn session_with(
                         // AV1 asked for by name: the GPU's, else the CPU's (SVT-AV1).
                         let can_encode_av1 = encoders.av1 || encoders.av1_software;
                         viewer_hevc = can_decode_hevc;
+                        automatic_video = prefer == CodecPreference::Automatic;
                         // The viewer says it decodes H.265 only where its GPU does (Main at least).
                         let decodes_hevc = can_decode_hevc & hevc::MAIN != 0;
                         // 4:4:4 colour wanted, and both ends do it (H.265; the viewer's GPU decodes it).
                         let both_444 =
                             chroma444 && can_decode_hevc & hevc::CHROMA444 != 0 && encoders.hevc444;
+                        #[cfg(windows)]
+                        let hdr = {
+                            let active = duplicator.as_ref().and_then(Duplicator::hdr_picture).is_some();
+                            let required = hevc::HDR_PQ | hevc::MAIN10;
+                            let requested = can_decode_hevc & required == required;
+                            hdr_offer = requested.then_some((active, Command::VideoCodec {
+                                prefer, can_decode_av1, can_decode_hevc, chroma444, ten_bit, recovery: takes_recovery,
+                            }));
+                            requested && active && encoders.hevc
+                        };
+                        #[cfg(not(windows))]
+                        let hdr = false;
                         let wanted = match prefer {
+                            _ if hdr => VideoCodec::H265,
                             CodecPreference::Av1 if can_decode_av1 && can_encode_av1 => {
                                 VideoCodec::Av1
                             }
@@ -3764,7 +4009,9 @@ fn session_with(
                             ),
                             _ => VideoCodec::H264,
                         };
-                        let format = if wanted == VideoCodec::H265 {
+                        let format = if hdr {
+                            EncodeFormat { codec: queqiao_codec::Codec::H265, ten_bit: true, chroma444: false, hdr: true }
+                        } else if wanted == VideoCodec::H265 {
                             hevc_format(can_decode_hevc, chroma444, ten_bit)
                         } else {
                             EncodeFormat::H264
@@ -3838,23 +4085,29 @@ fn session_with(
                                     )),
                                 }
                             }
+                            // A viewer withdrawing HDR must receive an SDR keyframe even if its preferred codec fails.
+                            if made.is_none() && encoder.format().hdr && !hdr {
+                                let sdr = ScreenEncoder::with_limit(
+                                    &device, &context, screen, fps, options.fps.is_some(), resolution_limit,
+                                ).map_err(describe)?;
+                                made = Some((sdr, EncodeFormat::H264));
+                            }
                             match made {
                                 Some((new, format)) => {
+                                    let actual = new.codec();
                                     trial.start(setup_now!(), Instant::now());
                                     encoder = new;
                                     force_keyframe = true;
+                                    waiting.get_or_insert((0, qpc_now()));
                                     size_bitrate = encoder.config().bitrate;
-                                    max_bitrate = custom_bitrate.unwrap_or(
-                                        ((f64::from(size_bitrate) * quality_factor) as u32)
-                                            .max(MIN_BITRATE),
-                                    );
+                                    max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
                                     set_range!();
                                     let _ = encoder
                                         .set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                                     lines.push(format!(
                                         "{} ms: the encoder for {} took {} ms to make",
                                         started.elapsed().as_millis(),
-                                        picture_name(wanted, format),
+                                        picture_name(actual, format),
                                         making.elapsed().as_millis()
                                     ));
                                     for line in &refused {
@@ -3862,7 +4115,7 @@ fn session_with(
                                     }
                                     let mut notice = format!(
                                         "picture: {} ({})",
-                                        picture_name(wanted, format),
+                                        picture_name(actual, format),
                                         encoder.encoder().name()
                                     );
                                     if !failed_earlier.is_empty() {
@@ -3888,6 +4141,9 @@ fn session_with(
                         }
                         if prefer == CodecPreference::H265 && wanted != VideoCodec::H265 {
                             notice.push_str(" (H.265 asked for, but the viewer cannot decode it)");
+                        }
+                        if can_decode_hevc & hevc::HDR_PQ != 0 && !encoder.format().hdr {
+                            notice.push_str(" · SDR (HDR unavailable on the captured display or encoder)");
                         }
                         codec_awaited = false;
                         lines.push(format!("command from the viewer: {notice}"));
@@ -4046,9 +4302,7 @@ fn session_with(
                             );
                         }
                         size_bitrate = encoder.config().bitrate;
-                        max_bitrate = custom_bitrate.unwrap_or(
-                            ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
-                        );
+                        max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
                         set_range!();
                         let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
                         // The screen's first picture goes at once.
@@ -4078,9 +4332,7 @@ fn session_with(
                     Some(Message::Command(Command::MaxBitrate(kbit))) => {
                         // 0.5 to 200 Mbit/s; 0 goes back to the preset.
                         custom_bitrate = (kbit > 0).then(|| kbit.clamp(500, 200_000) * 1000);
-                        max_bitrate = custom_bitrate.unwrap_or(
-                            ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
-                        );
+                        max_bitrate = picture_ceiling(size_bitrate, encoder.format(), quality_factor, custom_bitrate);
                         set_range!();
                         let changed = encoder
                             .set_bitrate(rate_fit.target(last_estimate, max_bitrate))
@@ -4200,11 +4452,8 @@ fn session_with(
                     Some(Message::ClipboardText(_)) if gate.closed() => {}
                     Some(Message::ClipboardText(text)) => {
                         clipboard_stats.received(&text);
-                        if let Some(clipboard) = &clipboard
-                            && clipboard_stats.last_in.as_ref() != Some(&text)
-                        {
-                            clipboard.set_text(text.clone());
-                            clipboard_stats.last_in = Some(text);
+                        if let Some(clipboard) = &clipboard {
+                            clipboard.set_text(text);
                         }
                     }
                     _ => {}
@@ -4224,13 +4473,16 @@ fn session_with(
                 // The viewer reports the path (the agent would count each session twice).
                 PeerEvent::PathReport(_) => {}
                 PeerEvent::Path(path) => {
+                    rate_fit.delivery = Default::default();
+                    peer.set_delivery_limit(None);
+                    set_range!();
                     lines.push(format!(
                         "path after {} ms: {path}",
                         started.elapsed().as_millis()
                     ));
-                    // Another path (an ICE restart): str0m's estimator made anew, from what the estimate was before
-                    // the switch (estimate.rs).
-                    if let Some(start) = estimate_guard.path_changed(Instant::now()) {
+                    if let Some(start) = estimate_guard.path_changed(last_estimate) {
+                        hold = crate::hold::Hold::new(Instant::now());
+                        motion = Default::default();
                         if estimate_guard.path_restarts <= 20 {
                             lines.push(format!(
                                 "{} ms: the path changed: the estimate starts again from {:.1} Mbit/s (its delay trend made anew)",
@@ -4238,40 +4490,67 @@ fn session_with(
                                 start as f64 / 1e6
                             ));
                         }
-                        peer.reset_bitrate(start);
+                        peer.reset_bitrate(rate_fit.limited(start));
                         last_estimate = start;
+                        let target = rate_fit.target(start, max_bitrate);
+                        if target != encoder.bitrate() && encoder.set_bitrate(target).is_ok() {
+                            bitrate_changes += 1;
+                            last_bitrate_change = Some(Instant::now());
+                        }
+                        set_range!();
                     }
                 }
                 PeerEvent::Note(note) => {
                     lines.push(format!("{} ms: {note}", started.elapsed().as_millis()))
                 }
-                PeerEvent::Bitrate(estimate) => {
-                    // Fallen to under half right after a change of path (the old path's packets still reported):
-                    // started again once more (estimate.rs).
-                    let after_path = estimate_guard.after_path(Instant::now(), estimate);
-                    if let Some(start) = after_path {
-                        if estimate_guard.path_restarts <= 20 {
-                            lines.push(format!(
-                                "{} ms: the estimate fell to {:.1} Mbit/s right after the path changed: started again from {:.1}",
-                                started.elapsed().as_millis(),
-                                estimate as f64 / 1e6,
-                                start as f64 / 1e6
-                            ));
+                // Ignore in-flight feedback from the old path while ICE finds a new one.
+                PeerEvent::Delivery(_) if restarter.busy() => {}
+                PeerEvent::Delivery(sample) => {
+                    estimate_guard.receiver_loss(sample.at, sample.loss_fraction());
+                    let previous = rate_fit.delivery.limit;
+                    let budget = rate_fit.effective(encoder.bitrate());
+                    let ceiling = capacity_for_picture(max_bitrate).max(queqiao_transport::start_bitrate());
+                    let report = rate_fit.delivery.sample(sample, budget, rate_fit.share, ceiling);
+                    if rate_fit.delivery.limit != previous {
+                        let limit = rate_fit.delivery.limit;
+                        peer.set_delivery_limit(limit);
+                        if let Some(cap) = limit.filter(|cap| previous.is_none_or(|old| *cap < old)) {
+                            if previous.is_none_or(|old| cap < old * 3 / 4) {
+                                lines.push(format!(
+                                    "{} ms: receiver feedback limited media and repair to {:.1} Mbit/s",
+                                    started.elapsed().as_millis(), cap as f64 / 1e6
+                                ));
+                            }
+                            last_estimate = last_estimate.min(cap);
+                            peer.reset_bitrate(last_estimate);
                         }
-                        peer.reset_bitrate(start);
+                        set_range!();
+                        let target = rate_fit.target(last_estimate, max_bitrate);
+                        if target != encoder.bitrate() && encoder.set_bitrate(target).is_ok() {
+                            last_bitrate_change = Some(Instant::now());
+                            bitrate_changes += 1;
+                        }
                     }
+                    if let Some((kbps, constrained)) = report
+                        && let Some(relay) = sample.relay
+                        && peer.path_via() == Some(queqiao_transport::PathVia::Relay(relay))
+                        && !restarter.busy()
+                        && signal.report_relay_quality(relay, kbps, constrained)
+                        && constrained
+                    {
+                        peer.send_data(Message::RecheckRelay(relay).encode());
+                    }
+                }
+                PeerEvent::Bitrate(estimate) => {
                     // Fallen to a fraction while little was sent (str0m's cut from what was acknowledged, on a
                     // still screen): started again from most of what it was (estimate.rs).
-                    let estimate = match after_path.or_else(|| {
-                        estimate_guard.estimate(
-                            Instant::now(),
-                            estimate,
-                            // What every screen's encoder sends together (each has the picture's share).
-                            (f64::from(encoder.bitrate()) / rate_fit.share) as u32,
-                            peer.video_backlog(),
-                        )
-                    }) {
-                        Some(restart) if after_path.is_some() => restart,
+                    let estimate = match estimate_guard.estimate(
+                        Instant::now(),
+                        estimate,
+                        // What every screen's encoder sends together (each has the picture's share).
+                        (f64::from(encoder.bitrate()) / rate_fit.share) as u32,
+                        peer.video_backlog(),
+                    ) {
                         Some(restart) => {
                             if estimate_guard.restarts <= 20 {
                                 lines.push(format!(
@@ -4281,7 +4560,7 @@ fn session_with(
                                     restart as f64 / 1e6
                                 ));
                             }
-                            peer.reset_bitrate(restart);
+                            peer.reset_bitrate(rate_fit.limited(restart));
                             restart
                         }
                         // Fallen to a fraction of what went out, with the round trip steady and moderate loss: random
@@ -4301,7 +4580,7 @@ fn session_with(
                                         restart as f64 / 1e6
                                     ));
                                 }
-                                peer.reset_bitrate(restart);
+                                peer.reset_bitrate(rate_fit.limited(restart));
                                 restart
                             }
                             None => estimate,
@@ -4331,7 +4610,7 @@ fn session_with(
                             queqiao_transport::start_bitrate(),
                             max_bitrate,
                         );
-                        if desired.abs_diff(last_desired) > last_desired / 10 {
+                        if rate_fit.limited(desired).abs_diff(last_desired) > last_desired / 10 {
                             set_range!();
                         }
                     }
@@ -4436,7 +4715,7 @@ fn session_with(
                         microphone_packets += 1;
                     }
                 }
-                PeerEvent::Video { .. } | PeerEvent::TrackVideo { .. } => {}
+                PeerEvent::PictureStalled | PeerEvent::Video { .. } | PeerEvent::TrackVideo { .. } => {}
             }
             watch.event_done(event_started);
         }
@@ -4539,10 +4818,7 @@ fn session_with(
             let _ = clipboard.as_ref().and_then(Clipboard::changed);
         } else if let Some(opened) = channel_open_at {
             match clipboard.as_ref().and_then(Clipboard::changed) {
-                Some(ClipContent::Text(text))
-                    if clipboard_stats.last_in.as_ref() != Some(&text)
-                        && text.len() <= MAX_CLIPBOARD_TEXT =>
-                {
+                Some(ClipContent::Text(text)) if text.len() <= MAX_CLIPBOARD_TEXT => {
                     peer.send_data(Message::ClipboardText(text).encode());
                     clipboard_stats.sent += 1;
                 }
@@ -4584,7 +4860,7 @@ fn session_with(
         watch.mark("files, clipboard, command lines, sound, the channel's first seconds");
         // The screens in windows of their own: the estimate for their share; a track whose screen went (or could not
         // be captured) is told to the viewer, which puts that screen back as a tab of the session window.
-        streams.update(last_estimate, max_bitrate, gate.closed());
+        streams.update(rate_fit.limited(last_estimate), max_bitrate, gate.closed());
         // The picture's choices changed (frame rate, size, codec, colour): the screens' threads take them too.
         if streams.count() == 0 {
             streams_style = None;
@@ -4641,6 +4917,7 @@ fn session_with(
         let due = last_encode.map_or(now, |last| last + interval);
         // No frame is made while the send queue is full, nor before the first picture can be made right (narrow.rs).
         let backlog = peer.video_backlog();
+        rate_fit.delivery.queue(backlog);
         // A start again of the estimate shortly before, and the video now waits long in the send queue (beyond what the
         // keyframe being sent takes there at this estimate), or the loss grew: the link really narrowed. Back to what
         // str0m had found, the encoder at once too (estimate.rs).
@@ -4664,7 +4941,7 @@ fn session_with(
                 peer.video_loss_out().unwrap_or(0.0) * 100.0,
                 fallen as f64 / 1e6
             ));
-            peer.reset_bitrate(fallen);
+            peer.reset_bitrate(rate_fit.limited(fallen));
             last_estimate = fallen;
             let target = rate_fit.target(fallen, max_bitrate);
             if target < encoder.bitrate() && encoder.set_bitrate(target).is_ok() {
@@ -4688,6 +4965,17 @@ fn session_with(
             5
         };
         let fixed = options.fps.is_some();
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(capture) = duplicator.as_mut()
+                && let Err(error) = capture.set_frame_rate(picture_fps)
+            {
+                lines.push(format!("capture frame rate: {}", describe(error)));
+            }
+            if let Err(error) = encoder.set_frame_rate(picture_fps) {
+                lines.push(format!("encoder frame rate: {}", describe(error)));
+            }
+        }
         // The pointer: its shape when it changed (the viewer's cursor takes it), and when it hides or shows. A screen
         // shown on a track of its own tells it too while the pointer is there (streams.rs).
         if let Some(own) = duplicator.as_mut() {
@@ -5044,14 +5332,11 @@ fn session_with(
         // REFRESH_KEYFRAME_TIME: on a narrow link (LTE at its start: 0.3-0.8 Mbit/s) a 90-160 kB keyframe held every
         // later frame behind it for 1.4-2.2 s, the freezes of 2026-11-28. It waits (not dropped) until the estimate
         // has come back up.
-        let refresh_affordable = last_keyframe_bytes == 0
-            || (last_keyframe_bytes as u64 * 8 * 1000) / last_estimate.max(1)
-                <= REFRESH_KEYFRAME_TIME.as_millis() as u64;
         if connected_after.is_some()
             && waiting.is_none()
             && !gate.closed()
             && !paused
-            && refresh_affordable
+            && refresh_affordable(last_keyframe_bytes, last_estimate)
             && refresh.due(
                 Instant::now(),
                 motion.still(Instant::now(), rate_fit.effective(encoder.bitrate())),
@@ -5191,7 +5476,8 @@ fn session_with(
                 && stats.sent > 0
                 && !crate::narrow::bitrate_change_restarts(encoder.encoder().name())
             {
-                crate::narrow::keyframe_bitrate(keyframe_weight, bitrate, last_estimate)
+                let capacity = rate_fit.limited(last_estimate);
+                crate::narrow::keyframe_bitrate(keyframe_weight, bitrate, capacity)
                     .filter(|lighter| encoder.set_bitrate(*lighter).is_ok())
             } else {
                 None
@@ -5200,7 +5486,7 @@ fn session_with(
             let encoded = if crate::fallback::forced_failure(setup_now!()) {
                 Err("failed by the test switch encode_fail".to_string())
             } else {
-                encoder.encode(&latest, force_keyframe).map_err(describe)
+                encode_screen(&mut encoder, duplicator.as_ref(), &latest, force_keyframe)
             };
             let frames = match encoded {
                 Ok(frames) => {
@@ -5248,7 +5534,7 @@ fn session_with(
                             if crate::fallback::forced_failure(made) {
                                 return Err("failed by the test switch encode_fail".to_string());
                             }
-                            let frames = new.encode(&latest, true).map_err(describe)?;
+                            let frames = encode_screen(&mut new, duplicator.as_ref(), &latest, true)?;
                             Ok((new, frames))
                         });
                         match tried {
@@ -5282,8 +5568,11 @@ fn session_with(
                         crate::fallback::note_failed(failed, &why);
                     }
                     size_bitrate = encoder.config().bitrate;
-                    max_bitrate = custom_bitrate.unwrap_or(
-                        ((f64::from(size_bitrate) * quality_factor) as u32).max(MIN_BITRATE),
+                    max_bitrate = picture_ceiling(
+                        size_bitrate,
+                        encoder.format(),
+                        quality_factor,
+                        custom_bitrate,
                     );
                     set_range!();
                     let _ = encoder.set_bitrate(rate_fit.target(last_estimate, max_bitrate));
@@ -5365,6 +5654,7 @@ fn session_with(
             let keyframe_sent = frames.iter().any(|frame| frame.keyframe);
             let changed = screen_time != 0 && !keyframe_sent;
             if changed {
+                rate_fit.delivery.frame(bytes);
                 motion.record(Instant::now(), bytes);
             }
             // NVIDIA's preset (preset.rs): a changed frame's encode time counts (not a keyframe's, nor the still
@@ -5405,7 +5695,7 @@ fn session_with(
             if changed && motion.moving(Instant::now(), budget_bitrate) {
                 refresh.changed(Instant::now());
                 if let Some(carried) = hold.changed(Instant::now(), last_estimate) {
-                    peer.reset_bitrate(carried);
+                    peer.reset_bitrate(rate_fit.limited(carried));
                     last_estimate = carried;
                     let target = rate_fit.target(carried, max_bitrate);
                     if target != encoder.bitrate() && encoder.set_bitrate(target).is_ok() {
@@ -5415,7 +5705,7 @@ fn session_with(
                 }
             }
             for frame in frames {
-                let time_90khz = (frame.time.max(0) as u64) * 9 / 1000;
+                let time_90khz = video_clock.stamp((frame.time.max(0) as u64) * 9 / 1000);
                 stats.sent += 1;
                 rate_fit.frame(Instant::now());
                 stats.bytes += frame.data.len();
@@ -5984,6 +6274,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn screen_reopen_does_not_reuse_a_previous_picture_timestamp() {
+        let mut clock = VideoClock::default();
+        assert_eq!(clock.stamp(0), 0);
+        assert_eq!(clock.stamp(1500), 1500);
+        let boundary = clock.next();
+        assert_eq!(clock.stamp(0), boundary);
+        assert_eq!(clock.stamp(1500), boundary + 1500);
+    }
+
+    #[test]
+    fn full_chroma_has_motion_headroom_and_still_yields_to_a_narrow_link() {
+        let base = 17_122_560;
+        let full = queqiao_codec::EncodeFormat::from_name("hevc444").unwrap();
+        let smooth = picture_ceiling(base, full, 0.5, None);
+        let balanced = picture_ceiling(base, full, 1.0, None);
+        assert_eq!(smooth, base / 2);
+        assert_eq!(balanced, base * 2);
+        assert_eq!(
+            picture_ceiling(base, queqiao_codec::EncodeFormat::H264, 1.0, None),
+            base
+        );
+        assert_eq!(picture_ceiling(base, full, 2.0, Some(8_000_000)), 8_000_000);
+        assert_eq!(
+            adapted_bitrate(capacity_for_picture(balanced), balanced),
+            balanced
+        );
+        assert_eq!(adapted_bitrate(8_000_000, balanced), 6_800_000);
+    }
+
+    #[test]
     fn a_picture_size_on_trial_goes_back_to_the_last_one_that_encoded() {
         let t0 = Instant::now();
         let mut trial = ChangeTrial::<Option<(u32, u32)>>::default();
@@ -6026,7 +6346,8 @@ mod tests {
         // 0: all the screen shows, at most 240.
         assert_eq!(picture_rate(0, screen_rate(239.76)), 240);
         assert_eq!(picture_rate(0, screen_rate(360.0)), 240);
-        assert_eq!(picture_rate(0, screen_rate(0.0)), 1);
+        assert_eq!(picture_rate(120, screen_rate(0.0)), 120);
+        assert_eq!(screen_rate(0.0).min(60), 60);
     }
 
     #[test]
@@ -6106,6 +6427,7 @@ mod tests {
             codec: queqiao_codec::Codec::H265,
             chroma444,
             ten_bit,
+            hdr: false,
         };
         let all = hevc::MAIN | hevc::MAIN10 | hevc::CHROMA444 | hevc::CHROMA444_10;
         // 4:4:4 10-bit: then 4:4:4 at 8 bits, 4:2:0 10-bit, 4:2:0.

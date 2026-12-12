@@ -24,6 +24,7 @@ object Core {
      * small. [info]: codec (0 H.264, 1 AV1, 2 H.265), after a loss (0/1), time in 90 kHz units.
      */
     @JvmStatic external fun nextFrame(handle: Long, timeoutMs: Int, out: ByteBuffer, info: LongArray): Int
+    @JvmStatic external fun videoDecoded(handle: Long, micros: Int, delayed: Boolean)
 
     /** The next Opus packet into [out]: as [nextFrame]; time[0] in 48 kHz units. */
     @JvmStatic external fun nextAudio(handle: Long, timeoutMs: Int, out: ByteBuffer, time: LongArray): Int

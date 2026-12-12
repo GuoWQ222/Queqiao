@@ -591,6 +591,9 @@ fn play_thread(
             Ok(stream) => stream,
             Err(error) => {
                 let _ = notes.send(format!("sound: not played ({error}); trying again"));
+                // Packets from before a speaker became available are no longer timely.
+                waiting.clear();
+                for _ in incoming.try_iter() {}
                 sleep_unless(stop, Duration::from_secs(2));
                 continue;
             }
@@ -601,9 +604,22 @@ fn play_thread(
         }
         // Sound starts again from the first packet on a new device.
         let mut next: Option<u64> = None;
+        #[cfg(windows)]
+        let mut default_checked = Instant::now();
         'device: loop {
             if stop.load(Ordering::Relaxed) {
                 return;
+            }
+            // A WASAPI client can remain valid after Windows chooses a different output.
+            // A named device is intentional, including the agent's microphone injection.
+            #[cfg(windows)]
+            if device.is_none() && default_checked.elapsed() >= Duration::from_secs(1) {
+                default_checked = Instant::now();
+                if !stream.is_default() {
+                    let _ = notes
+                        .send("sound: Windows changed the default output; opening again".into());
+                    break 'device;
+                }
             }
             for (packet, time) in incoming.try_iter() {
                 let arrived = arrival(next, time, &mut behind);

@@ -221,12 +221,24 @@ sees (`--permission-probe`).
 Not tested there: the login window (the runner's account signs in by itself), the lock screen, Intel
 Macs (the x86_64 build is only built), real sound devices, macOS before 15.
 
+## Play a remote controller on the Mac
+
+Queqiao uses the signed OpenJoystickDriver app to publish up to four virtual Xbox controllers. On macOS 13 or later
+(Intel or Apple silicon), get the notarized DMG from the [OpenJoystickDriver releases](https://gitlab.com/xte/openjoystickdriver/OpenJoystickDriver/-/releases),
+put OpenJoystickDriver 0.7.1 or later in `/Applications`, open it, complete its setup and enable virtual gamepad output.
+Reconnect the viewer. A button or stick movement on the viewer creates a controller on the Mac. Disconnecting the
+controller or closing the session removes it. Rumble is not forwarded. The iPad session's Peripherals page shows
+whether the Mac can accept controllers and links to the driver when setup is needed.
+
+On a Mac with the driver running, `cargo run -p queqiao-input --example gamepad_probe` creates a controller through
+Queqiao and reads its buttons, sticks, trigger, release and removal through Apple's GameController framework.
+The last line is `GAMEPAD_PASS` when all checks succeed.
+
+The host uses OpenJoystickDriver's bundled `ojd` command-line interface. The app holds the virtual HID entitlement.
+Queqiao needs neither an extra command-line tool symlink nor a change to macOS security settings.
+
 ## What only a real Mac or Apple can settle
 
-- A virtual game controller on a controlled Mac needs an Apple-granted entitlement
-  (`com.apple.developer.hid.virtual.device`, for IOHIDUserDevice) or a DriverKit extension approved as a system
-  extension; neither can be made with an ad hoc or self-made signature. Until then the agent says it plays no
-  controllers (`Message::InputKinds`) and viewers send none.
 - The lock screen (above): shown and typed into on macOS 27 (2026-12-06); macOS 13 and earlier (CGDisplayStream while
   locked) not yet. The CI runners cannot try it (their account never locks): `LOCK_TEST=1` is for a Mac someone
   unlocks afterwards.

@@ -102,6 +102,9 @@ pub struct RelayStatus {
     pub seen_s: f64,
     /// Handed out now.
     pub available: bool,
+    /// True only for an authenticated relay that proved its reported failover term.
+    #[serde(default)]
+    pub term_witness: bool,
     /// Its machine (relays before 2026-12-07 send none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
@@ -181,32 +184,31 @@ pub fn alerts(now: &Snapshot, before: &[Snapshot], known_relays: &[String]) -> V
         }
     }
     for relay in &now.relays {
+        let name = queqiao_core::account::relay_public_name(&relay.name);
         if relay.capacity_mbps > 0.0 && relay.rate_mbps >= relay.capacity_mbps * RELAY_BUSY_SHARE {
             alerts.push(format!(
-                "relay {}: over {:.0} % of its {:.0} Mbit/s",
-                relay.name,
+                "relay {name}: over {:.0} % of its {:.0} Mbit/s",
                 RELAY_BUSY_SHARE * 100.0,
                 relay.capacity_mbps
             ));
         }
         if relay.seen_s > RELAY_SILENT_S {
             alerts.push(format!(
-                "relay {}: no report for over {RELAY_SILENT_S:.0} s",
-                relay.name
+                "relay {name}: no report for over {RELAY_SILENT_S:.0} s"
             ));
         }
         if let Some(usage) = &relay.usage
             && low_memory(usage)
         {
             alerts.push(format!(
-                "relay {}: memory low (under {:.0} % free)",
-                relay.name,
+                "relay {name}: memory low (under {:.0} % free)",
                 MEMORY_LOW_SHARE * 100.0
             ));
         }
     }
     for name in known_relays {
         if !now.relays.iter().any(|relay| &relay.name == name) {
+            let name = queqiao_core::account::relay_public_name(name);
             alerts.push(format!("relay {name}: not linked"));
         }
     }
@@ -298,7 +300,7 @@ pub fn describe(snapshot: &Snapshot, now: u64) -> String {
     for relay in &snapshot.relays {
         lines.push(format!(
             "  {} {}: {:.1} of {:.0} Mbit/s, {} allocations, report {:.0} s ago{}; {}",
-            relay.name,
+            queqiao_core::account::relay_public_name(&relay.name),
             relay.address,
             relay.rate_mbps,
             relay.capacity_mbps,
@@ -335,7 +337,9 @@ pub fn describe_history(snapshots: &[Snapshot]) -> String {
         let mut relays: BTreeMap<&str, f64> = BTreeMap::new();
         for snapshot in &snapshots {
             for relay in &snapshot.relays {
-                let rate = relays.entry(&relay.name).or_default();
+                let rate = relays
+                    .entry(queqiao_core::account::relay_public_name(&relay.name))
+                    .or_default();
                 *rate = rate.max(relay.rate_mbps);
             }
         }
@@ -382,6 +386,45 @@ mod tests {
             usage: Some(usage(cpu, 1500.0)),
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn enabling_failover_requires_distinct_recent_term_witnesses() {
+        let folder = std::env::temp_dir().join(format!("qq-failover-ready-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = crate::store::Store::open(&folder.join("test.db")).unwrap();
+        store.set_setting("failover.voters", "a a b c").unwrap();
+        let (_, voters) = store.failover_settings().unwrap();
+        assert_eq!(voters, ["a", "b", "c"]);
+        let mut status = Snapshot {
+            at: crate::failover::unix_now(),
+            relays: voters
+                .iter()
+                .map(|name| RelayStatus {
+                    name: name.clone(),
+                    usage: Some(usage(10.0, 500.0)),
+                    ..RelayStatus::default()
+                })
+                .collect(),
+            ..Snapshot::default()
+        };
+        let ready = |snapshot: &Snapshot| {
+            std::fs::write(
+                folder.join("status.json"),
+                serde_json::to_vec(snapshot).unwrap(),
+            )
+            .unwrap();
+            crate::failover_ready(&folder, &voters).is_ok()
+        };
+        status.relays[0].term_witness = true;
+        assert!(!ready(&status));
+        status.relays[1].term_witness = true;
+        status.relays[1].usage = None;
+        assert!(ready(&status));
+        status.relays[1].seen_s = 30.0;
+        assert!(!ready(&status));
+        drop(store);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

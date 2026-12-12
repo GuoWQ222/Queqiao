@@ -41,6 +41,12 @@ mod main_art;
 #[cfg(windows)]
 mod main_window;
 mod model;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod mapping;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod device_tools;
+#[cfg(windows)]
+mod mapping_window;
 #[cfg(windows)]
 mod overlay;
 mod panel;
@@ -86,11 +92,21 @@ pub use cursor::RemoteCursor;
 #[cfg(windows)]
 pub use file_window::{FileWindow, show_in_folder};
 #[cfg(windows)]
+mod screen_notice;
+#[cfg(windows)]
+pub use screen_notice::ScreenNotice;
+#[cfg(windows)]
 pub use forms::{
     DeviceList, HelpForm, PICK_CLOSED, PasswordAction, PasswordForm, PickList, ask_secret,
     ask_text, confirm, confirm_take_over, copy_text, owner_from_raw, pick_files, popup_menu,
     save_screen_picture, save_window_picture, show_error, show_info,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use desktop::mapping::MappingWindow;
+#[cfg(windows)]
+pub use mapping_window::MappingWindow;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use mapping::{MappingAction, MappingDraft, MappingRow};
 #[cfg(windows)]
 pub use icon::app_icon;
 #[cfg(target_os = "linux")]
@@ -185,3 +201,8 @@ pub use view::{
 #[cfg(windows)]
 pub use window::Window;
 pub use yuv::{Layout, nv12_to_bgra, picture_to_bgra, picture_to_bgra_placed};
+
+#[cfg(target_os = "linux")]
+pub use linux::{PresentGeometry, PresenterTarget};
+#[cfg(target_os = "macos")]
+pub use mac::{PresentGeometry, PresenterTarget};

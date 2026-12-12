@@ -84,6 +84,10 @@ pub(super) enum Action {
     EndControl(String),
     Files(String),
     Terminal(String),
+    PortMapping(String),
+    RestartDevice(String),
+    ShutDownDevice(String),
+    Watch(String),
     Wake(String),
     Remove(String),
     Rename(String),
@@ -613,6 +617,11 @@ impl Presence {
         self.refresh();
     }
 
+    pub fn set_autostart(&mut self, on: bool) {
+        self.menu.autostart = on;
+        self.refresh();
+    }
+
     pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
         self.menu.password_check = check;
         self.refresh();
@@ -721,6 +730,10 @@ impl Presence {
             Action::EndControl(id) => Some(PresenceEvent::EndControl(id)),
             Action::Files(id) => Some(PresenceEvent::SendFiles(id)),
             Action::Terminal(id) => Some(PresenceEvent::OpenCommandLine(id)),
+            Action::Watch(id) => Some(PresenceEvent::Watch(id)),
+            Action::RestartDevice(id) => Some(PresenceEvent::RestartDevice(id)),
+            Action::ShutDownDevice(id) => Some(PresenceEvent::ShutDownDevice(id)),
+            Action::PortMapping(id) => Some(PresenceEvent::OpenPortMapping(id)),
             Action::Wake(id) => Some(PresenceEvent::Wake(id)),
             Action::Rename(id) => {
                 let name = self

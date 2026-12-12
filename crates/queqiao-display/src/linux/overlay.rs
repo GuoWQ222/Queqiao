@@ -36,9 +36,9 @@ struct XPieces {
     bar_atom: u32,
     gc: u32,
     depth: u8,
-    windows: [u32; 3],
-    pictures: [Option<Canvas>; 3],
-    mapped: [bool; 3],
+    windows: [u32; 4],
+    pictures: [Option<Canvas>; 4],
+    mapped: [bool; 4],
     /// The session window's own title bar's height (0 in full screen): the pieces go below it.
     top: i32,
 }
@@ -48,6 +48,7 @@ fn index(which: Which) -> usize {
         Which::Bar => 0,
         Which::Card => 1,
         Which::Tip => 2,
+        Which::Center => 3,
     }
 }
 
@@ -267,6 +268,7 @@ impl SessionOverlay {
                 | EventMask::BUTTON_RELEASE,
             x11rb::NONE,
         )?;
+        let center = make(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE, hand)?;
         let tip = make(EventMask::EXPOSURE, x11rb::NONE)?;
         connection.free_cursor(hand).map_err(x11_error)?;
         // The tip lets the pointer through to the picture.
@@ -295,9 +297,9 @@ impl SessionOverlay {
                 bar_atom,
                 gc,
                 depth,
-                windows: [bar, card, tip],
-                pictures: [None, None, None],
-                mapped: [false; 3],
+                windows: [bar, card, tip, center],
+                pictures: [None, None, None, None],
+                mapped: [false; 4],
                 top: 0,
             },
             size: area,
@@ -415,7 +417,12 @@ impl SessionOverlay {
         let _ = self.x.connection.flush();
     }
 
-    /// The bar's button `id` with a new label and look (the microphone's), drawn again at once.
+    /// Show the viewing controls, or restore the normal bar with None.
+    pub fn set_viewing(&mut self, toolbar:Option<bool>, buttons:Vec<BarButton>) {
+        self.bar.set_viewing(toolbar,buttons);
+        self.tick();
+    }
+
     pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
         let changed = self.bar.set_button(id, label, look);
         if changed {
@@ -447,11 +454,15 @@ impl SessionOverlay {
     }
 
     fn handle(&mut self, event: Event) {
-        let [bar, card, _] = self.x.windows;
+        let [bar, card, _, center] = self.x.windows;
         let owner = self.x.owner;
         match event {
+            Event::ButtonRelease(e) if e.event==center && e.detail==1 => {
+                let (_, (x,y,w,h))=self.bar.piece(Which::Center);
+                self.x.send_from(crate::BAR_MORE,(x+w,y+h));
+            }
             Event::Expose(expose) if expose.count == 0 => {
-                for at in 0..3 {
+                for at in 0..4 {
                     if self.x.windows[at] == expose.window {
                         self.x.put(at);
                     }

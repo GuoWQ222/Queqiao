@@ -164,7 +164,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         let mut running = Vec::new();
         for key in [first, second] {
             let target = wait_for_device(&mut account, key, Duration::from_secs(30))?;
-            let (peer, started, _) = start_peer(
+            let (peer, started, _, mac_keyboard) = start_peer(
                 &mut account,
                 &target,
                 options,
@@ -178,8 +178,8 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
                     options,
                     peer,
                     started,
-                    target.id.clone(),
-                    target.name.clone(),
+                    target.clone(),
+                    mac_keyboard,
                     crate::link::unlinked(),
                     None,
                 ),
@@ -467,9 +467,13 @@ fn device_list(
     // for and when. A click on it again within DIRECT_ONCE connects directly this once; the switch stays on and never
     // gives way by itself (the security check of 2026-11-29, L-3).
     let mut direct_once: Option<(String, Instant)> = None;
+    let mut device_tool = None;
     let test_deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match list.next(15) {
+        // Tools go through the same account checks and single-window claim as Connect.
+        let (target, tool) = device_tool.take().unzip();
+        let action = target.map(ListAction::Connect).or_else(|| list.next(15));
+        match action {
             Some(ListAction::Closed) => break,
             Some(ListAction::More(id)) => {
                 let name = account
@@ -478,11 +482,15 @@ fn device_list(
                     .find(|d| d.id == id)
                     .map_or(id.clone(), |d| d.name.clone());
                 let favourite = notes.get(&id).favourite;
-                let items = [
+                let mut items = vec![
                     (1u16, tr("Rename..."), false),
                     (2, tr("Favourite"), favourite),
                     (3, tr("Remove from the account..."), false),
                 ];
+                if id != account.device_id && account.devices.iter().any(|d| d.id == id && d.controllable) {
+                    items.insert(0, (4, tr("Port mapping"), false));
+                    items.insert(0, (5, tr("Viewing mode"), false));
+                }
                 match popup_menu(list.hwnd(), &items) {
                     Some(1) => {
                         let current = notes.get(&id).remark;
@@ -506,6 +514,8 @@ fn device_list(
                             account.remove_device(&id);
                         }
                     }
+                    Some(4) => device_tool = Some((id, crate::options::Then::PortMapping)),
+                    Some(5) => device_tool = Some((id, crate::options::Then::Watch)),
                     _ => {}
                 }
                 list.set_rows(rows(&account.devices, &account.device_id, &notes));
@@ -562,11 +572,13 @@ fn device_list(
                     // path too, as a person's click does (2026-11-27: it took a session on the list's own thread
                     // instead, so no test ever ran a session through its link, which carries the ICE restarts).
                     Some(target) if target.controllable => 'connect: {
+                        let mut device_options = options.clone();
+                        device_options.then = tool.or(options.then);
                         // One window per device (window_claim.rs): one open already (or still connecting) comes to
                         // the front instead.
                         let Some(claim) = crate::window_claim::claim(
                             &target.id,
-                            crate::window_claim::Ask::Front,
+                            crate::window_claim::Ask::of(device_options.then),
                             lines,
                         ) else {
                             list.set_status(&trf(
@@ -592,7 +604,7 @@ fn device_list(
                             saved.clone()
                         };
                         match start_peer(account, &target, options, Addresses::All, relay, lines) {
-                            Ok((peer, started, session_id)) => {
+                            Ok((peer, started, session_id, mac_keyboard)) => {
                                 list.set_status(&if direct {
                                     trf(
                                         "Connected to {name} directly, this once (“Always through a relay server” stays on).",
@@ -606,11 +618,11 @@ fn device_list(
                                 running.push((
                                     target.name.clone(),
                                     session_thread(
-                                        options,
+                                        &device_options,
                                         peer,
                                         started,
-                                        target.id.clone(),
-                                        target.name.clone(),
+                                        target.clone(),
+                                        mac_keyboard,
                                         signal,
                                         Some(claim),
                                     ),
@@ -925,13 +937,13 @@ fn hello_to(
     target: &Device,
     options: &Options,
     lines: &mut Vec<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool)>, String> {
     let mut take_over = options.take_over;
     loop {
         let id = new_session_id();
         let mut signal = account.session(&target.id, AccountRole::Agent, &id);
         let error = match signal.hello_with("viewer", take_over) {
-            Ok(_) => return Ok(Some(id)),
+            Ok(hello) => return Ok(Some((id, hello.mac_keyboard || target.platform == "macos"))),
             Err(error) => error.0,
         };
         let Some(controller) = busy_controller(&error) else {
@@ -989,21 +1001,25 @@ fn connect_to(
 ) -> Result<bool, String> {
     // This session's window is the device's one on this PC (asks of later clicks come to it).
     let _held = crate::window_claim::hold(claim);
-    let Some(id) = hello_to(account, target, options, lines)? else {
+    let Some((id, mac_keyboard)) = hello_to(account, target, options, lines)? else {
         return Ok(true);
     };
     // Answered: the next viewer of this PC may log in.
     drop(turn);
-    let mut id = id;
+    let (mut id, mut mac_keyboard) = (id, mac_keyboard);
+    let mut session_options = options.clone();
     loop {
         let mut signal = account.session(&target.id, AccountRole::Agent, &id);
         let (began, since) = (queqiao_account::connections::local_now(), Instant::now());
         let result = session(
-            options,
+            &session_options,
             device,
             context,
             &mut signal,
-            &target.name,
+            RemoteDesktop {
+                name: &target.name,
+                mac_keyboard,
+            },
             addresses,
             lines,
         );
@@ -1014,17 +1030,18 @@ fn connect_to(
         // "If the original controller needs to reconnect after a connection failure"). That PC takes it up at once:
         // its session there was this device's own. A device that took over ended it with a word, so this one never
         // comes back by itself. Not for tests, which end with their session.
-        let Some(reason) = crate::session::take_lost() else {
+        let Some(lost) = crate::session::take_lost() else {
             return result;
         };
         if !options.may_ask() {
             return result;
         }
         lines.push(format!(
-            "the connection was lost ({reason}): connecting again"
+            "the connection was lost ({}): connecting again", lost.reason
         ));
+        session_options.then = lost.reopen;
         match reconnect(account, target, options, lines) {
-            Reconnect::Again(again) => id = again,
+            Reconnect::Again(again, keyboard) => (id, mac_keyboard) = (again, keyboard),
             Reconnect::Declined => return result,
             Reconnect::Failed => {
                 queqiao_display::show_error(
@@ -1043,7 +1060,7 @@ fn connect_to(
 /// How a lost session's reconnection went.
 enum Reconnect {
     /// Answered: the new session's id.
-    Again(String),
+    Again(String, bool),
     /// Another device controls it now, and the person let it keep it.
     Declined,
     /// Not answered after RECONNECT_TRIES.
@@ -1062,7 +1079,7 @@ fn reconnect(
         std::thread::sleep(RECONNECT_AFTER * tries);
         lines.push(format!("connecting again, {tries} of {RECONNECT_TRIES}"));
         match hello_to(account, target, options, lines) {
-            Ok(Some(id)) => return Reconnect::Again(id),
+            Ok(Some((id, keyboard))) => return Reconnect::Again(id, keyboard),
             Ok(None) => return Reconnect::Declined,
             Err(error) => lines.push(format!("connecting again failed: {error}")),
         }
@@ -1162,8 +1179,8 @@ fn start_peer(
     addresses: Addresses,
     relay: RelayChoice,
     lines: &mut Vec<String>,
-) -> Result<(Peer, Instant, String), String> {
-    let Some(id) = hello_to(account, target, options, lines)? else {
+) -> Result<(Peer, Instant, String, bool), String> {
+    let Some((id, mac_keyboard)) = hello_to(account, target, options, lines)? else {
         return Err(trf(
             "{device} stays with the device controlling it.",
             &[("device", &target.name)],
@@ -1175,7 +1192,7 @@ fn start_peer(
     // once at the person's click.
     let peer = Peer::start_with_relay(Role::Viewer, &mut signal, addresses, relay)
         .map_err(|e| e.to_string())?;
-    Ok((peer, started, id))
+    Ok((peer, started, id, mac_keyboard))
 }
 
 /// A session on a thread of its own, with a graphics device of its own (several run at once): its outcome and
@@ -1184,8 +1201,8 @@ fn session_thread(
     options: &Options,
     peer: Peer,
     started: Instant,
-    device_id: String,
-    agent: String,
+    target: Device,
+    mac_keyboard: bool,
     mut signal: crate::link::LinkedSignal,
     claim: Option<crate::window_claim::Claim>,
 ) -> std::thread::JoinHandle<(Result<bool, String>, Vec<String>)> {
@@ -1202,13 +1219,16 @@ fn session_thread(
                 &context,
                 peer,
                 started,
-                &agent,
+                RemoteDesktop {
+                    name: &target.name,
+                    mac_keyboard,
+                },
                 &mut signal,
                 &mut lines,
             )
         });
         if result.is_ok() {
-            remember(&device_id, &agent, began, started);
+            remember(&target.id, &target.name, began, started);
         }
         (result, lines)
     })

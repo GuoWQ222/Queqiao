@@ -16,7 +16,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -327,6 +327,9 @@ pub(crate) struct SckStream {
     stream: Retained<SCStream>,
     display: Retained<SCDisplay>,
     configuration: Retained<SCStreamConfiguration>,
+    applied_fps: u32,
+    rate_change: Option<(u32, Answer)>,
+    retry_rate_after: Option<Instant>,
     _output: Retained<CaptureOutput>,
     _queue: DispatchRetained<DispatchQueue>,
     excluded: BTreeSet<u32>,
@@ -356,6 +359,12 @@ impl SckStream {
         let filter = make_filter(&content, &display, excluded);
         let configuration = unsafe { SCStreamConfiguration::new() };
         unsafe {
+            // Keep the compositor responsible for mapping EDR content into our SDR stream.
+            // Older systems only offer SDR and do not implement this selector.
+            if configuration.respondsToSelector(objc2::sel!(setCaptureDynamicRange:)) {
+                configuration
+                    .setCaptureDynamicRange(objc2_screen_capture_kit::SCCaptureDynamicRange::SDR);
+            }
             configuration.setWidth(settings.width as usize);
             configuration.setHeight(settings.height as usize);
             configuration.setMinimumFrameInterval(frame_interval(settings.fps));
@@ -402,6 +411,9 @@ impl SckStream {
             stream,
             display,
             configuration,
+            applied_fps: settings.fps,
+            rate_change: None,
+            retry_rate_after: None,
             _output: output,
             _queue: queue,
             excluded: excluded.clone(),
@@ -410,6 +422,23 @@ impl SckStream {
 
     /// At most `fps` pictures a second from now on (no new stream).
     pub(crate) fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
+        // Completion runs on an Apple queue. Never wait on the input/capture thread,
+        // and submit only the newest target after an outstanding update completes.
+        if let Some((submitted, answer)) = &self.rate_change {
+            match answer.try_recv() {
+                Ok(None) => self.applied_fps = *submitted,
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                _ => {
+                    self.rate_change = None;
+                    self.retry_rate_after = Some(Instant::now() + Duration::from_secs(2));
+                    return Err(Error::new("ScreenCaptureKit could not update the capture rate".into()));
+                }
+            }
+            self.rate_change = None;
+        }
+        if self.applied_fps == fps || self.retry_rate_after.is_some_and(|until| Instant::now() < until) {
+            return Ok(());
+        }
         unsafe {
             self.configuration
                 .setMinimumFrameInterval(frame_interval(fps));
@@ -419,7 +448,8 @@ impl SckStream {
             self.stream
                 .updateConfiguration_completionHandler(&self.configuration, Some(&*handler))
         };
-        wait_for("changing the frame rate", &receiver)
+        self.rate_change = Some((fps, receiver));
+        Ok(())
     }
 
     /// Leaves the windows `excluded` out of the picture from now on (no new stream).

@@ -9,6 +9,19 @@ final class PictureView: UIView {
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
 }
 
+/// UIKit forwards this view's key presses to its superview. Only the superview implements UITextInput.
+private final class HardwareKeyResponder: UIView {
+    override var canBecomeFirstResponder: Bool { true }
+    var onResign: (() -> Void)?
+
+    @discardableResult
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onResign?() }
+        return resigned
+    }
+}
+
 /// The remote screen: the picture fitted into the view (zoomed with two fingers, moved with two, or in touch mode with
 /// one while zoomed in), and the touches and typing turned into the PC's mouse and keys. Two ways to use the mouse:
 /// touch (a finger is the pointer: tap to click where it lands) and mouse (the screen is a touchpad moving a pointer
@@ -89,6 +102,13 @@ final class RemoteScreenView: UIView, UIKeyInput {
         addSubview(pointer)
         composingLabel.isHidden = true
         addSubview(composingLabel)
+        addSubview(hardwareKeys)
+        hardwareKeys.onResign = { [weak self] in self?.releaseHardwareKeys() }
+        installPointerRecognizers()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged(_:)),
+                                              name: UIWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged(_:)),
+                                              name: UIWindow.didResignKeyNotification, object: nil)
         engine.$pointer.receive(on: DispatchQueue.main).sink { [weak self] shape in
             self?.shape = shape
             self?.pointer.image = shape.image ?? RemoteScreenView.arrow()
@@ -158,6 +178,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
     deinit { decoder?.stop() }
 
     func stop() {
+        configureInput(active: false, keyboardPanel: false)
         smallWindow?.stopPictureInPicture()
         decoder?.stop()
     }
@@ -336,6 +357,71 @@ final class RemoteScreenView: UIView, UIKeyInput {
         return CGPoint(x: min(max((p.x - s.minX) / s.width, 0), 1), y: min(max((p.y - s.minY) / s.height, 0), 1))
     }
 
+    // MARK: External pointing devices
+
+    private var hardware = HardwareInput()
+    private var lastPointer: CGPoint?
+
+    private func installPointerRecognizers() {
+        let pointerType = NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(pointerHovered(_:)))
+        hover.allowedTouchTypes = [pointerType]
+        addGestureRecognizer(hover)
+        for kind: UIScrollTypeMask in [.discrete, .continuous] {
+            let scroll = UIPanGestureRecognizer(target: self, action: #selector(pointerScrolled(_:)))
+            scroll.allowedScrollTypesMask = kind
+            // Accept wheel and trackpad scrolling while clicks and drags stay with touchesBegan/Moved/Ended.
+            scroll.allowedTouchTypes = []
+            addGestureRecognizer(scroll)
+        }
+    }
+
+    private func pointerMoved(to point: CGPoint) {
+        guard inputActive, window?.isKeyWindow == true, !engine.viewOnly, !bounds.isEmpty else { return }
+        if relative {
+            if let lastPointer {
+                delta((point.x - lastPointer.x) * Self.countsPerPoint * sensitivity,
+                      (point.y - lastPointer.y) * Self.countsPerPoint * sensitivity)
+            }
+        } else {
+            moveTo(toRemote(point))
+        }
+        lastPointer = point
+    }
+
+    @objc private func pointerHovered(_ gesture: UIHoverGestureRecognizer) {
+        switch gesture.state {
+        case .began, .changed: pointerMoved(to: gesture.location(in: self))
+        default: lastPointer = nil
+        }
+    }
+
+    @objc private func pointerScrolled(_ gesture: UIPanGestureRecognizer) {
+        guard inputActive, window?.isKeyWindow == true, !engine.viewOnly,
+              [.began, .changed, .ended].contains(gesture.state) else { return }
+        if gesture.state == .began { pointerMoved(to: gesture.location(in: self)) }
+        let distance = gesture.translation(in: self)
+        gesture.setTranslation(.zero, in: self)
+        hardware.scroll(distance, discrete: gesture.allowedScrollTypesMask == .discrete, send: engine.wheel)
+    }
+
+    /// Consume mouse touches before the finger gesture and tablet touch paths see them.
+    private func fingerTouches(_ touches: Set<UITouch>, _ event: UIEvent?) -> Set<UITouch> {
+        let fingers = touches.filter { $0.type != .indirectPointer }
+        guard fingers.count != touches.count, let event, inputActive, window?.isKeyWindow == true,
+              !engine.viewOnly, let pointer = touches.first(where: { $0.type == .indirectPointer }) else { return fingers }
+        if pointer.phase != .cancelled { pointerMoved(to: pointer.location(in: self)) }
+        switch pointer.phase {
+        case .began:
+            focusKeyboard()
+            hardware.buttons(event.buttonMask.rawValue, down: true, send: engine.button)
+        case .ended: hardware.buttons(event.buttonMask.rawValue, down: false, send: engine.button)
+        case .cancelled: hardware.buttons(0, down: false, send: engine.button)
+        default: break
+        }
+        return fingers
+    }
+
     // MARK: Touches
 
     private var downTime = Date()
@@ -375,19 +461,22 @@ final class RemoteScreenView: UIView, UIKeyInput {
     /// over the picture is none of them, so it never counts as a second finger here (a scroll or a zoom on the PC).
     private func active(_ event: UIEvent?) -> [UITouch] {
         (event?.allTouches ?? []).filter {
-            $0.phase != .ended && $0.phase != .cancelled && $0.view?.isDescendant(of: self) == true
+            $0.type != .indirectPointer && $0.phase != .ended && $0.phase != .cancelled
+                && $0.view?.isDescendant(of: self) == true
         }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = fingerTouches(touches, event)
+        guard !touches.isEmpty else { return }
         if tabletTouch && mode == .touch {
-            becomeFirstResponderIfKeyboard()
+            focusKeyboard()
             fingersOnPc(event)
             return
         }
         let now = active(event)
         if fingers == 0, let touch = touches.first {
-            becomeFirstResponderIfKeyboard()
+            focusKeyboard()
             gestureFrom = (zoom, pan)
             let p = touch.location(in: self)
             downTime = Date()
@@ -431,6 +520,7 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !fingerTouches(touches, event).isEmpty else { return }
         if tabletTouch && mode == .touch {
             fingersOnPc(event)
             return
@@ -494,6 +584,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = fingerTouches(touches, event)
+        guard !touches.isEmpty else { return }
         if tabletTouch && mode == .touch {
             fingersOnPc(event)
             return
@@ -539,6 +631,8 @@ final class RemoteScreenView: UIView, UIKeyInput {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let touches = fingerTouches(touches, event)
+        guard !touches.isEmpty else { return }
         if tabletTouch && mode == .touch {
             liftTouches()
             return
@@ -655,23 +749,54 @@ final class RemoteScreenView: UIView, UIKeyInput {
 
     // MARK: Typing
 
-    /// Whether the phone's keyboard is up (the toolbar's Keyboard button).
-    var keyboardShown = false {
-        didSet {
-            if keyboardShown { becomeFirstResponder() } else { resignFirstResponder() }
+    private let hardwareKeys = HardwareKeyResponder()
+    private var inputActive = false
+    private var keyboardShown = false
+
+    func configureInput(active: Bool, keyboardPanel: Bool) {
+        guard inputActive != active || keyboardShown != keyboardPanel else { return }
+        inputActive = active
+        keyboardShown = keyboardPanel
+        focusKeyboard()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        focusKeyboard()
+    }
+
+    @objc private func keyWindowChanged(_ notification: Notification) {
+        guard let changed = notification.object as? UIWindow, changed === window else { return }
+        focusKeyboard()
+    }
+
+    private func focusKeyboard() {
+        guard inputActive && window?.isKeyWindow == true else {
+            hardware.release(key: engine.key, button: engine.button)
+            lastPointer = nil
+            if isFirstResponder { resignFirstResponder() }
+            if hardwareKeys.isFirstResponder { hardwareKeys.resignFirstResponder() }
+            return
         }
+        let target: UIView = keyboardShown ? self : hardwareKeys
+        if !target.isFirstResponder { target.becomeFirstResponder() }
     }
 
-    private func becomeFirstResponderIfKeyboard() {
-        if keyboardShown && !isFirstResponder { becomeFirstResponder() }
+    private func releaseHardwareKeys() {
+        hardware.releaseKeys(send: engine.key)
     }
 
-    override var canBecomeFirstResponder: Bool { true }
+    // UIKit can look for another text responder when an overlay opens or the
+    // phone rotates. Only the keyboard panel's Input page requests this IME.
+    override var canBecomeFirstResponder: Bool {
+        inputActive && keyboardShown && window?.isKeyWindow == true
+    }
 
     /// The keyboard put away mid-composition: what it composed is kept as it stands, typed on the PC (as the Android
     /// app's).
     @discardableResult
     override func resignFirstResponder() -> Bool {
+        releaseHardwareKeys()
         if !composing.isEmpty {
             let text = composed
             inputDelegate?.textWillChange(self)
@@ -766,31 +891,28 @@ final class RemoteScreenView: UIView, UIKeyInput {
         for c in codes.reversed() { engine.key(c, down: false) }
     }
 
-    // A hardware keyboard: each key as it is pressed and let go.
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            if let key = press.key, let code = Keys.forHID(key.keyCode.rawValue) {
-                engine.key(code, down: true)
-                handled = true
-            }
+    private func unhandledKeys(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
+        guard inputActive, window?.isKeyWindow == true, !engine.viewOnly,
+              isFirstResponder || hardwareKeys.isFirstResponder else { return presses }
+        return presses.filter { press in
+            guard let key = press.key else { return true }
+            return !hardware.key(key.keyCode.rawValue, down: down, send: engine.key)
         }
-        if !handled { super.pressesBegan(presses, with: event) }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let rest = unhandledKeys(presses, down: true)
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var handled = false
-        for press in presses {
-            if let key = press.key, let code = Keys.forHID(key.keyCode.rawValue) {
-                engine.key(code, down: false)
-                handled = true
-            }
-        }
-        if !handled { super.pressesEnded(presses, with: event) }
+        let rest = unhandledKeys(presses, down: false)
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
     }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        pressesEnded(presses, with: event)
+        let rest = unhandledKeys(presses, down: false)
+        if !rest.isEmpty { super.pressesCancelled(rest, with: event) }
     }
 
     /// The pointer drawn in mouse mode (the PC's own pointer is not in the picture).

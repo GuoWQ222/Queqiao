@@ -29,7 +29,8 @@ use windows::Win32::System::Services::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::launch::wide;
-use crate::service::{PARAMETERS, read_dword};
+use crate::service::PARAMETERS;
+use queqiao_core::platform::machine_dword as read_dword;
 
 const DISPLAY_NAME: &str = "Queqiao remote control";
 const DESCRIPTION: &str = "Lets the Queqiao devices of this PC's people see and use the sign-in, lock, Ctrl+Alt+Del and UAC screens during a session, and starts Queqiao for the person signed in. It has no network connection of its own.";

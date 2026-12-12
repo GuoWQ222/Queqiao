@@ -101,6 +101,17 @@ impl ServiceLink {
         self.writer.write(&message.encode())
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub fn set_autostart(&mut self, on: bool) -> Result<(), String> {
+        while self.replies.try_recv().is_ok() {}
+        self.writer.write(&ToService::SetAutostart(on).encode())?;
+        match self.replies.recv_timeout(Duration::from_secs(3)) {
+            Ok(FromService::Reply(reply)) if reply == "autostart saved" => Ok(()),
+            Ok(FromService::Reply(reply)) => Err(reply),
+            _ => Err("the Queqiao service did not confirm the startup setting".into()),
+        }
+    }
+
     /// The person's "keep working with the lid closed" for the service, which sets Windows' lid action (not
     /// answered: the service logs what it did).
     #[cfg(windows)]

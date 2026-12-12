@@ -1413,6 +1413,8 @@ impl Job {
 
 struct JobEntry {
     job: Job,
+    /// An automatic clipboard upload, as opposed to an explicit transfer.
+    clipboard: bool,
     /// Its files (this side's numbers when sending, the other side's when receiving).
     ids: HashSet<u32>,
     failed: u32,
@@ -1455,6 +1457,7 @@ pub struct Transfers {
     arrival_course: Course,
     open: bool,
     last_batch: u32,
+    share_clipboard: bool,
     /// Reads folders and finds files on a thread of its own (made when first needed).
     lister: Option<Lister>,
     work: HashMap<u32, Purpose>,
@@ -1500,6 +1503,7 @@ impl Transfers {
             arrival_course: Course::default(),
             open: false,
             last_batch: 0,
+            share_clipboard: true,
             lister: None,
             work: HashMap::new(),
             next_work: 0,
@@ -1563,6 +1567,7 @@ impl Transfers {
         self.next_job += 1;
         let id = self.next_job;
         self.jobs.push(JobEntry {
+            clipboard: false,
             job: Job {
                 id,
                 name,
@@ -1627,8 +1632,37 @@ impl Transfers {
         Ok(job)
     }
 
+    /// Stop automatic copies immediately while leaving explicit transfers alone. A batch
+    /// announcement may precede its offer across a mode switch. Zero marks a declined copy.
+    pub fn share_clipboard(&mut self, on: bool) {
+        self.share_clipboard = on;
+        if on {
+            return;
+        }
+        let sending: Vec<_> = self.jobs.iter()
+            .filter(|entry| entry.clipboard && !entry.cancelled
+                && !(entry.known && entry.job.files_done >= entry.job.files))
+            .map(|entry| entry.job.id)
+            .collect();
+        for job in sending {
+            self.cancel_job(job);
+        }
+        let incoming: Vec<_> = self.inbox.batches.keys().copied().collect();
+        for id in incoming {
+            if self.inbox.files.contains_key(&id) {
+                self.pending.extend(self.inbox.cancel(id));
+                self.inbox.batches.remove(&id);
+            } else {
+                self.inbox.batches.insert(id, 0);
+            }
+        }
+    }
+
     /// Sends `paths` as one clipboard copy: once they arrived, the other side's clipboard holds them.
     pub fn send_clipboard(&mut self, paths: &[PathBuf]) -> Result<(), String> {
+        if !self.share_clipboard {
+            return Err("Clipboard sharing is off".into());
+        }
         self.last_batch = self.last_batch.wrapping_add(1).max(1);
         let batch = self.last_batch;
         for path in paths {
@@ -1643,6 +1677,9 @@ impl Transfers {
             |n| n.to_string_lossy().into_owned(),
         );
         let job = self.new_job(name, true, path.display().to_string(), folder.to_string());
+        if batch != 0 && let Some(entry) = self.job_mut(job) {
+            entry.clipboard = true;
+        }
         self.ask_files(path, Purpose::Send(job, folder.to_string(), batch));
         job
     }
@@ -1718,6 +1755,14 @@ impl Transfers {
             return Vec::new();
         };
         match message {
+            FileMessage::Batch {id, ..} if !self.share_clipboard => {
+                self.inbox.handle(FileMessage::Batch {id, batch: 0});
+                Vec::new()
+            }
+            FileMessage::Offer {id, ..} if self.inbox.batches.get(&id) == Some(&0) => {
+                self.inbox.batches.remove(&id);
+                vec![FileMessage::Reject {id, reason: "Clipboard sharing is off".into()}.encode()]
+            }
             FileMessage::List { id, path } => self.serve_list(id, path),
             FileMessage::Fetch { id, path } => self.serve_fetch(id, path),
             FileMessage::Change { id, change } => self.serve_change(id, change),
@@ -2579,6 +2624,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn disabling_clipboard_cancels_only_automatic_copies_across_mode_switches() {
+        let dir = temp("viewing");
+        let path = dir.join("example.txt");
+        std::fs::write(&path, b"example").unwrap();
+        let mut t = Transfers::new(dir.clone(), true);
+        t.send_clipboard(std::slice::from_ref(&path)).unwrap();
+        t.send(&path).unwrap();
+        let batch = |id| FileMessage::Batch {id, batch: 1}.encode();
+        let offer = |id| FileMessage::Offer {id, name:format!("copy{id}.txt"),size:3}.encode();
+        t.on_message(&batch(1));
+        t.on_message(&offer(1));
+        assert!(t.inbox.files.contains_key(&1));
+        t.on_message(&batch(2));
+        t.share_clipboard(false);
+        assert!(!t.inbox.files.contains_key(&1));
+        assert!(t.jobs[0].cancelled && !t.jobs[1].cancelled);
+        assert!(t.send_clipboard(&[path]).is_err());
+        t.on_message(&batch(3));
+        assert_eq!(t.on_message(&offer(4)), [FileMessage::Accept{id:4}.encode()]);
+        t.share_clipboard(true);
+        for id in [2,3] {
+            assert!(matches!(FileMessage::decode(&t.on_message(&offer(id))[0]), Some(FileMessage::Reject{..})));
+        }
+        t.on_message(&batch(5));
+        assert_eq!(t.on_message(&offer(5)), [FileMessage::Accept{id:5}.encode()]);
+        drop(t);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Runs messages between an outbox and an inbox until both are idle; `tamper` may change chunks.

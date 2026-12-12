@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use sha2::{Digest, Sha256};
 
-use crate::link::{FromRelay, ToRelay, nonce_valid, proof_valid};
+use crate::link::{FromRelay, ToRelay, nonce_valid, proof_valid, term_statement, verify_tag};
 use crate::relays::Relays;
 use crate::replica::{BATCH, Batch, Change};
 use crate::store::{Store, StoredDevice, random_hex, valid_relay_name};
@@ -391,6 +391,9 @@ struct Connection {
     /// Path reports it may still send: one per `IceServers` that asked for them, at most 4 (a connection cannot fill
     /// the statistics by itself).
     report_credits: u32,
+    // Only the last authorized viewer and the concrete TURN addresses issued to this agent.
+    quality_route: Option<(String, Vec<IpAddr>)>,
+    quality_at: Option<Instant>,
     /// When it last asked for an update manifest (`GetUpdate`: one a minute).
     update_asked: Option<Instant>,
 }
@@ -558,6 +561,7 @@ fn features(signup: bool) -> Vec<String> {
     let mut features = vec![
         queqiao_core::account::features::CONTROL_STATE.to_string(),
         queqiao_core::account::features::RELAYS.to_string(),
+        queqiao_core::account::features::RELAY_QUALITY.to_string(),
         queqiao_core::account::features::PUNCH.to_string(),
         queqiao_core::account::features::UPDATES.to_string(),
         queqiao_core::account::features::RELAY_LIST.to_string(),
@@ -594,12 +598,19 @@ fn checked_platform(platform: &str) -> &str {
     }
 }
 
+pub struct Election {
+    term: i64,
+    after: i64,
+}
+
 pub struct Hub {
     /// New accounts may be made from the programs' login forms (`serve --allow-signup`).
     signup: bool,
     /// When each address last made accounts (the last hour's).
     signups: Mutex<HashMap<IpAddr, Vec<Instant>>>,
     store: Mutex<Store>,
+    membership_lock: std::path::PathBuf,
+    removal_cursor: Mutex<i64>,
     failures: Mutex<Failures>,
     waiting: Mutex<Waiting>,
     /// The relays handed out: this server's own TURN part and the relay servers that joined it.
@@ -626,8 +637,10 @@ pub struct Hub {
 }
 
 /// Who a connection is, after login.
+#[derive(Clone)]
 struct Identity {
     user_id: i64,
+    registration: String,
     user: String,
     device_id: String,
     device_name: String,
@@ -649,6 +662,8 @@ impl Hub {
         Arc::new(Hub {
             signup,
             signups: Mutex::new(HashMap::new()),
+            membership_lock: store.membership_lock.clone(),
+            removal_cursor: Mutex::new(0),
             store: Mutex::new(store),
             failures: Mutex::new(Failures::default()),
             waiting: Mutex::new(Waiting::default()),
@@ -664,6 +679,78 @@ impl Hub {
             minute: Mutex::new(crate::status::Minute::default()),
             failover,
         })
+    }
+
+    fn guard(&self, exclusive: bool) -> Result<std::fs::File, String> {
+        crate::store::membership_guard(&self.membership_lock, exclusive)
+    }
+
+    fn require_membership(&self, identity: &Identity) -> Result<(), String> {
+        let current = self
+            .store
+            .lock()
+            .map_err(|e| e.to_string())?
+            .registration(identity.user_id, &identity.device_id)?;
+        if current.as_ref() == Some(&identity.registration) {
+            Ok(())
+        } else {
+            Err("this device was removed from the account".into())
+        }
+    }
+
+    pub fn poll_removals(&self) -> Result<(), String> {
+        let _guard = self.guard(false)?;
+        self.apply_removals()
+    }
+
+    /// Called under the membership file lock. The cursor serializes cleanup with every new join.
+    fn apply_removals(&self) -> Result<(), String> {
+        let mut cursor = self.removal_cursor.lock().map_err(|e| e.to_string())?;
+        loop {
+            let removed = self
+                .store
+                .lock()
+                .map_err(|e| e.to_string())?
+                .membership_removals(*cursor)?;
+            if removed.is_empty() {
+                return Ok(());
+            }
+            let mut users = std::collections::HashSet::new();
+            for entry in removed {
+                let device = &entry.device;
+                let mut online = self.online.lock().map_err(|e| e.to_string())?;
+                for role in [Role::Agent, Role::Viewer] {
+                    if let Some(old) = online.0.remove(&(device.clone(), role)) {
+                        for connection in old {
+                            let _ =
+                                connection
+                                    .sender
+                                    .send(Outgoing::Message(ServerMessage::Error {
+                                        message: "this device was removed from the account".into(),
+                                    }));
+                            let _ = connection.sender.send(Outgoing::Kick);
+                        }
+                    }
+                }
+                drop(online);
+                self.close_help(device);
+                self.asks
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .retain(|_, ask| &ask.viewer_device != device);
+                self.grants
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .retain(|(viewer, _), _| viewer != device);
+                self.relays
+                    .revoke_at(device, &["agent", "viewer"], entry.at);
+                users.insert(entry.user_id);
+                *cursor = entry.seq;
+            }
+            for user in users {
+                self.push_devices(user);
+            }
+        }
     }
 
     /// Failover as the operator set it (on, the voters), and the relays of the server (for the status).
@@ -687,13 +774,66 @@ impl Hub {
             .collect()
     }
 
-    /// A standby: whether its copy of the accounts is whole (not none, not in the middle of a full copy).
-    pub fn has_copy(&self) -> bool {
-        self.store
-            .lock()
-            .ok()
-            .and_then(|store| store.replica_seq().ok())
-            .is_some_and(|seq| seq > 0)
+    /// A complete copy and an explicit grant for this candidate in that copy.
+    pub fn has_approved_copy(&self, name: &str, key: &[u8; 32], accounts: &str, pin: &str) -> bool {
+        self.store.lock().ok().is_some_and(|store| {
+            store.replica_seq().is_ok_and(|seq| seq > 0)
+                && store
+                    .standby_grant(name, key, accounts, pin)
+                    .is_ok_and(|grant| grant.is_some())
+        })
+    }
+
+    /// Start an election before requesting promises. The change log also records settings briefly changed
+    /// and restored between polls by an external administrator or a replication batch.
+    pub fn election(&self, term: i64) -> Result<Election, String> {
+        let store = self.store.lock().map_err(|e| e.to_string())?;
+        let after = store
+            .db
+            .query_row("SELECT MAX(seq) FROM changes", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(Election { term, after })
+    }
+
+    /// Hold out configuration writes (including the admin CLI on its own connection) from the final
+    /// membership and credential check until the promotion decision is persisted.
+    pub fn try_take_over(
+        &self,
+        election: &Election,
+        electorate: &[String],
+        name: &str,
+        key: &[u8; 32],
+        accounts: &str,
+        pin: &str,
+    ) -> Result<Option<usize>, String> {
+        let store = self.store.lock().map_err(|e| e.to_string())?;
+        let _snapshot = rusqlite::Transaction::new_unchecked(
+            &store.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        let (enabled, current) = store.failover_settings()?;
+        let settings_stable: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM changes WHERE seq=?1)
+             AND NOT EXISTS(SELECT 1 FROM changes WHERE seq>?1 AND tbl='settings' AND key IN ('failover','failover.voters'))",
+            [election.after], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if !enabled
+            || !settings_stable
+            || current != electorate
+            || store.replica_seq()? <= 0
+            || store.standby_grant(name, key, accounts, pin)?.is_none()
+        {
+            self.failover.cancel_election();
+            return Ok(None);
+        }
+        let mut voters = HashMap::new();
+        for voter in current {
+            let key = store.relay_key(&voter)?;
+            voters.insert(voter, key);
+        }
+        self.failover
+            .take_over(election.term, crate::failover::unix_now(), &voters)
     }
 
     /// The relay servers failover counts as linked here (failover.rs).
@@ -958,8 +1098,12 @@ impl Hub {
         // Logged in: no longer counted among the connections waiting to.
         drop(waiting);
         // Where the device connects from: Wake-on-LAN looks for another device behind the same address.
-        if let (Some(address), Ok(store)) = (address, self.store.lock()) {
-            let _ = store.set_last_address(&identity.device_id, &address.to_string());
+        if let Some(address) = address {
+            let _guard = self.guard(false)?;
+            self.require_membership(&identity)?;
+            if let Ok(store) = self.store.lock() {
+                let _ = store.set_last_address(&identity.device_id, &address.to_string());
+            }
         }
         let (sender, mut receiver) = Outbox::new();
         let overflow = sender.overflow.clone();
@@ -992,6 +1136,9 @@ impl Hub {
                 },
                 outgoing = receiver.recv() => match outgoing {
                     Some(Queued::Text(text)) => {
+                        if self.require_membership(&identity).is_err() {
+                            break;
+                        }
                         let size = text.len();
                         let sent = timeout(SEND_TIMEOUT, sink.send(Message::text(text))).await;
                         sender.sent(size);
@@ -1025,18 +1172,24 @@ impl Hub {
         created: bool,
         news: DeviceNews,
     ) -> Result<(), String> {
+        let _guard = self.guard(false)?;
+        self.apply_removals()?;
+        self.require_membership(identity)?;
         let key = (identity.device_id.clone(), identity.role);
         // Online and welcomed under one lock: what is pushed to the account's programs meanwhile (another device's
         // list, the leaving of the connection this one replaces) is queued after the welcome. Before, it could come
         // first, and a client waiting for its welcome took it for the answer (the user, 2026-12-06: a second viewer on
         // a Mac failed with "unexpected answer: Devices { ... }"). What else the welcome says is gathered before.
         let stored = self.stored_devices(identity.user_id);
-        let features = features(self.signup);
-        let (relays, named_relays, standbys) = (
-            self.relays.addresses(),
-            self.relays.named(),
-            self.standbys(),
-        );
+        let mut features = features(self.signup);
+        let relays = self.relays.addresses();
+        let named_relays = self.relays.named();
+        let standbys = if self.failover.standby() {
+            Vec::new()
+        } else {
+            features.push(queqiao_core::account::features::APPROVED_STANDBYS.to_string());
+            self.standbys()
+        };
         let replaced = {
             let mut online = self.online.lock().map_err(|e| e.to_string())?;
             let replaced = online.insert(
@@ -1052,6 +1205,8 @@ impl Hub {
                     rtts: HashMap::new(),
                     tcp: false,
                     report_credits: 0,
+                    quality_route: None,
+                    quality_at: None,
                     update_asked: None,
                 },
             );
@@ -1107,6 +1262,53 @@ impl Hub {
         self.push_devices(identity.user_id);
     }
 
+    /// Authenticate against the current relay key before accepting its statement about failover.
+    fn authenticate_relay(
+        &self,
+        name: &str,
+        relay_nonce: &str,
+        server_nonce: &str,
+        (term, promised): (i64, i64),
+        (proof, term_proof): (&str, Option<&str>),
+    ) -> Option<[u8; 32]> {
+        if !valid_relay_name(name) || !nonce_valid(relay_nonce) || term < 0 || promised < 0 {
+            return None;
+        }
+        let store = self.store.lock().ok()?;
+        let key = store.relay_key(name).ok()??;
+        if !proof_valid(&key, name, relay_nonce, server_nonce, proof) {
+            return None;
+        }
+        if let Some(tag) = term_proof {
+            let statement = term_statement(name, relay_nonce, server_nonce, term, promised);
+            if !verify_tag(&key, &statement, tag) {
+                return None;
+            }
+            if term > self.failover.term() {
+                // Admin commands on other SQLite connections may rotate a key or change the electorate.
+                // Keep that configuration stable through the decision to persist a higher term.
+                let _snapshot = rusqlite::Transaction::new_unchecked(
+                    &store.db,
+                    rusqlite::TransactionBehavior::Immediate,
+                )
+                .ok()?;
+                if store.relay_key(name).ok()? != Some(key) {
+                    return None;
+                }
+                let (enabled, names) = store.failover_settings().ok()?;
+                if enabled && names.iter().any(|voter| voter == name) {
+                    let mut voters = HashMap::new();
+                    for voter in names {
+                        let current = store.relay_key(&voter).ok()?;
+                        voters.insert(voter, current);
+                    }
+                    self.failover.witnessed(name, key, term, &voters);
+                }
+            }
+        }
+        Some(key)
+    }
+
     /// A relay server joining (`link`): it proves it holds the key `add-relay` made for `name` (a wrong one counts as a
     /// failed login does, from its address), then reports where it is and its load until the link ends; revocations
     /// go to it from `Relays`. A relay taken out with `remove-relay`, or given a new key, is dropped at its next report.
@@ -1123,15 +1325,49 @@ impl Hub {
     ) -> Result<(), String> {
         let send =
             |message: &ToRelay| Message::text(serde_json::to_string(message).unwrap_or_default());
-        // Failover (failover.rs): a server behind the term the relay saw served, or than one it promised another, or
-        // that another took over from, does not take it (no try counted: it is no guess).
+        if let Err(minutes) = self.begin_try(address, None) {
+            let message = format!("too many failed tries: try again in {minutes} minutes");
+            let _ = timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Error { message }))).await;
+            return Err("relay: too many failed tries".into());
+        }
+        let server_nonce = random_hex(32)?;
+        let challenge = ToRelay::Challenge {
+            nonce: server_nonce.clone(),
+        };
+        timeout(SEND_TIMEOUT, sink.send(send(&challenge)))
+            .await
+            .map_err(|_| "relay: sending timed out")?
+            .map_err(|e| e.to_string())?;
+        let (proof, term_proof) = match timeout(Duration::from_secs(15), stream.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<FromRelay>(&text) {
+                Ok(FromRelay::Proof { proof, term_proof }) => (proof, term_proof),
+                _ => (String::new(), None),
+            },
+            _ => return Err("relay: no proof".into()),
+        };
+        // The same answer for a name that is not a relay of this server and for a wrong key.
+        let Some(key) = self.authenticate_relay(
+            &name,
+            &relay_nonce,
+            &server_nonce,
+            (relay_term, promised),
+            (&proof, term_proof.as_deref()),
+        ) else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let message = "refused: not a relay of this server, or not its key".to_string();
+            let _ = timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Error { message }))).await;
+            return Err("relay refused".into());
+        };
+        self.forgive(address, None, true);
+        drop(waiting);
+        // Old relays can still report load. Their unbound term only decides whether their own link can proceed.
         let term = self.failover.term();
-        let behind = if !self.failover.heard(relay_term) {
+        let behind = if relay_term > term {
             Some(format!(
                 "this server is behind: term {relay_term} was served since (its term: {term})"
             ))
         } else if self.failover.superseded() {
-            Some("this server no longer serves: another took over".to_string())
+            Some("this server no longer serves: another took over".to_owned())
         } else if promised > term {
             Some(format!(
                 "term {promised} is promised to another server (this one's term: {term})"
@@ -1149,45 +1385,6 @@ impl Hub {
             .await;
             return Err(format!("relay {name}: {message}"));
         }
-        if let Err(minutes) = self.begin_try(address, None) {
-            let message = format!("too many failed tries: try again in {minutes} minutes");
-            let _ = timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Error { message }))).await;
-            return Err("relay: too many failed tries".into());
-        }
-        let key = if valid_relay_name(&name) && nonce_valid(&relay_nonce) {
-            self.store
-                .lock()
-                .ok()
-                .and_then(|store| store.relay_key(&name).ok().flatten())
-        } else {
-            None
-        };
-        let server_nonce = random_hex(32)?;
-        let challenge = ToRelay::Challenge {
-            nonce: server_nonce.clone(),
-        };
-        timeout(SEND_TIMEOUT, sink.send(send(&challenge)))
-            .await
-            .map_err(|_| "relay: sending timed out")?
-            .map_err(|e| e.to_string())?;
-        let proof = match timeout(Duration::from_secs(15), stream.next()).await {
-            Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<FromRelay>(&text) {
-                Ok(FromRelay::Proof { proof }) => proof,
-                _ => String::new(),
-            },
-            _ => return Err("relay: no proof".into()),
-        };
-        // The same answer for a name that is not a relay of this server and for a wrong key.
-        let Some(key) =
-            key.filter(|key| proof_valid(key, &name, &relay_nonce, &server_nonce, &proof))
-        else {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let message = "refused: not a relay of this server, or not its key".to_string();
-            let _ = timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Error { message }))).await;
-            return Err("relay refused".into());
-        };
-        self.forgive(address, None, true);
-        drop(waiting);
         timeout(SEND_TIMEOUT, sink.send(send(&ToRelay::Welcome)))
             .await
             .map_err(|_| "relay: sending timed out")?
@@ -1202,10 +1399,11 @@ impl Hub {
             .map_err(|_| "relay: sending timed out")?
             .map_err(|e| e.to_string())?;
         let (relay_sender, mut receiver) = unbounded_channel::<String>();
-        let changes_sender = relay_sender.clone();
-        let mut replicating = false;
+        let (changes_sender, mut changes_receiver) = tokio::sync::mpsc::channel::<ToRelay>(1);
+        let mut grant: Option<String> = None;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.relays.joined(&name, key, id, relay_sender);
+        self.relays
+            .joined(&name, key, id, relay_sender, term_proof.is_some());
         eprintln!("relay {name} joined");
         let result = loop {
             tokio::select! {
@@ -1215,27 +1413,29 @@ impl Hub {
                         // A standby: where it would serve the accounts, kept for the programs (`Welcome`), and the
                         // accounts' changes streamed to it from where it stands (once per link).
                         if let Ok(FromRelay::Promised { term }) = &message {
-                            self.failover.promised(&name, *term);
+                            self.failover.promised(&name, key, *term);
                         }
                         // Only the account server streams its changes (a standby's copy is not to be copied); a
                         // copy from another term starts over (its changes are numbered by that term's server).
                         if let Ok(FromRelay::Replicate { after, accounts, pin, term: copied }) = &message
-                            && !replicating
+                            && grant.is_none()
                             && !self.failover.standby()
                         {
                             let after = if *copied == self.failover.term() { *after } else { 0 };
-                            let pin_ok = pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit());
-                            if accounts.parse::<SocketAddr>().is_ok() && pin_ok
-                                && let Ok(store) = self.store.lock()
-                            {
-                                let _ = store.set_standby(&name, accounts, &pin.to_ascii_lowercase());
-                            }
-                            replicating = true;
+                            let approved = self.store.lock().ok()
+                                .and_then(|store| store.standby_grant(&name, &key, accounts, pin).ok().flatten());
+                            let Some(approved) = approved else {
+                                break Err(format!("relay {name}: standby replication is not approved"));
+                            };
+                            grant = Some(approved.clone());
                             eprintln!("standby {name}: copying the accounts from change {after}");
-                            tokio::spawn(self.clone().stream_changes(name.clone(), changes_sender.clone(), after));
+                            tokio::spawn(self.clone().stream_changes(name.clone(), approved, changes_sender.clone(), after));
                         }
                         if let Ok(FromRelay::Load { address: at, capacity_mbps, rate_mbps, allocations, tcp, usage }) = message
                         {
+                            if grant.as_deref().is_some_and(|grant| !self.standby_grant_current(&name, grant)) {
+                                break Err(format!("relay {name}: standby approval changed"));
+                            }
                             let still = self
                                 .store
                                 .lock()
@@ -1264,6 +1464,15 @@ impl Hub {
                     Ok(Some(Ok(Message::Close(_))) | None | Some(Err(_))) | Err(_) => break Ok(()),
                     Ok(Some(Ok(_))) => {}
                 },
+                Some(batch) = changes_receiver.recv(), if grant.is_some() => {
+                    // An approval can be withdrawn while a batch is queued or its producer waits.
+                    if !grant.as_deref().is_some_and(|g| self.standby_grant_current(&name, g)) {
+                        break Err(format!("relay {name}: standby approval changed"));
+                    }
+                    if !matches!(timeout(SEND_TIMEOUT, sink.send(send(&batch))).await, Ok(Ok(()))) {
+                        break Ok(());
+                    }
+                },
                 outgoing = receiver.recv() => match outgoing {
                     Some(text) => {
                         if !matches!(timeout(SEND_TIMEOUT, sink.send(Message::text(text))).await, Ok(Ok(()))) {
@@ -1279,15 +1488,26 @@ impl Hub {
         result
     }
 
+    fn standby_grant_current(&self, name: &str, grant: &str) -> bool {
+        self.store
+            .lock()
+            .ok()
+            .is_some_and(|store| store.standby_grant_current(name, grant).unwrap_or(false))
+    }
+
     /// A standby's copy of the accounts (replica.rs): a full copy when it has none or is too far behind, then each
     /// change as it is made (looked for every second), until its link ends.
     async fn stream_changes(
         self: Arc<Hub>,
         name: String,
-        sender: UnboundedSender<String>,
+        grant: String,
+        sender: tokio::sync::mpsc::Sender<ToRelay>,
         mut after: i64,
     ) {
         loop {
+            if sender.is_closed() || !self.standby_grant_current(&name, &grant) {
+                return;
+            }
             let batch = self
                 .store
                 .lock()
@@ -1346,10 +1566,7 @@ impl Hub {
                 }
             };
             for message in messages {
-                let Ok(text) = serde_json::to_string(&message) else {
-                    continue;
-                };
-                if sender.send(text).is_err() {
+                if sender.send(message).await.is_err() {
                     return;
                 }
             }
@@ -1360,6 +1577,12 @@ impl Hub {
 
     /// Keeps the change log to its last changes (replica.rs).
     pub fn prune_changes(&self) {
+        if let Ok(cursor) = self.removal_cursor.lock()
+            && let Ok(store) = self.store.lock()
+            && let Err(error) = store.prune_membership_removals(*cursor)
+        {
+            eprintln!("device revocations: {error}");
+        }
         if let Ok(store) = self.store.lock()
             && let Err(error) = store.prune_changes()
         {
@@ -1807,9 +2030,12 @@ impl Hub {
             return;
         }
         let hub = self.clone();
-        let (user_id, user) = (identity.user_id, identity.user.clone());
+        let current = identity.clone();
         let checked = tokio::task::spawn_blocking(move || {
-            hub.current_password_right(&user, user_id, &password)
+            hub.require_membership(&current)?;
+            let right = hub.current_password_right(&current.user, current.user_id, &password)?;
+            hub.require_membership(&current)?;
+            Ok(right)
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
@@ -1856,6 +2082,7 @@ impl Hub {
             identity.device_id.clone(),
             identity.role,
         );
+        let current = identity.clone();
         let changed = tokio::task::spawn_blocking(move || -> Result<String, String> {
             // As for a new account (check_new_account).
             if !(8..=128).contains(&new_password.chars().count())
@@ -1868,6 +2095,8 @@ impl Hub {
                 return Err("the current password is wrong".into());
             }
             let hash = crate::store::new_password_hash(&new_password)?;
+            let _guard = hub.guard(false)?;
+            hub.require_membership(&current)?;
             let store = hub.store.lock().map_err(|e| e.to_string())?;
             store.set_password_hash(user_id, &hash)?;
             store.issue_refresh_token(user_id, &device_id, role_name(role))
@@ -2087,18 +2316,25 @@ impl Hub {
                     return Err("bad machine tag".to_string().into());
                 }
                 // Argon2 without the store's lock: the hash read, checked, then the store locked again.
-                let record = {
+                let (record, earlier_registration) = {
                     let store = self.store.lock().map_err(|e| e.to_string())?;
                     let record = store.password_record(&user)?;
                     store
                         .device_admissible(record.id, &device_id, &device_name, &machine)
                         .map_err(|message| guess(&message))?;
-                    record
+                    let registration = store.registration(record.id, &device_id)?;
+                    (record, registration)
                 };
                 let row = record
                     .check(&password)
                     .ok_or_else(|| guess("wrong user name or password"))?;
+                let _guard = self.guard(true)?;
                 let store = self.store.lock().map_err(|e| e.to_string())?;
+                if store.password_record(&user)?.id != row.id
+                    || store.registration(row.id, &device_id)? != earlier_registration
+                {
+                    return Err("the account or device changed during login: log in again".into());
+                }
                 // The same PC reinstalled under a new device id: its earlier device goes (with its saved logins), so
                 // the list holds each PC once.
                 let replaced = store.same_machine(row.id, &device_id, &device_name, &machine)?;
@@ -2136,21 +2372,18 @@ impl Hub {
                     DeviceNews::Known
                 };
                 let token = store.issue_refresh_token(row.id, &device_id, role_name(role))?;
+                let registration = store
+                    .registration(row.id, &device_id)?
+                    .ok_or("device removed")?;
                 // Others see the name the account gave it, if any (banners, prompts, waking).
                 let device_name = store.shown_name(&device_id)?.unwrap_or(device_name);
                 drop(store);
-                for old in &replaced {
-                    for role in [Role::Agent, Role::Viewer] {
-                        self.revoke_relay(old, role);
-                    }
-                    let user_id = row.id;
-                    self.disconnect(
-                        |(device, _), connection| connection.user_id == user_id && device == old,
-                        "this PC was installed again: its new device takes this one's place",
-                    );
+                if !replaced.is_empty() {
+                    self.apply_removals()?;
                 }
                 let identity = Identity {
                     user_id: row.id,
+                    registration,
                     user: row.name,
                     device_id,
                     device_name,
@@ -2169,6 +2402,7 @@ impl Hub {
                 platform,
                 instance,
             } => {
+                let _guard = self.guard(false)?;
                 let store = self.store.lock().map_err(|e| e.to_string())?;
                 let row = store
                     .check_refresh_token(&refresh_token, &device_id, role_name(role))?
@@ -2195,6 +2429,9 @@ impl Hub {
                 let device_name = store.shown_name(&device_id)?.unwrap_or(device_name);
                 let identity = Identity {
                     user_id: row.id,
+                    registration: store
+                        .registration(row.id, &device_id)?
+                        .ok_or("device removed")?,
                     user: row.name,
                     device_id,
                     device_name,
@@ -2215,6 +2452,19 @@ impl Hub {
         sender: &Outbox,
         address: Option<IpAddr>,
     ) {
+        let guard = self.guard(matches!(message, ClientMessage::RemoveDevice { .. }));
+        let Ok(_guard) = guard else {
+            let _ = sender.send(Outgoing::Kick);
+            return;
+        };
+        if self
+            .apply_removals()
+            .and_then(|_| self.require_membership(identity))
+            .is_err()
+        {
+            let _ = sender.send(Outgoing::Kick);
+            return;
+        }
         match message {
             ClientMessage::Signal {
                 to,
@@ -2257,7 +2507,12 @@ impl Hub {
                     let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
                 }
             }
-            ClientMessage::GetIceServers { peer, prefer, tcp } => {
+            ClientMessage::GetIceServers {
+                peer,
+                prefer,
+                tcp,
+                recheck,
+            } => {
                 // Relay credentials only ever go to a logged-in device, for itself: for the relays nearest to it and
                 // the session's other device, with room (Relays::assign), each made with that relay's key.
                 let opposite = match identity.role {
@@ -2308,9 +2563,14 @@ impl Hub {
                     .ok()
                     .and_then(|store| store.own_relay_last().ok())
                     .unwrap_or(false);
+                let pair = peer.as_deref().map(|other| match identity.role {
+                    Role::Agent => (identity.device_id.as_str(), other),
+                    Role::Viewer => (other, identity.device_id.as_str()),
+                });
+                let recheck = recheck.filter(|_| identity.role == Role::Viewer && prefer.is_none());
                 let assigned = self.relays.assign(
-                    &identity.device_id,
-                    peer.as_deref(),
+                    pair,
+                    recheck.map(|(current, _)| current),
                     &mine,
                     theirs.as_ref(),
                     prefer.as_deref(),
@@ -2353,6 +2613,26 @@ impl Hub {
                         ""
                     }
                 );
+                if identity.role == Role::Agent
+                    && let Ok(mut online) = self.online.lock()
+                    && let Some(connection) =
+                        online.get_mut(&identity.device_id, identity.role, identity.connection)
+                {
+                    connection.quality_route = peer.map(|viewer| {
+                        (
+                            viewer,
+                            assigned
+                                .iter()
+                                .filter_map(|r| {
+                                    r.address
+                                        .parse::<std::net::SocketAddr>()
+                                        .ok()
+                                        .map(|address| address.ip())
+                                })
+                                .collect(),
+                        )
+                    });
+                }
                 let mut accesses = assigned.into_iter().map(|relay| {
                     let (username, password, expires) = crate::turn::credentials_with(
                         &relay.key,
@@ -2380,6 +2660,7 @@ impl Hub {
                     .and_then(|store| store.punch_settings().ok())
                     .unwrap_or_default();
                 if punch.reports
+                    && (recheck.is_none() || turn.is_some())
                     && let Ok(mut online) = self.online.lock()
                     && let Some(connection) =
                         online.get_mut(&identity.device_id, identity.role, identity.connection)
@@ -2394,8 +2675,9 @@ impl Hub {
                     .and_then(|store| store.carrier_stun().ok())
                     .unwrap_or_default();
                 let _ = sender.send(Outgoing::Message(ServerMessage::IceServers {
+                    check_id: recheck.map(|(_, id)| id),
                     stun,
-                    turn,
+                    turn: turn.map(Box::new),
                     backups,
                     punch: Some(punch),
                     carrier_stun,
@@ -2432,6 +2714,53 @@ impl Hub {
                     relays: self.relays.addresses(),
                     named_relays: self.relays.named(),
                 }));
+            }
+            ClientMessage::RelayQuality {
+                peer,
+                relay,
+                kbps,
+                constrained,
+            } => {
+                if identity.role != Role::Agent || !(1..=2_000_000).contains(&kbps) {
+                    return;
+                }
+                let allowed = self.online.lock().is_ok_and(|mut online| {
+                    let trusted = online
+                        .connections(&peer, Role::Viewer)
+                        .iter()
+                        .any(|viewer| {
+                            viewer.user_id == identity.user_id
+                                || self.granted(&identity.device_id, &peer)
+                        });
+                    let Some(connection) =
+                        online.get_mut(&identity.device_id, Role::Agent, identity.connection)
+                    else {
+                        return false;
+                    };
+                    if trusted
+                        && connection
+                            .quality_route
+                            .as_ref()
+                            .is_some_and(|(viewer, ips)| viewer == &peer && ips.contains(&relay))
+                        && connection
+                            .quality_at
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
+                    {
+                        connection.quality_at = Some(Instant::now());
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if allowed {
+                    self.relays.record_quality(
+                        &identity.device_id,
+                        &peer,
+                        relay,
+                        kbps,
+                        constrained,
+                    );
+                }
             }
             ClientMessage::RelayRtts { rtts, tcp } => {
                 // Only for relays this server hands out, within reason.
@@ -2477,17 +2806,9 @@ impl Hub {
                     .ok()
                     .map(|store| store.remove_device(identity.user_id, &device_id));
                 if let Some(Ok(true)) = removed {
-                    for role in [Role::Agent, Role::Viewer] {
-                        self.revoke_relay(&device_id, role);
+                    if let Err(error) = self.apply_removals() {
+                        eprintln!("device revocations: {error}");
                     }
-                    let user_id = identity.user_id;
-                    self.disconnect(
-                        |(device, _), connection| {
-                            connection.user_id == user_id && *device == device_id
-                        },
-                        "this device was removed from the account",
-                    );
-                    self.push_devices(identity.user_id);
                 } else {
                     let message = format!("{device_id} is not a device of this account");
                     let _ = sender.send(Outgoing::Message(ServerMessage::Error { message }));
@@ -3173,13 +3494,17 @@ mod instance_tests {
 
     /// A hub with the account alice, in a folder of its own (`name`).
     fn hub(name: &str) -> (Arc<Hub>, std::path::PathBuf) {
+        test_hub(name, false)
+    }
+
+    fn test_hub(name: &str, standby: bool) -> (Arc<Hub>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("qq_hub_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("test.db")).unwrap();
+        let store = Store::open(&dir.join("queqiao.db")).unwrap();
         store.add_user("alice", "correct horse").unwrap();
         let failover =
-            crate::failover::Failover::open(&dir, false, false, crate::failover::unix_now())
+            crate::failover::Failover::open(&dir, standby, false, crate::failover::unix_now())
                 .unwrap();
         let hub = Hub::new(
             store,
@@ -3189,6 +3514,153 @@ mod instance_tests {
             failover,
         );
         (hub, dir)
+    }
+
+    #[tokio::test]
+    async fn withdrawing_approval_stops_a_live_replication_stream() {
+        let (hub, dir) = hub("revoke_standby");
+        let address = "127.0.0.1:47222";
+        let pin = "bc".repeat(32);
+        let name = "standby";
+        let grant = {
+            let store = hub.store.lock().unwrap();
+            let key = store.add_relay(name).unwrap();
+            store.approve_standby(name, address, &pin).unwrap();
+            store
+                .standby_grant(name, &key, address, &pin)
+                .unwrap()
+                .unwrap()
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let producer =
+            tokio::spawn(
+                hub.clone()
+                    .stream_changes(name.into(), grant.clone(), sender, 0),
+            );
+        assert!(matches!(
+            receiver.recv().await,
+            Some(ToRelay::Changes { reset: true, .. })
+        ));
+        hub.store.lock().unwrap().revoke_standby(name).unwrap();
+        assert!(!hub.standby_grant_current(name, &grant));
+        timeout(Duration::from_secs(3), producer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(receiver.recv().await.is_none());
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn promotion_uses_the_current_voter_credentials_and_admin_settings() {
+        use crate::failover::{Inputs, PROMOTE_HOLD_S, Tick};
+        let (hub, dir) = test_hub("promotion_settings", true);
+        let admin = Store::open(&dir.join("queqiao.db")).unwrap();
+        let candidate = admin.add_relay("candidate").unwrap();
+        let addr = "127.0.0.1:47101";
+        let pin = key(1);
+        admin.approve_standby("candidate", addr, &pin).unwrap();
+        admin
+            .db
+            .execute(
+                "INSERT OR REPLACE INTO replica_state (id,seq) VALUES (1,1)",
+                [],
+            )
+            .unwrap();
+        let old = admin.add_relay("voter").unwrap();
+        admin.set_setting("failover.voters", "voter").unwrap();
+        admin.set_setting("failover", "on").unwrap();
+        let electorate = vec!["voter".to_string()];
+        let start = |now| {
+            let inputs = Inputs {
+                now,
+                enabled: true,
+                voters: 1,
+                linked: 1,
+                has_copy: true,
+            };
+            assert_eq!(hub.failover.tick(inputs), Tick::Same);
+            assert_eq!(
+                hub.failover.tick(Inputs {
+                    now: now + PROMOTE_HOLD_S,
+                    ..inputs
+                }),
+                Tick::Ask { term: 1 }
+            );
+        };
+        let finish = |election: &Election| {
+            hub.try_take_over(election, &electorate, "candidate", &candidate, addr, &pin)
+                .unwrap()
+        };
+        start(1000);
+        let first = hub.election(1).unwrap();
+        hub.failover.promised("voter", old, 1);
+        let new = admin.add_relay("voter").unwrap();
+        assert_eq!(finish(&first), None);
+        hub.failover.promised("voter", new, 1);
+        admin.set_setting("failover.voters", "replacement").unwrap();
+        admin.set_setting("failover.voters", "voter").unwrap();
+        assert_eq!(finish(&first), None);
+        start(2000);
+        let second = hub.election(1).unwrap();
+        hub.failover.promised("voter", new, 1);
+        admin.set_setting("failover", "off").unwrap();
+        admin.set_setting("failover", "on").unwrap();
+        assert_eq!(finish(&second), None);
+        assert!(!hub.failover.state().promoted);
+        start(3000);
+        let third = hub.election(1).unwrap();
+        hub.failover.promised("voter", new, 1);
+        assert_eq!(finish(&third), Some(1));
+        assert!(hub.failover.state().promoted);
+        drop(admin);
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_authenticated_enabled_voters_can_confirm_a_new_term() {
+        let (hub, dir) = hub("authenticated_terms");
+        let key = hub.store.lock().unwrap().add_relay("voter").unwrap();
+        let nonce = "a".repeat(64);
+        let challenge = "b".repeat(64);
+        let proof = crate::link::proof(&key, "voter", &nonce, &challenge);
+        let signed =
+            crate::link::sign_statement(&key, &term_statement("voter", &nonce, &challenge, 1, 0));
+        let authenticate = |term, proof: &str, tag| {
+            hub.authenticate_relay("voter", &nonce, &challenge, (term, 0), (proof, tag))
+        };
+        // Admin has not enabled automatic failover.
+        assert_eq!(authenticate(1, &proof, Some(&signed)), Some(key));
+        assert!(hub.failover.serving());
+        hub.store
+            .lock()
+            .unwrap()
+            .set_setting("failover", "on")
+            .unwrap();
+        assert!(authenticate(1, "invalid", Some(&signed)).is_none());
+        assert!(authenticate(2, &proof, Some(&signed)).is_none());
+        // Relays predating the witness signature can still connect at the current term.
+        assert_eq!(authenticate(0, &proof, None), Some(key));
+        assert_eq!(authenticate(1, &proof, None), Some(key));
+        hub.store
+            .lock()
+            .unwrap()
+            .set_setting("failover.voters", "west")
+            .unwrap();
+        assert_eq!(authenticate(1, &proof, Some(&signed)), Some(key));
+        assert!(hub.failover.serving());
+        assert!(!dir.join("failover.json").exists());
+        hub.store
+            .lock()
+            .unwrap()
+            .set_setting("failover.voters", "voter")
+            .unwrap();
+        assert_eq!(authenticate(1, &proof, Some(&signed)), Some(key));
+        assert!(hub.failover.superseded());
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The program `role` of `device` (key `n`) logged in with the password: its saved login, for `connect`.
@@ -3312,6 +3784,80 @@ mod instance_tests {
             .into_iter()
             .find(|d| d.id == device)
             .unwrap()
+    }
+
+    #[test]
+    fn live_quality_check_returns_only_a_proven_relay_and_correlates_the_reply() {
+        let (hub, dir) = hub("relay_quality");
+        let agent_token = login(&hub, AGENT, 2, Role::Agent);
+        let viewer_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut agent = connect(&hub, &agent_token, AGENT, 2, Role::Agent, "");
+        let mut viewer = connect(&hub, &viewer_token, VIEWER, 1, Role::Viewer, "one");
+        let near: IpAddr = "192.0.2.1".parse().unwrap();
+        let other: IpAddr = "192.0.2.2".parse().unwrap();
+        for (name, ip, id) in [("near", near, 1), ("other", other, 2)] {
+            let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+            hub.relays.joined(name, [0; 32], id, tx, true);
+            hub.relays
+                .report(name, id, format!("{ip}:3478"), 100.0, 0.0, 0, false, None);
+        }
+        let send = |c: &Client, msg| hub.handle(&c.identity, msg, &c.sender, None);
+        let report = |relay, constrained| ClientMessage::RelayQuality {
+            peer: VIEWER.into(),
+            relay,
+            kbps: 10_000,
+            constrained,
+        };
+        let ask = |c: &mut Client, peer: &str, recheck| {
+            send(
+                c,
+                ClientMessage::GetIceServers {
+                    peer: Some(peer.into()),
+                    prefer: None,
+                    tcp: true,
+                    recheck,
+                },
+            );
+            c.received()
+                .into_iter()
+                .flatten()
+                .find_map(|msg| match msg {
+                    ServerMessage::IceServers { check_id, turn, .. } => {
+                        Some((check_id, turn.map(|t| t.name)))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        // This report predates any assignment to the agent. It must never authorize a live switch.
+        send(&agent, report(other, false));
+        assert_eq!(ask(&mut agent, VIEWER, None).1.as_deref(), Some("near"));
+        send(&agent, report(near, true));
+        assert_eq!(
+            ask(&mut viewer, AGENT, Some((near, 101))),
+            (Some(101), None)
+        );
+        // The immediately repeated report cannot manufacture a healthy alternative either.
+        send(&agent, report(other, false));
+        assert_eq!(
+            ask(&mut viewer, AGENT, Some((near, 102))),
+            (Some(102), None)
+        );
+        // Advance the per-connection reporting interval without sleeping.
+        hub.online
+            .lock()
+            .unwrap()
+            .get_mut(AGENT, Role::Agent, agent.identity.connection)
+            .unwrap()
+            .quality_at = None;
+        send(&agent, report(other, false));
+        assert_eq!(
+            ask(&mut viewer, AGENT, Some((near, 103))),
+            (Some(103), Some("other".into()))
+        );
+        assert_eq!(ask(&mut agent, VIEWER, None), (None, Some("other".into())));
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Two viewers started on one PC (the user, 2026-12-05: they knocked each other off the server): both stay online,
@@ -3510,6 +4056,77 @@ mod instance_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A CLI withdrawal applies across current, pending and subsequently re-enrolled instances.
+    #[test]
+    fn cli_withdrawal_invalidates_live_and_pending_memberships() {
+        let (hub, dir) = hub("cli_withdrawal");
+        let token = login(&hub, VIEWER, 1, Role::Viewer);
+        let mut old = connect(&hub, &token, VIEWER, 1, Role::Viewer, "one");
+        let mut idle = connect(&hub, &token, VIEWER, 1, Role::Viewer, "two");
+        let original = old.identity.clone();
+        let admin = vec![
+            "alice".into(),
+            VIEWER.into(),
+            "--data".into(),
+            dir.to_str().unwrap().into(),
+        ];
+        crate::remove_device(&admin).unwrap();
+        // The next message can arrive before the periodic cleanup. It must not reach the handler.
+        hub.handle(&old.identity, ClientMessage::GetRelays, &old.sender, None);
+        assert!(
+            !old.received()
+                .iter()
+                .flatten()
+                .any(|m| matches!(m, ServerMessage::Relays { .. }))
+        );
+        assert!(idle.closed());
+        assert!(instances(&hub, VIEWER).is_empty());
+        let token = login(&hub, VIEWER, 1, Role::Viewer);
+        let fresh = connect(&hub, &token, VIEWER, 1, Role::Viewer, "again");
+        assert_ne!(fresh.identity.registration, original.registration);
+        let (late, _) = Outbox::new();
+        assert!(
+            hub.join(&original, &late, None, false, DeviceNews::Known)
+                .is_err()
+        );
+        assert!(hub.require_membership(&fresh.identity).is_ok());
+        let (tx, mut rx) = unbounded_channel();
+        hub.relays.joined("late", [1; 32], 42, tx, true);
+        let programs: std::collections::HashSet<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(
+                |message| match serde_json::from_str::<ToRelay>(&message).unwrap() {
+                    ToRelay::Revoke {
+                        device, programs, ..
+                    } if device == VIEWER => Some(programs),
+                    _ => None,
+                },
+            )
+            .flatten()
+            .collect();
+        assert_eq!(
+            programs,
+            std::collections::HashSet::from(["agent".to_string(), "viewer".to_string()])
+        );
+
+        crate::remove_user(&[
+            "alice".into(),
+            "--data".into(),
+            dir.to_str().unwrap().into(),
+        ])
+        .unwrap();
+        hub.store
+            .lock()
+            .unwrap()
+            .add_user("alice", "correct horse")
+            .unwrap();
+        let second_token = login(&hub, VIEWER, 1, Role::Viewer);
+        let recreated = connect(&hub, &second_token, VIEWER, 1, Role::Viewer, "recreated");
+        assert_ne!(original.user_id, recreated.identity.user_id);
+        assert!(hub.require_membership(&fresh.identity).is_err());
+        drop(hub);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// What a viewer connection remembers stays bounded: its MAX_SESSIONS latest, no session id over MAX_SESSION_ID.
     #[test]
     fn remembered_sessions_are_bounded() {
@@ -3525,6 +4142,8 @@ mod instance_tests {
             rtts: HashMap::new(),
             tcp: false,
             report_credits: 0,
+            quality_route: None,
+            quality_at: None,
             update_asked: None,
         };
         let key = (VIEWER.to_string(), Role::Viewer);

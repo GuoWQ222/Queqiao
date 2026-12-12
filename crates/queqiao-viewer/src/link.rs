@@ -23,6 +23,7 @@ enum Request {
     Send(String, String),
     /// The relays, the one named first (the session's relay choice).
     IceServers(Option<String>, Sender<Result<IceServers, String>>),
+    CheckRelay(IpAddr, Sender<IceServers>),
     Report(PathReport),
 }
 
@@ -103,6 +104,7 @@ impl SessionLink {
                             .map_err(|error| error.to_string()),
                     );
                 }
+                Request::CheckRelay(current, reply) => signal.ask_better_relay(current, reply),
                 Request::Report(report) => signal.report_path(&report),
             }
         }
@@ -184,6 +186,10 @@ impl Signaling for LinkedSignal {
 
     fn online(&mut self) -> bool {
         self.online.load(Ordering::Relaxed)
+    }
+
+    fn ask_better_relay(&mut self, current: IpAddr, reply: Sender<IceServers>) {
+        let _ = self.requests.send(Request::CheckRelay(current, reply));
     }
 
     fn report_path(&mut self, report: &PathReport) {

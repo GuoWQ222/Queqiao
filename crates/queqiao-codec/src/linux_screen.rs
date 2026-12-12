@@ -287,6 +287,7 @@ pub fn can_encode_hevc444(_device: &Device) -> bool {
         codec: crate::Codec::H265,
         chroma444: true,
         ten_bit: false,
+        hdr: false,
     };
     let config = EncoderConfig {
         codec: VideoCodec::H265,

@@ -75,6 +75,8 @@ impl Device {
 pub const AUTOMATIC_RELAY: &str = "auto";
 
 pub mod features {
+    /// The primary's Welcome lists only standby endpoints approved by its administrator.
+    pub const APPROVED_STANDBYS: &str = "approved_standbys";
     /// `ControlState` and `EndControl`; the device list's `controlled_by`.
     pub const CONTROL_STATE: &str = "control_state";
     /// `Login` with `create`: a new name makes the account.
@@ -82,6 +84,7 @@ pub mod features {
     /// Several relays (the user, 2026-11-26: spread the relayed traffic over the servers): `Welcome` lists them for
     /// `RelayRtts`, `GetIceServers` names the session's other device, and `IceServers` carries `backups`.
     pub const RELAYS: &str = "relays";
+    pub const RELAY_QUALITY: &str = "relay_quality";
     /// Punching set by the server (`IceServers::punch`), and the sessions' anonymous path reports (`PathReport`) when it
     /// asks for them.
     pub const PUNCH: &str = "punch";
@@ -269,6 +272,9 @@ pub enum ClientMessage {
     GetIceServers {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer: Option<String>,
+        /// In-session automatic recheck. Return no relay unless a proven alternative is preferable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recheck: Option<(std::net::IpAddr, u64)>,
         /// The relay at this IP address, or with this name, first, if the server hands it out: the viewer's choice of
         /// relay server (the user, 2026-11-29), or the test switch `QUEQIAO_FORCE=relay:<name or IP>`. Servers before
         /// names match only the address.
@@ -281,6 +287,13 @@ pub enum ClientMessage {
     /// The relays now (only to a server with `features::RELAY_LIST`; answered with `Relays`): measured again 30 s after
     /// the login and every 10 minutes.
     GetRelays,
+    /// Agent: sustained delivery on an assigned relay, scoped to the direction agent -> viewer.
+    RelayQuality {
+        peer: String,
+        relay: std::net::IpAddr,
+        kbps: u32,
+        constrained: bool,
+    },
     /// How far each relay of `Welcome`'s list is from this device (only to a server with `features::RELAYS`). `tcp`:
     /// this program reaches relays over TCP (TURN over TCP) and measured those `NamedRelay::tcp` marks so; only such
     /// programs are given those relays, and only for sessions with another such program. Such a program says so at
@@ -357,39 +370,66 @@ impl NamedRelay {
     }
 }
 
+/// Public name used in menus, TURN descriptions and older clients that display names verbatim.
+/// Enrollment and failover continue to identify the relay by its original ASCII name.
+pub fn relay_public_name(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("beijing-4") {
+        "北京4"
+    } else if name.eq_ignore_ascii_case("guangzhou-2") {
+        "广州2"
+    } else if name.eq_ignore_ascii_case("guangzhou-3") {
+        "广州3"
+    } else if name.eq_ignore_ascii_case("wuhan-2") {
+        "武汉2"
+    } else if name.eq_ignore_ascii_case("heyuan") {
+        "河源"
+    } else if name.eq_ignore_ascii_case("wulanchabu") {
+        "乌兰察布"
+    } else {
+        name
+    }
+}
+
+/// Match a saved relay selection with either spelling advertised by the account server.
+pub fn same_relay_name(left: &str, right: &str) -> bool {
+    relay_public_name(left).eq_ignore_ascii_case(relay_public_name(right))
+}
+
 /// Mainland cities in the README's order, then other mainland cities, Hong Kong and finally overseas by name.
 /// The server's list and status and the clients' menus use the same key, including for relays learned later.
 pub fn relay_list_order(name: &str) -> (usize, String, Option<u64>) {
-    const LISTED_FIRST: [&str; 12] = [
-        "beijing",
-        "shanghai",
-        "guangzhou",
-        "chengdu",
-        "shenzhen",
-        "chongqing",
-        "hangzhou",
-        "nanjing",
-        "wuhan",
-        "xian",
-        "qingdao",
-        "hong-kong",
+    const LISTED_FIRST: [(&str, &str); 14] = [
+        ("beijing", "北京"),
+        ("shanghai", "上海"),
+        ("guangzhou", "广州"),
+        ("chengdu", "成都"),
+        ("shenzhen", "深圳"),
+        ("chongqing", "重庆"),
+        ("hangzhou", "杭州"),
+        ("nanjing", "南京"),
+        ("wuhan", "武汉"),
+        ("xian", "西安"),
+        ("qingdao", "青岛"),
+        ("heyuan", "河源"),
+        ("wulanchabu", "乌兰察布"),
+        ("hong-kong", "香港"),
     ];
     let mut place = name.to_ascii_lowercase().replace(['_', ' '], "-");
     // Keep the unnumbered relay first and compare suffixes as numbers (2 before 10).
-    let number = if let Some((city, suffix)) = place.rsplit_once('-')
-        && suffix.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(number) = suffix.parse::<u64>()
-    {
-        place.truncate(city.len());
-        Some(number)
-    } else {
-        None
-    };
-    let rank = LISTED_FIRST
+    let city = place.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = place[city.len()..].parse::<u64>().ok().filter(|_| !city.is_empty());
+    if number.is_some() {
+        place.truncate(city.trim_end_matches('-').len());
+    }
+    if let Some((rank, &(id, _))) = LISTED_FIRST
         .iter()
-        .position(|first| *first == place)
-        .unwrap_or(LISTED_FIRST.len());
-    (rank, place, number)
+        .enumerate()
+        .find(|(_, (id, chinese))| place == *id || place == *chinese)
+    {
+        (rank, id.to_owned(), number)
+    } else {
+        (LISTED_FIRST.len(), place, number)
+    }
 }
 
 /// Relay access for one device: TURN long-term credentials that the server's TURN part accepts for new
@@ -455,10 +495,13 @@ pub enum ServerMessage {
         message: String,
     },
     IceServers {
+        /// Correlates a live quality recheck with its asynchronous reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_id: Option<u64>,
         /// host:port of a STUN server (UDP), if any.
         stun: Option<String>,
         /// The relay to use.
-        turn: Option<TurnAccess>,
+        turn: Option<Box<TurnAccess>>,
         /// Other relays in order, for when `turn` does not answer.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         backups: Vec<TurnAccess>,
@@ -574,11 +617,16 @@ mod tests {
             "beijing",
             "beijing-2",
             "beijing-3",
+            "北京4",
             "Beijing 10",
             "shanghai",
             "guangzhou",
+            "广州2",
+            "广州3",
             "chengdu",
             "wuhan",
+            "武汉2",
+            "河源",
             "hong-kong",
             "hong_kong-2",
             "los-angeles-1",
@@ -705,6 +753,7 @@ mod tests {
     fn relays_are_added_without_changing_what_earlier_programs_send_and_read() {
         // Without a peer, GetIceServers is the earlier message exactly, and the earlier message still reads.
         let plain = ClientMessage::GetIceServers {
+            recheck: None,
             peer: None,
             prefer: None,
             tcp: false,
@@ -718,6 +767,7 @@ mod tests {
             plain
         );
         let named = ClientMessage::GetIceServers {
+            recheck: None,
             peer: Some("d2".into()),
             prefer: Some("198.51.100.8".into()),
             tcp: true,
@@ -753,8 +803,9 @@ mod tests {
         assert!(text.contains("\"tcp\":true"));
         assert_eq!(serde_json::from_str::<TurnAccess>(&text).unwrap(), over_tcp);
         let new = ServerMessage::IceServers {
+            check_id: None,
             stun: Some("198.51.100.7:3478".into()),
-            turn: Some(access.clone()),
+            turn: Some(Box::new(access.clone())),
             backups: vec![access],
             punch: Some(PunchSettings {
                 enabled: false,
@@ -769,6 +820,7 @@ mod tests {
         assert!(!text.contains("carrier_stun"));
         assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), new);
         let carriers = ServerMessage::IceServers {
+            check_id: None,
             stun: None,
             turn: None,
             backups: Vec::new(),

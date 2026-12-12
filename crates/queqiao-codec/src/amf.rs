@@ -282,6 +282,20 @@ impl AmfEncoder {
                 w!("HevcNominalRange"),
                 int(i64::from(sys::AMF_VIDEO_ENCODER_HEVC_NOMINAL_RANGE_STUDIO)),
             )?;
+            if self.format.hdr {
+                self.set(
+                    w!("HevcOutColorProfile"),
+                    int(i64::from(sys::AMF_VIDEO_CONVERTER_COLOR_PROFILE_2020)),
+                )?;
+                self.set(
+                    w!("HevcOutColorPrimaries"),
+                    int(i64::from(sys::AMF_COLOR_PRIMARIES_BT2020)),
+                )?;
+                self.set(
+                    w!("HevcOutColorTransferChar"),
+                    int(i64::from(sys::AMF_COLOR_TRANSFER_CHARACTERISTIC_SMPTE2084)),
+                )?;
+            }
             // Parameter sets with every keyframe (a viewer joins or recovers at any keyframe).
             self.set(
                 w!("HevcHeaderInsertionMode"),

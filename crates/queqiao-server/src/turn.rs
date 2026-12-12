@@ -374,6 +374,8 @@ struct Allocation {
 /// an anonymous UDP proxy at any rate), and what it relayed since the fair share was last worked out.
 struct Budget {
     bytes: f64,
+    /// Tokens for this allocation's share of the node. A same-server hop spends these at its sender.
+    share_bytes: f64,
     at: Instant,
     /// Bytes a second it may relay: RELAY_RATE, or its fair share while the server is nearly full.
     rate: f64,
@@ -384,22 +386,37 @@ impl Budget {
     fn new(now: Instant) -> Budget {
         Budget {
             bytes: RELAY_BURST,
+            share_bytes: RELAY_BURST,
             at: now,
             rate: RELAY_RATE,
             used: 0,
         }
     }
 
-    /// Whether `length` bytes may go now (they are taken off if so).
-    fn take(&mut self, now: Instant, length: usize) -> bool {
+    fn refill(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
-        self.bytes = (self.bytes + elapsed * self.rate).min(RELAY_BURST);
+        self.bytes = (self.bytes + elapsed * RELAY_RATE).min(RELAY_BURST);
+        self.share_bytes = (self.share_bytes + elapsed * self.rate).min(RELAY_BURST);
         self.at = now;
+    }
+
+    fn take(&mut self, now: Instant, length: usize) -> bool {
+        self.refill(now);
+        if self.bytes.min(self.share_bytes) < length as f64 {
+            return false;
+        }
+        self.bytes -= length as f64;
+        self.share_bytes -= length as f64;
+        true
+    }
+
+    /// The sender already spent the node's share. The receiver still has its own hard limit.
+    fn take_inside(&mut self, now: Instant, length: usize) -> bool {
+        self.refill(now);
         if self.bytes < length as f64 {
             return false;
         }
         self.bytes -= length as f64;
-        self.used += length as u64;
         true
     }
 }
@@ -1009,7 +1026,7 @@ fn relay(
     {
         // Inside this server: what its relay port would have taken in, without the trip out and back.
         if !receiver.permitted(config.public_ip, from, now)
-            || !receiver.budget.take(now, payload.len())
+            || !receiver.budget.take_inside(now, payload.len())
         {
             return None;
         }
@@ -1026,12 +1043,15 @@ fn relay(
                 "TURN: relaying between two allocations of this server (both ends of a session here)"
             );
         }
-        return Some(Action::Deliver(
+        let action = Action::Deliver(
             receiver.sink.clone(),
             target.address,
             to_client(receiver, from, payload),
-        ));
+        );
+        table.allocations.get_mut(&client)?.budget.used += payload.len() as u64;
+        return Some(action);
     }
+    table.allocations.get_mut(&client)?.budget.used += payload.len() as u64;
     config
         .relayed
         .fetch_add(payload.len() as u64, Ordering::Relaxed);
@@ -1368,6 +1388,7 @@ async fn relay_to_client(
             if !allocation.permitted(public_ip, peer, now) || !allocation.budget.take(now, length) {
                 continue;
             }
+            allocation.budget.used += length as u64;
             config.relayed.fetch_add(length as u64, Ordering::Relaxed);
             to_client(allocation, peer, &buffer[..length])
         };
@@ -1424,6 +1445,20 @@ mod tests {
             [9; 32],
             0.0,
         )
+    }
+
+    #[test]
+    fn inside_delivery_spends_only_the_receivers_hard_limit() {
+        let now = Instant::now();
+        let mut destination = Budget::new(now);
+        destination.rate = SHARE_FLOOR;
+        assert!(destination.take_inside(now, RELAY_BURST as usize));
+        assert!(!destination.take(now, 1));
+        let later = now + Duration::from_millis(100);
+        assert!(destination.take_inside(later, 1_200_000));
+        assert!(destination.take(later, 50_000));
+        assert!(!destination.take_inside(later, 1));
+        assert_eq!(destination.used, 0);
     }
 
     #[test]

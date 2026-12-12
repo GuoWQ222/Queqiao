@@ -8,6 +8,9 @@ publish.workspace = true
 [dependencies]
 queqiao-core.workspace = true
 
+[dev-dependencies]
+semver = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     # Game controllers (vigem.rs): the bus's device interface, opened and sent requests.
@@ -45,6 +48,7 @@ queqiao-portal.workspace = true
 
 # macOS: Quartz events, the HID system (Caps Lock), the pasteboard, the Accessibility check.
 [target.'cfg(target_os = "macos")'.dependencies]
+semver = "1"
 png = "0.17"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [

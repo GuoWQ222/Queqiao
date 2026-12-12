@@ -12,6 +12,8 @@ pub enum PictureScale {
     Fit,
     /// At its own size, scrolled where it is larger than the window.
     Actual,
+    /// Fit-relative magnification and position within the scrollable range, in 65535ths.
+    Watch { percent: u16, position: (u16, u16) },
 }
 
 /// A rectangle of pixels.
@@ -90,6 +92,19 @@ pub fn place(
             },
             fit_span(picture, area),
         ),
+        PictureScale::Watch { percent, position } => {
+            let ratio = (f64::from(area.0) / f64::from(picture.0))
+                .min(f64::from(area.1) / f64::from(picture.1)) * f64::from(percent.max(1)) / 100.0;
+            let axis = |full: u32, room: u32, pos: u16| {
+                let visible = ((f64::from(room) / ratio).round() as u32).clamp(1, full);
+                let drawn = ((f64::from(full) * ratio).round() as u32).clamp(1, room);
+                let origin = (u64::from(full - visible) * u64::from(pos) / 65535) as u32;
+                (origin, visible, (room - drawn) / 2, drawn)
+            };
+            let (left, width, x, w) = axis(picture.0, area.0, position.0);
+            let (top, height, y, h) = axis(picture.1, area.1, position.1);
+            (Span { left, top, width, height }, Span { left: x, top: y, width: w, height: h })
+        }
         PictureScale::Actual => {
             let range = scroll_range(picture, area);
             // One way: the picture's whole width centred where it is narrower, else the area's width of it from the
@@ -138,8 +153,10 @@ impl Placement {
                     // At its own size: the picture's pixel under the pointer.
                     (i64::from(source_start) + along) * 65535 / i64::from(full.max(2) - 1)
                 } else {
-                    // Scaled (the whole picture): along the part it fills, as before 2026-12-04.
-                    along * 65535 / i64::from(size.max(2) - 1)
+                    // Map the scaled crop back into the full picture, including the crop's origin.
+                    let source = f64::from(source_start) + along as f64
+                        * f64::from(source_size.saturating_sub(1)) / f64::from(size.max(2) - 1);
+                    (source * 65535.0 / f64::from(full.max(2) - 1)) as i64
                 };
                 units.clamp(0, 65535) as u16
             };
@@ -175,7 +192,8 @@ impl Placement {
             let pixel = if source_size == size {
                 fraction * f64::from(full.max(2) - 1) - f64::from(source_start)
             } else {
-                fraction * f64::from(size.max(2) - 1)
+                (fraction * f64::from(full.max(2) - 1) - f64::from(source_start))
+                    * f64::from(size.max(2) - 1) / f64::from(source_size.max(2) - 1)
             };
             (f64::from(start) + pixel).round() as i32
         };
@@ -480,6 +498,20 @@ pub fn scroll_bars(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watching_preserves_fit_and_maps_both_corners_of_a_scaled_crop() {
+        let viewing = |percent, position| PictureScale::Watch {percent,position};
+        let place_at = |mode| place((1920,1080),(960,600),mode,(0,0));
+        assert_eq!(place_at(viewing(100,(0,0))),place_at(PictureScale::Fit));
+        let p = place_at(viewing(400,(65535,0)));
+        assert_eq!(p.source,Span{left:1440,top:0,width:480,height:300});
+        assert_eq!(p.to_screen(959,0),(65535,0));
+        for (x,y) in [(0,0),(0,599),(959,599),(700,350)] {
+            let (fx,fy)=p.to_screen(x,y);
+            assert_eq!(p.to_area(f64::from(fx)/65535.,f64::from(fy)/65535.),(x,y));
+        }
+    }
 
     #[test]
     fn fitted_as_before() {

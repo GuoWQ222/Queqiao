@@ -81,6 +81,7 @@ pub(crate) enum Icon {
     Settings,
     Files,
     Terminal,
+    Watch,
     Wake,
     More,
     Received,
@@ -173,6 +174,16 @@ pub(crate) fn icon(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color
                 line,
             ));
             painter.line_segment([p(0.0, 3.0), p(4.0, 3.0)], line);
+        }
+        Icon::Watch => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    p(-7.0, 0.0), p(-4.0, -3.0), p(0.0, -4.2), p(4.0, -3.0),
+                    p(7.0, 0.0), p(4.0, 3.0), p(0.0, 4.2), p(-4.0, 3.0),
+                ],
+                line,
+            ));
+            painter.circle_filled(c, 2.0 * u, color);
         }
         Icon::Wake => {
             painter.add(egui::Shape::line(arc(c, 6.0 * u, -60.0, 240.0), line));

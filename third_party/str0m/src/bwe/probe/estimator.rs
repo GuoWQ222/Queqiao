@@ -223,6 +223,11 @@ impl ProbeEstimator {
         });
     }
 
+    /// Drop feedback for probes that the pacer can no longer finish at their planned rate.
+    pub fn discard_above(&mut self, limit: Bitrate) {
+        self.states.retain(|s| s.config.target_bitrate() <= limit);
+    }
+
     /// Clear all active probes.
     ///
     /// This should be called when probing is no longer possible.

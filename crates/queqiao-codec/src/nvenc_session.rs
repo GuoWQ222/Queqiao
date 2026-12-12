@@ -404,9 +404,9 @@ impl Session {
             vui.videoFormat = 5;
             vui.videoFullRangeFlag = 0;
             vui.colourDescriptionPresentFlag = 1;
-            vui.colourPrimaries = 1;
-            vui.transferCharacteristics = 1;
-            vui.colourMatrix = 1;
+            vui.colourPrimaries = if self.format.hdr { 9 } else { 1 };
+            vui.transferCharacteristics = if self.format.hdr { 16 } else { 1 };
+            vui.colourMatrix = if self.format.hdr { 9 } else { 1 };
         }
 
         // Recovery: long-term references, each frame made from the one before it alone.

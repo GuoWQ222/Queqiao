@@ -224,7 +224,7 @@ pub fn relay_place_for(name: &str, chinese: bool) -> String {
 }
 
 fn relay_place_in(name: &str, language: Language) -> String {
-    let words: Vec<String> = name
+    let words: Vec<String> = crate::account::relay_public_name(name)
         .split(['-', '_', ' '])
         .filter(|word| !word.is_empty())
         .map(|word| {
@@ -267,6 +267,10 @@ fn fill(text: &str, values: &[(&str, &str)]) -> String {
 /// English -> Simplified Chinese.
 const CHINESE: &[(&str, &str)] = &[
     ("Queqiao", "鹊桥"),
+    (
+        "OpenJoystickDriver could not deliver gamepad input. Open it on the Mac, check virtual gamepad output and reconnect.",
+        "OpenJoystickDriver 无法转发手柄输入。请在 Mac 上打开它，检查虚拟手柄输出，然后重新连接。",
+    ),
     // Notifications: their headings and buttons.
     ("New device on your account", "账号有新设备登录"),
     ("A device's key changed", "设备密钥已更换"),
@@ -530,6 +534,10 @@ const CHINESE: &[(&str, &str)] = &[
         "Allow remote command lines and port mapping",
         "允许远程命令行和端口映射",
     ),
+    (
+        "Could not save the startup setting: {error}",
+        "无法保存自启动设置：{error}",
+    ),
     ("Start with Windows", "开机自动启动"),
     ("Start when I sign in", "登录时自动启动"),
     ("Yes", "是"),
@@ -558,8 +566,8 @@ const CHINESE: &[(&str, &str)] = &[
     ("Restart Queqiao on that PC", "重启那台电脑上的鹊桥"),
     ("Restart that PC...", "重启那台电脑……"),
     ("Play that PC's sound", "播放那台电脑的声音"),
-    ("Mute that PC's speakers", "让那台电脑的扬声器静音"),
-    ("Darken that PC's screen", "让那台电脑黑屏（隐私屏）"),
+    ("Mute that PC's speakers", "被控端静音"),
+    ("Darken that PC's screen", "隐私屏"),
     ("Open a command line on that PC", "在那台电脑上打开命令行"),
     ("Full screen ({key})", "全屏（{key}）"),
     ("Game mouse ({key})", "游戏鼠标（{key}）"),
@@ -918,6 +926,28 @@ const CHINESE: &[(&str, &str)] = &[
         "这台笔记本电脑接通电源时，合上盖子不会让它睡眠，你的设备仍能连接并控制它。鹊桥服务会设置 Windows 的合盖操作，关闭此项时恢复原来的设置。",
     ),
     (
+        crate::protocol::SUPER_ENCODER_FAILED,
+        "被控端未能启动视频编码器。",
+    ),
+    (
+        crate::protocol::SUPER_CAPTURE_FAILED,
+        "被控端未能采集新屏幕的画面。",
+    ),
+    (
+        crate::protocol::SUPER_RESTORE_FAILED,
+        "被控端未能恢复普通屏幕，请重新连接。",
+    ),
+    ("Super Screen switch failed", "超级屏幕切换失败"),
+    (
+        "The ordinary screen is back. You can continue controlling it.",
+        "已返回普通屏幕，可以继续控制。",
+    ),
+    (
+        "The ordinary screen has not appeared yet. Try reconnecting.",
+        "暂未收到普通屏幕画面，可以尝试重新连接。",
+    ),
+    ("Got it", "知道了"),
+    (
         crate::protocol::NO_SCREEN_STAND_IN,
         "那台电脑没有亮着的屏幕（笔记本电脑合上了盖子，或没有接显示器）：本次会话期间鹊桥用一个虚拟屏幕代替。",
     ),
@@ -1082,6 +1112,12 @@ const CHINESE: &[(&str, &str)] = &[
     ("AV1 (both PCs need it)", "AV1（两台电脑都需支持）"),
     ("H.265 (both PCs need it)", "H.265（两台电脑都需支持）"),
     ("4:4:4 colour (H.265)", "4:4:4 色彩（H.265）"),
+    ("HDR streaming", "HDR 串流"),
+    ("Uses HEVC Main 10 when both displays have HDR enabled.", "两端当前屏幕均开启 HDR 时，使用 H.265 10 位串流。"),
+    ("HDR streaming · HDR active", "HDR 串流 · 正在显示 HDR"),
+    ("HDR streaming · receiving SDR", "HDR 串流 · 当前画面为 SDR"),
+    ("HDR streaming · viewing display in SDR", "HDR 串流 · 本地屏幕为 SDR"),
+    ("HDR streaming · decoder or output unavailable", "HDR 串流 · 本地解码或输出不支持"),
     ("10-bit colour (H.265)", "10 位色彩（H.265）"),
     ("Slow (x0.5)", "慢（×0.5）"),
     ("Normal", "正常"),
@@ -1353,10 +1389,12 @@ const CHINESE: &[(&str, &str)] = &[
     ("Beijing", "北京"),
     ("Shanghai", "上海"),
     ("Guangzhou", "广州"),
+    ("Heyuan", "河源"),
     ("Shenzhen", "深圳"),
     ("Chengdu", "成都"),
     ("Chongqing", "重庆"),
     ("Hangzhou", "杭州"),
+    ("Wulanchabu", "乌兰察布"),
     ("Nanjing", "南京"),
     ("Wuhan", "武汉"),
     ("Xian", "西安"),
@@ -1409,7 +1447,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Volume here", "本机音量"),
     (
         "Lock that PC when the session ends",
-        "远控结束后锁定那台电脑",
+        "远程结束后锁定被控端",
     ),
     (
         "Its screen locks as soon as you leave.",
@@ -1425,7 +1463,7 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     (
         "Restore that PC's sound settings when the session ends",
-        "远程结束后，恢复那台电脑的声音设置",
+        "恢复被控端声音设置",
     ),
     (
         "Off: speakers muted from here stay muted after you leave.",
@@ -1458,7 +1496,7 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     (
         "Make it that PC's default microphone",
-        "设为那台电脑的默认麦克风",
+        "设为被控端的默认麦克风",
     ),
     (
         "While it is sent, programs there that use the default microphone hear it; the old default comes back when it stops.",
@@ -1563,6 +1601,13 @@ const CHINESE: &[(&str, &str)] = &[
     ("Drive", "磁盘"),
     ("New folder", "新建文件夹"),
     ("Open", "打开"),
+    ("Switch to control mode to use power actions.", "请先切换到控制模式，再进行电源操作。"),
+    ("Restart {name}? Unsaved work may be lost.", "重启 {name}？未保存的工作可能丢失。"),
+    ("Shut down {name}? Unsaved work may be lost.", "关闭 {name}？未保存的工作可能丢失。"),
+    ("Device tools", "设备工具"),
+    ("Remove from account", "从账号移除"),
+    ("Restart", "重启"),
+    ("Shut down", "关机"),
     ("Rename", "重命名"),
     ("Delete", "删除"),
     ("Send to {pc}", "发送到 {pc}"),
@@ -1581,7 +1626,44 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("{count} items", "{count} 项"),
     ("Port mapping...", "端口映射……"),
+    ("Switch to remote control", "切换到远程控制"),
+    ("Viewing mode", "观看模式"),
+    ("End viewing session", "结束观看"),
+    ("Pan picture", "拖动浏览"),
+    ("Zoom in", "放大"),
+    ("Zoom out", "缩小"),
+    ("Hide viewing toolbar", "隐藏观看工具栏"),
+    ("Show viewing toolbar", "显示观看工具栏"),
+    ("Annotate picture", "批注"),
     ("Port mapping", "端口映射"),
+    ("Connected", "已连接"),
+    ("Connecting…", "连接中…"),
+    ("Add rule", "添加规则"),
+    ("No mapping rules yet", "暂无映射规则"),
+    ("Add mapping rule", "添加映射规则"),
+    ("Target address", "目标地址"),
+    ("Target port", "目标端口"),
+    ("Add and enable", "添加并启用"),
+    ("Local endpoint", "本机地址"),
+    ("Open connections", "当前连接数"),
+    ("Listening", "正在监听"),
+    ("Remove rule", "移除规则"),
+    ("Close mapping window?", "关闭端口映射窗口？"),
+    ("Running in the background keeps current connections open. Stopping all mappings disconnects them and removes this session’s rules.", "选择后台运行会保留当前连接。停止全部映射会断开连接并移除本次会话的所有规则。"),
+    ("Stop all mappings", "停止全部映射"),
+    ("Run in background", "后台运行"),
+    ("Enter a target port from 1 to 65535.", "请输入 1 到 65535 之间的目标端口。"),
+    ("Enter an IP address or hostname without a port.", "请输入 IP 地址或主机名，端口请填在下方。"),
+    ("TCP port mapping · {name}", "TCP 端口映射 · {name}"),
+    ("Local port (0 = automatic)", "本机端口（0 为自动分配）"),
+    ("Local port (0 = auto)", "本机端口（0 为自动）"),
+    ("Target port or host:port", "目标端口或地址:端口"),
+    ("Add mapping", "添加映射"),
+    ("Remove selected", "移除选中映射"),
+    ("Mappings stay active until removed or the session ends.", "关闭此窗口后映射继续运行，移除映射或结束会话即可停止。"),
+    ("Waiting for the device to connect…", "正在等待设备连接……"),
+    ("Enter a target such as 8080 or nas.local:443.", "请输入目标，例如 8080 或 nas.local:443。"),
+    ("{local} → {target}  ({count} open)", "{local} → {target}  （{count} 个连接）"),
     ("Add a port mapping...", "添加端口映射……"),
     (
         "{local} → {target} on that PC ({count} open): remove",
@@ -1854,8 +1936,8 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Use Mac shortcuts", "使用 Mac 快捷键"),
     (
-        "Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC.",
-        "Cmd+C、V、X、Z、A 和 F 在那台电脑上作为 Ctrl+C、V、X、Z、A 和 F。",
+        "On Windows and Linux, Cmd+C, V, X, Z, A and F use Ctrl. A remote Mac uses Command.",
+        "控制 Windows 和 Linux 时，Cmd+C、V、X、Z、A 和 F 会使用 Ctrl。控制 Mac 时使用 Command。",
     ),
     ("The Command key on that PC", "Command 键在那台电脑上是"),
     (
@@ -1914,6 +1996,11 @@ const CHINESE: &[(&str, &str)] = &[
     ("Allowed", "已允许"),
     ("Not allowed", "未允许"),
     ("Unknown", "未知"),
+    ("Check in System Settings", "在系统设置中确认"),
+    (
+        "macOS does not expose this permission's status. Check Queqiao in System Settings.",
+        "macOS 不提供此权限的状态，请在系统设置中确认鹊桥开关。",
+    ),
     (
         "Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)",
         "将系统快捷键发送到那台电脑（Cmd+Tab、Cmd+Space）",
@@ -1929,6 +2016,12 @@ mod tests {
         assert_eq!(relay_place_in("shanghai", Language::English), "Shanghai");
         assert_eq!(relay_place_in("hong-kong", Language::English), "Hong Kong");
         assert_eq!(relay_place_in("shanghai", Language::Chinese), "上海");
+        assert_eq!(relay_place_in("hangzhou", Language::Chinese), "杭州");
+        assert_eq!(relay_place_in("wulanchabu", Language::Chinese), "乌兰察布");
+        assert_eq!(relay_place_in("Wulanchabu", Language::English), "乌兰察布");
+        assert_eq!(relay_place_in("heyuan", Language::Chinese), "河源");
+        assert_eq!(relay_place_in("heyuan", Language::English), "河源");
+        assert_eq!(relay_place_in("河源", Language::English), "河源");
         assert_eq!(relay_place_in("hong_kong", Language::Chinese), "香港");
         // A place the table does not have stays as written; no name, nothing.
         assert_eq!(relay_place_in("frankfurt", Language::Chinese), "Frankfurt");

@@ -139,7 +139,10 @@ fn watch_agent(folder: &Path) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    if someone_signed_in() {
+    if let Some(should_start) = signed_in_autostart() {
+        if !should_start {
+            return Ok("the service runs (automatic start is off for this account)".into());
+        }
         Err(format!(
             "no agent of the service kept running within {} s",
             APPEAR.as_secs()
@@ -149,17 +152,18 @@ fn watch_agent(folder: &Path) -> Result<String, String> {
     }
 }
 
-fn someone_signed_in() -> bool {
+fn signed_in_autostart() -> Option<bool> {
     let session = unsafe { WTSGetActiveConsoleSessionId() };
     if session == u32::MAX {
-        return false;
+        return None;
     }
     let mut token = HANDLE::default();
-    let signed_in = unsafe { WTSQueryUserToken(session, &mut token) }.is_ok();
-    if signed_in {
-        let _ = unsafe { CloseHandle(token) };
-    }
-    signed_in
+    unsafe { WTSQueryUserToken(session, &mut token) }.ok()?;
+    let sid = queqiao_core::platform::user_sid(token);
+    let _ = unsafe { CloseHandle(token) };
+    Some(sid.map_or(true, |sid| {
+        queqiao_core::platform::service_autostart_enabled(&sid)
+    }))
 }
 
 struct Service(SC_HANDLE);

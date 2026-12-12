@@ -7,8 +7,7 @@
 //!
 //! The memory is reused: a picture given back (dropped) goes to its pool for the next one of the same size.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::cuda::{CopySource, CuDevicePtr, CuGraphicsResource, Cuda};
 
@@ -17,9 +16,9 @@ const KEPT: usize = 4;
 
 /// GPU memory for pictures of one decoder: its CUDA context and the memory given back.
 pub(crate) struct Pool {
-    pub(crate) cuda: Rc<Cuda>,
+    pub(crate) cuda: Arc<Cuda>,
     /// Memory given back.
-    free: RefCell<Vec<Memory>>,
+    free: Mutex<Vec<Memory>>,
 }
 
 /// GPU memory of a picture: its address, its rows' pitch and the (bytes a row, rows) it was made for.
@@ -31,23 +30,23 @@ struct Memory {
 }
 
 impl Pool {
-    pub(crate) fn new(cuda: Rc<Cuda>) -> Rc<Pool> {
-        Rc::new(Pool {
+    pub(crate) fn new(cuda: Arc<Cuda>) -> Arc<Pool> {
+        Arc::new(Pool {
             cuda,
-            free: RefCell::new(Vec::new()),
+            free: Mutex::new(Vec::new()),
         })
     }
 
     /// A picture's memory: `rows` rows of `row` bytes, given back to the pool when the picture is dropped. Its planes
     /// as (first row, bytes a row, rows).
     pub(crate) fn picture(
-        self: &Rc<Pool>,
+        self: &Arc<Pool>,
         row: usize,
         rows: usize,
         planes: Vec<(usize, usize, usize)>,
     ) -> Result<GpuPicture, String> {
         let reused = {
-            let mut free = self.free.borrow_mut();
+            let mut free = self.free.lock().unwrap();
             free.iter()
                 .position(|memory| memory.size == (row, rows))
                 .map(|index| free.swap_remove(index))
@@ -68,7 +67,7 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        for memory in self.free.get_mut().drain(..) {
+        for memory in self.free.get_mut().unwrap().drain(..) {
             self.cuda.free(memory.pointer);
         }
     }
@@ -76,7 +75,7 @@ impl Drop for Pool {
 
 /// A decoded picture in GPU memory: its planes one below the other, rows `pitch` bytes apart.
 pub struct GpuPicture {
-    pool: Rc<Pool>,
+    pool: Arc<Pool>,
     pointer: CuDevicePtr,
     pitch: usize,
     size: (usize, usize),
@@ -118,7 +117,7 @@ impl GpuPicture {
 
 impl Drop for GpuPicture {
     fn drop(&mut self) {
-        let mut free = self.pool.free.borrow_mut();
+        let mut free = self.pool.free.lock().unwrap();
         if free.len() < KEPT {
             free.push(Memory {
                 pointer: self.pointer,
@@ -135,7 +134,7 @@ impl Drop for GpuPicture {
 /// OpenGL textures CUDA fills with pictures' planes on the GPU: the presenter's, one per plane, each as big as its
 /// plane (in bytes a row and rows) and of a format CUDA writes (R8, RG8, R16, RG16).
 pub struct GlTargets {
-    cuda: Rc<Cuda>,
+    cuda: Arc<Cuda>,
     resources: Vec<CuGraphicsResource>,
 }
 
@@ -157,7 +156,7 @@ impl GlTargets {
 
     /// Whether `picture` is on the CUDA context these textures were registered with (a new decoder has its own).
     pub fn takes(&self, picture: &GpuPicture) -> bool {
-        Rc::ptr_eq(&self.cuda, &picture.pool.cuda)
+        Arc::ptr_eq(&self.cuda, &picture.pool.cuda)
     }
 
     /// The textures filled with `picture`'s planes (their OpenGL context current on this thread); done when it returns.
@@ -218,7 +217,7 @@ pub fn copy_to_gpu(
             (below - rows, row, rows)
         })
         .collect();
-    let pool = Pool::new(Rc::new(Cuda::open(0)?));
+    let pool = Pool::new(Arc::new(Cuda::open(0)?));
     let gpu = pool.picture(row, below, layout)?;
     for (index, &(offset, rows)) in in_memory.iter().enumerate() {
         let (target, pitch) = gpu.plane_at(index);

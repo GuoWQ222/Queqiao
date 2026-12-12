@@ -337,6 +337,11 @@ impl Window {
         });
     }
 
+    /// Whether the current control center offers the command.
+    pub fn panel_offers(&self, id: u16) -> bool {
+        PANEL.with_borrow(|items| items.iter().any(|item| item.contains_enabled_action(id)))
+    }
+
     /// Changes the control center's items (a group filled in later, an item greyed).
     pub fn update_panel(&self, change: impl FnOnce(&mut Vec<PanelItem>)) {
         PANEL.with_borrow_mut(change);
@@ -988,6 +993,9 @@ impl Window {
             if !got {
                 break;
             }
+            if crate::screen_notice::key_message(&message) || crate::mapping_window::key_message(&message) {
+                continue;
+            }
             let dispatch_start = Instant::now();
             unsafe {
                 let _ = TranslateMessage(&message);
@@ -1136,6 +1144,12 @@ fn outer_size(width: i32, height: i32, dpi: u32) -> (i32, i32) {
     )
 }
 
+fn open_control_center(hwnd: HWND, anchor: POINT) {
+    let items = PANEL.with_borrow(Clone::clone);
+    let checks = CHECKS.with_borrow(Clone::clone);
+    crate::control_center::open(hwnd, anchor, items, checks, &[]);
+}
+
 /// A click on the title bar: the window's own buttons act in title_bar.rs; the screens' are the session's; the control
 /// center opens under its button.
 fn title_bar_click(hwnd: HWND, part: Part) {
@@ -1151,6 +1165,11 @@ fn title_bar_click(hwnd: HWND, part: Part) {
         Some(Part::CloseTab(index)) => {
             if let Some(tab) = tabs.get(index) {
                 push(WindowEvent::Screen(ScreenAction::Remove(tab.screen)));
+            }
+        }
+        Some(Part::ControlCenter) => {
+            if let Some(anchor) = title_bar::part_corner(hwnd, part) {
+                open_control_center(hwnd, anchor);
             }
         }
         Some(Part::Add) => push(WindowEvent::Screen(ScreenAction::Add)),
@@ -1409,9 +1428,7 @@ extern "system" fn window_proc(
         }
         // The bar's "Control center": opened under the button (lparam: its bottom right on the screen).
         WM_SYSCOMMAND if wparam.0 == usize::from(BAR_MORE) => {
-            let items = PANEL.with_borrow(Clone::clone);
-            let checks = CHECKS.with_borrow(Clone::clone);
-            crate::control_center::open(hwnd, POINT { x: low, y: high }, items, checks, &[]);
+            open_control_center(hwnd, POINT { x: low, y: high });
             LRESULT(0)
         }
         // A slider of the control center (the volume).

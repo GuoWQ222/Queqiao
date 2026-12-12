@@ -256,14 +256,16 @@ pub(crate) fn run(
                         AccountEvent::PasswordChanged(refresh_token)
                     }
                     Ok(ServerMessage::IceServers {
+                        check_id,
                         stun,
                         turn,
                         backups,
                         punch,
                         carrier_stun,
                     }) => AccountEvent::IceServers {
+                        check_id,
                         stun,
-                        turn,
+                        turn: turn.map(|access| *access),
                         backups,
                         punch,
                         carrier_stun,

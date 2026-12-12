@@ -202,6 +202,15 @@ impl PanelItem {
         }
     }
 
+    /// Whether this item or a nested group offers the command right now.
+    pub fn contains_enabled_action(&self, command: u16) -> bool {
+        match self {
+            Self::Action { id, enabled, .. } => *enabled && *id == command,
+            Self::Group { items, .. } => items.iter().any(|i| i.contains_enabled_action(command)),
+            _ => false,
+        }
+    }
+
     /// Whether it can be pointed at (not a heading or a separator).
     pub fn selectable(&self) -> bool {
         match self {

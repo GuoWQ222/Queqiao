@@ -1,6 +1,6 @@
 /target/
 
-# Research on other products stays on the machines it was made on (never in this public repository).
+# Ignore local working files.
 /research/
 
 # The Android app's build output, and the core libraries scripts/build_android.sh builds into it.
@@ -15,3 +15,14 @@
 /mobile/ios/build/
 /mobile/ios/Queqiao.xcodeproj/
 /mobile/ios/Queqiao/Info.plist
+
+# Local resources and generated packages
+/mobile/android/app/src/main/assets/
+/crates/queqiao-transport/src/carriers/
+/assets/*
+*.ipa
+*.apk
+*.aab
+*.p12
+*.pfx
+*.jks

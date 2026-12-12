@@ -59,6 +59,7 @@ pub struct ProbeControl {
 
     desired_bitrate: Option<Bitrate>,
     prev_desired: Option<Bitrate>,
+    pub(crate) pacing_limit: Option<Bitrate>,
 
     last_estimate: Option<Bitrate>,
     last_estimate_change: Option<Instant>,
@@ -104,6 +105,7 @@ impl Default for ProbeControl {
             next_timeout: not_happening(),
             desired_bitrate: None,
             prev_desired: None,
+            pacing_limit: None,
             last_estimate: None,
             last_estimate_change: None,
             last_cause: BandwidthLimitedCause::DelayBasedLimited,
@@ -146,6 +148,14 @@ impl ProbeControl {
             self.scheduled_stagnant = None;
             self.next_timeout = not_happening();
         }
+    }
+
+    pub fn set_pacing_limit(&mut self, limit: Option<Bitrate>) {
+        self.pacing_limit = limit;
+        if let Some(limit) = limit {
+            self.pending.retain(|probe| probe.target_bitrate() <= limit);
+        }
+        self.request_immediate();
     }
 
     pub fn set_desired_bitrate(&mut self, v: Bitrate) {
@@ -324,7 +334,7 @@ impl ProbeControl {
         let target = estimate * scale;
 
         // Already probed at max rate; no point probing again.
-        let max = desired * MAX_PROBE_BITRATE_FACTOR;
+        let max = self.max_probe_rate(desired);
         if target >= max && last.further >= max * self.config.further_probe_threshold {
             return false;
         }
@@ -534,10 +544,24 @@ impl ProbeControl {
         true
     }
 
-    fn queue_probe(&mut self, bitrate: Bitrate, kind: ProbeKind, desired: Bitrate, now: Instant) {
-        // Cap at 2× desired bitrate.
+    fn max_probe_rate(&self, desired: Bitrate) -> Bitrate {
         let max = desired * MAX_PROBE_BITRATE_FACTOR;
-        let bitrate = bitrate.min(max);
+        self.pacing_limit.map_or(max, |limit| max.min(limit))
+    }
+
+    fn queue_probe(&mut self, bitrate: Bitrate, kind: ProbeKind, desired: Bitrate, now: Instant) {
+        let bitrate = bitrate.min(self.max_probe_rate(desired));
+        // Apply the delivery ceiling before recording the rate required for the next
+        // probe. Two proposed startup probes may now be testing the same ceiling.
+        if self.pacing_limit == Some(bitrate)
+            && (self.last_estimate.is_some_and(|rate| rate * 1.1 >= bitrate)
+                || self
+                    .pending
+                    .back()
+                    .is_some_and(|probe| probe.target_bitrate() == bitrate))
+        {
+            return;
+        }
 
         // No probe at too small values.
         if bitrate < Bitrate::kbps(5) {
@@ -700,6 +724,28 @@ impl BandwidthLimitedCause {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_capped_probe_can_continue_from_the_rate_actually_sent() {
+        let mut pc = ProbeControl::new();
+        let now = Instant::now();
+        pc.enable(true);
+        pc.set_desired_bitrate(Bitrate::mbps(10));
+        pc.set_estimated_bitrate(Bitrate::kbps(500), BandwidthLimitedCause::DelayBasedLimited);
+        pc.set_pacing_limit(Some(Bitrate::kbps(800)));
+        let first = pc.handle_timeout(now).unwrap();
+        assert_eq!(first.target_bitrate(), Bitrate::kbps(800));
+        assert!(pc.handle_timeout(now).is_none());
+
+        // More than 70% of the probe on the wire, below 70% of the uncapped request.
+        pc.set_estimated_bitrate(Bitrate::kbps(650), BandwidthLimitedCause::DelayBasedLimited);
+        pc.set_pacing_limit(Some(Bitrate::kbps(1150)));
+        let next = pc.handle_timeout(now + Duration::from_millis(100)).unwrap();
+        assert_eq!(pc.last_probe.unwrap().kind, ProbeKind::Exponential);
+        assert_eq!(next.target_bitrate(), Bitrate::kbps(1150));
+        pc.set_pacing_limit(Some(Bitrate::kbps(600)));
+        assert!(pc.handle_timeout(now + Duration::from_secs(2)).is_none());
+    }
 
     #[test]
     fn initial_exponential_probes_are_queued_and_emitted_one_per_tick() {

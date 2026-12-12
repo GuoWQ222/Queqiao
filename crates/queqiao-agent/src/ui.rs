@@ -49,6 +49,7 @@ enum Command {
     Account(AccountState),
     /// A fixed help code is set or not.
     FixedCode(bool),
+    Autostart(bool),
     /// The main window, on that page if given.
     ShowMain(Option<Page>),
     #[cfg(target_os = "macos")]
@@ -263,6 +264,10 @@ impl Ui {
     /// How this PC stands with the account server (the tray menu shows it; "Log in..." while not online).
     pub fn set_account_state(&self, state: AccountState) {
         self.send(Command::Account(state));
+    }
+
+    pub fn set_autostart(&self, on: bool) {
+        self.send(Command::Autostart(on));
     }
 
     pub fn set_fixed_code(&self, set: bool) {
@@ -538,6 +543,7 @@ fn run(
                     presence.set_settings_locked(lock);
                 }
                 Ok(Command::Account(state)) => presence.set_account_state(state),
+                Ok(Command::Autostart(on)) => presence.set_autostart(on),
                 Ok(Command::FixedCode(set)) => presence.set_fixed_code(set),
                 Ok(Command::PasswordHash(hash)) => {
                     presence.set_password_check(password_check(hash))

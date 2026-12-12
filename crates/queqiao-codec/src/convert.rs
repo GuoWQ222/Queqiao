@@ -29,6 +29,7 @@ pub struct Nv12Converter {
 }
 
 enum Method {
+    Hdr(crate::hdr_convert::HdrConverter),
     Gpu(VideoProcessor),
     Cpu(Box<CpuConverter>),
 }
@@ -86,6 +87,20 @@ impl Nv12Converter {
         })
     }
 
+    pub(crate) fn hdr(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        size: (u32, u32),
+    ) -> Result<Self> {
+        Ok(Self {
+            method: Method::Hdr(crate::hdr_convert::HdrConverter::new(device, context)?),
+            width: size.0,
+            height: size.1,
+            format: DXGI_FORMAT_P010,
+            fallback: None,
+        })
+    }
+
     /// The other way, for checks: decoded YUV pictures (NV12, P010, AYUV, Y410; BT.709 limited range) into BGRA
     /// textures, as the viewer shows them. GPU only.
     pub fn to_rgb(
@@ -108,6 +123,7 @@ impl Nv12Converter {
     /// "GPU video processor" or "CPU (<why the GPU path was not used>)".
     pub fn description(&self) -> String {
         match (&self.method, &self.fallback) {
+            (Method::Hdr(_), _) => "GPU scRGB to BT.2020 PQ".into(),
             (Method::Gpu(_), _) => "GPU video processor".into(),
             (Method::Cpu(_), Some(reason)) => format!("CPU ({reason})"),
             (Method::Cpu(_), None) => "CPU".into(),
@@ -118,7 +134,7 @@ impl Nv12Converter {
     pub fn create_output(&self, device: &ID3D11Device) -> Result<ID3D11Texture2D> {
         // The video processor renders into the texture; the CPU path uploads with UpdateSubresource.
         let bind = match self.method {
-            Method::Gpu(_) => D3D11_BIND_RENDER_TARGET.0 as u32,
+            Method::Hdr(_) | Method::Gpu(_) => D3D11_BIND_RENDER_TARGET.0 as u32,
             Method::Cpu(_) => 0,
         };
         let desc = D3D11_TEXTURE2D_DESC {
@@ -144,6 +160,7 @@ impl Nv12Converter {
     /// Converts `source` (BGRA, the input size) into `target` (NV12, from `create_output`).
     pub fn convert(&mut self, source: &ID3D11Texture2D, target: &ID3D11Texture2D) -> Result<()> {
         match &mut self.method {
+            Method::Hdr(shader) => shader.convert(source, target),
             Method::Gpu(processor) => processor.convert(source, target),
             Method::Cpu(cpu) => cpu.convert(source, target),
         }

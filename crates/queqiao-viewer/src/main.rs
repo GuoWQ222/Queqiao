@@ -25,6 +25,7 @@ mod annotate;
 /// This PC's Caps Lock told to that PC (`Message::CapsLock`).
 mod caps_lock;
 mod control;
+mod decode_fallback;
 #[cfg(any(windows, target_os = "linux"))]
 mod detached;
 mod files_ui;
@@ -37,16 +38,36 @@ use queqiao_core::hotkeys;
 mod options;
 mod pads;
 mod pointer;
+mod port_mapping;
 /// Recovery from a lost frame without a keyframe (the agent's recovery frames).
 mod recover;
 mod session;
+mod screen_switch;
 mod system_keys;
 mod watchdog;
+mod watching;
 /// One window per device on this PC: a viewer started for a device whose window is open hands over to it.
 mod window_claim;
 
+mod video_present;
+#[cfg(not(windows))]
+mod unix_decode;
+#[cfg(not(windows))]
+mod unix_present;
+#[cfg(not(windows))]
+use unix_decode as video_decode;
+#[cfg(not(windows))]
+use unix_present as presenter;
+#[cfg(windows)]
+use win_decode as video_decode;
+#[cfg(windows)]
+use win_present as presenter;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_decode;
+#[cfg(windows)]
+mod win_present;
 /// What the session needs from the system it runs on (`describe`, `create_device`): win.rs, linux.rs or mac.rs.
 #[cfg(windows)]
 use win as platform;

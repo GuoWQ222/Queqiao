@@ -29,8 +29,31 @@ use super::main_loop::{on_main, on_main_sync};
 use super::metal::MetalPresenter;
 use super::window::{Native, Scene, Shared, Window};
 use super::{Error, Result};
-use crate::view::Span;
+use crate::view::{Placement, Span};
 use crate::yuv::{Layout, picture_to_bgra, picture_to_bgra_placed};
+
+/// References to AppKit state accessible through the main-thread dispatcher.
+pub struct PresenterTarget {
+    shared: Arc<Shared>,
+    native: Arc<MainThreadBound<Native>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PresentGeometry {
+    pub placement: Placement,
+}
+
+impl PresentGeometry {
+    pub fn for_window(window: &Window, size: (u32, u32)) -> Self {
+        Self { placement: window.placement(size) }
+    }
+}
+
+impl PresenterTarget {
+    pub fn for_window(window: &Window) -> Self {
+        Self { shared: window.shared().clone(), native: window.native() }
+    }
+}
 
 pub struct Presenter {
     shared: Arc<Shared>,
@@ -54,8 +77,11 @@ enum Kind {
 
 impl Presenter {
     pub fn new(_device: &Device, _context: &Context, window: &Window) -> Result<Presenter> {
-        let shared = window.shared().clone();
-        let native = window.native();
+        Self::for_target(PresenterTarget::for_window(window))
+    }
+
+    pub fn for_target(target: PresenterTarget) -> Result<Presenter> {
+        let PresenterTarget { shared, native } = target;
         let cpu_asked = std::env::var("QUEQIAO_PRESENTER").is_ok_and(|value| value == "cpu");
         let metal = if cpu_asked {
             Err(Error::from("the CPU was asked for (QUEQIAO_PRESENTER=cpu)"))
@@ -90,7 +116,11 @@ impl Presenter {
     /// Shows a decoded picture of `size` (width, height) in the window, where the window places it (fitted, or a part
     /// at its own size with the scroll bars). Metal draws the decoder's pixel buffer where it is; the CPU (or Metal,
     /// when that fails) draws a copy in memory.
-    pub fn show(&mut self, picture: &Picture, size: (u32, u32), _window: &Window) -> Result<()> {
+    pub fn show(&mut self, picture: &Picture, size: (u32, u32), window: &Window) -> Result<()> {
+        self.show_placed(picture, size, PresentGeometry::for_window(window, size))
+    }
+
+    pub fn show_placed(&mut self, picture: &Picture, size: (u32, u32), _geometry: PresentGeometry) -> Result<()> {
         let layout = layout_of(picture.format);
         let scene = self.shared.scene(size);
         if let Kind::Metal(metal) = &mut self.kind {

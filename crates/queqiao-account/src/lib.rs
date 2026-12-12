@@ -30,7 +30,7 @@ mod relay_rtt;
 mod standbys;
 mod tls;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -181,6 +181,7 @@ pub enum AccountEvent {
     PasswordChanged(String),
     /// The answer to `GetIceServers`.
     IceServers {
+        check_id: Option<u64>,
         stun: Option<String>,
         turn: Option<TurnAccess>,
         backups: Vec<TurnAccess>,
@@ -225,6 +226,8 @@ pub struct Account {
     commands: Sender<ClientMessage>,
     events: Receiver<AccountEvent>,
     pending: VecDeque<AccountEvent>,
+    // Parallel desktop sessions share this account. Tagged replies go to the session that asked.
+    relay_checks: HashMap<u64, (Instant, Sender<IceServers>)>,
     local_ip: IpAddr,
     /// How the server connection was made (each network card tried), for the reports.
     route: Vec<String>,
@@ -539,9 +542,11 @@ impl Account {
                 if let Some(token) = refresh_token {
                     login.refresh_token = Some(token);
                 }
-                // The account server's own word on its standbys (a standby's welcome changes nothing kept).
-                if keeps_standbys && !via_standby {
-                    let _ = standbys::save(&login.server, &login.pin, &named);
+                // Only the configured primary can grant this trust. Its legacy Welcome clears earlier grants.
+                if keeps_standbys
+                    && let Some(approved) = standbys::from_welcome(via_standby, &features, &named)
+                {
+                    standbys::save(&login.server, &login.pin, approved)?;
                 }
                 (
                     user,
@@ -592,6 +597,7 @@ impl Account {
             commands: command_sender,
             events: event_receiver,
             pending: VecDeque::new(),
+            relay_checks: HashMap::new(),
             devices_hook: None,
             local_ip,
             route,
@@ -645,9 +651,9 @@ impl Account {
             match self
                 .relays
                 .iter_mut()
-                .find(|known| known.name == relay.name)
+                .find(|known| queqiao_core::account::same_relay_name(&known.name, &relay.name))
             {
-                Some(known) => known.address = relay.address,
+                Some(known) => *known = relay,
                 None => self.relays.push(relay),
             }
         }
@@ -659,7 +665,7 @@ impl Account {
     fn relay_to_ask_for(&self, wanted: &str) -> String {
         self.relays
             .iter()
-            .find(|relay| relay.name.eq_ignore_ascii_case(wanted))
+            .find(|relay| queqiao_core::account::same_relay_name(&relay.name, wanted))
             .and_then(|relay| relay.address.parse::<SocketAddr>().ok())
             .map_or_else(|| wanted.to_string(), |address| address.ip().to_string())
     }
@@ -900,7 +906,9 @@ impl Account {
                         AccountEvent::Closed(_) => self.closed = true,
                         _ => {}
                     }
-                    self.pending.push_back(event);
+                    if let Some(event) = self.route_relay_reply(event) {
+                        self.pending.push_back(event);
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1113,6 +1121,16 @@ impl Account {
     }
 
     pub fn next_event(&mut self, timeout: Duration) -> Option<AccountEvent> {
+        let began = Instant::now();
+        loop {
+            let event = self.next_raw_event(timeout.saturating_sub(began.elapsed()))?;
+            if let Some(event) = self.route_relay_reply(event) {
+                return Some(event);
+            }
+        }
+    }
+
+    fn next_raw_event(&mut self, timeout: Duration) -> Option<AccountEvent> {
         // Between sessions too: a connection whose network went away is noticed in a second, not after 60 s of
         // silence, and the program makes it again on the network left; a better network is moved to.
         self.watch_network();
@@ -1142,6 +1160,23 @@ impl Account {
             _ => {}
         }
         event
+    }
+
+    /// Invitation updates received by `still_trusted` while the agent's session holds the account.
+    pub fn take_help_update(&mut self) -> Option<AccountEvent> {
+        let at = self.pending.iter().position(|event| {
+            matches!(
+                event,
+                AccountEvent::HelpOpen(_)
+                    | AccountEvent::HelpClosed(_)
+                    | AccountEvent::HelpRequested { .. }
+            )
+        })?;
+        let event = self.pending.remove(at)?;
+        if let AccountEvent::HelpRequested { device, user } = &event {
+            self.add_helper(device, user);
+        }
+        Some(event)
     }
 
     fn add_helper(&mut self, device: &Device, user: &str) {
@@ -1457,6 +1492,55 @@ impl Signaling for SessionSignal<'_> {
     /// several relays is told the other device, so both ends get the same one, the nearest to both, and the relay
     /// `prefer` (the viewer's choice, or the test switch relay:<name or IP>) to put first.
     fn ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
+        self.fetch_ice_servers(prefer)
+    }
+
+    fn ask_better_relay(&mut self, current: IpAddr, reply: Sender<IceServers>) {
+        if !self
+            .account
+            .supports(queqiao_core::account::features::RELAY_QUALITY)
+        {
+            return;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let now = Instant::now();
+        self.account
+            .relay_checks
+            .retain(|_, (sent, _)| now.duration_since(*sent) < Duration::from_secs(5));
+        self.account.relay_checks.insert(id, (now, reply));
+        self.account.send(ClientMessage::GetIceServers {
+            peer: Some(self.device.clone()),
+            prefer: None,
+            recheck: Some((current, id)),
+            tcp: relay_rtt::over_tcp(),
+        });
+    }
+
+    fn report_relay_quality(&mut self, relay: IpAddr, kbps: u32, constrained: bool) -> bool {
+        if !self
+            .account
+            .supports(queqiao_core::account::features::RELAY_QUALITY)
+        {
+            return false;
+        }
+        self.account.send(ClientMessage::RelayQuality {
+            peer: self.device.clone(),
+            relay,
+            kbps,
+            constrained,
+        });
+        true
+    }
+}
+
+impl SessionSignal<'_> {
+    /// The current account connection, including a replacement after a network change.
+    pub fn account_mut(&mut self) -> &mut Account {
+        self.account
+    }
+
+    fn fetch_ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
         // The first session after a login: this end's round trips first, so that the server ranks with them (waited for
         // before the hello already, `before_hello`, unless this program asks without one).
         if let Some(first) = self.account.first_rtts.take() {
@@ -1471,6 +1555,7 @@ impl Signaling for SessionSignal<'_> {
             .map(|wanted| self.account.relay_to_ask_for(wanted));
         self.account.send(ClientMessage::GetIceServers {
             peer,
+            recheck: None,
             prefer,
             tcp: relay_rtt::over_tcp(),
         });
@@ -1485,56 +1570,20 @@ impl Signaling for SessionSignal<'_> {
             }
             match self.account.next_event(left) {
                 Some(AccountEvent::IceServers {
+                    check_id: None,
                     stun,
                     turn,
                     backups,
                     punch,
                     carrier_stun,
                 }) => {
-                    // A report may go for each session the server asked one of (`report_path`).
-                    let punch = punch.unwrap_or_default();
-                    if punch.reports {
-                        self.account.report_credits = (self.account.report_credits + 1).min(4);
-                    }
-                    let server = |access: TurnAccess| -> Result<TurnServer, Error> {
-                        Ok(TurnServer {
-                            address: resolve(&access.address)?,
-                            username: access.username,
-                            password: access.password,
-                            name: access.name,
-                            tcp: access.tcp && relay_rtt::over_tcp(),
-                        })
-                    };
-                    // The relays' names, for the viewer's choice of relay server (a server before its list names only
-                    // these).
-                    self.account
-                        .learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
-                            name: access.name.clone(),
-                            address: access.address.clone(),
-                            tcp: access.tcp,
-                        }));
-                    let turn = match turn {
-                        Some(access) => Some(server(access)?),
-                        None => None,
-                    };
-                    // A backup whose name does not resolve is left out, not the session.
-                    let backups = backups.into_iter().filter_map(|a| server(a).ok()).collect();
-                    let stun = match stun {
-                        Some(address) => Some(resolve(&address)?),
-                        None => None,
-                    };
-                    // One whose name does not resolve is left out, as a backup relay is.
-                    let carrier_stun = carrier_stun
-                        .iter()
-                        .filter_map(|address| resolve(address).ok())
-                        .collect();
-                    break Ok(IceServers {
+                    break self.account.decode_ice_servers(
                         stun,
                         turn,
                         backups,
                         punch,
                         carrier_stun,
-                    });
+                    );
                 }
                 Some(AccountEvent::Closed(reason)) => break Err(Error(reason)),
                 Some(event) => other.push(event),
@@ -1545,6 +1594,83 @@ impl Signaling for SessionSignal<'_> {
             self.account.pending.push_front(event);
         }
         result
+    }
+}
+
+impl Account {
+    fn route_relay_reply(&mut self, event: AccountEvent) -> Option<AccountEvent> {
+        let AccountEvent::IceServers {
+            check_id: Some(id),
+            stun,
+            turn,
+            backups,
+            punch,
+            carrier_stun,
+        } = event
+        else {
+            return Some(event);
+        };
+        if let Some((sent, reply)) = self.relay_checks.remove(&id)
+            && sent.elapsed() < Duration::from_secs(5)
+            && turn.is_some()
+            && let Ok(servers) = self.decode_ice_servers(stun, turn, backups, punch, carrier_stun)
+        {
+            let _ = reply.send(servers);
+        }
+        None
+    }
+
+    fn decode_ice_servers(
+        &mut self,
+        stun: Option<String>,
+        turn: Option<TurnAccess>,
+        backups: Vec<TurnAccess>,
+        punch: Option<PunchSettings>,
+        carrier_stun: Vec<String>,
+    ) -> Result<IceServers, Error> {
+        // A report may go for each session the server asked one of (`report_path`).
+        let punch = punch.unwrap_or_default();
+        if punch.reports {
+            self.report_credits = (self.report_credits + 1).min(4);
+        }
+        let server = |access: TurnAccess| -> Result<TurnServer, Error> {
+            Ok(TurnServer {
+                address: resolve(&access.address)?,
+                username: access.username,
+                password: access.password,
+                name: access.name,
+                tcp: access.tcp && relay_rtt::over_tcp(),
+            })
+        };
+        // The relays' names, for the viewer's choice of relay server (a server before its list names only
+        // these).
+        self.learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
+            name: access.name.clone(),
+            address: access.address.clone(),
+            tcp: access.tcp,
+        }));
+        let turn = match turn {
+            Some(access) => Some(server(access)?),
+            None => None,
+        };
+        // A backup whose name does not resolve is left out, not the session.
+        let backups = backups.into_iter().filter_map(|a| server(a).ok()).collect();
+        let stun = match stun {
+            Some(address) => Some(resolve(&address)?),
+            None => None,
+        };
+        // One whose name does not resolve is left out, as a backup relay is.
+        let carrier_stun = carrier_stun
+            .iter()
+            .filter_map(|address| resolve(address).ok())
+            .collect();
+        Ok(IceServers {
+            stun,
+            turn,
+            backups,
+            punch,
+            carrier_stun,
+        })
     }
 }
 

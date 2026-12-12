@@ -26,8 +26,8 @@ pub use interfaces::{
     uplinks,
 };
 pub use peer::{
-    Addresses, AudioSender, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER,
-    STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
+    Addresses, AudioSender, DeliverySample, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role,
+    STALL_AFTER, STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
 };
 pub use portmap::prepare as prepare_port_mapping;
 pub use resolve::resolve_server;

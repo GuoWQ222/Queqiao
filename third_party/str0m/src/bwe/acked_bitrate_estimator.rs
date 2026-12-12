@@ -15,6 +15,8 @@ pub struct AckedBitrateEstimator {
     window: Duration,
     /// The estimate of the acked bitrate.
     estimate: Option<Bitrate>,
+    /// Two successive non-trivial receiver-time windows, for an abrupt fall during overuse.
+    recent: [Option<Bitrate>; 2],
     /// The estimated variance.
     estimate_var: f64,
     /// The sum in the current window.
@@ -31,6 +33,7 @@ impl AckedBitrateEstimator {
             initial_window,
             window,
             estimate: None,
+            recent: [None; 2],
             estimate_var: 50.0,
             sum: DataSize::ZERO,
             current_window: Duration::ZERO,
@@ -52,6 +55,10 @@ impl AckedBitrateEstimator {
             return;
         };
 
+        self.recent = [
+            self.recent[1],
+            (!is_small_sample).then_some(sample_estimate),
+        ];
         let Some(estimate) = self.estimate else {
             // This is the initial estimate, use it to initialize the estimate.
             self.estimate = Some(sample_estimate);
@@ -92,6 +99,17 @@ impl AckedBitrateEstimator {
         self.estimate
     }
 
+    pub(super) fn delay_control_rate(&self, overusing: bool) -> Option<Bitrate> {
+        let estimate = self.estimate?;
+        if overusing && let [Some(a), Some(b)] = self.recent {
+            let rate = a.max(b);
+            if rate < estimate * 0.65 {
+                return Some(rate);
+            }
+        }
+        Some(estimate)
+    }
+
     fn update_window(
         &mut self,
         receive_time: Instant,
@@ -101,6 +119,7 @@ impl AckedBitrateEstimator {
         let time_moved_back = Some(receive_time) < self.last_update;
         if time_moved_back {
             // Time moved backwards, reset state
+            self.recent = [None; 2];
             self.sum = DataSize::ZERO;
             self.current_window = Duration::ZERO;
             self.last_update = Some(receive_time);
@@ -112,6 +131,7 @@ impl AckedBitrateEstimator {
             self.current_window += receive_time - last;
             if receive_time - last >= window {
                 // No update for a while, reset estimates.
+                self.recent = [None; 2];
                 self.sum = DataSize::ZERO;
                 let remaining = self.current_window.as_micros() as u64 % window.as_micros() as u64;
                 self.current_window = Duration::from_micros(remaining);
@@ -139,6 +159,25 @@ impl AckedBitrateEstimator {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn overuse_needs_two_full_low_windows_and_a_gap_invalidates_them() {
+        let mut e =
+            AckedBitrateEstimator::new(Duration::from_millis(150), Duration::from_millis(150));
+        let now = Instant::now();
+        let packet = |ms, size| (now + Duration::from_millis(ms), DataSize::bytes(size));
+        for ms in 0..=450 {
+            let (at, bytes) = packet(ms, if ms < 150 { 2000 } else { 200 });
+            e.update(at, bytes);
+            if ms == 300 {
+                assert_eq!(e.delay_control_rate(true), e.current_estimate());
+            }
+        }
+        assert_eq!(e.delay_control_rate(false), e.current_estimate());
+        assert_eq!(e.delay_control_rate(true), Some(Bitrate::kbps(1600)));
+        e.update(now + Duration::from_secs(2), DataSize::bytes(200));
+        assert_eq!(e.delay_control_rate(true), e.current_estimate());
+    }
 
     #[test]
     fn test_no_estimate_before_initial_window_has_passed() {

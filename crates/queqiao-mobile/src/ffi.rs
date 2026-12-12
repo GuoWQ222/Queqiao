@@ -125,6 +125,17 @@ pub unsafe extern "C" fn qq_next_frame(
     frame.data.len() as isize
 }
 
+/// Reports a completed inter-frame and whether older decode work was delayed.
+///
+/// # Safety
+/// `core` is live for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qq_video_decoded(core: *mut Core, micros: u32, delayed: u32) {
+    if let Some(core) = unsafe { core.as_ref() } {
+        core.video_decoded(micros, delayed != 0);
+    }
+}
+
 /// The next Opus packet of the PC's sound (48 kHz) into `out`: as `qq_next_frame`; `time_48khz` if not null.
 ///
 /// # Safety

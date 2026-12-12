@@ -8,7 +8,7 @@
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 
-use windows::Win32::Foundation::{E_UNEXPECTED, RECT};
+use windows::Win32::Foundation::{E_UNEXPECTED, HWND, RECT};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -25,6 +25,8 @@ pub struct Presenter {
     swap_chain: Option<IDXGISwapChain1>,
     window_size: (u32, u32),
     flip_model: bool,
+    hdr: bool,
+    output_factory: Option<IDXGIFactory1>,
     method: Option<Method>,
     gpu_refused: Option<String>,
 }
@@ -40,14 +42,25 @@ impl Presenter {
         context: &ID3D11DeviceContext,
         window: &Window,
     ) -> Result<Self> {
-        let size = window.client_size();
-        let (swap_chain, flip_model) = swap_chain(device, window, size, true)?;
+        Self::for_surface(device, context, window.picture_hwnd(), window.client_size())
+    }
+
+    /// Makes the swap chain on the presentation thread using a snapshot of the window.
+    pub fn for_surface(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        hwnd: HWND,
+        size: (u32, u32),
+    ) -> Result<Self> {
+        let (swap_chain, flip_model) = swap_chain(device, hwnd, size, true)?;
         Ok(Self {
             device: device.clone(),
             context: context.clone(),
             swap_chain: Some(swap_chain),
             window_size: size,
             flip_model,
+            hdr: false,
+            output_factory: None,
             method: None,
             gpu_refused: None,
         })
@@ -64,14 +77,24 @@ impl Presenter {
         window: &Window,
         flip: bool,
     ) -> Result<()> {
+        self.rebuild_surface(device, context, window.picture_hwnd(), window.client_size(), flip)
+    }
+
+    pub fn rebuild_surface(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        hwnd: HWND,
+        size: (u32, u32),
+        flip: bool,
+    ) -> Result<()> {
         self.method = None;
         self.swap_chain = None;
         unsafe {
             self.context.ClearState();
             self.context.Flush();
         }
-        let size = window.client_size();
-        let (swap_chain, flip_model) = swap_chain(device, window, size, flip)?;
+        let (swap_chain, flip_model) = swap_chain(device, hwnd, size, flip)?;
         self.device = device.clone();
         self.context = context.clone();
         // Black until the next picture (a swap chain never presented leaves the window's own empty surface shown).
@@ -87,6 +110,74 @@ impl Presenter {
         self.swap_chain = Some(swap_chain);
         self.window_size = size;
         self.flip_model = flip_model;
+        self.hdr = false;
+        self.gpu_refused = None;
+        Ok(())
+    }
+
+    /// Windows reports PQ only for an output currently running in HDR mode.
+    pub fn hdr_output(&mut self) -> bool {
+        if !self.flip_model {
+            return false;
+        }
+        let Some(chain) = self.swap_chain.as_ref() else {
+            return false;
+        };
+        let Ok(hwnd) = (unsafe { chain.GetHwnd() }) else {
+            return false;
+        };
+        use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        if self.output_factory.as_ref().is_none_or(|f| !unsafe { f.IsCurrent() }.as_bool()) {
+            self.output_factory = unsafe { CreateDXGIFactory1() }.ok();
+        }
+        let Some(factory) = self.output_factory.as_ref() else { return false };
+        for i in 0.. {
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+            for j in 0.. {
+                let Ok(output) = (unsafe { adapter.EnumOutputs(j) }) else { break };
+                let desc = output.cast::<IDXGIOutput6>().and_then(|o| unsafe { o.GetDesc1() });
+                if let Ok(desc) = desc && desc.Monitor == monitor {
+                    return desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn set_hdr(&mut self, enabled: bool) -> Result<()> {
+        if enabled == self.hdr {
+            return Ok(());
+        }
+        if enabled && !self.hdr_output() {
+            return Err(Error::new(E_UNEXPECTED, "window display is in SDR"));
+        }
+        let chain = self.swap_chain.as_ref().ok_or(Error::from(E_UNEXPECTED))?;
+        let chain: IDXGISwapChain3 = chain.cast()?;
+        self.method = None;
+        let format = if enabled { DXGI_FORMAT_R10G10B10A2_UNORM } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+        let space = if enabled { DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 } else { DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 };
+        unsafe {
+            chain.ResizeBuffers(
+                0,
+                self.window_size.0,
+                self.window_size.1,
+                format,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
+            // Record the buffer transition even if colouring fails, so SDR can restore both.
+            self.hdr = enabled;
+            if chain.CheckColorSpaceSupport(space)?
+                & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT.0 as u32
+                == 0
+            {
+                return Err(Error::new(
+                    E_UNEXPECTED,
+                    "swap chain refused the output colour space",
+                ));
+            }
+            chain.SetColorSpace1(space)?;
+        }
         self.gpu_refused = None;
         Ok(())
     }
@@ -109,7 +200,10 @@ impl Presenter {
             (Some(Method::Cpu(_)), None) => "CPU".to_string(),
             (None, _) => "nothing shown yet".to_string(),
         };
-        format!("{model}, {method}")
+        format!(
+            "{model}, {method}, {}",
+            if self.hdr { "HDR (PQ)" } else { "SDR" }
+        )
     }
 
     /// Shows a decoded picture of `size` (width, height) in the window, where the window places it
@@ -120,7 +214,14 @@ impl Presenter {
         size: (u32, u32),
         window: &Window,
     ) -> Result<()> {
-        let placement = window.placement(size);
+        self.draw_placed(nv12, window.placement(size))?;
+        self.present()
+    }
+
+    /// Copies the picture into the back buffer. The caller can release its shared GPU surface
+    /// before presenting the back buffer to DXGI.
+    pub fn draw_placed(&mut self, nv12: &ID3D11Texture2D, placement: Placement) -> Result<()> {
+        let size = placement.picture;
         let swap_chain = self.swap_chain.clone().ok_or(Error::from(E_UNEXPECTED))?;
         // The picture's own window (below the title bar, beside the scroll bars when there are any).
         let window_size = placement.area;
@@ -146,7 +247,7 @@ impl Presenter {
             None => Err(Error::from(E_UNEXPECTED)),
         };
         let gpu_failed = drawn.is_err() && matches!(self.method, Some(Method::Gpu(_)));
-        if gpu_failed {
+        if gpu_failed && !self.hdr {
             // A driver may refuse the decoder's textures as video processor input: use the CPU from now on.
             self.gpu_refused = drawn.err().map(|error| error.message());
             let mut cpu = CpuBlit::new(&self.device, &self.context, size, self.window_size);
@@ -155,7 +256,11 @@ impl Presenter {
         } else {
             drawn?;
         }
-        drop(back);
+        Ok(())
+    }
+
+    pub fn present(&self) -> Result<()> {
+        let swap_chain = self.swap_chain.as_ref().ok_or(Error::from(E_UNEXPECTED))?;
         unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) }.ok()
     }
 
@@ -164,10 +269,19 @@ impl Presenter {
             self.gpu_refused = Some("forced (present:cpu)".into());
         }
         if self.gpu_refused.is_none() {
-            match GpuBlit::new(&self.device, &self.context, input, self.window_size) {
+            match GpuBlit::new(
+                &self.device,
+                &self.context,
+                input,
+                self.window_size,
+                self.hdr,
+            ) {
                 Ok(blit) => return Ok(Method::Gpu(Box::new(blit))),
                 Err(error) => self.gpu_refused = Some(error.message()),
             }
+        }
+        if self.hdr {
+            return Err(Error::new(E_UNEXPECTED, "HDR requires GPU presentation"));
         }
         let cpu = CpuBlit::new(&self.device, &self.context, input, self.window_size);
         Ok(Method::Cpu(Box::new(cpu)))
@@ -178,7 +292,7 @@ impl Presenter {
 /// system has it (Windows 10; lowest latency), else the blit model; and which it is.
 fn swap_chain(
     device: &ID3D11Device,
-    window: &Window,
+    hwnd: HWND,
     size: (u32, u32),
     flip: bool,
 ) -> Result<(IDXGISwapChain1, bool)> {
@@ -199,7 +313,6 @@ fn swap_chain(
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
         ..Default::default()
     };
-    let hwnd = window.picture_hwnd();
     let none = None::<&IDXGIOutput>;
     if flip
         && let Ok(chain) =
@@ -230,6 +343,7 @@ fn rect(span: Span) -> RECT {
 
 /// NV12 -> BGRA on the GPU, straight into the swap chain's buffer.
 struct GpuBlit {
+    hdr: bool,
     input: (u32, u32),
     /// Whether the pictures come as RGB (NVIDIA's decoder converts them itself), as the stream's colour space was
     /// last set.
@@ -248,9 +362,13 @@ impl GpuBlit {
         context: &ID3D11DeviceContext,
         input: (u32, u32),
         output: (u32, u32),
+        hdr: bool,
     ) -> Result<Self> {
         let video_device: ID3D11VideoDevice = device.cast()?;
         let video_context: ID3D11VideoContext = context.cast()?;
+        if hdr {
+            video_context.cast::<ID3D11VideoContext1>()?;
+        }
         let rate = DXGI_RATIONAL {
             Numerator: 60,
             Denominator: 1,
@@ -298,7 +416,11 @@ impl GpuBlit {
                 vc1.VideoProcessorSetStreamColorSpace1(&processor, 0, yuv);
                 vc1.VideoProcessorSetOutputColorSpace1(
                     &processor,
-                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    if hdr {
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                    } else {
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                    },
                 );
             } else {
                 // Bit field: bit 2 YCbCr_Matrix = BT.709, bits 4-5 Nominal_Range = 16-235; output RGB full.
@@ -312,6 +434,7 @@ impl GpuBlit {
         }
         Ok(Self {
             input,
+            hdr,
             rgb_input: None,
             video_device,
             video_context,
@@ -345,10 +468,27 @@ impl GpuBlit {
             picture_desc.Format,
             DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM
         );
+        if self.hdr
+            && !matches!(
+                picture_desc.Format,
+                DXGI_FORMAT_R10G10B10A2_UNORM | DXGI_FORMAT_P010
+            )
+        {
+            return Err(Error::new(
+                E_UNEXPECTED,
+                "decoder did not produce a 10-bit HDR surface",
+            ));
+        }
         if self.rgb_input != Some(rgb) {
             self.rgb_input = Some(rgb);
             if let Ok(vc1) = self.video_context.cast::<ID3D11VideoContext1>() {
-                let space = if rgb {
+                let space = if self.hdr {
+                    if rgb {
+                        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                    } else {
+                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+                    }
+                } else if rgb {
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
                 } else {
                     DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
@@ -452,12 +592,12 @@ impl CpuBlit {
     ) -> Result<()> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { picture.GetDesc(&mut desc) };
-        let layout = match desc.Format {
-            DXGI_FORMAT_NV12 => Layout::Nv12,
-            DXGI_FORMAT_P010 => Layout::P010,
-            DXGI_FORMAT_AYUV => Layout::Ayuv,
-            DXGI_FORMAT_Y410 => Layout::Y410,
-            DXGI_FORMAT_B8G8R8A8_UNORM => Layout::Bgra,
+        let (layout, bytes_per_pixel) = match desc.Format {
+            DXGI_FORMAT_NV12 => (Layout::Nv12, 1),
+            DXGI_FORMAT_P010 => (Layout::P010, 2),
+            DXGI_FORMAT_AYUV => (Layout::Ayuv, 4),
+            DXGI_FORMAT_Y410 => (Layout::Y410, 4),
+            DXGI_FORMAT_B8G8R8A8_UNORM => (Layout::Bgra, 4),
             other => {
                 return Err(Error::new(
                     E_UNEXPECTED,
@@ -495,16 +635,11 @@ impl CpuBlit {
         );
         let (pitch, rows) = (mapped.RowPitch as usize, key.2 as usize);
         let length = layout.bytes(pitch, rows);
-        // Never past what Windows mapped (DepthPitch: the whole subresource, where the driver says it).
-        if mapped.DepthPitch != 0 && (mapped.DepthPitch as usize) < length {
+        // For a 2D map, DepthPitch does not describe the mapped byte count.
+        // Planar formats have chroma rows after the luma rows at the mapped pitch.
+        if mapped.pData.is_null() || pitch < key.1 as usize * bytes_per_pixel {
             unsafe { self.context.Unmap(staging, 0) };
-            return Err(Error::new(
-                E_UNEXPECTED,
-                format!(
-                    "the mapped picture is {} bytes, {length} needed",
-                    mapped.DepthPitch
-                ),
-            ));
+            return Err(Error::new(E_UNEXPECTED, "invalid staging row pitch"));
         }
         let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), length) };
         let out_size = (self.output.0 as usize, self.output.1 as usize);
@@ -526,6 +661,78 @@ impl CpuBlit {
             let bytes = self.bgra.as_ptr().cast();
             self.context
                 .UpdateSubresource(back, 0, None, bytes, row_pitch, 0);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows GPU with a 10-bit video processor"]
+    fn pq_blit_preserves_rgb_codes_before_desktop_composition() -> Result<()> {
+        let gpu = queqiao_capture::screen_device(None)?;
+        let (device, ctx) = (&gpu.device, &gpu.context);
+        let (width, height) = (768u32, 432u32);
+        let codes = [498u32, 593, 668];
+        let pixels: Vec<u32> = (0..width * height)
+            .map(|i| {
+                let c = codes[(3 * (i % width) / width) as usize];
+                (3 << 30) | (c << 20) | (c << 10) | c
+            })
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R10G10B10A2_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let initial = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr().cast(),
+            SysMemPitch: 4 * width,
+            SysMemSlicePitch: 0,
+        };
+        unsafe {
+            let mut input = None;
+            let mut output = None;
+            let mut staging = None;
+            device.CreateTexture2D(&desc, Some(&initial), Some(&mut input))?;
+            device.CreateTexture2D(&desc, None, Some(&mut output))?;
+            device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    ..desc
+                },
+                None,
+                Some(&mut staging),
+            )?;
+            let (input, output, staging) = (input.unwrap(), output.unwrap(), staging.unwrap());
+            let size = (width, height);
+            let mut blit = GpuBlit::new(device, ctx, size, size, true)?;
+            let placement = crate::view::place(size, size, crate::view::PictureScale::Fit, (0, 0));
+            blit.draw(&input, &output, &placement)?;
+            ctx.CopyResource(&staging, &output);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let row = std::slice::from_raw_parts(map.pData.cast::<u32>(), width as usize);
+            let actual = [1, 3, 5].map(|i| row[(i * width / 6) as usize] & 1023);
+            ctx.Unmap(&staging, 0);
+            eprintln!("10-bit PQ input {codes:?}, output {actual:?}");
+            for (got, want) in actual.into_iter().zip(codes) {
+                assert!(got.abs_diff(want) <= 2, "{got} vs {want}");
+            }
         }
         Ok(())
     }

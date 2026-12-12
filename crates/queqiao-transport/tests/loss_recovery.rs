@@ -62,6 +62,8 @@ fn frame(size: usize, seed: u8, key: bool) -> Vec<u8> {
 struct Outcome {
     frames: u32,
     broken: u32,
+    acknowledged: u64,
+    received_bytes: u64,
     late_ms: Vec<f64>,
     estimate: Option<u64>,
 }
@@ -101,6 +103,8 @@ fn run(tuned: bool, configure: impl Fn(RtcConfig) -> RtcConfig) -> Outcome {
     let mut outcome = Outcome {
         frames: 0,
         broken: 0,
+        acknowledged: 0,
+        received_bytes: 0,
         late_ms: Vec::new(),
         estimate: None,
     };
@@ -181,7 +185,12 @@ fn run(tuned: bool, configure: impl Fn(RtcConfig) -> RtcConfig) -> Outcome {
                             outcome.estimate = Some(estimate.as_u64());
                         }
                     }
+                    Output::Event(Event::PeerStats(stats)) if to_viewer => {
+                        assert!(stats.acknowledged_bytes >= outcome.acknowledged);
+                        outcome.acknowledged = stats.acknowledged_bytes;
+                    }
                     Output::Event(Event::MediaData(data)) => {
+                        outcome.received_bytes += data.data.len() as u64;
                         outcome.frames += 1;
                         outcome.broken += u32::from(!data.contiguous);
                         let index = data.time.numer() / 3000;
@@ -285,6 +294,13 @@ fn tuned_settings_survive_keyframe_bursts() {
     late.sort_by(f64::total_cmp);
     let p95 = late[(late.len() - 1) * 95 / 100];
     assert!(tuned.frames > 280, "frames must flow");
+    // The last one-second sender sample precedes the end of the receiver measurement.
+    // It counts actual TWCC receipts, including RTP overhead and recovered retransmissions.
+    let fraction = tuned.acknowledged as f64 / tuned.received_bytes as f64;
+    assert!(
+        (0.65..1.3).contains(&fraction),
+        "acknowledged / received bytes = {fraction}"
+    );
     assert!(
         tuned.broken == 0 && defaults.broken > 0,
         "pacing must prevent the losses the bursts cause"

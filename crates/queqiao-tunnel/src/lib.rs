@@ -163,6 +163,8 @@ pub fn parse_target(text: &str) -> Result<(String, u16), String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub id: u32,
+    /// Display name local to the controller. Unnamed rules use their target in the UI.
+    pub name: String,
     /// Where programs on this PC connect (127.0.0.1:<port>).
     pub local: SocketAddr,
     /// Where it leads, as the other PC names it.
@@ -171,6 +173,8 @@ pub struct Rule {
     /// Connections open now, and made since the mapping began.
     pub open: usize,
     pub total: usize,
+    /// Last unsuccessful connection to this rule's target, cleared when the next connection succeeds.
+    pub last_error: Option<String>,
 }
 
 /// How much of one connection's reading may go on: bytes read and not yet acknowledged by the other side.
@@ -369,6 +373,16 @@ impl Tunnels {
     /// The controlling side: programs on this PC connecting to 127.0.0.1:`local_port` reach `host`:`port` as the
     /// other PC names it. `local_port` 0: a free one.
     pub fn add_rule(&mut self, local_port: u16, host: &str, port: u16) -> Result<Rule, String> {
+        self.add_named_rule("", local_port, host, port)
+    }
+
+    pub fn add_named_rule(
+        &mut self,
+        name: &str,
+        local_port: u16,
+        host: &str,
+        port: u16,
+    ) -> Result<Rule, String> {
         if self.rules.len() >= MAX_RULES {
             return Err(format!("at most {MAX_RULES} port mappings"));
         }
@@ -380,11 +394,13 @@ impl Tunnels {
         self.next_id += 1;
         let rule = Rule {
             id: self.next_id,
+            name: name.to_owned(),
             local,
             host: host.to_string(),
             port,
             open: 0,
             total: 0,
+            last_error: None,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (events, id, stopped) = (self.events.clone(), rule.id, stop.clone());
@@ -440,6 +456,11 @@ impl Tunnels {
         ));
     }
 
+    /// Whether the session still has local listeners to serve, even with its tools closed.
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
     /// The port mappings (controlling side), with their connections.
     pub fn rules(&self) -> Vec<Rule> {
         self.rules
@@ -471,10 +492,18 @@ impl Tunnels {
             TunnelMessage::Opened { id } => {
                 if let Some(connection) = self.connections.get_mut(&id) {
                     connection.phase = Phase::Open;
+                    if let Some(rule) = self.rules.iter_mut().find(|r| r.rule.id == connection.rule)
+                    {
+                        rule.rule.last_error = None;
+                    }
                 }
             }
             TunnelMessage::Failed { id, reason } => {
                 if let Some(mut connection) = self.connections.remove(&id) {
+                    if let Some(rule) = self.rules.iter_mut().find(|r| r.rule.id == connection.rule)
+                    {
+                        rule.rule.last_error = Some(reason.clone());
+                    }
                     self.notes.push(format!(
                         "port mapping: connection {id} refused there: {reason}"
                     ));
@@ -1089,12 +1118,14 @@ mod tests {
         pump(&mut viewer, &mut agent, |_, _| client.is_finished());
         assert!(client.join().unwrap().is_empty());
         assert!(viewer.notes().join("\n").contains("that PC is locked"));
+        assert_eq!(viewer.rules()[0].last_error.as_deref(), Some("that PC is locked"));
         assert!(!agent.notes().join("\n").contains("asked"));
         assert_eq!(agent.connections(), 0);
         agent.hold(None);
         let client = connect();
         pump(&mut viewer, &mut agent, |_, _| client.is_finished());
         assert_eq!(client.join().unwrap(), b"cba");
+        assert!(viewer.rules()[0].last_error.is_none());
     }
 
     /// A cloud machine's own credentials are never reached through a mapping (M-1); loopback and the LAN are.

@@ -1,8 +1,8 @@
 //! The session window's own title bar on Windows (2026-12-03, for a user's request: the screens of the controlled PC as
 //! tabs in the window's title bar; the user chose the title bar over Queqiao's floating bar): the other PC's name, a
 //! tab for each of its screens (the one shown marked; a virtual screen added beside its own has a close button that
-//! takes it away again), "+" that adds one, and the window's buttons. The control center is on Queqiao's floating bar,
-//! which shows in a window as in full screen (the user, 2026-12-03: no control center button in the title bar).
+//! takes it away again), "+" that adds one, and the window's buttons. In viewing mode, the control center sits beside the window buttons.
+//! During remote control it stays on the floating bar.
 //!
 //! Windows' frame stays on the other three sides (resizing, the shadow, snapping): only the top of it goes
 //! (WM_NCCALCSIZE), and the top of the client area is this bar, drawn here with GDI. Where it shows nothing Windows is
@@ -43,6 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 use crate::model::{ScreenTab, TabKind};
+use queqiao_core::text::tr;
 
 /// The bar's height in pixels at 100 %.
 const HEIGHT: i32 = 36;
@@ -72,6 +73,7 @@ pub(crate) enum Part {
     /// The close button of an added screen's tab.
     CloseTab(usize),
     Add,
+    ControlCenter,
     Minimize,
     Maximize,
     Close,
@@ -92,6 +94,7 @@ struct Bar {
     tabs: Vec<ScreenTab>,
     current: usize,
     can_add: bool,
+    viewing: bool,
     hover: Option<Part>,
     pressed: Option<Part>,
     /// The mouse is tracked for leaving the client area / the maximise button.
@@ -139,6 +142,7 @@ pub(crate) fn begin(detached: bool) {
             tabs: Vec::new(),
             current: 0,
             can_add: false,
+            viewing: false,
             hover: None,
             pressed: None,
             tracking: false,
@@ -239,6 +243,17 @@ pub(crate) fn set_tabs(hwnd: HWND, name: &str, tabs: &[ScreenTab], current: usiz
     if changed {
         invalidate(hwnd);
     }
+}
+
+/// In viewing mode the control center shares the title bar with the screen tabs.
+pub(crate) fn set_viewing(hwnd: HWND, viewing: bool) {
+    with_bar(hwnd, |bar| {
+        bar.viewing = viewing;
+        bar.layout = None;
+        bar.hover = None;
+        bar.pressed = None;
+    });
+    invalidate(hwnd);
 }
 
 /// A notice shown in the bar's free room, between the tabs and the window's buttons (None: none).
@@ -611,15 +626,25 @@ fn place(
             },
         ));
     }
-    // The tabs end before the window's buttons (the control center is on the floating bar, which shows in a window
-    // too: the user, 2026-12-03).
+    // Keep the tabs and notices out of the control center. In a narrow window its icon suffices.
     let buttons_left = width - button * 3;
-    let center = RECT {
-        left: buttons_left - if detached { 0 } else { px(6, s) },
-        top: px(4, s),
-        right: buttons_left,
-        bottom: h - px(4, s),
+    let viewing = with_bar(hwnd, |bar| bar.viewing).unwrap_or(false) && !detached;
+    let center_width = if !viewing {
+        px(6,s)
+    } else if width < px(490,s) {
+        px(36,s)
+    } else {
+        px(44,s) + text_width(dc, fonts.text, tr("Control center"))
     };
+    let center = RECT {
+        left: buttons_left - center_width,
+        top: px(4,s),
+        right: buttons_left,
+        bottom: h - px(4,s),
+    };
+    if viewing {
+        parts.push((Part::ControlCenter,center));
+    }
     // The icon and the other PC's name.
     let icon_size = px(16, s);
     let icon = RECT {
@@ -629,7 +654,7 @@ fn place(
         bottom: (h - icon_size) / 2 + icon_size,
     };
     let name_left = icon.right + px(8, s);
-    let name_width = text_width(dc, fonts.name, name).min(px(200, s));
+    let name_width = text_width(dc, fonts.name, name).min(px(200, s)).min((center.left-name_left-px(12,s)).max(0));
     let name_place = RECT {
         left: name_left,
         top: 0,
@@ -944,6 +969,16 @@ pub(crate) fn paint(hwnd: HWND) -> bool {
                         DT_CENTER,
                     );
                 }
+                Part::ControlCenter => {
+                    if let Some(pressed) = hot(*part) {
+                        round_fill(dc, *place, if pressed { PRESSED } else { HOVER }, s);
+                    }
+                    let split = place.left + px(36,s);
+                    text(dc, fonts.glyphs, "\u{E713}", RECT {right: split, ..*place}, GOLD, DT_CENTER);
+                    if split < place.right {
+                        text(dc, fonts.text, tr("Control center"), RECT {left: split, ..*place}, TEXT, DT_LEFT);
+                    }
+                }
                 Part::Add => {
                     if let Some(pressed) = hot(*part) {
                         round_fill(dc, *place, if pressed { PRESSED } else { HOVER }, s);
@@ -1021,6 +1056,9 @@ fn round_fill(dc: HDC, area: RECT, colour: u32, s: f64) {
 }
 
 fn text(dc: HDC, font: HFONT, text: &str, area: RECT, colour: u32, align: DRAW_TEXT_FORMAT) {
+    if text.is_empty() {
+        return;
+    }
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     let mut area = area;
     unsafe {

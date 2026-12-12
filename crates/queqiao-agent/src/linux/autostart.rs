@@ -28,6 +28,9 @@ fn this_command() -> Option<String> {
 
 /// Whether this Queqiao starts at sign-in (its entry names this program).
 pub fn enabled() -> bool {
+    if service_runs() {
+        return queqiao_core::platform::own_service_autostart_enabled();
+    }
     let (Some(entry), Some(command)) = (entry(), this_command()) else {
         return false;
     };

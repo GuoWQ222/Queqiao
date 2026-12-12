@@ -248,6 +248,20 @@ impl Watcher {
 
     /// Becomes the CLIPBOARD's owner with what came from the other side.
     fn own(&mut self, content: ClipContent) {
+        // An owner change may already be queued. Check the server before skipping an identical write.
+        if self
+            .owned
+            .as_ref()
+            .is_some_and(|(held, _)| held == &content)
+            && self
+                .connection
+                .get_selection_owner(self.atoms.CLIPBOARD)
+                .ok()
+                .and_then(|reply| reply.reply().ok())
+                .is_some_and(|reply| reply.owner == self.window)
+        {
+            return;
+        }
         let _ = self.connection.set_selection_owner(
             self.window,
             self.atoms.CLIPBOARD,

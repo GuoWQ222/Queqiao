@@ -139,6 +139,8 @@ pub(crate) enum Signal {
     Optional,
     /// macOS does not say: grey.
     Unknown,
+    /// macOS does not expose this permission's state: ask the person to check System Settings.
+    ManualCheck,
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -149,6 +151,7 @@ impl Signal {
             Signal::Allowed => tr("Allowed"),
             Signal::Missing | Signal::Optional => tr("Not allowed"),
             Signal::Unknown => tr("Unknown"),
+            Signal::ManualCheck => tr("Check in System Settings"),
         }
     }
 }
@@ -536,7 +539,9 @@ fn keyboard_rows(keyboard: &MacKeyboard) -> Vec<Row> {
         row(
             "\u{E765}",
             tr("Use Mac shortcuts"),
-            tr("Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC."),
+            tr(
+                "On Windows and Linux, Cmd+C, V, X, Z, A and F use Ctrl. A remote Mac uses Command.",
+            ),
             switch(MENU_MAC_SHORTCUTS, keyboard.mac_shortcuts),
         ),
         row(
@@ -668,15 +673,22 @@ fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
     rows.extend(PERMISSIONS.iter().enumerate().map(|(index, permission)| {
         let purpose = tr(permission.purpose);
         let state = states.get(index).copied().flatten();
-        let signal = match state {
-            Some(true) => Signal::Allowed,
-            Some(false) if ALLOW_ALL_ORDER.contains(&permission.kind) => Signal::Missing,
-            Some(false) => Signal::Optional,
-            None => Signal::Unknown,
+        let signal = if permission.kind == PermissionKind::FullDiskAccess {
+            Signal::ManualCheck
+        } else {
+            match state {
+                Some(true) => Signal::Allowed,
+                Some(false) if ALLOW_ALL_ORDER.contains(&permission.kind) => Signal::Missing,
+                Some(false) => Signal::Optional,
+                None => Signal::Unknown,
+            }
         };
         // The signal says whether it is allowed; the line under the title what it is for and what to do.
         let detail = if signal == Signal::Allowed {
             purpose.to_string()
+        } else if signal == Signal::ManualCheck {
+            tr("macOS does not expose this permission's status. Check Queqiao in System Settings.")
+                .to_string()
         } else if permission.kind == PermissionKind::ScreenRecording {
             trf(
                 "{purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
@@ -846,17 +858,33 @@ mod tests {
                 open: Some(MENU_PERMISSION + 1)
             }
         );
-        // Not said (the list given was short, as when macOS does not say): grey, and still openable.
-        for (index, row) in permissions.iter().enumerate().skip(2) {
+        // Input Monitoring and Microphone can be unknown before their first request.
+        for index in [2, 3] {
             assert_eq!(
-                row.control,
+                permissions[index].control,
                 Control::Permission {
                     signal: Signal::Unknown,
                     open: Some(MENU_PERMISSION + index as u16)
                 }
             );
         }
-        // Full Disk Access is optional: amber, not red.
+        // macOS does not expose Full Disk Access status, so the row always tells the person to check the list.
+        let fda = PERMISSIONS
+            .iter()
+            .position(|p| p.kind == PermissionKind::FullDiskAccess)
+            .unwrap();
+        assert_eq!(
+            permissions[fda].control,
+            Control::Permission {
+                signal: Signal::ManualCheck,
+                open: Some(MENU_PERMISSION + fda as u16)
+            }
+        );
+        assert_eq!(
+            permissions[fda].detail,
+            tr("macOS does not expose this permission's status. Check Queqiao in System Settings.")
+        );
+        // Full Disk Access is optional: amber when an actual denial is known.
         let fda = PERMISSIONS
             .iter()
             .position(|p| p.kind == PermissionKind::FullDiskAccess)
@@ -866,7 +894,7 @@ mod tests {
         assert_eq!(
             permission_rows(&states)[fda + 1].control,
             Control::Permission {
-                signal: Signal::Optional,
+                signal: Signal::ManualCheck,
                 open: Some(MENU_PERMISSION + fda as u16)
             }
         );

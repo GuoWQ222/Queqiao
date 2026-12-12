@@ -68,6 +68,8 @@ pub(crate) enum Kind {
     Dialog,
     /// A dialog that stays on top and comes to the front (a question the person must see).
     Prompt,
+    /// Owned, borderless dialog drawn by the session viewer.
+    ScreenNotice,
     /// No caption, always on top, never takes the keyboard, at the top centre of the screen.
     Banner,
 }
@@ -87,6 +89,16 @@ impl Form {
 
     /// A window whose drawing area is `width` x `height` at 96 DPI.
     pub(crate) fn create(title: &str, width: i32, height: i32, kind: Kind) -> Result<Form> {
+        Form::create_owned(title, width, height, kind, None)
+    }
+
+    pub(crate) fn create_owned(
+        title: &str,
+        width: i32,
+        height: i32,
+        kind: Kind,
+        owner: Option<HWND>,
+    ) -> Result<Form> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
             let class = WNDCLASSEXW {
@@ -111,6 +123,7 @@ impl Form {
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                 WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
             ),
+            Kind::ScreenNotice => (WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU, WS_EX_CONTROLPARENT),
             Kind::Banner => (
                 WS_POPUP | WS_BORDER,
                 WS_EX_CONTROLPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -127,13 +140,13 @@ impl Form {
                 CW_USEDEFAULT,
                 width,
                 height,
-                None,
+                owner,
                 None,
                 Some(instance.into()),
                 None,
             )
         }?;
-        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let dpi = unsafe { GetDpiForWindow(owner.unwrap_or(hwnd)) }.max(96);
         let scale = f64::from(dpi) / 96.0;
         let mut frame = RECT {
             left: 0,
@@ -149,7 +162,7 @@ impl Form {
         };
         let _ = unsafe {
             GetMonitorInfoW(
-                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                MonitorFromWindow(owner.unwrap_or(hwnd), MONITOR_DEFAULTTONEAREST),
                 &mut monitor,
             )
         };

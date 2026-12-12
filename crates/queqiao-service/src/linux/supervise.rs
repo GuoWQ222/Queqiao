@@ -226,6 +226,13 @@ fn start_pair(
         let handed = logon::load().ok_or(
             "the device for the sign-in screen cannot be read (made anew at the next sign-in)",
         )?;
+        if handed
+            .owner_sid
+            .parse::<u32>()
+            .is_ok_and(|uid| queqiao_core::platform::autostart_off_file(uid).exists())
+        {
+            return Err("automatic start is off for the sign-in screen's owner".into());
+        }
         let account = launch::account_by_name(launch::SIGN_IN_USER)?;
         let environment = launch::plain_environment(Some(&account));
         (
@@ -395,7 +402,7 @@ fn start_pair(
 }
 
 /// What `status` shows, and what an update checks after it installed (the new service's version, its agent).
-fn write_status(pair: Option<&Pair>) {
+fn write_status(pair: Option<&Pair>, disabled: Option<u32>) {
     let mut text = format!(
         "version={}\npid={}\n",
         queqiao_core::VERSION,
@@ -412,6 +419,9 @@ fn write_status(pair: Option<&Pair>) {
             pair.agent.pid,
             pair.started_unix
         ));
+    }
+    if let Some(uid) = disabled {
+        text.push_str(&format!("autostart_disabled_uid={uid}\n"));
     }
     let _ = std::fs::write(Path::new(RUNTIME).join("status"), text);
 }
@@ -479,7 +489,12 @@ pub fn run() -> Result<(), String> {
         "service started ({})",
         queqiao_core::banner(env!("CARGO_PKG_NAME"))
     ));
-    write_status(None);
+    let socket =
+        queqiao_local::socket::listen(Path::new(queqiao_core::platform::SERVICE_START_SOCKET))?;
+    socket
+        .set_nonblocking()
+        .map_err(|error| error.to_string())?;
+    write_status(None, None);
     let mut logind = None;
     while logind.is_none() && !STOP.load(Ordering::SeqCst) {
         match Logind::connect() {
@@ -491,7 +506,7 @@ pub fn run() -> Result<(), String> {
         }
     }
     if let Some(logind) = logind {
-        supervise(&logind);
+        supervise(&logind, &socket);
     }
     let _ = std::fs::remove_file(Path::new(RUNTIME).join("service.pid"));
     let _ = std::fs::remove_file(Path::new(RUNTIME).join("status"));
@@ -499,7 +514,18 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn supervise(logind: &Logind) {
+fn set_autostart(off: &Path, on: bool) -> std::io::Result<()> {
+    if on {
+        match std::fs::remove_file(off) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    } else {
+        std::fs::write(off, b"")
+    }
+}
+
+fn supervise(logind: &Logind, socket: &queqiao_local::socket::Listener) {
     let (requests, incoming) = mpsc::sync_channel::<(u64, ToService)>(MAX_REQUESTS);
     let failures = Arc::new(Mutex::new(Vec::new()));
     let mut pair: Option<Pair> = None;
@@ -509,10 +535,15 @@ fn supervise(logind: &Logind) {
     // The session whose agent left by itself (quit, not logged in, or a test run over): not started again until
     // another session is on the screen.
     let mut done_in: Option<String> = None;
+    let mut restart_session = None;
+    let mut last_disabled = None;
     let mut last_error = String::new();
     while !STOP.load(Ordering::SeqCst) {
         let mut stalled = false;
-        let handle = |id: u64, request: ToService, pair: &mut Option<Pair>, stalled: &mut bool| {
+        let mut handle = |id: u64,
+                          request: ToService,
+                          pair: &mut Option<Pair>,
+                          stalled: &mut bool| {
             let Some(current) = pair.as_mut().filter(|p| p.id == id) else {
                 return;
             };
@@ -526,8 +557,25 @@ fn supervise(logind: &Logind) {
                 }
                 ToService::Restart => {
                     if let Some(old) = pair.take() {
+                        restart_session = Some(old.session.id.clone());
                         old.end("the agent asked to restart Queqiao");
                     }
+                }
+                ToService::SetAutostart(on) => {
+                    let saved = if current.logon {
+                        Err("the sign-in screen cannot change startup settings".into())
+                    } else {
+                        set_autostart(
+                            &queqiao_core::platform::autostart_off_file(current.session.uid),
+                            on,
+                        )
+                        .map_err(|error| error.to_string())
+                    };
+                    let reply = saved.map_or_else(
+                        |error| format!("refused: {error}"),
+                        |()| "autostart saved".into(),
+                    );
+                    *stalled |= !current.to_agent.send(FromService::Reply(reply).encode());
                 }
                 ToService::LogonIdentity(_) | ToService::ForgetLogon if current.logon => {
                     log::line(
@@ -705,8 +753,28 @@ fn supervise(logind: &Logind) {
         {
             done_in = None;
         }
+        // Limit work per tick even when many clients ask at once.
+        let mut manually_requested = false;
+        for _ in 0..16 {
+            let Some(peer) = socket.next_peer() else {
+                break;
+            };
+            if active
+                .as_ref()
+                .is_some_and(|session| logind.may_start(peer, session))
+            {
+                manually_requested = true;
+                done_in = None;
+                next_start = Instant::now();
+            }
+        }
+        let restarting = restart_session.take();
         if pair.is_none()
             && let Some(session) = active.as_ref().filter(|s| s.is_desktop() || s.is_sign_in())
+            && (manually_requested
+                || restarting.as_ref() == Some(&session.id)
+                || !session.is_desktop()
+                || !queqiao_core::platform::autostart_off_file(session.uid).exists())
             && done_in.as_ref() != Some(&session.id)
             && Instant::now() >= next_start
         {
@@ -726,12 +794,22 @@ fn supervise(logind: &Logind) {
                 }
             }
         }
-        if had_pair != pair.is_some()
+        let disabled = active
+            .as_ref()
+            .filter(|s| {
+                pair.is_none()
+                    && s.is_desktop()
+                    && queqiao_core::platform::autostart_off_file(s.uid).exists()
+            })
+            .map(|s| s.uid);
+        if disabled != last_disabled
+            || had_pair != pair.is_some()
             || pair
                 .as_ref()
                 .is_some_and(|p| p.started.elapsed() < Duration::from_secs(1))
         {
-            write_status(pair.as_ref());
+            write_status(pair.as_ref(), disabled);
+            last_disabled = disabled;
         }
     }
     if let Some(old) = pair.take() {
@@ -743,6 +821,21 @@ fn supervise(logind: &Logind) {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn managed_startup_choice_survives_a_new_session_and_is_reversible() {
+        let dir = std::env::temp_dir().join(format!("queqiao-autostart-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mark = dir.join("autostart-off-1000");
+        assert!(!mark.exists());
+        set_autostart(&mark, false).unwrap();
+        assert!(mark.exists());
+        assert!(!dir.join("autostart-off-1001").exists());
+        set_autostart(&mark, true).unwrap();
+        assert!(!mark.exists());
+        set_autostart(&mark, true).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn only_a_persons_own_plain_authority_file_is_copied() {

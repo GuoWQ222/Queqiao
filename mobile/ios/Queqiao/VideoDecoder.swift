@@ -1,25 +1,190 @@
 import AVFoundation
 import CoreMedia
+import VideoToolbox
 
-/// The session's picture: frames from the core (Annex B) handed to an AVSampleBufferDisplayLayer, which decodes them
-/// with the phone's hardware (VideoToolbox) and shows each at once. The parameter sets make the format; a new one when
-/// they change (the PC switched codec or size); after a loss, or when the layer failed, frames wait for a keyframe.
-/// The PCs send a keyframe only when asked (since 2026-11-29): while one is awaited, the core is asked for one
-/// (`{"keyframe": {}}`, at most every half second; the Android app's decoder froze after the phone turned without).
-final class VideoDecoder {
-    /// Frames handed to the layer since the app started (the tests read it).
-    static var shownTotal = 0
+/// Retains only the newest decoded pixel buffer while AVFoundation is busy.
+private final class VideoPresentation {
+    private struct Picture {
+        let image: CVPixelBuffer
+        let time: CMTime
+    }
 
     private let layer: AVSampleBufferDisplayLayer
+    private let queue = DispatchQueue(label: "queqiao-present", qos: .userInteractive)
+    private let lock = NSLock()
+    private var generation = 0
+    // Only the presentation queue updates this, after flushing the old samples.
+    private var flushedGeneration = 0
+    private var lastSequence = 0
+    private var latest: Picture?
+    private var blockedSince: TimeInterval?
+    private var scheduled = false
+    private var stopped = false
+
+    init(_ layer: AVSampleBufferDisplayLayer) {
+        self.layer = layer
+    }
+
+    func reset(_ generation: Int) {
+        lock.withLock {
+            self.generation = generation
+            latest = nil
+            blockedSince = nil
+        }
+        queue.async {
+            if #available(iOS 17.0, *) {
+                self.layer.sampleBufferRenderer.flush()
+            } else {
+                self.layer.flush()
+            }
+            self.flushedGeneration = generation
+        }
+    }
+
+    func stop() {
+        lock.withLock {
+            stopped = true
+            latest = nil
+            blockedSince = nil
+        }
+    }
+
+    func submit(_ image: CVPixelBuffer, time: CMTime, sequence: Int, generation: Int,
+                decodeMicros: UInt32?, delayed: Bool) {
+        let start = lock.withLock {
+            guard !stopped, self.generation == generation, sequence > lastSequence else { return false }
+            if let decodeMicros {
+                qq_video_decoded(Engine.shared.core, decodeMicros, delayed ? 1 : 0)
+            }
+            lastSequence = sequence
+            latest = Picture(image: image, time: time)
+            guard !scheduled else { return false }
+            scheduled = true
+            return true
+        }
+        if start { queue.async { self.present() } }
+    }
+
+    private func present() {
+        let ready: Bool
+        if #available(iOS 17.0, *) {
+            let renderer = layer.sampleBufferRenderer
+            if renderer.status == .failed { renderer.flush() }
+            ready = renderer.isReadyForMoreMediaData
+        } else {
+            if layer.status == .failed { layer.flush() }
+            ready = layer.isReadyForMoreMediaData
+        }
+        let (picture, retry) = lock.withLock { () -> (Picture?, Bool) in
+            guard !stopped, let next = latest else {
+                scheduled = false
+                return (nil, false)
+            }
+            guard generation == flushedGeneration else { return (nil, true) }
+            if !ready {
+                let now = ProcessInfo.processInfo.systemUptime
+                let since = blockedSince ?? now
+                blockedSince = since
+                if now - since < 0.15 { return (nil, true) }
+            }
+            blockedSince = nil
+            latest = nil
+            scheduled = false
+            return (next, false)
+        }
+        if retry {
+            queue.asyncAfter(deadline: .now() + .milliseconds(4)) { self.present() }
+            return
+        }
+        guard let picture else { return }
+        guard ready else {
+            Engine.shared.command(["video_overload": [String: Any]()])
+            return
+        }
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: picture.image, formatDescriptionOut: &format
+        ) == noErr, let format else { return }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: picture.time, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: picture.image, formatDescription: format,
+            sampleTiming: &timing, sampleBufferOut: &sample
+        ) == noErr, let sample else { return }
+        VideoDecoder.showImmediately(sample)
+        if #available(iOS 17.0, *) {
+            layer.sampleBufferRenderer.enqueue(sample)
+        } else {
+            layer.enqueue(sample)
+        }
+        VideoDecoder.didShow()
+    }
+}
+
+private final class VideoOutput {
+    let presentation: VideoPresentation
+    let generation: Int
+    private let lock = NSLock()
+    private var jobs: [Int: (start: TimeInterval, keyframe: Bool)] = [:]
+    private var failed = false
+
+    init(presentation: VideoPresentation, generation: Int) {
+        self.presentation = presentation
+        self.generation = generation
+    }
+
+    var full: Bool { lock.withLock { jobs.count >= 3 } }
+
+    func takeFault() -> Bool {
+        lock.withLock {
+            let now = ProcessInfo.processInfo.systemUptime
+            let result = failed || jobs.values.contains { now - $0.start > 1 }
+            failed = false
+            return result
+        }
+    }
+
+    func begin(_ sequence: Int, keyframe: Bool) {
+        lock.withLock { jobs[sequence] = (ProcessInfo.processInfo.systemUptime, keyframe) }
+    }
+
+    func finish(_ sequence: Int, status: OSStatus, image: CVPixelBuffer?, time: CMTime) {
+        let timing = lock.withLock { () -> (UInt32?, Bool)? in
+            guard let job = jobs.removeValue(forKey: sequence) else { return nil }
+            if status != noErr { failed = true; return nil }
+            let now = ProcessInfo.processInfo.systemUptime
+            let micros = UInt32(clamping: Int((now - job.start) * 1_000_000))
+            return (job.keyframe ? nil : micros, jobs.values.contains { now - $0.start >= 0.025 })
+        }
+        if let timing, let image {
+            presentation.submit(image, time: time, sequence: sequence, generation: generation,
+                                decodeMicros: timing.0, delayed: timing.1)
+        }
+    }
+}
+
+/// The feeder owns VideoToolbox. Its output callback transfers pixel buffers
+/// to a coalescing presentation queue, independently of UIKit.
+final class VideoDecoder {
+    private static let counterLock = NSLock()
+    private static var count = 0
+    static var shownTotal: Int { counterLock.withLock { count } }
+    fileprivate static func didShow() { counterLock.withLock { count += 1 } }
+
+    private let presentation: VideoPresentation
     private let onSize: (CGSize) -> Void
+    private let state = NSLock()
     private var running = true
-    private var thread: Thread?
     private var format: CMVideoFormatDescription?
     private var parameterSets: [Data] = []
     private var codec: UInt32 = 99
     private var waitingForKeyframe = true
     private var size = CGSize.zero
     private var lastAsk = Date.distantPast
+    private var decoder: VTDecompressionSession?
+    private var output: VideoOutput?
+    private var generation = 0
+    private var sequence = 0
 
     /// Asks the core for a keyframe, at most every half second (the transport spaces them 600 ms apart too).
     private func askKeyframe() {
@@ -29,29 +194,92 @@ final class VideoDecoder {
     }
 
     init(layer: AVSampleBufferDisplayLayer, onSize: @escaping (CGSize) -> Void) {
-        self.layer = layer
+        presentation = VideoPresentation(layer)
         self.onSize = onSize
         let thread = Thread { [weak self] in self?.run() }
-        thread.name = "queqiao-video"
+        thread.name = "queqiao-decode"
         thread.qualityOfService = .userInteractive
-        self.thread = thread
         thread.start()
     }
 
-    func stop() { running = false }
+    func stop() {
+        state.withLock { running = false }
+        presentation.stop()
+    }
 
     private func run() {
-        let capacity = 8 << 20
-        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
-        defer { buffer.deallocate() }
+        var capacity = 8 << 20
+        var buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer {
+            buffer.deallocate()
+            retireDecoder()
+        }
         var info = QqFrameInfo()
-        while running {
+        askKeyframe()
+        while state.withLock({ running }) {
+            if output?.takeFault() == true {
+                retireDecoder()
+                waitingForKeyframe = true
+                Engine.shared.command(["video_overload": [String: Any]()])
+                askKeyframe()
+            }
+            if output?.full == true {
+                Thread.sleep(forTimeInterval: 0.004)
+                continue
+            }
             let length = qq_next_frame(Engine.shared.core, 20, buffer, capacity, &info)
+            guard state.withLock({ running }) else { break }
             if length > 0 {
-                feed(UnsafeBufferPointer(start: buffer, count: length), codec: info.codec,
-                     afterLoss: info.after_loss != 0)
+                autoreleasepool {
+                    feed(UnsafeBufferPointer(start: buffer, count: length), codec: info.codec,
+                         afterLoss: info.after_loss != 0, time: CMTime(value: Int64(bitPattern: info.time_90khz), timescale: 90_000))
+                }
+            } else if length < 0 {
+                if -length <= 16 << 20 {
+                    buffer.deallocate()
+                    capacity = -length
+                    buffer = .allocate(capacity: capacity)
+                }
+                waitingForKeyframe = true
+                askKeyframe()
             }
         }
+    }
+
+    private func retireDecoder() {
+        generation += 1
+        presentation.reset(generation)
+        if let decoder, let output {
+            // A stuck native decoder can finish independently. Its callback's
+            // refcon is retained until invalidation returns.
+            DispatchQueue.global(qos: .utility).async {
+                withExtendedLifetime(output) { VTDecompressionSessionInvalidate(decoder) }
+            }
+        }
+        decoder = nil
+        output = nil
+    }
+
+    private func openDecoder(_ format: CMVideoFormatDescription) -> Bool {
+        let box = VideoOutput(presentation: presentation, generation: generation)
+        var callback = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: { ref, frame, status, _, image, time, _ in
+                guard let ref, let frame else { return }
+                Unmanaged<VideoOutput>.fromOpaque(ref).takeUnretainedValue()
+                    .finish(Int(bitPattern: frame), status: status, image: image, time: time)
+            },
+            decompressionOutputRefCon: Unmanaged.passUnretained(box).toOpaque()
+        )
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        var session: VTDecompressionSession?
+        guard VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: nil,
+            imageBufferAttributes: attributes, outputCallback: &callback, decompressionSessionOut: &session
+        ) == noErr, let session else { return false }
+        VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        decoder = session
+        output = box
+        return true
     }
 
     /// The NAL units of an Annex B frame (without their start codes).
@@ -78,10 +306,11 @@ final class VideoDecoder {
         return result
     }
 
-    private func feed(_ data: UnsafeBufferPointer<UInt8>, codec: UInt32, afterLoss: Bool) {
+    private func feed(_ data: UnsafeBufferPointer<UInt8>, codec: UInt32, afterLoss: Bool, time: CMTime) {
         let hevc = codec == 2
         guard codec == 0 || hevc else { return } // AV1 is not asked for (the core offers H.264 and H.265).
         if codec != self.codec {
+            retireDecoder()
             self.codec = codec
             format = nil
             parameterSets = []
@@ -115,6 +344,8 @@ final class VideoDecoder {
         }
         if !sets.isEmpty && sets != parameterSets {
             if let made = VideoDecoder.makeFormat(sets, hevc: hevc) {
+                retireDecoder()
+                waitingForKeyframe = true
                 format = made
                 parameterSets = sets
                 let dimensions = CMVideoFormatDescriptionGetPresentationDimensions(
@@ -131,42 +362,30 @@ final class VideoDecoder {
                 }
             }
         }
-        if layerFailed() {
-            flushLayer()
+        if waitingForKeyframe && !keyframe {
+            askKeyframe()
+            return
+        }
+        guard let format, !slices.isEmpty, let sample = VideoDecoder.makeSample(slices, format: format, time: time) else {
+            askKeyframe()
+            return
+        }
+        if decoder == nil, !openDecoder(format) {
             waitingForKeyframe = true
+            askKeyframe()
+            return
         }
-        if waitingForKeyframe {
-            guard keyframe else {
-                askKeyframe()
-                return
-            }
-            waitingForKeyframe = false
-        }
-        guard let format, !slices.isEmpty, let sample = VideoDecoder.makeSample(slices, format: format) else { return }
-        enqueue(sample)
-        VideoDecoder.shownTotal += 1
-    }
-
-    private func layerFailed() -> Bool {
-        if #available(iOS 17.0, *) {
-            return layer.sampleBufferRenderer.status == .failed
-        }
-        return layer.status == .failed
-    }
-
-    private func flushLayer() {
-        if #available(iOS 17.0, *) {
-            layer.sampleBufferRenderer.flush()
-        } else {
-            layer.flush()
-        }
-    }
-
-    private func enqueue(_ sample: CMSampleBuffer) {
-        if #available(iOS 17.0, *) {
-            layer.sampleBufferRenderer.enqueue(sample)
-        } else {
-            layer.enqueue(sample)
+        guard let decoder, let output else { return }
+        waitingForKeyframe = false
+        sequence += 1
+        output.begin(sequence, keyframe: keyframe)
+        var info = VTDecodeInfoFlags()
+        let status = VTDecompressionSessionDecodeFrame(
+            decoder, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
+            frameRefcon: UnsafeMutableRawPointer(bitPattern: sequence), infoFlagsOut: &info
+        )
+        if status != noErr || info.contains(.frameDropped) {
+            output.finish(sequence, status: status, image: nil, time: time)
         }
     }
 
@@ -197,8 +416,8 @@ final class VideoDecoder {
         return status == noErr ? description : nil
     }
 
-    /// The slices as one sample: each NAL unit after its length (4 bytes, big-endian), shown at once.
-    private static func makeSample(_ slices: [UnsafeBufferPointer<UInt8>], format: CMFormatDescription) -> CMSampleBuffer? {
+    /// The slices as one sample: each NAL unit after its length (4 bytes, big-endian).
+    private static func makeSample(_ slices: [UnsafeBufferPointer<UInt8>], format: CMFormatDescription, time: CMTime) -> CMSampleBuffer? {
         var bytes = Data()
         for slice in slices {
             var length = UInt32(slice.count).bigEndian
@@ -218,10 +437,15 @@ final class VideoDecoder {
         guard copied == noErr else { return nil }
         var sample: CMSampleBuffer?
         var sampleSize = bytes.count
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         guard CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: 1,
-            sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize, sampleBufferOut: &sample) == noErr, let sample else { return nil }
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize, sampleBufferOut: &sample) == noErr else { return nil }
+        return sample
+    }
+
+    fileprivate static func showImmediately(_ sample: CMSampleBuffer) {
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
            CFArrayGetCount(attachments) > 0 {
             let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
@@ -229,6 +453,5 @@ final class VideoDecoder {
                                  Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                                  Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
-        return sample
     }
 }

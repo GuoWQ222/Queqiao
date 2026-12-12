@@ -281,7 +281,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                renderer?.dropWindow()
+                (renderer ?: stoppingRenderer)?.dropWindow()
             }
         })
     }
@@ -313,8 +313,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         super.onDetachedFromWindow()
     }
 
+    private var stoppingRenderer: Renderer? = null
+
     private fun startPicture() {
-        if (decoder != null) return
+        if (decoder != null || stoppingRenderer != null) return
         var made: VideoDecoder? = null
         val newDecoder = VideoDecoder(engine.handle) { w, h ->
             post {
@@ -350,10 +352,29 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     private fun stopPicture() {
-        renderer?.stop()
+        val drawing = renderer
+        val oldDecoder = decoder
         renderer = null
-        decoder?.stop()
         decoder = null
+        oldDecoder?.stopFeeding()
+        val closeDecoder: () -> Unit = {
+            if (oldDecoder != null) {
+                kotlin.concurrent.thread(name = "queqiao-video-close", isDaemon = true) { oldDecoder.close() }
+            }
+        }
+        if (drawing == null) {
+            closeDecoder()
+            return
+        }
+        stoppingRenderer = drawing
+        drawing.stop {
+            closeDecoder()
+            // EGL must release the Surface before another renderer attaches to it.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                stoppingRenderer = null
+                if (isAttachedToWindow) startPicture()
+            }
+        }
     }
 
     /** GL failed: the decoder and the renderer made again, a few times at most. */

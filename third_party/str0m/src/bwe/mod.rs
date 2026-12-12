@@ -89,8 +89,16 @@ impl Bwe {
         self.bwe.end_probe(now, cluster_id);
     }
 
+    pub fn set_pacing_limit(&mut self, limit: Option<Bitrate>) {
+        self.bwe.probe_control.set_pacing_limit(limit);
+        if let Some(limit) = limit {
+            self.bwe.probe_estimator.discard_above(limit);
+        }
+    }
+
     pub fn reset(&mut self, init_bitrate: Bitrate) {
         self.bwe.reset(init_bitrate);
+        self.smoother = EstimateSmoother::new();
     }
 
     pub fn update<'t>(
@@ -238,9 +246,12 @@ impl SendSideBandwidthEstimator {
         let is_probe_result = probe_result.is_some();
 
         // Update delay controller with the latest probe result
+        let delivery_rate = self
+            .acked_bitrate_estimator
+            .delay_control_rate(self.delay_controller.is_overusing());
         let maybe_estimate =
             self.delay_controller
-                .update(&acked_packets, acked_bitrate, probe_result, now);
+                .update(&acked_packets, delivery_rate, probe_result, now);
 
         let Some(delay_estimate) = maybe_estimate else {
             return;
@@ -302,8 +313,10 @@ impl SendSideBandwidthEstimator {
         do_probe: bool,
         now: Instant,
     ) -> Option<ProbeClusterConfig> {
-        self.delay_controller
-            .handle_timeout(self.acked_bitrate_estimator.current_estimate(), now);
+        let delivery_rate = self
+            .acked_bitrate_estimator
+            .delay_control_rate(self.delay_controller.is_overusing());
+        self.delay_controller.handle_timeout(delivery_rate, now);
 
         // Update probe control with desired bitrate.
         self.probe_control.set_desired_bitrate(desired_bitrate);
@@ -352,14 +365,13 @@ impl SendSideBandwidthEstimator {
         let Some(estimate) = self.last_estimate() else {
             return;
         };
-        // Did it change?
+        // Congestion can clear while the numeric estimate stays at the delivery cap.
+        let cause = self.bandwidth_limited_cause();
+        self.probe_control.set_estimated_bitrate(estimate, cause);
         if self.last_updated_estimate == Some(estimate) {
             return;
         }
 
-        let cause = self.bandwidth_limited_cause();
-
-        self.probe_control.set_estimated_bitrate(estimate, cause);
         self.alr_detector.set_estimated_bitrate(estimate);
 
         // Don't update until this changes.
@@ -421,7 +433,9 @@ impl SendSideBandwidthEstimator {
     }
 
     pub fn reset(&mut self, init_bitrate: Bitrate) {
+        let limit = self.probe_control.pacing_limit;
         *self = Self::new(init_bitrate);
+        self.probe_control.set_pacing_limit(limit);
     }
 }
 
@@ -508,6 +522,23 @@ impl fmt::Display for BandwidthUsage {
 mod test {
     use super::*;
     use crate::rtp_::TwccPacketId;
+
+    #[test]
+    fn reset_forgets_previous_rate_samples_but_keeps_the_pacing_limit() {
+        let now = Instant::now();
+        let mut bwe = Bwe::new(Bitrate::mbps(30));
+        bwe.handle_timeout(now, false);
+        assert_eq!(bwe.poll_estimate(), Some(Bitrate::mbps(30)));
+        let cap = Bitrate::kbps(800);
+        bwe.set_pacing_limit(Some(cap));
+        bwe.reset(Bitrate::kbps(500));
+        bwe.set_bitrate(Bitrate::kbps(100), Bitrate::mbps(10));
+        let probe = bwe
+            .handle_timeout(now + Duration::from_millis(100), true)
+            .unwrap();
+        assert_eq!(probe.target_bitrate(), cap);
+        assert_eq!(bwe.poll_estimate(), Some(Bitrate::kbps(500)));
+    }
 
     #[test]
     fn alr_probing_waits_for_nonempty_transport_feedback() {

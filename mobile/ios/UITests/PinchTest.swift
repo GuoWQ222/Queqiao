@@ -16,11 +16,15 @@ final class PinchTest: XCTestCase {
             throw XCTSkip("no test server (scripts/run_ios_ui_tests.sh)")
         }
         app = XCUIApplication()
-        app.launchEnvironment["QUEQIAO_TEST_LOGIN"] = login
-        app.launchEnvironment["QUEQIAO_TEST_CONNECT"] = pc
+        if name.contains("testFirstConnectionInLandscape") {
+            app.launchArguments = ["-gestureGuideSeen", "NO"]
+        } else {
+            app.launchEnvironment["QUEQIAO_TEST_LOGIN"] = login
+            app.launchEnvironment["QUEQIAO_TEST_CONNECT"] = pc
+            app.launchArguments = ["-queqiaoSkipGuide"]
+        }
         // In English (the phone is in Chinese for its Pinyin keyboard: scripts/run_ios_ui_tests.sh), but for the
         // Pinyin test: the keyboard follows the app's language.
-        app.launchArguments = ["-queqiaoSkipGuide"]
         if name.contains("testLandscapeRail") {
             app.launchArguments += ["-mode", name.contains("Mouse") ? "mouse" : "touch",
                                     "-tabletTouch", "YES", "-railHidden", "NO", "-mouseButtons", "YES"]
@@ -48,6 +52,78 @@ final class PinchTest: XCTestCase {
     func testLandscapeRailInTabletTouchMode() { checkLandscapeRail(mouse: false) }
 
     func testLandscapeRailInMouseMode() { checkLandscapeRail(mouse: true) }
+
+    func testFirstConnectionInLandscape() throws {
+        let env = ProcessInfo.processInfo.environment
+        let login = try XCTUnwrap(env["QQ_TEST_LOGIN"]).components(separatedBy: "|")
+        let pc = try XCTUnwrap(env["QQ_TEST_PC"])
+        XCTAssertEqual(login.count, 4)
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .portrait
+        let user = app.textFields["user"]
+        if !user.waitForExistence(timeout: 3) {
+            app.buttons["menu"].tap()
+            app.buttons["Log out"].tap()
+        }
+        XCTAssertTrue(user.waitForExistence(timeout: 5))
+        if app.textFields["server"].exists {
+            app.textFields["server"].tap()
+            app.textFields["server"].typeText(login[0])
+            app.textFields["pin"].tap()
+            app.textFields["pin"].typeText(login[1])
+        }
+        user.tap()
+        user.typeText(login[2])
+        let password = app.secureTextFields["password"]
+        password.tap()
+        password.typeText(login[3] + "\n")
+        let connect = app.buttons["connect:\(pc)"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 15))
+        device.orientation = .landscapeLeft
+        connect.tap()
+        let next = app.buttons["guide_next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 45))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        next.tap()
+        app.buttons["guide_done"].tap()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.buttons["rail_controls"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["tile_disconnect"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.buttons["rail_controls"].tap()
+    }
+
+    func testControlsOnlyShowKeyboardWhenInputIsOpened() {
+        let picture = waitForPicture()
+        let controls = app.buttons["rail_controls"]
+        let keyboard = app.keyboards.firstMatch
+        let panel = app.descendants(matching: .any)["keyboard_panel"]
+        let disconnect = app.descendants(matching: .any)["tile_disconnect"]
+
+        picture.tap()
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        XCTAssertFalse(panel.exists)
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+        picture.tap()
+        XCTAssertFalse(keyboard.exists)
+
+        app.buttons["rail_keyboard"].tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        app.buttons["keyboard_tab_input"].tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.buttons["keyboard_close"].tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        controls.tap()
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+    }
 
     private func checkLandscapeRail(mouse: Bool) {
         let device = XCUIDevice.shared

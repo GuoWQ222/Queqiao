@@ -27,6 +27,7 @@ pub mod platform;
 pub mod protocol;
 pub mod stun;
 pub mod text;
+pub mod video_backlog;
 pub mod viewer_settings;
 
 /// Version of the messages exchanged between agent, viewer and server.

@@ -42,7 +42,7 @@ pub fn screen_recording() -> ScreenAccess {
         return ScreenAccess::Granted;
     }
     match probe() {
-        Some((true, _)) => ScreenAccess::NotYetEffective,
+        Some(answer) if answer.screen => ScreenAccess::NotYetEffective,
         _ => ScreenAccess::Missing,
     }
 }
@@ -50,6 +50,11 @@ pub fn screen_recording() -> ScreenAccess {
 /// Whether the viewer's input reaches this Mac (Accessibility).
 pub fn accessibility() -> bool {
     unsafe { AXIsProcessTrusted() }
+}
+
+/// Input Monitoring in a new process, after the person allowed it in System Settings.
+pub fn input_monitoring_after_restart() -> bool {
+    probe().is_some_and(|answer| answer.input_monitoring)
 }
 
 /// macOS keeps each permission for the designated requirement of the program it was given to. After an update signed
@@ -151,8 +156,14 @@ pub fn displays() -> u32 {
     }
 }
 
-/// A fresh copy of this program, asked for (Screen Recording, Accessibility) as a process started now has them.
-fn probe() -> Option<(bool, bool)> {
+/// The permission states a fresh copy of this program can see.
+struct ProbeAnswer {
+    screen: bool,
+    input_monitoring: bool,
+}
+
+/// A fresh copy of this program, asked for the permissions a new process can use.
+fn probe() -> Option<ProbeAnswer> {
     let program = std::env::current_exe().ok()?;
     let mut child = Command::new(program)
         .arg(PROBE_OPTION)
@@ -182,8 +193,8 @@ fn probe() -> Option<(bool, bool)> {
     parse_probe(&text)
 }
 
-/// The probe's answer: "screen=1 accessibility=0".
-fn parse_probe(text: &str) -> Option<(bool, bool)> {
+/// The probe's answer: "screen=1 accessibility=0 input=1".
+fn parse_probe(text: &str) -> Option<ProbeAnswer> {
     let value = |name: &str| {
         text.split_whitespace()
             .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
@@ -193,15 +204,24 @@ fn parse_probe(text: &str) -> Option<(bool, bool)> {
                 _ => None,
             })
     };
-    Some((value("screen")?, value("accessibility")?))
+    let _accessibility = value("accessibility")?;
+    Some(ProbeAnswer {
+        screen: value("screen")?,
+        input_monitoring: value("input")?,
+    })
 }
 
 /// The probe's side: what this process has, printed for the process that started it.
 pub fn answer_probe() -> String {
+    use objc2_io_kit::{IOHIDAccessType, IOHIDCheckAccess, IOHIDRequestType};
     format!(
-        "screen={} accessibility={}",
+        "screen={} accessibility={} input={}",
         u8::from(objc2_core_graphics::CGPreflightScreenCaptureAccess()),
-        u8::from(accessibility())
+        u8::from(accessibility()),
+        u8::from(matches!(
+            IOHIDCheckAccess(IOHIDRequestType::ListenEvent),
+            IOHIDAccessType::Granted
+        ))
     )
 }
 
@@ -282,13 +302,13 @@ mod tests {
 
     #[test]
     fn the_probe_answer_is_read_strictly() {
-        assert_eq!(
-            parse_probe("screen=1 accessibility=0\n"),
-            Some((true, false))
-        );
-        assert_eq!(parse_probe("accessibility=1 screen=0"), Some((false, true)));
-        assert_eq!(parse_probe("screen=yes accessibility=0"), None);
-        assert_eq!(parse_probe(""), None);
+        let answer = parse_probe("screen=1 accessibility=0 input=1\n").unwrap();
+        assert!(answer.screen && answer.input_monitoring);
+        let answer = parse_probe("accessibility=1 screen=0 input=0").unwrap();
+        assert!(!answer.screen && !answer.input_monitoring);
+        assert!(parse_probe("screen=yes accessibility=0 input=1").is_none());
+        assert!(parse_probe("screen=1 accessibility=0").is_none());
+        assert!(parse_probe("").is_none());
     }
 
     #[test]

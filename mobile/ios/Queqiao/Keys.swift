@@ -1,5 +1,3 @@
-import UIKit
-
 /// Keys by their set 1 scancodes (as the protocol sends them: the PC's keyboard layout decides the character).
 enum Keys {
     static let shift = 0x2A

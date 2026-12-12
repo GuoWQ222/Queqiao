@@ -386,6 +386,7 @@ fn handle(
         ToService::RemoveMonitors | ToService::RemoveMonitor(_) => true,
         // Windows' (a laptop's lid action): not answered.
         ToService::LidClosed(_) => true,
+        ToService::SetAutostart(_) => to_agent.reply("refused: launchd manages startup on macOS"),
         ToService::Power { .. } | ToService::KeepAwake(_) if !at_screen => {
             to_agent.reply("refused: only the agent of the person at the Mac's screen may do that")
         }
