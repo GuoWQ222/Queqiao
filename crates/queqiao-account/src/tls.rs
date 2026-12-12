@@ -145,17 +145,16 @@ pub(crate) fn open(tcp: TcpStream, server: &str, pin: &str) -> Result<Socket, Er
     Ok(socket)
 }
 
-/// Measuring the relays again (relay_rtt.rs), from `local_ip`: asked of the server (`GetRelays`) REMEASURE_FIRST
-/// after the login (the test switch remeasure:<seconds> shortens it), then every REMEASURE_EVERY. The round trips come
-/// back to this thread on a channel of its own: a sender of the program's own command channel kept here would keep
-/// that channel open after the program let the account go, and its drop would wait for this thread forever (found
-/// 2026-12-01 by the TURN test: a viewer that never ended).
-pub(crate) struct Remeasure {
-    pub local_ip: std::net::IpAddr,
-}
-
+// Keep the menu cadence separate from unattended background measurements.
 const REMEASURE_FIRST: Duration = Duration::from_secs(30);
-const REMEASURE_EVERY: Duration = Duration::from_secs(600);
+const REMEASURE_EVERY: Duration = Duration::from_secs(60);
+
+fn send_report(socket: &mut Socket, report: ClientMessage) -> Result<(), String> {
+    let text = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+    socket
+        .send(Message::text(text))
+        .map_err(|e| format!("sending: {e}"))
+}
 
 /// The connection thread: sends the program's messages, delivers the server's, pings every 20 s and
 /// gives up when the server has been silent for 60 s (it answers every ping).
@@ -163,13 +162,22 @@ pub(crate) fn run(
     mut socket: Socket,
     commands: Receiver<ClientMessage>,
     events: &Sender<AccountEvent>,
-    remeasure: Option<Remeasure>,
+    mut probes: Option<crate::relay_rtt::Probes>,
 ) -> String {
     let first = queqiao_core::forced("remeasure")
         .and_then(|seconds| seconds.parse().ok())
         .map_or(REMEASURE_FIRST, Duration::from_secs);
     let mut next_measure = Instant::now() + first;
-    let (measured, measurements) = std::sync::mpsc::channel::<ClientMessage>();
+    let mut last_list: Option<Instant> = None;
+    let mut probing: Option<Instant> = None;
+    let mut refresh = false;
+    // Only the account owns the commands sender. Detached probes never hold shutdown open.
+    if let Some(p) = probes.as_mut()
+        && let Some(hello) = p.initial_report()
+        && let Err(e) = send_report(&mut socket, hello)
+    {
+        return e;
+    }
     let _ = socket
         .get_ref()
         .sock
@@ -180,9 +188,26 @@ pub(crate) fn run(
         if last_heard.elapsed() > Duration::from_secs(60) {
             return "the server stopped answering".into();
         }
+        // Finish work already in memory before sending a session request. No probe waits.
+        if let Some(p) = probes.as_mut()
+            && let Some(report) = p.poll()
+        {
+            probing = None;
+            if let Err(e) = send_report(&mut socket, report) {
+                return e;
+            }
+        }
         loop {
             match commands.try_recv() {
                 Ok(message) => {
+                    if (matches!(&message, ClientMessage::GetIceServers { .. })
+                        || matches!(&message, ClientMessage::Signal { kind, .. } if kind == "hello"))
+                        && let Some(p) = probes.as_mut()
+                        && let Some(snapshot) = p.early_report()
+                        && let Err(e) = send_report(&mut socket, snapshot)
+                    {
+                        return e;
+                    }
                     let Ok(text) = serde_json::to_string(&message) else {
                         continue;
                     };
@@ -204,15 +229,18 @@ pub(crate) fn run(
                 return format!("ping: {error}");
             }
         }
-        // What a measurement found: to the server as the program's own messages go.
-        while let Ok(message) = measurements.try_recv() {
-            if let Ok(text) = serde_json::to_string(&message)
-                && let Err(error) = socket.send(Message::text(text))
-            {
-                return format!("sending: {error}");
-            }
-        }
-        if remeasure.is_some() && Instant::now() >= next_measure {
+        let remeasure = probes.as_ref().filter(|p| p.periodic);
+        let (visible, manual) = remeasure.map_or((false, false), |p| p.monitor.requested());
+        refresh |= manual;
+        let period = Duration::from_secs(if refresh { 2 } else { 10 });
+        let due = (visible || refresh) && last_list.is_none_or(|at| at.elapsed() >= period);
+        if remeasure.is_some_and(|p| !p.running())
+            && (due || Instant::now() >= next_measure)
+            && probing.is_none_or(|at| at.elapsed() > Duration::from_secs(15))
+        {
+            refresh = false;
+            last_list = Some(Instant::now());
+            probing = last_list;
             next_measure = Instant::now() + REMEASURE_EVERY;
             if let Ok(text) = serde_json::to_string(&ClientMessage::GetRelays)
                 && let Err(error) = socket.send(Message::text(text))
@@ -255,18 +283,28 @@ pub(crate) fn run(
                     Ok(ServerMessage::PasswordChanged { refresh_token }) => {
                         AccountEvent::PasswordChanged(refresh_token)
                     }
+                    // A tagged reply belongs to a legacy live recheck, never to a new session.
                     Ok(ServerMessage::IceServers {
+                        check_id: Some(_), ..
+                    }) => continue,
+                    Ok(ServerMessage::IceServers {
+                        check_id,
                         stun,
                         turn,
                         backups,
                         punch,
                         carrier_stun,
                     }) => AccountEvent::IceServers {
+                        check_id,
                         stun,
-                        turn,
+                        turn: turn.map(|access| *access),
                         backups,
                         punch,
                         carrier_stun,
+                        supplementary_stun: probes
+                            .as_ref()
+                            .map(|p| p.supplementary_stun())
+                            .unwrap_or_default(),
                     },
                     Ok(ServerMessage::HelpOpen { help_id }) => AccountEvent::HelpOpen(help_id),
                     Ok(ServerMessage::HelpClosed { reason }) => AccountEvent::HelpClosed(reason),
@@ -301,17 +339,13 @@ pub(crate) fn run(
                     Ok(ServerMessage::Relays {
                         relays,
                         named_relays,
+                        bandwidth_pct,
                     }) => {
-                        if let Some(remeasure) = &remeasure
-                            && !relays.is_empty()
-                        {
-                            let tcp = crate::relay_rtt::tcp_addresses(&named_relays);
-                            crate::relay_rtt::spawn(
-                                remeasure.local_ip,
-                                relays,
-                                tcp,
-                                measured.clone(),
-                            );
+                        if let Some(p) = probes.as_mut() {
+                            if relays.is_empty() {
+                                probing = None;
+                            }
+                            p.refresh(relays, named_relays, bandwidth_pct);
                         }
                         continue;
                     }

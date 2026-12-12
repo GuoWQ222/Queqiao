@@ -160,15 +160,25 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
     --capacity-mbps 100 --data <its folder> [--standby]
 ```
 
-- Each device measures its round trip to every relay after logging in. Each session gets the relay nearest to both of
-  its devices that has room, with the next two as backups: a relay that does not answer while the session is set up
-  is left for the next one. Relays report their load every 2 s, and one nearly full shares its capacity fairly
-  between its sessions. `remove-relay <name>` takes one out at once; `relays` lists them.
+- Devices measure relay latency in the background. A new connection can use a backup if the selected
+  relay is unavailable. Use `remove-relay <name>` to remove a relay from the list.
 - A relay checks the relay passwords itself (the account server makes them with that relay's key) and is told of every
   password that was revoked (a logout, a removed device, a new account password).
-- `--prefer-tcp` is for a relay whose provider sends UDP from it by a slower route than TCP. Its sessions' programs
-  reach it over TCP (TCP 3478 must be open), both ends on it, and it relays only between its own allocations, so none
-  of its traffic leaves as UDP. It goes only to sessions whose two programs can do so (programs from 2026-12-01 on).
+- A session can use different transports in each direction. In the session figures,
+  `↑UDP ↓TCP` means that this device sends over UDP and receives over TCP.
+- `--prefer-tcp` retains the legacy TCP preference and limits the relay to forwarding between its own allocations.
+  Directional media selection works on ordinary nodes with UDP and TCP open on the TURN port.
+- On the standby, run `queqiao-server init --data <its folder>` and verify its certificate fingerprint through the
+  administrative connection. On the account server, run
+  `queqiao-server approve-standby <relay-name> <IP:accounts-port> <certificate-SHA-256> --data <primary folder>`.
+  This grants access to account replication and publishes that exact fallback address and certificate to clients.
+  Upgrade the standbys and account server, then explicitly approve each intended standby. Old relay advertisements
+  have no administrative approval. Confirm a complete synchronized copy before relying on automatic takeover.
+  Reissuing a relay key clears approval. Reapprove the new key after verifying the node and its certificate.
+  `queqiao-server revoke-standby <relay-name> --data <primary folder>` stops new replication batches and removes
+  the address from subsequent primary welcomes. A batch already in flight and previously copied data can remain.
+  When retiring a standby, also stop its candidate service and remove its address and pin from all witness relays'
+  `--central` configurations. A disconnected witness or candidate retains its last local configuration.
 - `--standby` also keeps a live copy of the accounts in its folder: a full copy first, then each change as it is made
   (a change log written by triggers, so the command-line tools' changes are in it too; the operator's settings too).
   The programs are told of the standby and keep it with their login. To make it the account server by hand: stop its
@@ -186,7 +196,10 @@ queqiao-server relay --central <account server>:47100 --pin <its fingerprint> --
   of a lower term after), and it runs `serve` on its copy with its relay options, its accounts port, and
   `--allow-signup` / `--relay-name` when given to its `relay` command; it starts so from then on. A relay counts only
   once its link has held 15 s, so none counts at two servers at once. The old account server, when it is back, hears
-  of the new term from the relays and never serves again (make it a standby of the new one). Copy the account server's
+  of the new term from a majority of the current voters. Each report is authenticated with the current relay key and
+  both handshake nonces. Older relays can still carry traffic but do not provide these reports. Upgrade a majority of
+  the voting relays before enabling automatic failover. A superseded primary never serves again (make it a standby
+  of the new one). Copy the account server's
   `update` folder to each standby's folder, so a standby that takes over hands out updates. `failover on` checks that a
   majority of the voters is linked with this version (`--force`: anyway). Without `--voters`, every relay of the server
   votes, so `add-relay` and `remove-relay` change how many are needed.
@@ -209,7 +222,7 @@ Programs that capture the screen or show windows must run in the signed-in perso
 | `scripts\run_tabs_local.ps1` | The session window's screen tabs on one Windows PC with Queqiao's display driver: a virtual screen added, shown, put in a window of its own (its floating bar there seen on top; its own control center opened there, an opacity of its own chosen, a session setting chosen there coming back checked; that screen's resolution changed there and back; the session's picture size 720p reaching that window; full screen on and off), back, and taken away (`queqiao-viewer --screen-tabs-test`). With `-ActualSize`: the window made smaller than the picture, actual size (1:1) chosen (the picture cropped, scroll bars beside it), the bottom bar's thumb dragged and its track clicked (the part shown moves, nothing goes to that PC), then fitted again (`queqiao-viewer --actual-size-test`) |
 | `scripts\run_gamepad_local.ps1` | Game controllers end to end on one Windows PC with ViGEmBus: the viewer plays the controller test (`--gamepad-test`) to an agent by IP address, and `examples/gamepad_probe --watch` checks that XInput shows each state as sent (`gamepad_probe` alone plays two controllers through the agent's code and reads them back) |
 | `scripts\run_m3_local.ps1`, `scripts/run_m3_linux.sh` | The account mode with a server of its own: sessions, consent, the login window and device list, the main window, codecs |
-| `scripts\run_m4_local.ps1` | Adds a session forced through the relay (`--force network:relay`), helping (a code, a link, a fixed code), two sessions at once, a new account |
+| `scripts\run_m4_local.ps1` | Adds a session forced through the relay (`--force network:relay`), helping (a temporary code, a link), two sessions at once, a new account |
 | `scripts\run_m5_service.ps1`, `scripts\run_m5_logon.ps1` | The service and the sign-in screen (on a test PC) |
 | `scripts\run_m7_setup.ps1`, `run_m7_update.ps1`, `run_m7_service_update.ps1`, `run_m7_agent_login.ps1` | The installer, updates, the login from the tray |
 | `scripts/run_login_linux.sh` | The one login form: a new name makes the account, a wrong password is refused, the right one logs in |

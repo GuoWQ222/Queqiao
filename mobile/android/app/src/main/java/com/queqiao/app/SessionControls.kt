@@ -139,6 +139,14 @@ class SessionChoices(context: Context, private val pc: String) {
     var combineKeys by mutableStateOf(prefs.getBoolean(COMBINE_KEYS, false))
         private set
 
+    var keyboardBackAsEsc by mutableStateOf(prefs.getBoolean(KEYBOARD_BACK_AS_ESC, false))
+        private set
+
+    fun keyboardBackAsEsc(on: Boolean) {
+        keyboardBackAsEsc = on
+        prefs.edit().putBoolean(KEYBOARD_BACK_AS_ESC, on).apply()
+    }
+
     fun keyboardTab(tab: KeyboardTab) {
         keyboardTab = tab
         prefs.edit().putString(KEYBOARD_TAB, tab.name).apply()
@@ -191,8 +199,8 @@ class SessionChoices(context: Context, private val pc: String) {
         prefs.edit().putBoolean(mine(MICROPHONE_DEFAULT), on).apply()
     }
 
-    /** A microphone button on the rail, to turn it on and off at once (kept for the phone; off). */
-    var microphoneOnRail by mutableStateOf(prefs.getBoolean(MICROPHONE_ON_RAIL, false))
+    /** A microphone button on the rail, to turn it on and off at once (shown by default). */
+    var microphoneOnRail by mutableStateOf(prefs.getBoolean(MICROPHONE_ON_RAIL, true))
         private set
 
     fun microphoneOnRail(on: Boolean) {
@@ -395,6 +403,7 @@ class SessionChoices(context: Context, private val pc: String) {
         private const val ZOOM_X = "zoom_x"
         private const val ZOOM_Y = "zoom_y"
         private const val KEYBOARD_TAB = "keyboard_tab"
+        private const val KEYBOARD_BACK_AS_ESC = "keyboard_back_as_esc"
         private const val COMBINE_KEYS = "combine_keys"
 
         /** A PC's own key for [name] ([pc]: its device id). */
@@ -593,16 +602,10 @@ class SessionActions(
     }
 
     fun picture(fps: Int = choices.fps, quality: String = choices.quality) {
-        val fpsChanged = fps != choices.fps
         choices.fps = fps
         choices.quality = quality
         choices.keep()
         engine.picture(fps, quality)
-        // A Super Screen on refreshes at the session's frame rate: changed with it.
-        val now = engine.superScreen.value
-        if (fpsChanged && now.on) {
-            engine.superScreen(now.width, now.height, fps, choices.superScale ?: superScaleFor(now.height))
-        }
     }
 
     /** The highest bitrate in kbit/s (0: the quality's). */
@@ -676,13 +679,13 @@ class SessionActions(
         val (long, short) = phoneScreen()
         val width = (long and 1.inv()).coerceIn(640, 7680)
         val height = (short and 1.inv()).coerceIn(480, 4320)
-        engine.superScreen(width, height, choices.fps, choices.superScale ?: superScaleFor(height))
+        engine.superScreen(width, height, frameRates(phoneMaxRefresh(context)).last(), choices.superScale ?: superScaleFor(height))
     }
 
     /** A new scale: at once on the Super Screen that is on (the virtual screen stays). */
     fun superScale(scale: Int, now: SuperScreen) {
         choices.superScale(scale)
-        if (now.on) engine.superScreen(now.width, now.height, choices.fps, scale)
+        if (now.on) engine.superScreen(now.width, now.height, frameRates(phoneMaxRefresh(context)).last(), scale)
     }
 
     /** The phone's whole screen in pixels, long side first. */
@@ -1058,13 +1061,13 @@ private fun RailItem(
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(tag)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
-            .widthIn(min = 52.dp),
+            .width(((LocalConfiguration.current.screenWidthDp.dp - 52.dp) / 5).coerceIn(44.dp, 64.dp))
+            .padding(horizontal = 2.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         icon()
         Spacer(Modifier.height(4.dp))
-        Text(label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, maxLines = 1)
+        Text(label, color = if (on) Q.Gold else Q.NightText, fontSize = 11.sp, lineHeight = 14.sp, maxLines = 1)
     }
 }
 
@@ -1136,7 +1139,7 @@ fun ControlCenter(
             ControlPage.Peripherals -> PeripheralsPage(choices, actions, onPage)
             ControlPage.Microphone -> MicrophonePage(choices, actions)
             ControlPage.Controllers -> ControllersPage(engine, actions)
-            ControlPage.Keyboards -> KeyboardsPage()
+            ControlPage.Keyboards -> KeyboardsPage(choices)
             ControlPage.Mice -> MicePage(actions)
         }
     }
@@ -2119,10 +2122,12 @@ private fun ControllersPage(engine: Engine, actions: SessionActions) {
     val kinds by engine.inputKinds.collectAsState()
     val controllers = actions.sessionView?.controllers
     val assigned by (controllers?.assigned ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap())).collectAsState()
+    val received by (controllers?.received ?: kotlinx.coroutines.flow.MutableStateFlow(emptySet())).collectAsState()
+    val seen = stringResource(R.string.controller_input_seen)
     val onPc = stringResource(R.string.controller_on_pc)
     val press = stringResource(R.string.controller_press)
     AttachedList(attached.controllers) { device ->
-        if (kinds.gamepads == 0) "" else assigned[device.id]?.let { onPc.format(it + 1) } ?: press
+        assigned[device.id]?.let { onPc.format(it + 1) } ?: if (device.id in received) seen else press
     }
     SectionTitle(stringResource(R.string.section_on_pc))
     Note(
@@ -2141,10 +2146,14 @@ private fun ControllersPage(engine: Engine, actions: SessionActions) {
  * the Shortcuts page for those keys instead.
  */
 @Composable
-private fun KeyboardsPage() {
+private fun KeyboardsPage(choices: SessionChoices) {
     val context = LocalContext.current
     val attached = rememberAttached()
     AttachedList(attached.keyboards)
+    SwitchRow(
+        stringResource(R.string.keyboard_back_as_esc), stringResource(R.string.keyboard_back_as_esc_hint),
+        choices.keyboardBackAsEsc, "keyboard_back_as_esc", onChange = choices::keyboardBackAsEsc,
+    )
     Note(stringResource(R.string.keyboards_how))
     if (!BuildConfig.KEYBOARD_SERVICE) {
         Note(stringResource(R.string.keyboards_android_without_service))
@@ -2162,9 +2171,15 @@ private fun KeyboardsPage() {
         onDispose { lifecycle?.removeObserver(observer) }
     }
     Note(stringResource(R.string.keyboards_android))
+    val connected = KeyboardService.connected != null
+    val status = when {
+        connected -> R.string.keyboard_service_on
+        on -> R.string.keyboard_service_pending
+        else -> R.string.keyboard_service_off
+    }
     Text(
-        stringResource(if (on) R.string.keyboard_service_on else R.string.keyboard_service_off),
-        color = if (on) Q.Gold else Q.NightText, fontSize = 14.sp, modifier = Modifier.testTag("keyboard_service_state"),
+        stringResource(status),
+        color = if (connected) Q.Gold else Q.NightText, fontSize = 14.sp, modifier = Modifier.testTag("keyboard_service_state"),
     )
     ActionRow(QIcons.Keys, stringResource(R.string.keyboard_service_open), "keyboard_service_open") {
         KeyboardService.openSettings(context)

@@ -1,6 +1,6 @@
 //! The desktop's keyring on Linux, through the Secret Service (`org.freedesktop.secrets` on the session bus: GNOME
 //! Keyring, KWallet, KeePassXC): where this person's key for sealed data (`config::protect`: the saved login's refresh
-//! token, the device key, the fixed help code) is kept when the desktop has one. As Windows keeps it with DPAPI, the
+//! token and the device key) is kept when the desktop has one. As Windows keeps it with DPAPI, the
 //! keyring keeps it encrypted with the person's login password and out of the home folder: a copy of the home folder
 //! (a backup, a stolen disk) no longer holds the key beside what it seals (the security review of 2026-11-26).
 //!

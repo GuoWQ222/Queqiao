@@ -84,6 +84,10 @@ pub(super) enum Action {
     EndControl(String),
     Files(String),
     Terminal(String),
+    PortMapping(String),
+    RestartDevice(String),
+    ShutDownDevice(String),
+    Watch(String),
     Wake(String),
     Remove(String),
     Rename(String),
@@ -286,7 +290,6 @@ impl Presence {
                 user: m.user.clone(),
                 pc_name: m.pc_name.clone(),
                 password: m.password_check.is_some(),
-                fixed_code: m.fixed_code,
                 language: queqiao_core::text::saved_choice(),
                 keys: queqiao_core::hotkeys::Keys::load(),
                 version: queqiao_core::VERSION.to_string(),
@@ -319,6 +322,16 @@ impl Presence {
 
     /// Asks the person `question` (who wants to control the PC); denied after `seconds`.
     pub fn ask_consent(&mut self, question: &str, seconds: u32) -> Result<()> {
+        self.ask_control(
+            &crate::ConsentRequest {
+                device: question.into(),
+                account: None,
+            },
+            seconds,
+        )
+    }
+
+    pub fn ask_control(&mut self, question: &crate::ConsentRequest, seconds: u32) -> Result<()> {
         self.prompt = Some(ConsentPrompt::ask(question, seconds)?);
         Ok(())
     }
@@ -371,7 +384,8 @@ impl Presence {
             shown.help = Some((help_id.to_string(), code.to_string()));
         }
         let view = HelpView {
-            help_id: queqiao_core::invitation::spaced_id(help_id),
+            shown: self.shown.clone(),
+            help_id: help_id.to_string(),
             code: queqiao_core::invitation::halved_code(code),
             sender: self.sender.clone(),
         };
@@ -382,6 +396,7 @@ impl Presence {
 
     pub fn hide_help(&mut self) {
         self.help = None;
+        self.invitation.clear();
         if let Ok(mut shown) = self.shown.lock() {
             shown.help = None;
         }
@@ -613,13 +628,13 @@ impl Presence {
         self.refresh();
     }
 
-    pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
-        self.menu.password_check = check;
+    pub fn set_autostart(&mut self, on: bool) {
+        self.menu.autostart = on;
         self.refresh();
     }
 
-    pub fn set_fixed_code(&mut self, set: bool) {
-        self.menu.fixed_code = set;
+    pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
+        self.menu.password_check = check;
         self.refresh();
     }
 
@@ -721,6 +736,10 @@ impl Presence {
             Action::EndControl(id) => Some(PresenceEvent::EndControl(id)),
             Action::Files(id) => Some(PresenceEvent::SendFiles(id)),
             Action::Terminal(id) => Some(PresenceEvent::OpenCommandLine(id)),
+            Action::Watch(id) => Some(PresenceEvent::Watch(id)),
+            Action::RestartDevice(id) => Some(PresenceEvent::RestartDevice(id)),
+            Action::ShutDownDevice(id) => Some(PresenceEvent::ShutDownDevice(id)),
+            Action::PortMapping(id) => Some(PresenceEvent::OpenPortMapping(id)),
             Action::Wake(id) => Some(PresenceEvent::Wake(id)),
             Action::Rename(id) => {
                 let name = self
@@ -799,6 +818,7 @@ impl Presence {
 
 /// The help window: this PC's help ID and code, New code, Copy invitation, Close.
 struct HelpView {
+    shown: Arc<Mutex<Shown>>,
     help_id: String,
     code: String,
     sender: Sender<Action>,
@@ -815,9 +835,9 @@ impl View for HelpView {
     fn draw(&mut self, ctx: &egui::Context) -> bool {
         let mut keep = true;
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label(tr(
-                "Give these to the person who helps you. They can ask once to control this PC; you decide in a prompt.",
-            ));
+            if let Ok(shown) = self.shown.lock() {
+                ui.label(Page::Help.subtitle(&shown.settings));
+            }
             ui.add_space(10.0);
             let big = |text: String| egui::RichText::new(text).size(20.0).strong();
             ui.label(big(format!("{}   {}", tr("Help ID:"), self.help_id)));

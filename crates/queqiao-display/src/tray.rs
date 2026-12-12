@@ -5,7 +5,7 @@
 
 use queqiao_core::text::{tr, trf};
 
-use crate::model::{AccountState, HelpMode, PasswordCheck, PresenceEvent, normalize_code};
+use crate::model::{AccountState, HelpMode, PasswordCheck, PresenceEvent};
 
 pub(crate) const MENU_END: u16 = 200;
 pub(crate) const MENU_ALLOW: u16 = 201;
@@ -20,7 +20,6 @@ pub(crate) const MENU_LOCK_AFTER: u16 = 209;
 pub(crate) const MENU_LOGIN: u16 = 215;
 pub(crate) const MENU_UPDATE_CHECK: u16 = 216;
 // 217 was "Install updates automatically" (gone 2026-12-05: updates are always offered first).
-pub(crate) const MENU_FIXED_CODE: u16 = 219;
 pub(crate) const MENU_PASSWORD: u16 = 220;
 pub(crate) const MENU_WOL_CHECK: u16 = 222;
 pub(crate) const MENU_OPEN: u16 = 223;
@@ -228,9 +227,6 @@ pub const TEST_MENU_TERMINAL: u16 = MENU_TERMINAL;
 pub const TEST_MENU_LOGIN: u16 = MENU_LOGIN;
 pub const TEST_MENU_UPDATE_CHECK: u16 = MENU_UPDATE_CHECK;
 
-/// The shortest fixed help code.
-pub const MIN_FIXED_CODE: usize = 8;
-
 /// One line of the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
@@ -288,7 +284,6 @@ pub(crate) struct Tray {
     pub(crate) password_check: Option<PasswordCheck>,
     pub(crate) viewer: Option<String>,
     pub(crate) account: AccountState,
-    pub(crate) fixed_code: bool,
     pub(crate) help_mode: HelpMode,
     pub(crate) help_files: bool,
     /// Windows: keep working with the lid closed; None: this PC has no lid (not shown).
@@ -323,7 +318,6 @@ impl Tray {
             password_check: None,
             viewer: None,
             account: AccountState::Online,
-            fixed_code: false,
             help_mode: HelpMode::default(),
             help_files: false,
             lid_closed: None,
@@ -376,16 +370,6 @@ impl Tray {
             entries.push(item(MENU_LOGIN, tr("Log in..."), false, true));
         }
         entries.push(item(MENU_HELP, tr("Let someone help me..."), false, false));
-        entries.push(item(
-            MENU_FIXED_CODE,
-            if self.fixed_code {
-                tr("Remove the fixed help code")
-            } else {
-                tr("A fixed help code for this PC...")
-            },
-            false,
-            true,
-        ));
         entries.push(item(
             MENU_ALLOW,
             tr("Let my account's devices control this PC"),
@@ -482,8 +466,7 @@ impl Tray {
                 item,
                 MENU_KEEP_AWAKE_NEVER | MENU_KEEP_AWAKE_ALWAYS | MENU_KEEP_AWAKE_POWER
             );
-        let protected =
-            setting || item == MENU_PASSWORD || item == MENU_LOGIN || item == MENU_FIXED_CODE;
+        let protected = setting || item == MENU_PASSWORD || item == MENU_LOGIN;
         if self.settings_locked && protected {
             return Some(PresenceEvent::SettingsLocked);
         }
@@ -492,25 +475,6 @@ impl Tray {
             if !typed.is_some_and(|typed| check(&typed)) {
                 return Some(PresenceEvent::SettingsLocked);
             }
-        }
-        if item == MENU_FIXED_CODE {
-            if self.fixed_code {
-                return Some(PresenceEvent::SetFixedHelpCode(None));
-            }
-            let typed = dialogs.ask_text(
-                tr("Queqiao"),
-                tr("A fixed help code (8 or more letters or digits):"),
-                "",
-            )?;
-            let code = normalize_code(&typed);
-            if code.len() < MIN_FIXED_CODE {
-                dialogs.show_error(
-                    tr("Queqiao"),
-                    tr("A fixed help code needs 8 or more letters or digits."),
-                );
-                return None;
-            }
-            return Some(PresenceEvent::SetFixedHelpCode(Some(code)));
         }
         if item == MENU_PASSWORD {
             if self.password_check.is_some() {
@@ -707,12 +671,15 @@ mod tests {
         assert!(tray.allow, "unchanged while locked");
         // Not a setting: still there while locked.
         assert_eq!(tray.choose(MENU_HELP, &none), Some(PresenceEvent::OpenHelp));
-        let disabled = tray
-            .entries()
-            .iter()
-            .filter(|e| matches!(e, Entry::Item { enabled: false, .. }))
-            .count();
-        assert!(disabled >= 9, "{disabled} settings greyed");
+        let entries = tray.entries();
+        for protected in [
+            MENU_ALLOW, MENU_ASK, MENU_CLIPBOARD, MENU_FILES, MENU_TERMINAL,
+            MENU_AUTOSTART, MENU_LOCK_AFTER, MENU_PASSWORD,
+        ] {
+            assert!(entries.iter().any(|entry| matches!(
+                entry, Entry::Item { id, enabled: false, .. } if *id == protected
+            )), "setting {protected} must be disabled");
+        }
     }
 
     #[test]
@@ -805,23 +772,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_code_is_long_enough_and_normalized() {
+    fn the_retired_fixed_code_command_is_ignored() {
         let mut tray = tray();
-        let short = Answers {
-            typed: RefCell::new(vec![Some("ab-12".into())]),
-            ..Default::default()
-        };
-        assert_eq!(tray.choose(MENU_FIXED_CODE, &short), None);
-        assert_eq!(short.errors.borrow().len(), 1);
-        let good = Answers {
-            typed: RefCell::new(vec![Some("abcd-1234 x".into())]),
-            ..Default::default()
-        };
-        assert_eq!(
-            tray.choose(MENU_FIXED_CODE, &good),
-            Some(PresenceEvent::SetFixedHelpCode(Some("ABCD1234X".into())))
-        );
-        // A new password must be typed the same twice.
+        assert_eq!(tray.choose(219, &Answers::default()), None);
+    }
+
+    #[test]
+    fn a_new_settings_password_must_match_twice() {
+        let mut tray = tray();
         let differ = Answers {
             typed: RefCell::new(vec![Some("one".into()), Some("two".into())]),
             ..Default::default()

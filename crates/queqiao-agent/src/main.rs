@@ -19,6 +19,7 @@ mod account;
 /// Drawing on this PC's screen: the viewer's pen strokes over it (help sessions).
 mod annotate;
 /// Sharp pictures on a narrow link: the bitrate the link carried, held while the screen is still; a keyframe after motion.
+mod delivery;
 mod estimate;
 /// A picture that fails to encode goes on with the next way that works; the session ends only when none is left.
 mod fallback;

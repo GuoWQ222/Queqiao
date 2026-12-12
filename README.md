@@ -26,6 +26,10 @@
 
 ---
 
+**What's new in 0.3.4**
+
+This version fixes misplaced clicks on secondary displays on Windows and improves external keyboard, mouse and controller support on Android and iOS. In **Help someone**, paste an entire invitation into either the help ID or the code field.
+
 ## Contents
 
 - [Features](#features)
@@ -148,7 +152,7 @@ Queqiao automatically selects a video format that both ends support. You can als
 
 On Windows, AV1 decoding uses Media Foundation across vendors. All desktop platforms can encode and decode H.264 on the CPU with OpenH264.
 
-Planned mobile controllers use the system decoder on Android (MediaCodec) and iOS/iPadOS (VideoToolbox).
+Mobile controllers use the system decoder on Android (MediaCodec) and iOS/iPadOS (VideoToolbox).
 
 #### Colour
 

@@ -187,6 +187,7 @@ mod probe {
                 codec: Codec::H265,
                 chroma444: false,
                 ten_bit: false,
+                hdr: false,
             });
         }
         let mut encoder = H264Encoder::new(&device, &context, &config, EncoderChoice::from_env())

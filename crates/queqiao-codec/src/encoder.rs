@@ -118,7 +118,7 @@ impl H264Encoder {
         {
             let format = config.format;
             for kind in [EncoderChoice::Nvenc, EncoderChoice::Vpl, EncoderChoice::Amf] {
-                if forced_vendor && choice != kind {
+                if choice == EncoderChoice::Hardware || (forced_vendor && choice != kind) {
                     continue;
                 }
                 match open_vendor(kind, device, config, format) {
@@ -250,15 +250,19 @@ impl H264Encoder {
         }
     }
 
-    /// Sends one NV12 frame (only when [`H264Encoder::wants_input`]). `time` is in 100 ns units;
-    /// `keyframe` forces an IDR frame.
-    /// What the encoder makes: H.264 4:2:0 but for the vendor encoders (NVENC, oneVPL) set otherwise.
+    /// The format actually opened, including plain HEVC through Media Foundation.
     pub fn format(&self) -> EncodeFormat {
         match &self.backend {
             Backend::Nvenc(encoder) => encoder.format(),
             Backend::Vpl(encoder) => encoder.format,
             Backend::Amf(encoder) => encoder.format,
-            _ => EncodeFormat::H264,
+            Backend::Hardware(encoder) if encoder.video_codec == crate::VideoCodec::H265 => {
+                EncodeFormat {
+                    codec: crate::Codec::H265,
+                    ..EncodeFormat::H264
+                }
+            }
+            Backend::Hardware(_) | Backend::Software(_) => EncodeFormat::H264,
         }
     }
 

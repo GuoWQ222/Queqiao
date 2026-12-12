@@ -20,6 +20,7 @@ pub struct ScreenEncoder {
     ring: Vec<ID3D11Texture2D>,
     config: EncoderConfig,
     index: u32,
+    first_sample: Option<Instant>,
     notes: Vec<String>,
     bitrate: u32,
 }
@@ -128,14 +129,29 @@ impl ScreenEncoder {
             .ok_or_else(|| Error::new(E_FAIL, format!("no encoder: {}", notes.join("; "))))?;
         let size = (config.width, config.height);
         // NV12, or what a vendor encoder set to another format takes (P010, AYUV, Y410, RGB).
-        let converter = Nv12Converter::with_format(
-            device,
-            context,
-            screen,
-            size,
-            config.fps,
-            encoder.input_format(),
-        )?;
+        let converter = if format.hdr {
+            if codec != crate::VideoCodec::H265
+                || !format.ten_bit
+                || format.chroma444
+                || encoder.input_format()
+                    != windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_P010
+            {
+                return Err(Error::new(
+                    E_FAIL,
+                    "HDR requires a P010 HEVC Main 10 encoder",
+                ));
+            }
+            Nv12Converter::hdr(device, context, size)?
+        } else {
+            Nv12Converter::with_format(
+                device,
+                context,
+                screen,
+                size,
+                config.fps,
+                encoder.input_format(),
+            )?
+        };
         let ring = (0..4)
             .map(|_| converter.create_output(device))
             .collect::<Result<Vec<_>>>()?;
@@ -146,6 +162,7 @@ impl ScreenEncoder {
             bitrate: config.bitrate,
             config,
             index: 0,
+            first_sample: None,
             notes,
         })
     }
@@ -204,6 +221,11 @@ impl ScreenEncoder {
     /// Converts and encodes `bgra` (the screen's size). Returns the frames that came out, normally just
     /// this one (hardware encoders deliver asynchronously: this waits up to 100 ms for it).
     pub fn encode(&mut self, bgra: &ID3D11Texture2D, keyframe: bool) -> Result<Vec<EncodedFrame>> {
+        // FPS is a pacing ceiling. Timestamp each sample on the media clock
+        // even when the same encoder is used across rate changes and idle gaps.
+        let sampled = Instant::now();
+        let elapsed = sampled.duration_since(*self.first_sample.get_or_insert(sampled));
+        let time = (elapsed.as_nanos() / 100) as i64;
         let nv12 = &self.ring[self.index as usize % self.ring.len()];
         self.converter.convert(bgra, nv12)?;
         let mut out = Vec::new();
@@ -215,7 +237,6 @@ impl ScreenEncoder {
             }
             std::thread::yield_now();
         }
-        let time = i64::from(self.index) * 10_000_000 / i64::from(self.config.fps);
         let first = self.index == 0;
         self.encoder.encode(nv12, time, keyframe || first)?;
         self.index += 1;
@@ -223,6 +244,16 @@ impl ScreenEncoder {
         loop {
             self.encoder.poll(&mut out)?;
             if out.iter().any(|frame| frame.time == time) || Instant::now() > deadline {
+                if self.config.format.hdr
+                    && out
+                        .iter()
+                        .any(|f| f.keyframe && !crate::hevc_hdr_pq(&f.data))
+                {
+                    return Err(Error::new(
+                        E_FAIL,
+                        "encoder did not signal limited-range BT.2020/PQ Main 10",
+                    ));
+                }
                 return Ok(out);
             }
             std::thread::yield_now();

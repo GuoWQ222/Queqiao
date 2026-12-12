@@ -41,6 +41,7 @@
 //!
 //! The session loops hand it the events it uses ([`Restarter::on_event`]) and call [`Restarter::step`] on each pass.
 
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use crate::peer::{PathVia, Peer, PeerEvent, Role};
@@ -99,6 +100,8 @@ pub struct Restarter {
     offer_coming: bool,
     /// The viewer: the coming restart is for a change of the relay choice (the agent is told to follow).
     choice_changed: bool,
+    // Quality reports affect future connections only. A working path stays in place.
+    picture_report: Option<(IpAddr, bool, Instant)>,
     /// The viewer: whether the agent's relays were checked against this side's at the session's start, and when the
     /// check began to wait for the connection.
     start_checked: bool,
@@ -124,6 +127,7 @@ impl Restarter {
             follow: None,
             offer_coming: false,
             choice_changed: false,
+            picture_report: None,
             start_checked: false,
             start_at: None,
             restarts: 0,
@@ -145,7 +149,37 @@ impl Restarter {
         lines: &mut Vec<String>,
     ) -> bool {
         match event {
+            PeerEvent::DirectCandidate(body) => {
+                if let Err(error)=signal.send("direct-candidate",body) {
+                    lines.push(format!("could not send a direct ICE candidate: {error}"));
+                }
+            }
+            PeerEvent::RelayCandidate(body) => {
+                let _ = signal.send("relay-candidate", body);
+            }
+            PeerEvent::RelayPicture {
+                relay,
+                kbps,
+                impaired,
+            } => {
+                if self.role != Role::Viewer
+                    || self.busy()
+                    || peer.path_via() != Some(PathVia::Relay(*relay))
+                {
+                    return true;
+                }
+                let now = Instant::now();
+                let gap = Duration::from_secs(if *impaired { 15 } else { 30 });
+                if self
+                    .picture_report
+                    .is_none_or(|(ip, bad, at)| ip != *relay || bad != *impaired || now - at >= gap)
+                {
+                    signal.report_relay_quality(*relay, *kbps, *impaired);
+                    self.picture_report = Some((*relay, *impaired, now));
+                }
+            }
             PeerEvent::NetworkChanged => {
+                self.media_path_changed();
                 self.changed = true;
                 lines.push(
                     "network changed: gathering again once the server connection is back".into(),
@@ -213,7 +247,7 @@ impl Restarter {
                 Role::Viewer => {
                     // The agent follows a relay chosen here (and one reached over TCP, which relays only between its
                     // own allocations), or goes back to the automatic choice with this side.
-                    let follow = match (peer.tcp_relay(), self.choice_changed) {
+                    let follow = match (peer.restricted_relay(), self.choice_changed) {
                         (Some(relay), _) => Some(relay.to_string()),
                         (None, true) => Some(
                             peer.relay_wanted()
@@ -246,6 +280,7 @@ impl Restarter {
     /// The viewer's relay choice changed ([`Peer::set_relay_choice`]): gathers again with it and starts ICE again, as
     /// after a network change; after a restart under way, which gathered with the choice before.
     pub fn gather_again(&mut self, lines: &mut Vec<String>) {
+        self.media_path_changed();
         self.follow = None;
         self.choice_changed = true;
         if self.stage == Stage::Idle {
@@ -257,6 +292,11 @@ impl Restarter {
                 "the relay choice changed: gathering again with it once the restart under way is over".into(),
             );
         }
+    }
+
+    /// Report the first sample from a new path even if the relay address did not change.
+    pub fn media_path_changed(&mut self) {
+        self.picture_report = None;
     }
 
     /// The viewer: the agent asked onto this side's relay, which it has no address on: a restart whose offer comes
@@ -272,6 +312,22 @@ impl Restarter {
 
     /// One pass of the session loop: gathers once the server connection is back, starts and follows a restart.
     pub fn step(&mut self, peer: &Peer, signal: &mut dyn Signaling, lines: &mut Vec<String>) {
+        self.advance(peer, signal, lines);
+        // Queue the new SDP at the network thread before candidates from its generation.
+        if matches!(self.stage, Stage::Idle | Stage::AwaitIce(_))
+            && !self.changed
+            && !self.offer_coming
+        {
+            while let Some(candidate) = signal.take("direct-candidate") {
+                peer.direct_candidate(candidate);
+            }
+            while let Some(candidate) = signal.take("relay-candidate") {
+                peer.relay_candidate(candidate);
+            }
+        }
+    }
+
+    fn advance(&mut self, peer: &Peer, signal: &mut dyn Signaling, lines: &mut Vec<String>) {
         let now = Instant::now();
         // The viewer, at the start: the agent has no address on the relay this side chose (or reaches over TCP,
         // which relays only between its own allocations): it asked for its relays before this side's choice reached
@@ -279,12 +335,12 @@ impl Restarter {
         // notes), the agent following ("restart-relay").
         if self.role == Role::Viewer && !self.start_checked {
             let since = *self.start_at.get_or_insert(now);
-            let tcp = peer.tcp_relay();
-            let mine = tcp.or_else(|| peer.relay_wanted().and(peer.relay_ip()));
+            let restricted = peer.restricted_relay();
+            let mine = restricted.or_else(|| peer.relay_wanted().and(peer.relay_ip()));
             match mine {
                 Some(relay) if peer.relay_given() && !peer.remote_relays().contains(&relay) => {
                     let said = format!("the agent has no address on the relay {relay}");
-                    match (tcp, peer.path_via()) {
+                    match (restricted, peer.path_via()) {
                         (Some(_), _) => {
                             self.start_checked = true;
                             lines.push(format!("{said}: it is asked to gather with it"));
@@ -511,7 +567,17 @@ fn this_pc_has(ip: std::net::IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::this_pc_has;
+    use super::*;
+
+    #[test]
+    fn a_path_report_does_not_restart_a_session_but_an_explicit_choice_does() {
+        let mut r = Restarter::new(Role::Viewer);
+        r.picture_report = Some(("192.0.2.1".parse().unwrap(), true, Instant::now()));
+        assert!(!r.busy());
+        r.gather_again(&mut Vec::new());
+        assert!(r.choice_changed && r.busy());
+        assert!(r.picture_report.is_none());
+    }
 
     /// Gathering waits only for an address that is gone: a documentation address (192.0.2.1, never a PC's) is not this
     /// PC's; the loopback and the unspecified address (tests, a connection as the routes say) count as its own.

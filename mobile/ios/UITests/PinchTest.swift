@@ -15,12 +15,19 @@ final class PinchTest: XCTestCase {
         guard let login = env["QQ_TEST_LOGIN"], let pc = env["QQ_TEST_PC"] else {
             throw XCTSkip("no test server (scripts/run_ios_ui_tests.sh)")
         }
+        if name.contains("testCancelBeforeFirstPicture") && env["QQ_SLOW_FIRST_PICTURE"] != "1" {
+            throw XCTSkip("needs a delayed test picture")
+        }
         app = XCUIApplication()
-        app.launchEnvironment["QUEQIAO_TEST_LOGIN"] = login
-        app.launchEnvironment["QUEQIAO_TEST_CONNECT"] = pc
+        if name.contains("testFirstConnectionInLandscape") {
+            app.launchArguments = ["-gestureGuideSeen", "NO"]
+        } else {
+            app.launchEnvironment["QUEQIAO_TEST_LOGIN"] = login
+            app.launchEnvironment["QUEQIAO_TEST_CONNECT"] = pc
+            app.launchArguments = ["-queqiaoSkipGuide"]
+        }
         // In English (the phone is in Chinese for its Pinyin keyboard: scripts/run_ios_ui_tests.sh), but for the
         // Pinyin test: the keyboard follows the app's language.
-        app.launchArguments = ["-queqiaoSkipGuide"]
         if name.contains("testLandscapeRail") {
             app.launchArguments += ["-mode", name.contains("Mouse") ? "mouse" : "touch",
                                     "-tabletTouch", "YES", "-railHidden", "NO", "-mouseButtons", "YES"]
@@ -34,10 +41,17 @@ final class PinchTest: XCTestCase {
     /// The session ended from the app (the PC hears it leave), so the next test's session is taken at once.
     override func tearDownWithError() throws {
         guard let app else { return }
-        let controls = app.descendants(matching: .any)["rail_controls"]
+        let all = app.descendants(matching: .any)
+        if all["rail_show"].exists { all["rail_show"].tap() }
+        let controls = all["rail_controls"]
         guard controls.exists else { return }
-        controls.tap()
-        let disconnect = app.descendants(matching: .any)["tile_disconnect"]
+        let disconnect = all["tile_disconnect"]
+        // A failed assertion can leave a subpage open. Close it before opening
+        // the main controls, so the next case doesn't inherit a busy test PC.
+        if !disconnect.exists {
+            if all["tools_back"].exists { controls.tap() }
+            controls.tap()
+        }
         if disconnect.waitForExistence(timeout: 3) {
             sleep(1)
             disconnect.tap()
@@ -45,9 +59,150 @@ final class PinchTest: XCTestCase {
         }
     }
 
+    // Use test_agent with QQ_TEST_FIRST_FRAME_DELAY_MS=5000 and at least two sessions.
+    func testCancelBeforeFirstPictureAndReconnect() throws {
+        let pc = try XCTUnwrap(ProcessInfo.processInfo.environment["QQ_TEST_PC"])
+        let all = app.descendants(matching: .any)
+        let cancel = all["cancel_connect"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        XCTAssertTrue(all["stage"].exists)
+        XCTAssertFalse(all["rail_controls"].exists)
+        cancel.tap()
+        let connect = all["connect:\(pc)"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 3))
+        connect.tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+        waitForPicture()
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(all["rail_controls"].exists)
+    }
+
+    func testSmallWindowButton() throws {
+        _ = waitForPicture()
+        app.buttons["rail_controls"].tap()
+        let tile = app.descendants(matching: .any)["tile_small_window"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        tile.tap()
+        // Reading the app's UI while it leaves can activate it again. Observe
+        // the system screen first, then restore the session explicitly.
+        sleep(2)
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "pip"
+        image.lifetime = .keepAlways
+        add(image)
+        // XCTest can report the app as foreground while its floating video is
+        // onscreen. Verify the Home Screen itself, not the process state.
+        let homeIcon = XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["Queqiao"].firstMatch
+        let home = homeIcon.exists && homeIcon.isHittable
+        if !home && app.staticTexts["This phone has no small window (picture in picture)."].exists {
+            XCTAssertTrue(app.buttons["rail_controls"].isHittable)
+            throw XCTSkip("AVKit does not support PiP on this test device.")
+        }
+        #if QUEQIAO_SIDELOAD
+        XCTAssertTrue(home, "Expected a tappable Home Screen behind the video.")
+        homeIcon.tap()
+        #else
+        XCTAssertFalse(home)
+        XCTAssertTrue(app.buttons["pip_restore"].waitForExistence(timeout: 4))
+        #endif
+        let restore = app.buttons["pip_restore"]
+        if restore.waitForExistence(timeout: 3) { restore.tap() }
+        let rail = app.buttons["rail_controls"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 6))
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: rail)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+        _ = waitForPicture()
+    }
+
+    /// Center a row without flinging it past the viewport before XCTest can tap it.
+    private func reveal(_ row: XCUIElement) {
+        let scroll = app.scrollViews.firstMatch
+        for _ in 0..<5 {
+            let frame = scroll.frame
+            let dy = row.frame.midY - frame.midY
+            if abs(dy) < frame.height * 0.38 { break }
+            let distance = max(-0.55, min(0.55, dy / frame.height))
+            let first = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5 + distance / 2))
+            let last = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.66, dy: 0.5 - distance / 2))
+            first.press(forDuration: 0.08, thenDragTo: last, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+    }
+
     func testLandscapeRailInTabletTouchMode() { checkLandscapeRail(mouse: false) }
 
     func testLandscapeRailInMouseMode() { checkLandscapeRail(mouse: true) }
+
+    func testFirstConnectionInLandscape() throws {
+        let env = ProcessInfo.processInfo.environment
+        let login = try XCTUnwrap(env["QQ_TEST_LOGIN"]).components(separatedBy: "|")
+        let pc = try XCTUnwrap(env["QQ_TEST_PC"])
+        XCTAssertEqual(login.count, 4)
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .portrait
+        let user = app.textFields["user"]
+        if !user.waitForExistence(timeout: 3) {
+            app.buttons["menu"].tap()
+            app.buttons["Log out"].tap()
+        }
+        XCTAssertTrue(user.waitForExistence(timeout: 5))
+        if app.textFields["server"].exists {
+            app.textFields["server"].tap()
+            app.textFields["server"].typeText(login[0])
+            app.textFields["pin"].tap()
+            app.textFields["pin"].typeText(login[1])
+        }
+        user.tap()
+        user.typeText(login[2])
+        let password = app.secureTextFields["password"]
+        password.tap()
+        password.typeText(login[3] + "\n")
+        let connect = app.buttons["connect:\(pc)"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 15))
+        device.orientation = .landscapeLeft
+        connect.tap()
+        let next = app.buttons["guide_next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 45))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        next.tap()
+        app.buttons["guide_done"].tap()
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.buttons["rail_controls"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["tile_disconnect"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        app.buttons["rail_controls"].tap()
+    }
+
+    func testControlsOnlyShowKeyboardWhenInputIsOpened() {
+        let picture = waitForPicture()
+        let controls = app.buttons["rail_controls"]
+        let keyboard = app.keyboards.firstMatch
+        let panel = app.descendants(matching: .any)["keyboard_panel"]
+        let disconnect = app.descendants(matching: .any)["tile_disconnect"]
+
+        picture.tap()
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        XCTAssertFalse(panel.exists)
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+        picture.tap()
+        XCTAssertFalse(keyboard.exists)
+
+        app.buttons["rail_keyboard"].tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        app.buttons["keyboard_tab_input"].tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        app.buttons["keyboard_close"].tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        controls.tap()
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5))
+        XCTAssertFalse(keyboard.exists)
+        controls.tap()
+    }
 
     private func checkLandscapeRail(mouse: Bool) {
         let device = XCUIDevice.shared
@@ -73,7 +228,9 @@ final class PinchTest: XCTestCase {
         }
         func swipe(from button: XCUIElement, by dy: CGFloat) {
             let start = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)))
+            // Let SwiftUI observe the full drag before lifting on a busy simulator.
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
         }
 
         openScreens()
@@ -251,7 +408,7 @@ final class PinchTest: XCTestCase {
             let element = app.descendants(matching: .any)[id]
             XCTAssertTrue(element.waitForExistence(timeout: 5), "no \(id)")
             // Further down the page: brought into sight first.
-            for _ in 0..<4 where !element.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            reveal(element)
             if element.elementType == .switch {
                 element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
             } else {

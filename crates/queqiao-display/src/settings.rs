@@ -11,7 +11,7 @@ use queqiao_core::text::{LanguageChoice, tr, trf};
 use crate::model::HelpMode;
 use crate::tray::{
     MENU_ALLOW, MENU_ASK, MENU_AUTOSTART, MENU_CHANGE_PASSWORD, MENU_CLIPBOARD, MENU_FILES,
-    MENU_FIXED_CODE, MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY, MENU_HELP_FILES,
+    MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY, MENU_HELP_FILES,
     MENU_KEY_BOSS, MENU_KEY_FULL_SCREEN, MENU_KEY_GAME_MOUSE, MENU_KEY_NEXT_SCREEN,
     MENU_KEY_PREVIOUS_SCREEN, MENU_KEYS_DEFAULT, MENU_LANGUAGE_EN, MENU_LANGUAGE_SYSTEM,
     MENU_LANGUAGE_ZH, MENU_LID_CLOSED, MENU_LOCK_AFTER, MENU_PASSWORD, MENU_RENAME_PC,
@@ -44,7 +44,6 @@ pub(crate) struct Shown {
     pub user: String,
     pub pc_name: String,
     pub password: bool,
-    pub fixed_code: bool,
     pub language: LanguageChoice,
     pub keys: Keys,
     pub version: String,
@@ -139,6 +138,8 @@ pub(crate) enum Signal {
     Optional,
     /// macOS does not say: grey.
     Unknown,
+    /// macOS does not expose this permission's state: ask the person to check System Settings.
+    ManualCheck,
 }
 
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
@@ -149,6 +150,7 @@ impl Signal {
             Signal::Allowed => tr("Allowed"),
             Signal::Missing | Signal::Optional => tr("Not allowed"),
             Signal::Unknown => tr("Unknown"),
+            Signal::ManualCheck => tr("Check in System Settings"),
         }
     }
 }
@@ -270,23 +272,6 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 HelpMode::CodeOnly => tr("The code alone"),
                 HelpMode::AskOnly => tr("No code: I allow each request"),
             };
-            let fixed = Row {
-                sub: true,
-                ..row(
-                    "",
-                    tr("Fixed help code"),
-                    tr("A code of your own that stays the same, instead of a new one each time."),
-                    Control::Buttons(vec![(
-                        MENU_FIXED_CODE,
-                        if shown.fixed_code {
-                            tr("Remove")
-                        } else {
-                            tr("Set...")
-                        }
-                        .to_string(),
-                    )]),
-                )
-            };
             vec![
                 row(
                     "\u{E7F4}",
@@ -302,8 +287,8 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                 ),
                 row(
                     "\u{E716}",
-                    tr("How someone of another account starts helping"),
-                    tr("With this PC's help ID and the code it shows."),
+                    tr("How remote assistance starts"),
+                    shown.help_mode.explanation(shown.ask),
                     Control::Choice {
                         value: mode(shown.help_mode).to_string(),
                         options: [
@@ -316,11 +301,10 @@ pub(crate) fn rows(tab: Tab, shown: &Shown) -> Vec<Row> {
                         .collect(),
                     },
                 ),
-                fixed,
                 row(
                     "\u{E8B7}",
                     tr("Allow files while someone helps"),
-                    tr("Files can go both ways while someone of another account helps."),
+                    tr("Files can go both ways during remote assistance."),
                     switch(MENU_HELP_FILES, shown.help_files),
                 ),
                 row(
@@ -536,7 +520,9 @@ fn keyboard_rows(keyboard: &MacKeyboard) -> Vec<Row> {
         row(
             "\u{E765}",
             tr("Use Mac shortcuts"),
-            tr("Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC."),
+            tr(
+                "On Windows and Linux, Cmd+C, V, X, Z, A and F use Ctrl. A remote Mac uses Command.",
+            ),
             switch(MENU_MAC_SHORTCUTS, keyboard.mac_shortcuts),
         ),
         row(
@@ -668,15 +654,22 @@ fn permission_rows(states: &[Option<bool>]) -> Vec<Row> {
     rows.extend(PERMISSIONS.iter().enumerate().map(|(index, permission)| {
         let purpose = tr(permission.purpose);
         let state = states.get(index).copied().flatten();
-        let signal = match state {
-            Some(true) => Signal::Allowed,
-            Some(false) if ALLOW_ALL_ORDER.contains(&permission.kind) => Signal::Missing,
-            Some(false) => Signal::Optional,
-            None => Signal::Unknown,
+        let signal = if permission.kind == PermissionKind::FullDiskAccess {
+            Signal::ManualCheck
+        } else {
+            match state {
+                Some(true) => Signal::Allowed,
+                Some(false) if ALLOW_ALL_ORDER.contains(&permission.kind) => Signal::Missing,
+                Some(false) => Signal::Optional,
+                None => Signal::Unknown,
+            }
         };
         // The signal says whether it is allowed; the line under the title what it is for and what to do.
         let detail = if signal == Signal::Allowed {
             purpose.to_string()
+        } else if signal == Signal::ManualCheck {
+            tr("macOS does not expose this permission's status. Check Queqiao in System Settings.")
+                .to_string()
         } else if permission.kind == PermissionKind::ScreenRecording {
             trf(
                 "{purpose} Turn Queqiao on in the list: Queqiao restarts by itself.",
@@ -781,6 +774,33 @@ mod tests {
         assert_eq!(screen_keys, [["Ctrl", "Alt", "←"], ["Ctrl", "Alt", "→"]]);
     }
 
+    #[test]
+    fn help_mode_and_confirmation_follow_the_settings() {
+        for (mode, ask, confirm) in [
+            (HelpMode::CodeAndAsk, false, true),
+            (HelpMode::AskOnly, false, true),
+            (HelpMode::CodeOnly, false, false),
+            (HelpMode::CodeOnly, true, true),
+        ] {
+            let shown = Shown {
+                help_mode: mode,
+                ask,
+                ..Default::default()
+            };
+            let security = rows(Tab::Security, &shown);
+            let help = security
+                .iter()
+                .find(|row| matches!(
+                    &row.control, Control::Choice { options, .. }
+                        if options.iter().any(|(id, _, _)| *id == MENU_HELP_BOTH)
+                ))
+                .unwrap();
+            assert_eq!(mode.requires_confirmation(ask), confirm);
+            assert_eq!(help.detail, crate::model::Page::Help.subtitle(&shown));
+            assert_eq!(help.detail, mode.explanation(ask));
+        }
+    }
+
     /// A Mac's keyboard cards and permissions tab (built on every system, shown on macOS).
     #[test]
     fn mac_cards_have_their_ids() {
@@ -846,17 +866,33 @@ mod tests {
                 open: Some(MENU_PERMISSION + 1)
             }
         );
-        // Not said (the list given was short, as when macOS does not say): grey, and still openable.
-        for (index, row) in permissions.iter().enumerate().skip(2) {
+        // Input Monitoring and Microphone can be unknown before their first request.
+        for index in [2, 3] {
             assert_eq!(
-                row.control,
+                permissions[index].control,
                 Control::Permission {
                     signal: Signal::Unknown,
                     open: Some(MENU_PERMISSION + index as u16)
                 }
             );
         }
-        // Full Disk Access is optional: amber, not red.
+        // macOS does not expose Full Disk Access status, so the row always tells the person to check the list.
+        let fda = PERMISSIONS
+            .iter()
+            .position(|p| p.kind == PermissionKind::FullDiskAccess)
+            .unwrap();
+        assert_eq!(
+            permissions[fda].control,
+            Control::Permission {
+                signal: Signal::ManualCheck,
+                open: Some(MENU_PERMISSION + fda as u16)
+            }
+        );
+        assert_eq!(
+            permissions[fda].detail,
+            tr("macOS does not expose this permission's status. Check Queqiao in System Settings.")
+        );
+        // Full Disk Access is optional: amber when an actual denial is known.
         let fda = PERMISSIONS
             .iter()
             .position(|p| p.kind == PermissionKind::FullDiskAccess)
@@ -866,7 +902,7 @@ mod tests {
         assert_eq!(
             permission_rows(&states)[fda + 1].control,
             Control::Permission {
-                signal: Signal::Optional,
+                signal: Signal::ManualCheck,
                 open: Some(MENU_PERMISSION + fda as u16)
             }
         );

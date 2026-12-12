@@ -42,6 +42,17 @@ pub fn listen(path: &Path) -> Result<Listener, String> {
 }
 
 impl Listener {
+    #[cfg(target_os = "linux")]
+    pub fn set_nonblocking(&self) -> std::io::Result<()> {
+        self.0.set_nonblocking(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn next_peer(&self) -> Option<Peer> {
+        let (stream, _) = self.0.accept().ok()?;
+        peer(&stream).ok()
+    }
+
     /// The next connection (waits for it).
     pub fn accept(&self) -> Result<Connection, String> {
         let (stream, _) = self.0.accept().map_err(|e| format!("accept: {e}"))?;

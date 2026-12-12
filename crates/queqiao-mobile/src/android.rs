@@ -67,6 +67,20 @@ pub extern "system" fn Java_com_queqiao_app_Core_command(
     u8::from(core.command(&json))
 }
 
+/// A complete invitation as "id/code", or null for an ordinary edit.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_parseInvitation(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jstring {
+    let text: String = env.get_string(&text).map(Into::into).unwrap_or_default();
+    crate::parse_invitation(&text)
+        .and_then(|pair| env.new_string(pair).ok())
+        .map(|text| text.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// The next event as JSON, or null when none came within `timeout_ms`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_queqiao_app_Core_nextEvent(
@@ -84,6 +98,15 @@ pub extern "system" fn Java_com_queqiao_app_Core_nextEvent(
             .map(|text| text.into_raw())
             .unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_queqiao_app_Core_videoDecoded(
+    _env: JNIEnv, _class: JClass, handle: jlong, micros: jint, delayed: jboolean,
+) {
+    if let Some(core) = core(handle) {
+        core.video_decoded(micros.max(0) as u32, delayed != 0);
     }
 }
 

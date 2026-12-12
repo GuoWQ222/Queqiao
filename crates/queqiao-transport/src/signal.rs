@@ -125,10 +125,19 @@ pub trait Signaling {
         Ok(IceServers::default())
     }
 
+    /// Returns true if this account server accepts recent relay quality.
+    fn report_relay_quality(&mut self, _relay: IpAddr, _kbps: u32, _constrained: bool) -> bool {
+        false
+    }
+
     /// The relay servers the account offers, by name (the viewer's control center offers them as its choice); none for
     /// a direct connection.
     fn relays(&mut self) -> Vec<queqiao_core::account::NamedRelay> {
         Vec::new()
+    }
+
+    fn relay_monitor(&self) -> Option<queqiao_core::relay_monitor::RelayMonitor> {
+        None
     }
 
     /// Whether the other side may go on (asked during a session, once a second; false ends it). An account's
@@ -153,11 +162,6 @@ pub trait Signaling {
     /// The viewer: how the session's path went, anonymous, to the server when it asked for such reports.
     fn report_path(&mut self, _report: &queqiao_core::account::PathReport) {}
 
-    /// Before this side's hello: an account's first relay measurement since its login is waited for here, so that the
-    /// viewer asks for the session's relays with its own round trips and before the agent does (the agent, asking
-    /// first, would not get the relay the viewer chose; found 2026-12-01). Nothing by default.
-    fn before_hello(&mut self) {}
-
     /// Exchanges hellos: both sides must speak the same protocol version and have different roles.
     /// Returns the other side's.
     fn hello(&mut self, role: &str) -> Result<Hello, Error> {
@@ -168,8 +172,20 @@ pub trait Signaling {
     /// confirmed it). An agent busy with another device answers a hello without it with "busy:<that device>"
     /// ([`busy_controller`]).
     fn hello_with(&mut self, role: &str, take_over: bool) -> Result<Hello, Error> {
-        self.before_hello();
+        self.hello_with_screen(role, take_over, None)
+    }
+
+    fn hello_with_screen(
+        &mut self,
+        role: &str,
+        take_over: bool,
+        screen: Option<queqiao_core::protocol::StartupScreen>,
+    ) -> Result<Hello, Error> {
         let mut body = hello_body(role);
+        if let Some(screen) = screen {
+            body.push(' ');
+            body.push_str(&screen.word());
+        }
         if take_over {
             body.push_str(" takeover");
         }
@@ -236,8 +252,13 @@ pub fn hello_body(role: &str) -> String {
     } else {
         ""
     };
+    let keyboard = if role == "agent" && cfg!(target_os = "macos") {
+        " mac-keyboard"
+    } else {
+        ""
+    };
     format!(
-        "queqiao {} {role} fec{viewer_words}",
+        "queqiao {} {role} fec{viewer_words}{keyboard}",
         queqiao_core::PROTOCOL_VERSION
     )
 }
@@ -246,6 +267,8 @@ pub fn hello_body(role: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
     pub role: String,
+    /// This agent accepts native Mac keyboard shortcuts. Older agents can be identified by their account device.
+    pub mac_keyboard: bool,
     /// It rebuilds lost video packets from parity: send it parity.
     pub fec: bool,
     /// A viewer that sends its codec choice first thing on the control channel: the picture may wait for it.
@@ -254,6 +277,7 @@ pub struct Hello {
     pub shapes: bool,
     /// A viewer taking control: the session another device has with this PC ends (the person confirmed it).
     pub take_over: bool,
+    pub startup_screen: Option<queqiao_core::protocol::StartupScreen>,
 }
 
 /// Checks the other side's hello (same protocol version, the other role) and returns it.
@@ -273,10 +297,14 @@ pub fn check_hello(body: &str, role: &str) -> Result<Hello, Error> {
     let words: Vec<&str> = parts.collect();
     Ok(Hello {
         role: their_role,
+        mac_keyboard: words.contains(&"mac-keyboard"),
         fec: words.contains(&"fec"),
         codec: words.contains(&"codec"),
         shapes: words.contains(&"shapes"),
         take_over: words.contains(&"takeover"),
+        startup_screen: words
+            .iter()
+            .find_map(|s| queqiao_core::protocol::StartupScreen::parse(s)),
     })
 }
 
@@ -301,6 +329,23 @@ mod hello_tests {
     #[test]
     fn hellos_say_what_the_other_side_can_do() {
         let ours = hello_body("viewer");
+        let early = check_hello(&format!("{ours} super=2560x1440x125 takeover"), "agent").unwrap();
+        assert!(early.take_over);
+        assert_eq!(early.startup_screen.unwrap().word(), "super=2560x1440x125");
+        for bad in [
+            "",
+            "super=0x0x125",
+            "super=7681x1440x125",
+            "super=1280x720x999",
+            "super=800x600x125x1",
+        ] {
+            assert!(
+                check_hello(&format!("{ours} {bad}"), "agent")
+                    .unwrap()
+                    .startup_screen
+                    .is_none()
+            );
+        }
         let hello = check_hello(&ours, "agent").unwrap();
         assert_eq!(hello.role, "viewer");
         assert!(hello.fec);
@@ -312,6 +357,12 @@ mod hello_tests {
         let earlier = format!("queqiao {} viewer", queqiao_core::PROTOCOL_VERSION);
         let earlier_hello = check_hello(&earlier, "agent").unwrap();
         assert!(!earlier_hello.fec && !earlier_hello.codec && !earlier_hello.shapes);
+        assert!(!earlier_hello.mac_keyboard);
+        let mac = format!(
+            "queqiao {} agent fec mac-keyboard",
+            queqiao_core::PROTOCOL_VERSION
+        );
+        assert!(check_hello(&mac, "viewer").unwrap().mac_keyboard);
         // Earlier programs read the first three words: they are as before.
         assert!(ours.starts_with(&format!("{earlier} ")));
         assert!(check_hello(&ours, "viewer").is_err());

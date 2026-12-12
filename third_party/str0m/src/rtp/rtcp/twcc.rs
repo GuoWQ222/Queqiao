@@ -1190,7 +1190,12 @@ impl TwccSendRegister {
             // The recv report, derived from TWCC feedback later.
             recv_report: None,
         });
-        while self.queue.len() > self.keep {
+        while self.queue.len() > self.keep
+            || (self.queue.len() > 1000
+                && self.queue.front().is_some_and(|r| {
+                    now.saturating_duration_since(r.local_send_time) > Duration::from_secs(1)
+                }))
+        {
             self.queue.pop_front();
         }
     }
@@ -2002,6 +2007,26 @@ mod test {
         let report = reg.build_report(1000).unwrap();
         assert_eq!(report.status_count, 1);
         assert_eq!(report.delta, vec![Small(0)]);
+    }
+
+    #[test]
+    fn send_history_accepts_delayed_feedback_at_high_rates_and_stays_bounded() {
+        let mut reg = TwccSendRegister::new(8192);
+        let start = Instant::now();
+        for i in 0..9000 {
+            let sent = start + Duration::from_micros(i * 100);
+            reg.register_seq(TwccPacketId::new(i), sent, 1200);
+        }
+        assert_eq!(reg.queue.len(), 8192);
+        let report_at = start + Duration::from_millis(900);
+        let records = reg.apply_report(received(4000, 8), report_at).unwrap();
+        assert_eq!(
+            records.map(|r| *r.seq()).collect::<Vec<_>>(),
+            (4000..4008).collect::<Vec<_>>()
+        );
+        let later = start + Duration::from_secs(2);
+        reg.register_seq(TwccPacketId::new(9000u64), later, 1200);
+        assert_eq!(reg.queue.len(), 1000);
     }
 
     #[test]

@@ -40,11 +40,22 @@ class Controllers(private val engine: Engine) {
     var limit = 0
         set(value) {
             field = value.coerceIn(0, MOST)
-            if (field == 0) release(gone = true)
+            for (slot in field until MOST) if (devices[slot] != NONE) drop(slot)
+        }
+
+    // The session picture or its controller page can receive pad events, including before the IME.
+    var active = false
+        set(value) {
+            if (field && !value) release()
+            field = value
         }
 
     /** View only: nothing goes to the PC, and the controllers' events are left to the phone. */
     var viewOnly = false
+        set(value) {
+            if (value && !field) release(gone = true)
+            field = value
+        }
 
     // Each of that PC's controllers: the phone's device on it, and the state sent, and the pad's keys held.
     private val devices = IntArray(MOST) { NONE }
@@ -56,11 +67,19 @@ class Controllers(private val engine: Engine) {
     /** The phone's controllers on that PC now: device id to that PC's number (0 to 3). */
     val assigned: StateFlow<Map<Int, Int>> = _assigned
 
+    private val _received = MutableStateFlow<Set<Int>>(emptySet())
+    val received: StateFlow<Set<Int>> = _received
+
+    private fun markReceived(id: Int) {
+        if (id !in _received.value) _received.value = _received.value + id
+    }
+
     private var manager: InputManager? = null
     private val listener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {}
         override fun onInputDeviceChanged(deviceId: Int) {}
         override fun onInputDeviceRemoved(deviceId: Int) {
+            _received.value = _received.value - deviceId
             val slot = devices.indexOf(deviceId)
             if (slot >= 0) drop(slot)
         }
@@ -76,6 +95,7 @@ class Controllers(private val engine: Engine) {
     fun stop() {
         manager?.unregisterInputDeviceListener(listener)
         manager = null
+        _received.value = emptySet()
         release(gone = true)
     }
 
@@ -95,50 +115,59 @@ class Controllers(private val engine: Engine) {
 
     /** A controller's sticks, triggers or hat moved: true when it went to that PC. */
     fun motion(event: MotionEvent): Boolean {
-        if (!isController(event.device) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
-        val slot = slotFor(event.device) ?: return false
-        val device = event.device
+        if (!active || !event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return false
+        val device = event.device ?: return false
+        if (!isController(device)) return false
         val rightZ = device.getMotionRange(MotionEvent.AXIS_Z, event.source) != null &&
             device.getMotionRange(MotionEvent.AXIS_RZ, event.source) != null
-        fun axis(code: Int): Float {
+        fun axis(code: Int, invert: Boolean = false): Float {
             val value = event.getAxisValue(code)
             val flat = device.getMotionRange(code, event.source)?.flat ?: 0f
-            return if (abs(value) <= flat) 0f else value.coerceIn(-1f, 1f)
+            return if (abs(value) <= flat) 0f else (if (invert) -value else value).coerceIn(-1f, 1f)
         }
-        axes[slot] = State(
+        val state = State(
             lt = max(axis(MotionEvent.AXIS_LTRIGGER), axis(MotionEvent.AXIS_BRAKE)).coerceAtLeast(0f),
             rt = max(axis(MotionEvent.AXIS_RTRIGGER), axis(MotionEvent.AXIS_GAS)).coerceAtLeast(0f),
             lx = axis(MotionEvent.AXIS_X),
-            ly = -axis(MotionEvent.AXIS_Y),
+            ly = axis(MotionEvent.AXIS_Y, invert = true),
             rx = axis(if (rightZ) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX),
-            ry = -axis(if (rightZ) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY),
+            ry = axis(if (rightZ) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY, invert = true),
             // The hat, as the pad's arrows.
             buttons = hat(axis(MotionEvent.AXIS_HAT_X), axis(MotionEvent.AXIS_HAT_Y)),
         )
+        val moving = state != State()
+        if (moving) markReceived(device.id)
+        val slot = slotFor(device, assign = moving) ?: return false
+        axes[slot] = state
         send(slot)
         return true
     }
 
     /** A controller's button: true when it went to that PC (Android then never sees it: no Back from B). */
     fun key(event: KeyEvent): Boolean {
+        if (!active || event.action !in KeyEvent.ACTION_DOWN..KeyEvent.ACTION_UP) return false
         val device = event.device ?: return false
+        val bit = BUTTONS[event.keyCode] ?: TRIGGER_KEYS[event.keyCode] ?: return false
         if (!isController(device)) return false
         val fromPad = event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
             event.isFromSource(InputDevice.SOURCE_DPAD)
-        if (!fromPad) return false
-        val bit = BUTTONS[event.keyCode] ?: TRIGGER_KEYS[event.keyCode] ?: return false
-        val slot = slotFor(device) ?: return false
-        if (event.action == KeyEvent.ACTION_MULTIPLE) return true
-        keys[slot] = if (event.action == KeyEvent.ACTION_DOWN) keys[slot] or bit else keys[slot] and bit.inv()
+        // Some HID layouts report the pad's face/shoulder buttons as keyboard events.
+        // D-pad arrows are also normal keyboard arrows; leave those to the keyboard path.
+        if (!fromPad && !(event.isFromSource(InputDevice.SOURCE_KEYBOARD) && KeyEvent.isGamepadButton(event.keyCode))) return false
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (down) markReceived(device.id)
+        val slot = slotFor(device, assign = down) ?: return false
+        keys[slot] = if (down) keys[slot] or bit else keys[slot] and bit.inv()
         send(slot)
         return true
     }
 
     /** That PC's number for this controller (the next free one when it is new there), or null: not played. */
-    private fun slotFor(device: InputDevice): Int? {
+    private fun slotFor(device: InputDevice, assign: Boolean): Int? {
         if (limit == 0 || viewOnly) return null
         val known = devices.indexOf(device.id)
         if (known in 0 until limit) return known
+        if (!assign) return null
         val free = (0 until limit).firstOrNull { devices[it] == NONE } ?: return null
         devices[free] = device.id
         _assigned.value = _assigned.value + (device.id to free)
@@ -158,6 +187,24 @@ class Controllers(private val engine: Engine) {
         engine.gamepad(slot, state)
     }
 
+    /** A touchscreen layout uses a free slot alongside attached controllers. */
+    internal fun mappedPad(state: State) {
+        if (limit == 0 || viewOnly) return
+        val known = devices.indexOf(TOUCH_PAD)
+        val slot = if (known >= 0) known else {
+            if (state == State()) return
+            (0 until limit).firstOrNull { devices[it] == NONE } ?: return
+        }
+        devices[slot] = TOUCH_PAD
+        axes[slot] = state
+        send(slot)
+    }
+
+    internal fun releaseMappedPad() {
+        val slot = devices.indexOf(TOUCH_PAD)
+        if (slot >= 0) drop(slot)
+    }
+
     private fun drop(slot: Int) {
         val id = devices[slot]
         devices[slot] = NONE
@@ -172,6 +219,7 @@ class Controllers(private val engine: Engine) {
         /** That PC's controllers at most (the protocol's MAX_GAMEPADS). */
         const val MOST = 4
         private const val NONE = Int.MIN_VALUE
+        private const val TOUCH_PAD = Int.MIN_VALUE + 1
 
         // XInput's bits (the protocol's GamepadState).
         const val DPAD_UP = 0x0001
@@ -222,9 +270,11 @@ class Controllers(private val engine: Engine) {
         /** A game controller (a gamepad or a joystick), not the phone's own buttons nor a keyboard. */
         fun isController(device: InputDevice?): Boolean {
             if (device == null || device.isVirtual) return false
-            val sources = device.sources
-            return sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+            if (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK)) return true
+            // A button-only HID pad can advertise just a keyboard. Require actual gamepad keys.
+            return external(device) && device.supportsSource(InputDevice.SOURCE_KEYBOARD) &&
+                device.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y).any { it }
         }
 
         /** Attached to the phone (not its own screen, buttons or sensors): Android 10+ says; before, not virtual. */

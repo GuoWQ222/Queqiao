@@ -1015,6 +1015,17 @@ pub mod topology {
         percent: u32,
         lines: &mut Vec<String>,
     ) -> std::result::Result<String, String> {
+        make_only_with(m, percent, lines, |_| {})
+    }
+
+    /// Like make_only, with a chance to prepare the GPU as soon as the virtual
+    /// output is alone and named. Capture still waits for the full settle check.
+    pub fn make_only_with(
+        m: &MonitorInfo,
+        percent: u32,
+        lines: &mut Vec<String>,
+        on_active: impl FnOnce(String),
+    ) -> std::result::Result<String, String> {
         // Windows sets a new monitor up in a moment: each step is tried for up to 8 s. The new monitor is made the
         // only screen as soon as Windows has it among its paths (a laptop keeps a new monitor inactive until told, so
         // its name comes only after this).
@@ -1036,9 +1047,20 @@ pub mod topology {
         // A moment after, Windows may turn the PC's own screens on again, applying the layout it has stored for these
         // monitors once it has set the new one up (seen on a desktop with a graphics card, 2026-11-30: about 0.2 s
         // later, every time).
+        let mut on_active = Some(on_active);
         let again = crate::settle::keep_only(
             crate::settle::Settle::default(),
-            || others_active(m).map_err(|e| e.message()),
+            || {
+                let others = others_active(m).map_err(|e| e.message())?;
+                if !others
+                    && on_active.is_some()
+                    && let Ok(Some(name)) = gdi_name(m)
+                    && let Some(ready) = on_active.take()
+                {
+                    ready(name);
+                }
+                Ok(others)
+            },
             || {
                 only(m).map_err(|e| {
                     format!(

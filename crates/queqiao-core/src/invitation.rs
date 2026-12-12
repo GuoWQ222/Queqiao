@@ -2,7 +2,7 @@
 //! back: from the clipboard into the help form, or from a `queqiao://help/<help ID>/<code>` link (the installer makes
 //! such links open the device list's help form). Only a link, or a help ID and a code each after its label (English
 //! or Chinese), is read: other text on the clipboard never fills the form. Reading one only fills the form; connecting
-//! is still the helper's click, and the person helped still decides in a prompt.
+//! is still the helper's click, and the receiving PC's settings decide whether to prompt.
 
 use crate::text::{in_all_languages, tr};
 
@@ -14,18 +14,7 @@ pub fn link(help_id: &str, code: &str) -> String {
     format!("{LINK_PREFIX}{help_id}/{code}")
 }
 
-/// The ID in groups of three, the code in two halves (easier to read out).
-pub fn spaced_id(help_id: &str) -> String {
-    let mut out = String::new();
-    for (at, c) in help_id.chars().enumerate() {
-        if at > 0 && at % 3 == 0 {
-            out.push(' ');
-        }
-        out.push(c);
-    }
-    out
-}
-
+/// An eight-character code in two halves, easier to read out.
 pub fn halved_code(code: &str) -> String {
     if code.len() == 8 && code.is_ascii() {
         format!("{}-{}", &code[..4], &code[4..])
@@ -39,10 +28,10 @@ pub fn text(help_id: &str, code: &str) -> String {
     format!(
         "{}\r\n{} {}\r\n{} {}\r\n{}",
         tr(
-            "Please help me on my PC with Queqiao: in Queqiao choose Help someone... (or open the link)."
+            "Please help me with Queqiao. Paste this message into either field under Help someone or open the link below."
         ),
         tr("Help ID:"),
-        spaced_id(help_id),
+        help_id,
         tr("Code:"),
         halved_code(code),
         link(help_id, code)
@@ -64,15 +53,18 @@ fn checked(help_id: String, code: &str) -> Option<(String, String)> {
 
 /// The help ID and code in `text`: a queqiao://help link, or both labels each followed by its value.
 pub fn parse(text: &str) -> Option<(String, String)> {
-    if let Some(at) = text.to_ascii_lowercase().find(LINK_PREFIX) {
-        let rest = &text[at + LINK_PREFIX.len()..];
-        let (help_id, rest) = rest.split_once('/')?;
+    if let Some(at) = text.to_ascii_lowercase().find(LINK_PREFIX)
+        && let Some((help_id, rest)) = text[at + LINK_PREFIX.len()..].split_once('/')
+    {
         let code: String = rest
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
-        return checked(help_id.to_string(), &code);
+        if let Some(pair) = checked(help_id.to_string(), &code) {
+            return Some(pair);
+        }
     }
+    // Forwarded messages may have a truncated link but still include both labels.
     let help_id: String = after_label(text, "Help ID:")?
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == ' ')
@@ -114,7 +106,8 @@ mod tests {
             Some(("987654321".into(), "ABCDEFGH".into()))
         );
         let invitation = text("123456789", "ABCDEFGH");
-        assert!(invitation.contains("123 456 789") && invitation.contains("ABCD-EFGH"));
+        assert!(invitation.lines().nth(1).unwrap().ends_with("123456789"));
+        assert!(invitation.contains("ABCD-EFGH"));
         assert_eq!(
             parse(&invitation),
             Some(("123456789".into(), "ABCDEFGH".into()))
@@ -128,6 +121,17 @@ mod tests {
             parse(chinese),
             Some(("123456789".into(), "ABCDEFGH".into()))
         );
+    }
+
+    #[test]
+    fn forwarded_invitations_survive_single_line_fields_and_shortened_links() {
+        for message in [
+            "转发：帮助 ID：123456789 验证码：abcd-efgh 谢谢",
+            "Help ID: 123 456 789\nCode: abcd-efgh\nqueqiao://help/123...",
+            "Help ID: 123456789\r\nCode: ABCDEFGH\r\nqueqiao://help/123456789/...",
+        ] {
+            assert_eq!(parse(message), Some(("123456789".into(), "ABCDEFGH".into())));
+        }
     }
 
     #[test]

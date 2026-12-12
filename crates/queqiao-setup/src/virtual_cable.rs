@@ -267,6 +267,20 @@ impl Sound {
             .collect()
     }
 
+    /// Capture the values even when Windows leaves every role alone during installation.
+    fn log_defaults(stage: &str, defaults: &[Option<Device>], lines: &mut Vec<String>) {
+        for ((_, flow), roles) in FLOWS.iter().zip(defaults.as_chunks::<{ ROLES.len() }>().0) {
+            let names = roles
+                .iter()
+                .map(|d| d.as_ref().map_or("none", |d| d.name.as_str()))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            lines.push(format!(
+                "{stage} {flow} (console | multimedia | communications): {names}"
+            ));
+        }
+    }
+
     /// Waits up to [`DEVICES`] for VB-CABLE's devices to be here (`come`) or gone; whether they did.
     fn wait_for_cable(&self, come: bool) -> bool {
         let deadline = Instant::now() + DEVICES;
@@ -494,11 +508,13 @@ pub fn install(entries: &[Entry], lines: &mut Vec<String>) -> Result<(), String>
     }
     let files = unpacked(entries)?;
     let (known, before) = (sound.ids(), sound.defaults());
+    Sound::log_defaults("before VB-CABLE setup", &before, lines);
     let started = Instant::now();
     let code = run_setup(&files, value("install"))?;
     let here = sound.wait_for_cable(true);
     // Put back whatever the setup did: also when its devices did not come.
     lines.extend(sound.keep_defaults(&before, &known));
+    Sound::log_defaults("after restoring defaults", &sound.defaults(), lines);
     // Noted once its setup put the driver in, even if Windows shows no devices of it (its audio service off), so that
     // the uninstall takes it away again.
     if here || code == Some(0) {

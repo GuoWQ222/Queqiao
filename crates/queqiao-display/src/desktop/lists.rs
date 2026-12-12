@@ -252,6 +252,55 @@ fn submit(state: &HelpState) -> HelpAction {
     }
 }
 
+/// Consume a complete invitation before a single-line edit merges it with
+/// any previous contents. A normal paste stays with the focused edit.
+pub(super) fn help_fields(ui: &egui::Ui, id: &mut String, code: &mut String) -> [egui::Id; 2] {
+    let fields = ["help_id", "help_code"].map(|name| ui.make_persistent_id(name));
+    if ui.memory(|m| fields.iter().any(|field| m.has_focus(*field))) {
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Paste(text) = event
+                    && let Some((new_id, new_code)) = queqiao_core::invitation::parse(text)
+                {
+                    *id = new_id;
+                    *code = queqiao_core::invitation::halved_code(&new_code);
+                    return false;
+                }
+                true
+            });
+        });
+    }
+    fields
+}
+
+#[cfg(test)]
+#[test]
+fn invite_paste_is_consumed_only_in_a_help_field() {
+    let ctx = egui::Context::default();
+    for focus in ["help_id", "help_code", "other"] {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let target = ui.make_persistent_id(focus);
+                ui.memory_mut(|m| m.request_focus(target));
+                let (mut id, mut code) = ("old".to_string(), "value".to_string());
+                ui.input_mut(|input| {
+                    input.events.push(egui::Event::Paste(queqiao_core::invitation::text(
+                        "123456789", "ABCDEFGH",
+                    )));
+                    input.events.push(egui::Event::Paste("ordinary".into()));
+                });
+                help_fields(ui, &mut id, &mut code);
+                let pastes = ui.input(|input| input.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count());
+                if focus == "other" {
+                    assert_eq!((id.as_str(), code.as_str(), pastes), ("old", "value", 2));
+                } else {
+                    assert_eq!((id.as_str(), code.as_str(), pastes), ("123456789", "ABCD-EFGH", 1));
+                }
+            });
+        });
+    }
+}
+
 impl View for HelpFormView {
     fn builder(&self) -> egui::ViewportBuilder {
         egui::ViewportBuilder::default()
@@ -267,17 +316,19 @@ impl View for HelpFormView {
         let mut connect = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add(egui::Label::new(tr(
-                "Ask the person you help for the help ID and code that Queqiao shows them (tray menu: Let someone help me...).",
+                "Paste their invitation into either field. Check the ID and code, then select Connect.",
             )).wrap());
             ui.add_space(6.0);
             ui.label(tr("Help ID"));
-            let field = ui.add(egui::TextEdit::singleline(&mut state.help_id).desired_width(f32::INFINITY));
+            let state = &mut *state;
+            let fields = help_fields(ui, &mut state.help_id, &mut state.code);
+            let field = ui.add(egui::TextEdit::singleline(&mut state.help_id).id(fields[0]).desired_width(f32::INFINITY));
             if !self.focused {
                 field.request_focus();
                 self.focused = true;
             }
             ui.label(tr("Code (leave empty to ask the person to allow it)"));
-            ui.add(egui::TextEdit::singleline(&mut state.code).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut state.code).id(fields[1]).desired_width(f32::INFINITY));
             ui.add(egui::Label::new(state.status.as_str()).wrap());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if ui.button(tr("Connect")).clicked() {
@@ -337,7 +388,7 @@ impl HelpForm {
     /// Fills the form (from an invitation), leaving Connect to the person.
     pub fn fill(&self, help_id: &str, code: &str) {
         if let Ok(mut state) = self.state.lock() {
-            state.help_id = queqiao_core::invitation::spaced_id(help_id);
+            state.help_id = help_id.to_string();
             state.code = queqiao_core::invitation::halved_code(code);
         }
         gui::repaint();

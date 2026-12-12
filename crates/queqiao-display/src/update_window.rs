@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
     GdiFlush, GetDC, GetMonitorInfoW, HDC, HFONT, HGDIOBJ, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-    ScreenToClient, SelectObject, SetDIBitsToDevice,
+    ScreenToClient, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
@@ -575,40 +575,7 @@ fn paint_window(dc: HDC, state: &State) {
     ) else {
         return;
     };
-    let (width, height) = (picture.width(), picture.height());
-    // tiny-skia's RGBA (opaque: premultiplied is the same) as the BGRA GDI takes.
-    let mut pixels = picture.take();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width as i32,
-            biHeight: -(height as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    unsafe {
-        SetDIBitsToDevice(
-            dc,
-            0,
-            0,
-            width,
-            height,
-            0,
-            0,
-            0,
-            height,
-            pixels.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-        )
-    };
+    crate::overlay::draw_pixmap(dc, picture);
     for label in &state.layout.labels {
         draw_label(dc, label, state);
     }

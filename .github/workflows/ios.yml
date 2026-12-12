@@ -62,11 +62,12 @@ jobs:
             > /tmp/ios_results/simulator.txt 2>&1 || { grep -E "error:|warning: .*swift" /tmp/ios_results/simulator.txt | head -60; exit 1; }
           grep -c "warning:" /tmp/ios_results/simulator.txt || true
 
-      - name: Build the .ipa (unsigned)
+      - name: Build the unsigned IPA for Sideloadly
         run: |
           set -o pipefail
           xcodebuild -project mobile/ios/Queqiao.xcodeproj -scheme Queqiao -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath build/device \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) QUEQIAO_SIDELOAD' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
             > /tmp/ios_results/device.txt 2>&1 || { grep -E "error:" /tmp/ios_results/device.txt | head -60; exit 1; }
           mkdir -p Payload

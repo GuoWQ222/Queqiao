@@ -224,6 +224,7 @@ pub fn can_encode(codec: VideoCodec, _device: &Device) -> bool {
                 codec: crate::Codec::H265,
                 chroma444: false,
                 ten_bit: false,
+                hdr: false,
             });
             VtEncoder::open(&config).is_ok()
         }
@@ -500,10 +501,15 @@ impl ScreenEncoder {
     /// Changes the frame rate the encoder plans for (and the frames' times) on the running encoder.
     pub fn set_frame_rate(&mut self, fps: u32) -> Result<()> {
         let fps = fps.max(1);
+        if self.config.fps == fps {
+            return Ok(());
+        }
+        // Frame timestamps still use the new cadence if the driver rejects the
+        // optional ExpectedFrameRate hint. Avoid rewriting it on every frame.
+        self.config.fps = fps;
         if let Backend::VideoToolbox(encoder) = &mut self.encoder.backend {
             encoder.set_frame_rate(fps).map_err(Error::new)?;
         }
-        self.config.fps = fps;
         Ok(())
     }
 
@@ -653,14 +659,18 @@ mod tests {
         // The bitrate changes on the running encoder.
         encoder.set_bitrate(1_000_000).unwrap();
         assert_eq!(encoder.bitrate(), 1_000_000);
-        encoder.set_frame_rate(60).unwrap();
-        assert_eq!(
-            encoder
-                .encode_bgra(&pixels, width as usize * 4, false)
-                .unwrap()
-                .len(),
-            1
-        );
+        let mut previous = pictures.last().unwrap().time;
+        for fps in [60, 120, 60, 240] {
+            encoder.set_frame_rate(fps).unwrap();
+            let frames = encoder.encode_bgra(&pixels, width as usize * 4, false).unwrap();
+            assert_eq!(frames.len(), 1);
+            assert!(!frames[0].keyframe, "changing to {fps} fps reset the encoder");
+            assert!(frames[0].time > previous);
+            previous = frames[0].time;
+            let mut out = Vec::new();
+            decoder.decode(&frames[0].data, previous, &mut out).unwrap();
+            assert_eq!(out.len(), 1);
+        }
     }
 
     #[test]

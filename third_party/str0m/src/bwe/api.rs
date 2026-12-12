@@ -91,6 +91,14 @@ impl<'a> Bwe<'a> {
         m.no_events();
     }
 
+    /// Limit paced RTP, including retransmissions and probe clusters, during a delivery shortfall.
+    /// Pass None to restore normal pacing and probing.
+    pub fn set_pacing_limit(&mut self, limit: Option<Bitrate>) {
+        let mut m = self.0.mutate();
+        m.session.set_pacing_limit(limit);
+        m.no_events();
+    }
+
     /// Reset the BWE with a new init_bitrate
     ///
     /// This discards the current estimator state and starts estimation again

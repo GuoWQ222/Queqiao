@@ -3,6 +3,8 @@
 //! Both hand out NV12 textures on our device. `QUEQIAO_FORCE=decode:software` or `decode:hardware`
 //! forces one kind.
 
+use std::sync::{Arc, mpsc};
+
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
@@ -33,7 +35,11 @@ pub const RING: usize = 4;
 enum Backend {
     Hardware(Box<MfDecoder>),
     Software(Box<SoftwareDecoder>),
-    Vpl(Box<VplDecoder>),
+    Vpl {
+        decoder: Option<Box<VplDecoder>>,
+        jobs: Option<mpsc::SyncSender<VplDecodeJob>>,
+        name: String,
+    },
     Nvdec(Box<NvdecDecoder>),
     Amf(Box<AmfDecoder>),
 }
@@ -41,6 +47,42 @@ enum Backend {
 pub struct H264Decoder {
     backend: Backend,
     skipped: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HevcBackend {
+    Vpl,
+    Nvdec,
+    Amf,
+    Windows,
+}
+
+pub(crate) fn hevc_backend(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+) -> Option<(HevcBackend, u8)> {
+    select_hevc_backend(|backend| match backend {
+        HevcBackend::Vpl => crate::vpl_decode::hevc_caps(device, context),
+        HevcBackend::Nvdec => crate::nvdec::hevc_caps(device),
+        HevcBackend::Amf => crate::amf_decode::hevc_caps(device, context),
+        HevcBackend::Windows => {
+            if crate::decodes_profile(device, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN)
+                && crate::mf_decode::has_decoder(crate::VideoCodec::H265)
+            {
+                queqiao_core::protocol::hevc::MAIN
+            } else {
+                0
+            }
+        }
+    })
+}
+
+fn select_hevc_backend(probe: impl Fn(HevcBackend) -> u8) -> Option<(HevcBackend, u8)> {
+    use HevcBackend::*;
+    [Vpl, Nvdec, Amf, Windows].into_iter().find_map(|backend| {
+        let caps = probe(backend);
+        (caps != 0).then_some((backend, caps))
+    })
 }
 
 impl H264Decoder {
@@ -69,49 +111,21 @@ impl H264Decoder {
         if choice == DecoderChoice::Amf && codec == crate::VideoCodec::H264 {
             return Self::amf(device, context, Codec::H264);
         }
-        // H.265: Intel's decoder takes every kind (4:4:4, 10-bit); Windows' H.265 decoder Main only (its pictures come
-        // as NV12).
         if codec == crate::VideoCodec::H265 {
-            match VplDecoder::open(device, context, Codec::H265) {
-                Ok(decoder) => {
-                    return Ok(Self {
-                        backend: Backend::Vpl(Box::new(decoder)),
+            // Select the same backend that advertised the HEVC profiles for this adapter.
+            // Creating a CUVID parser alone also succeeds on GPUs without an HEVC decoder.
+            let (backend, _) = hevc_backend(device, context)
+                .ok_or_else(|| Error::new(E_FAIL, "no supported H.265 decoder on this adapter"))?;
+            return match backend {
+                HevcBackend::Vpl => Self::vpl(device, context, Codec::H265),
+                HevcBackend::Nvdec => Self::nvdec(device, context, Codec::H265),
+                HevcBackend::Amf => Self::amf(device, context, Codec::H265),
+                HevcBackend::Windows => {
+                    MfDecoder::open(device, context, codec).map(|decoder| Self {
+                        backend: Backend::Hardware(Box::new(decoder)),
                         skipped,
-                    });
+                    })
                 }
-                Err(error) => skipped.push(format!("Intel oneVPL: {}", error.message())),
-            }
-            match NvdecDecoder::open(device, context, Codec::H265) {
-                Ok(decoder) => {
-                    return Ok(Self {
-                        backend: Backend::Nvdec(Box::new(decoder)),
-                        skipped,
-                    });
-                }
-                Err(error) => skipped.push(format!("NVIDIA NVDEC: {}", error.message())),
-            }
-            match AmfDecoder::open(device, context, Codec::H265) {
-                Ok(decoder) => {
-                    return Ok(Self {
-                        backend: Backend::Amf(Box::new(decoder)),
-                        skipped,
-                    });
-                }
-                Err(error) => skipped.push(format!("AMD AMF: {}", error.message())),
-            }
-            return match MfDecoder::open(device, context, codec) {
-                Ok(decoder) => Ok(Self {
-                    backend: Backend::Hardware(Box::new(decoder)),
-                    skipped,
-                }),
-                Err(error) => Err(Error::new(
-                    E_FAIL,
-                    format!(
-                        "H.265 decoding: {}; Windows: {}",
-                        skipped.join("; "),
-                        error.message()
-                    ),
-                )),
             };
         }
         if codec != crate::VideoCodec::H264 {
@@ -158,7 +172,11 @@ impl H264Decoder {
     /// in the decoder's own format (NV12, P010, AYUV or Y410).
     pub fn vpl(device: &ID3D11Device, context: &ID3D11DeviceContext, codec: Codec) -> Result<Self> {
         VplDecoder::open(device, context, codec).map(|decoder| Self {
-            backend: Backend::Vpl(Box::new(decoder)),
+            backend: Backend::Vpl {
+                name: decoder.name.clone(),
+                decoder: Some(Box::new(decoder)),
+                jobs: None,
+            },
             skipped: Vec::new(),
         })
     }
@@ -187,7 +205,7 @@ impl H264Decoder {
         match &self.backend {
             Backend::Hardware(decoder) => &decoder.name,
             Backend::Software(decoder) => &decoder.name,
-            Backend::Vpl(decoder) => &decoder.name,
+            Backend::Vpl { name, .. } => name,
             Backend::Nvdec(decoder) => &decoder.name,
             Backend::Amf(decoder) => &decoder.name,
         }
@@ -197,7 +215,9 @@ impl H264Decoder {
     /// empty otherwise.
     pub fn stream(&self) -> String {
         match &self.backend {
-            Backend::Vpl(decoder) => decoder.stream.clone(),
+            Backend::Vpl { decoder, .. } => decoder
+                .as_ref()
+                .map_or_else(String::new, |decoder| decoder.stream.clone()),
             Backend::Nvdec(decoder) => decoder.stream(),
             Backend::Amf(decoder) => decoder.stream(),
             _ => String::new(),
@@ -210,7 +230,7 @@ impl H264Decoder {
         match &self.backend {
             Backend::Hardware(decoder) => decoder.cpu_frames == 0,
             Backend::Software(_) => false,
-            Backend::Vpl(_) | Backend::Nvdec(_) | Backend::Amf(_) => true,
+            Backend::Vpl { .. } | Backend::Nvdec(_) | Backend::Amf(_) => true,
         }
     }
 
@@ -225,10 +245,63 @@ impl H264Decoder {
         match &mut self.backend {
             Backend::Hardware(decoder) => decoder.decode(data, time, out),
             Backend::Software(decoder) => decoder.decode(data, time, out),
-            Backend::Vpl(decoder) => decoder.decode(data, time, out),
+            Backend::Vpl { decoder, .. } => decoder
+                .as_mut()
+                .ok_or_else(|| {
+                    Error::new(E_FAIL, "oneVPL is decoding a picture in the background")
+                })?
+                .decode(data, time, out),
             Backend::Nvdec(decoder) => decoder.decode(data, time, out),
             Backend::Amf(decoder) => decoder.decode(data, time, out),
         }
+    }
+}
+
+/// A oneVPL picture completed on its owning thread.
+pub struct VplDecodeResult {
+    pub pictures: Vec<DecodedFrame>,
+    pub result: Result<()>,
+}
+
+struct VplDecodeJob {
+    data: Arc<[u8]>,
+    time: i64,
+    done: mpsc::SyncSender<VplDecodeResult>,
+}
+
+impl H264Decoder {
+    /// Move the oneVPL decoder to a dedicated thread on the first submission. It stays there,
+    /// including driver cleanup. Dropping this decoder closes the queue without a thread join.
+    /// Other backends keep using their synchronous API (some are COM apartment-bound).
+    pub fn submit_vpl(
+        &mut self,
+        data: Arc<[u8]>,
+        time: i64,
+    ) -> Result<Option<mpsc::Receiver<VplDecodeResult>>> {
+        let Backend::Vpl { decoder, jobs, .. } = &mut self.backend else {
+            return Ok(None);
+        };
+        if let Some(mut decoder) = decoder.take() {
+            let (send, input) = mpsc::sync_channel::<VplDecodeJob>(1);
+            std::thread::Builder::new()
+                .name("queqiao-onevpl-decode".into())
+                .spawn(move || {
+                    while let Ok(job) = input.recv() {
+                        let mut pictures = Vec::new();
+                        let result = decoder.decode(&job.data, job.time, &mut pictures);
+                        let _ = job.done.send(VplDecodeResult { pictures, result });
+                    }
+                })
+                .map_err(|error| Error::new(E_FAIL, error.to_string()))?;
+            *jobs = Some(send);
+        }
+        let send = jobs
+            .as_ref()
+            .ok_or_else(|| Error::new(E_FAIL, "oneVPL decoding thread is gone"))?;
+        let (done, output) = mpsc::sync_channel(1);
+        send.try_send(VplDecodeJob { data, time, done })
+            .map_err(|_| Error::new(E_FAIL, "oneVPL decoding thread cannot accept a picture"))?;
+        Ok(Some(output))
     }
 }
 
@@ -281,5 +354,31 @@ impl Nv12Ring {
         let texture = self.textures[self.next % self.textures.len()].clone();
         self.next = (self.next + 1) % self.textures.len();
         Ok(texture)
+    }
+}
+
+#[cfg(test)]
+mod hevc_tests {
+    use super::{HevcBackend, select_hevc_backend};
+    use queqiao_core::protocol::hevc;
+
+    #[test]
+    fn media_foundation_only_adapter_selects_the_windows_decoder() {
+        let selected = select_hevc_backend(|backend| match backend {
+            HevcBackend::Windows => hevc::MAIN,
+            _ => 0,
+        });
+        assert_eq!(selected, Some((HevcBackend::Windows, hevc::MAIN)));
+        assert_eq!(select_hevc_backend(|_| 0), None);
+    }
+
+    #[test]
+    fn the_advertised_profiles_belong_to_the_selected_backend() {
+        let selected = select_hevc_backend(|backend| match backend {
+            HevcBackend::Vpl => 0,
+            HevcBackend::Nvdec => hevc::MAIN,
+            _ => panic!("a working backend was already selected"),
+        });
+        assert_eq!(selected, Some((HevcBackend::Nvdec, hevc::MAIN)));
     }
 }

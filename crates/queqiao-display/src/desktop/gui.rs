@@ -29,6 +29,11 @@ pub(crate) trait View: Send {
     fn draw(&mut self, ctx: &egui::Context) -> bool;
     /// The person closed the window (its frame's close button).
     fn closed(&mut self);
+    /// Return false to keep the window open for a confirmation.
+    fn close_requested(&mut self) -> bool {
+        self.closed();
+        true
+    }
     /// Tests: the part of the window its picture shows (pixels: x, y, width, height); none: all of it.
     fn picture_area(&self) -> Option<[i32; 4]> {
         None
@@ -299,9 +304,11 @@ impl eframe::App for App {
                         take_picture(ctx, sender, view.picture_area());
                     }
                     if ctx.input(|i| i.viewport().close_requested()) {
-                        view.closed();
-                        keep = false;
-                        return;
+                        if view.close_requested() {
+                            keep = false;
+                            return;
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     }
                     keep = view.draw(ctx);
                 },
@@ -310,12 +317,23 @@ impl eframe::App for App {
         });
         // macOS: in the Dock while one of these windows is (banners and popups count not).
         #[cfg(target_os = "macos")]
-        crate::mac::main_loop::set_gui_windows(
-            self.views
-                .iter()
-                .filter(|(_, view)| view.builder().taskbar != Some(false))
-                .count(),
-        );
+        {
+            // eframe shows the root after its first paint, even with with_visible(false).
+            // Its viewport commands run immediately afterward. Order out only the root
+            // so AppKit cannot draw it or snap other windows to its edges.
+            if ctx.cumulative_frame_nr() == 0 {
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::ROOT,
+                    egui::ViewportCommand::Visible(false),
+                );
+            }
+            crate::mac::main_loop::set_gui_windows(
+                self.views
+                    .iter()
+                    .filter(|(_, view)| view.builder().taskbar != Some(false))
+                    .count(),
+            );
+        }
         // Pictures of windows that closed meanwhile: nobody waits for them any more.
         let open: Vec<u64> = self.views.iter().map(|(id, _)| *id).collect();
         self.pictures.retain(|(id, _)| open.contains(id));

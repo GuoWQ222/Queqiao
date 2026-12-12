@@ -80,7 +80,12 @@ object Keys {
      * typed text): shortcuts (Ctrl+C) and held keys in games work, and the PC's own layout and input method decide
      * the characters.
      */
-    fun forPhysical(code: Int): Pair<Int, Boolean>? {
+    fun forPhysical(code: Int, scanCode: Int = 0, backAsEsc: Boolean = false): Pair<Int, Boolean>? {
+        // Some layouts translate Linux KEY_ESC (1) to Android Back. A keyboard that instead
+        // emits a real Back needs an explicit choice. Never map synthetic navigation events.
+        if (code == KeyEvent.KEYCODE_BACK && (scanCode == 1 || (scanCode > 0 && backAsEsc))) {
+            return ESC to false
+        }
         PHYSICAL[code]?.let { return it }
         return forKeyCode(code)?.let { it to extended(it) }
     }

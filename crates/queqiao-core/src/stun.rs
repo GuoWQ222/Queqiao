@@ -44,6 +44,18 @@ pub mod attr {
     /// answer carries the attribute back, empty). What the relay sends its client stays on TCP: from such a relay UDP
     /// takes a slower route, while UDP to it is as fast as ever and loses nothing to TCP's resending (2026-12-01).
     pub const UP_TOKEN: u16 = 0xC0E1;
+    /// Negotiated on authenticated TCP Allocate. Paired Binding measurements distinguish
+    /// UDP upload receipts on TCP from UDP download challenges acknowledged on TCP.
+    pub const PATH_PROBE: u16 = 0xC0E2;
+    pub const PATH_RECEIPT: u16 = 0xC0E3;
+    pub const PATH_CHALLENGE: u16 = 0xC0E4;
+    /// Empty in Allocate to negotiate extra TCP streams. On a probe, the requested
+    /// downstream TCP selection. On a new stream, the allocation token and slot,
+    /// authenticated with the owning allocation's key and a fresh connection challenge.
+    pub const PATH_STREAM: u16 = 0xC0E5;
+    /// Cumulative bulk upload received, download offered and queued download packets.
+    pub const PATH_TRAFFIC: u16 = 0xC0E6;
+    pub const PADDING: u16 = 0x0026;
 }
 
 /// The largest frame on a TCP stream: a STUN message of the largest length, or ChannelData of the largest length with

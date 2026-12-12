@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 use crate::gpu::{DmaBuf, DmaPlane};
 
+#[path = "pipewire_hdr.rs"]
+mod hdr;
+
 // SPA's types (spa/utils/type.h), parameters, format keys and values (spa/param/*.h).
 const TYPE_ID: u32 = 3;
 const TYPE_INT: u32 = 4;
@@ -54,6 +57,21 @@ const FORMAT_VIDEO_MODIFIER: u32 = 0x20002;
 const FORMAT_VIDEO_SIZE: u32 = 0x20003;
 const FORMAT_VIDEO_FRAMERATE: u32 = 0x20004;
 const FORMAT_VIDEO_MAX_FRAMERATE: u32 = 0x20005;
+// SPA format.h and video/color.h. Missing or unknown metadata is common on older portals.
+const FORMAT_VIDEO_TRANSFER: u32 = 0x2000e;
+const FORMAT_VIDEO_PRIMARIES: u32 = 0x2000f;
+const TRANSFER_SRGB: u32 = 7;
+const TRANSFER_BT709: u32 = 5;
+const PRIMARIES_BT709: u32 = 1;
+const FORMAT_VIDEO_RANGE: u32 = 0x2000c;
+const RANGE_FULL: u32 = 1;
+const TRANSFER_PQ: u32 = 14;
+const TRANSFER_HLG: u32 = 15;
+const PRIMARIES_BT2020: u32 = 7;
+const VIDEO_FORMAT_XRGB210: u32 = 80;
+const VIDEO_FORMAT_XBGR210: u32 = 81;
+const VIDEO_FORMAT_ARGB210: u32 = 84;
+const VIDEO_FORMAT_ABGR210: u32 = 85;
 const MEDIA_TYPE_VIDEO: u32 = 2;
 const MEDIA_SUBTYPE_RAW: u32 = 1;
 const CHOICE_RANGE: u32 = 1;
@@ -320,13 +338,55 @@ impl Reading {
 /// The EnumFormat pod: raw video, these 32-bit formats, any size up to 8192 (or exactly the one asked for), up to 240
 /// frames a second (a stream read for the pointer alone: at most POINTER_RATE).
 fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
-    let mut body = raw_video();
+    memory_format(asked, reading, false)
+}
+
+const SDR_TRANSFERS: &[u32] = &[TRANSFER_SRGB, TRANSFER_SRGB, TRANSFER_BT709, 0];
+const SDR_PRIMARIES: &[u32] = &[PRIMARIES_BT709, PRIMARIES_BT709, 0];
+
+fn request_color(body: &mut Vec<u8>, flags: u32, transfers: &[u32], primaries: &[u32]) {
+    for (key, ids) in [
+        (FORMAT_VIDEO_TRANSFER, transfers),
+        (FORMAT_VIDEO_PRIMARIES, primaries),
+    ] {
+        let value = if ids.len() == 1 {
+            pod(TYPE_ID, &words(ids))
+        } else {
+            choice(CHOICE_ENUM, TYPE_ID, 1, ids)
+        };
+        body.extend(property_flagged(key, flags, value));
+    }
     body.extend(property(
-        FORMAT_VIDEO_FORMAT,
-        choice(
-            CHOICE_ENUM,
-            TYPE_ID,
-            1,
+        FORMAT_VIDEO_RANGE,
+        choice(CHOICE_ENUM, TYPE_ID, 1, &[RANGE_FULL, RANGE_FULL, 0]),
+    ));
+}
+
+// Only use local HDR conversion when the producer explicitly offers its transfer and primaries.
+fn memory_format(asked: Asked, reading: Reading, hdr: bool) -> Vec<u8> {
+    let mut body = raw_video();
+    let (flags, transfers, primaries, layouts): (u32, &[u32], &[u32], &[u32]) = if hdr {
+        (
+            PROP_FLAG_MANDATORY,
+            &[TRANSFER_PQ, TRANSFER_PQ, TRANSFER_HLG],
+            &[PRIMARIES_BT2020],
+            &[
+                VIDEO_FORMAT_XRGB210,
+                VIDEO_FORMAT_XRGB210,
+                VIDEO_FORMAT_XBGR210,
+                VIDEO_FORMAT_ARGB210,
+                VIDEO_FORMAT_ABGR210,
+                VIDEO_FORMAT_BGRX,
+                VIDEO_FORMAT_BGRA,
+                VIDEO_FORMAT_RGBX,
+                VIDEO_FORMAT_RGBA,
+            ],
+        )
+    } else {
+        (
+            0,
+            SDR_TRANSFERS,
+            SDR_PRIMARIES,
             &[
                 VIDEO_FORMAT_BGRX,
                 VIDEO_FORMAT_BGRX,
@@ -334,7 +394,12 @@ fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
                 VIDEO_FORMAT_RGBX,
                 VIDEO_FORMAT_RGBA,
             ],
-        ),
+        )
+    };
+    request_color(&mut body, flags, transfers, primaries);
+    body.extend(property(
+        FORMAT_VIDEO_FORMAT,
+        choice(CHOICE_ENUM, TYPE_ID, 1, layouts),
     ));
     body.extend(size_and_rate(asked, reading));
     pod(TYPE_OBJECT, &body)
@@ -344,6 +409,7 @@ fn enum_format(asked: Asked, reading: Reading) -> Vec<u8> {
 /// side chooses), size and frame rate as `enum_format`'s.
 fn enum_format_dmabuf(asked: Asked, reading: Reading, format: u32, modifiers: &[u64]) -> Vec<u8> {
     let mut body = raw_video();
+    request_color(&mut body, 0, SDR_TRANSFERS, SDR_PRIMARIES);
     body.extend(property(
         FORMAT_VIDEO_FORMAT,
         pod(TYPE_ID, &words(&[format])),
@@ -392,9 +458,16 @@ fn size_and_rate(asked: Asked, reading: Reading) -> Vec<u8> {
             pod(TYPE_RECTANGLE, &words(&[width.max(1), height.max(1)])),
         )),
     }
+    // Negotiate the capture ceiling once. A compositor that accepts our default
+    // must be able to deliver a later high-FPS request on this same stream.
+    let preferred = match (asked, reading) {
+        (_, Reading::Pointer) => POINTER_RATE,
+        (Asked::Exact { refresh, .. }, _) => refresh.clamp(1, 240),
+        (Asked::Default(..), _) => 240,
+    };
     body.extend(property(
         FORMAT_VIDEO_FRAMERATE,
-        choice(CHOICE_RANGE, TYPE_FRACTION, 2, &[60, 1, 0, 1, 240, 1]),
+        choice(CHOICE_RANGE, TYPE_FRACTION, 2, &[preferred, 1, 0, 1, 240, 1]),
     ));
     // mutter gives a virtual monitor the refresh rate of the stream's highest frame rate.
     if let Asked::Exact { refresh, .. } = asked {
@@ -468,14 +541,25 @@ fn first_value(value_type: u32, body: &[u8]) -> Option<(u32, &[u8])> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VideoFormat {
+    layout: u32,
+    width: u32,
+    height: u32,
+    hdr: Option<hdr::Transfer>,
+    rate: Option<(u32, u32)>,
+}
+
 /// The video format and size of a Format pod (`pod`: its header and body).
-fn parse_format(pod: &[u8]) -> Option<(u32, u32, u32)> {
+fn parse_format(pod: &[u8]) -> Option<VideoFormat> {
     let size = word(pod, 0)? as usize;
     if word(pod, 4)? != TYPE_OBJECT || pod.len() < 8 + size {
         return None;
     }
     let body = &pod[8..8 + size];
     let (mut format, mut extent) = (None, None);
+    let (mut fixed_rate, mut max_rate) = (None, None);
+    let (mut transfer, mut primaries, mut range) = (0, 0, 0);
     let mut at = 8;
     while at + 16 <= body.len() {
         let key = word(body, at)?;
@@ -483,7 +567,21 @@ fn parse_format(pod: &[u8]) -> Option<(u32, u32, u32)> {
         let value_type = word(body, at + 12)?;
         let value = body.get(at + 16..at + 16 + value_size)?;
         match (key, first_value(value_type, value)) {
+            (FORMAT_VIDEO_FRAMERATE | FORMAT_VIDEO_MAX_FRAMERATE, Some((TYPE_FRACTION, fraction)))
+                if value_type != TYPE_CHOICE || word(value, 0) == Some(0) =>
+            {
+                let pair = (word(fraction, 0)?, word(fraction, 4)?);
+                if pair.0 != 0 && pair.1 != 0 {
+                    if key == FORMAT_VIDEO_FRAMERATE { fixed_rate = Some(pair); } else { max_rate = Some(pair); }
+                }
+            }
             (FORMAT_VIDEO_FORMAT, Some((TYPE_ID, value))) => format = word(value, 0),
+            (FORMAT_VIDEO_TRANSFER, Some((TYPE_ID, value))) => transfer = word(value, 0)?,
+            (FORMAT_VIDEO_PRIMARIES, Some((TYPE_ID, value))) => primaries = word(value, 0)?,
+            (FORMAT_VIDEO_RANGE, Some((TYPE_ID, value))) => range = word(value, 0)?,
+            (FORMAT_VIDEO_TRANSFER | FORMAT_VIDEO_PRIMARIES | FORMAT_VIDEO_RANGE, _) => {
+                return None;
+            }
             (FORMAT_VIDEO_SIZE, Some((TYPE_RECTANGLE, value))) => {
                 extent = Some((word(value, 0)?, word(value, 4)?))
             }
@@ -492,7 +590,31 @@ fn parse_format(pod: &[u8]) -> Option<(u32, u32, u32)> {
         at += 16 + value_size.div_ceil(8) * 8;
     }
     let (width, height) = extent?;
-    Some((format?, width, height))
+    let layout = format?;
+    let rgb8 = matches!(
+        layout,
+        VIDEO_FORMAT_BGRX | VIDEO_FORMAT_BGRA | VIDEO_FORMAT_RGBX | VIDEO_FORMAT_RGBA
+    );
+    let rgb10 = matches!(
+        layout,
+        VIDEO_FORMAT_XRGB210 | VIDEO_FORMAT_XBGR210 | VIDEO_FORMAT_ARGB210 | VIDEO_FORMAT_ABGR210
+    );
+    if !matches!(range, 0 | RANGE_FULL) {
+        return None;
+    }
+    let hdr = match (transfer, primaries) {
+        (0 | TRANSFER_SRGB | TRANSFER_BT709, 0 | PRIMARIES_BT709) if rgb8 => None,
+        (TRANSFER_PQ, PRIMARIES_BT2020) if rgb8 || rgb10 => Some(hdr::Transfer::Pq),
+        (TRANSFER_HLG, PRIMARIES_BT2020) if rgb8 || rgb10 => Some(hdr::Transfer::Hlg),
+        _ => return None,
+    };
+    Some(VideoFormat {
+        layout,
+        width,
+        height,
+        hdr,
+        rate: fixed_rate.or(max_rate),
+    })
 }
 
 /// The modifier of a Format pod (a DMA-BUF's layout; its choice's default where not fixated yet): None for pictures in
@@ -528,12 +650,30 @@ pub struct Frame {
     pub stride: usize,
     /// spa_video_format: BGRx, BGRA, RGBx or RGBA.
     pub format: u32,
+    hdr: Option<hdr::Transfer>,
     /// Counts the frames that came.
     pub sequence: u64,
     /// When it came (`qpc_now`).
     pub arrived_qpc: i64,
     /// A DMA-BUF picture instead of pixels (none then), until a `next` takes it.
     pub dmabuf: Option<DmaBuf>,
+}
+
+impl Frame {
+    // Convert only the newest requested frame, once for both snapshots and the encoder.
+    fn normalize_hdr(&mut self) {
+        if let Some(transfer) = self.hdr.take() {
+            for row in self
+                .pixels
+                .chunks_mut(self.stride.max(1))
+                .take(self.height as usize)
+            {
+                let len = row.len().min(self.width as usize * 4);
+                transfer.convert(&mut row[..len], self.format);
+            }
+            self.format = VIDEO_FORMAT_BGRX;
+        }
+    }
 }
 
 /// The frame, and the DMA-BUF buffers held from PipeWire: the newest (its picture not taken yet), the one taken last,
@@ -572,8 +712,8 @@ struct Shared {
     /// With the pointer: its meta asked for and read. The pointer alone: the pictures not read.
     reading: Reading,
     pointer: Mutex<Pointer>,
-    /// The format PipeWire chose: (spa_video_format, width, height).
-    format: Mutex<Option<(u32, u32, u32)>>,
+    /// The format PipeWire chose, including the source colour description.
+    format: Mutex<Option<VideoFormat>>,
     /// Its modifier where the pictures come as DMA-BUFs.
     modifier: Mutex<Option<u64>>,
     /// Buffers of DMA-BUFs were asked for on this stream (a format in memory then asks for buffers in memory).
@@ -612,8 +752,17 @@ unsafe extern "C" fn on_param(data: *mut c_void, id: u32, param: *const SpaPod) 
     let size = unsafe { (*param).size } as usize;
     let bytes = unsafe { std::slice::from_raw_parts(param.cast::<u8>(), 8 + size) };
     let modifier = parse_modifier(bytes);
+    let agreed = parse_format(bytes).filter(|format| format.hdr.is_none() || modifier.is_none());
     if let Ok(mut format) = shared.format.lock() {
-        *format = parse_format(bytes);
+        *format = agreed;
+    }
+    const UNSUPPORTED: &str = "unsupported screen pixel format or colour description";
+    if let Ok(mut error) = shared.error.lock() {
+        if agreed.is_none() && error.is_none() {
+            *error = Some(UNSUPPORTED.into());
+        } else if agreed.is_some() && error.as_deref() == Some(UNSUPPORTED) {
+            *error = None;
+        }
     }
     if let Ok(mut agreed) = shared.modifier.lock() {
         *agreed = modifier;
@@ -624,7 +773,9 @@ unsafe extern "C" fn on_param(data: *mut c_void, id: u32, param: *const SpaPod) 
     if modifier.is_some() {
         asked.push(dmabuf_buffers_param());
         shared.dmabuf_asked.store(true, Ordering::Relaxed);
-    } else if shared.dmabuf_asked.load(Ordering::Relaxed) {
+    } else if agreed.is_some_and(|format| format.hdr.is_some())
+        || shared.dmabuf_asked.load(Ordering::Relaxed)
+    {
         asked.push(memory_buffers_param());
     }
     if shared.reading.pointer() {
@@ -657,7 +808,13 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
     let format = shared.format.lock().ok().and_then(|format| *format);
     if shared.reading != Reading::Pointer
         && spa.n_datas > 0
-        && let Some((format, width, height)) = format
+        && let Some(VideoFormat {
+            layout: format,
+            width,
+            height,
+            hdr,
+            ..
+        }) = format
     {
         let data = unsafe { &*spa.datas };
         let chunk = unsafe { &*data.chunk };
@@ -689,6 +846,7 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
                 frame.height = height;
                 frame.stride = stride;
                 frame.format = format;
+                frame.hdr = hdr;
                 frame.dmabuf = None;
                 frame.sequence += 1;
                 frame.arrived_qpc = crate::qpc_now();
@@ -757,6 +915,7 @@ fn hold(
     frame.height = height;
     frame.stride = planes.first().map_or(0, |plane| plane.stride as usize);
     frame.format = format;
+    frame.hdr = None;
     frame.dmabuf = Some(DmaBuf {
         planes,
         width,
@@ -999,6 +1158,7 @@ impl Stream {
                     })
                     .collect();
                 formats.push(enum_format(asked, reading));
+                formats.push(memory_format(asked, reading, true));
                 let mut params: Vec<*const SpaPod> = formats
                     .iter()
                     .map(|format| format.as_ptr().cast())
@@ -1064,7 +1224,7 @@ impl Stream {
             {
                 return Err(format!("PipeWire: {error}"));
             }
-            if let Some((_, width, height)) =
+            if let Some(VideoFormat { width, height, .. }) =
                 self.shared.format.lock().ok().and_then(|format| *format)
             {
                 return Ok(Some((width, height)));
@@ -1085,12 +1245,16 @@ impl Stream {
     /// Asks for the pictures in memory from now on (the GPU could not take the DMA-BUFs): the screen's side agrees on a
     /// format again; DMA-BUFs on their way still come first.
     pub fn memory_only(&self) -> Result<(), String> {
-        let format = enum_format(self.asked, self.reading);
-        let mut params = [format.as_ptr().cast::<SpaPod>()];
+        let formats = [
+            enum_format(self.asked, self.reading),
+            memory_format(self.asked, self.reading, true),
+        ];
+        let mut params = formats.each_ref().map(|p| p.as_ptr().cast::<SpaPod>());
         let api = &self.api;
         unsafe { (api.thread_loop_lock)(self.thread_loop) };
-        let code =
-            unsafe { (api.stream_update_params)(self.shared.stream, params.as_mut_ptr(), 1) };
+        let code = unsafe {
+            (api.stream_update_params)(self.shared.stream, params.as_mut_ptr(), params.len() as u32)
+        };
         unsafe { (api.thread_loop_unlock)(self.thread_loop) };
         if code < 0 {
             return Err(format!(
@@ -1103,6 +1267,11 @@ impl Stream {
     /// The layout (modifier) of the pictures where they come as DMA-BUFs; None: in memory.
     pub fn modifier(&self) -> Option<u64> {
         self.shared.modifier.lock().ok().and_then(|agreed| *agreed)
+    }
+
+    pub fn frame_rate(&self) -> Option<f64> {
+        let (n, d) = self.shared.format.lock().ok()?.as_ref()?.rate?;
+        Some(f64::from(n) / f64::from(d))
     }
 
     /// A new pointer shape from the metadata since it was last taken.
@@ -1150,6 +1319,7 @@ impl Stream {
                 return Err(format!("PipeWire: {error}"));
             }
             if latest.frame.sequence > after {
+                latest.frame.normalize_hdr();
                 let taken = take(&mut latest.frame);
                 if latest.frame.dmabuf.is_none()
                     && let Some(newest) = latest.newest.take()
@@ -1215,6 +1385,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tagged_hdr_is_mapped_before_a_snapshot_or_encoder_reads_it() {
+        // Independent BT.2100 vectors for sRGB (170, 60, 200) at 203 nits reference white.
+        for (transfer, rgb) in [
+            (hdr::Transfer::Pq, [467u32, 343, 527]),
+            (hdr::Transfer::Hlg, [568, 293, 699]),
+        ] {
+            for format in [VIDEO_FORMAT_XRGB210, VIDEO_FORMAT_XBGR210] {
+                let [r, g, b] = rgb;
+                let word = if format == VIDEO_FORMAT_XRGB210 {
+                    r << 20 | g << 10 | b
+                } else {
+                    b << 20 | g << 10 | r
+                };
+                let mut frame = Frame {
+                    width: 1,
+                    height: 2,
+                    stride: 8,
+                    format,
+                    hdr: Some(transfer),
+                    ..Default::default()
+                };
+                for _ in 0..2 {
+                    frame.pixels.extend_from_slice(&word.to_le_bytes());
+                    frame.pixels.extend_from_slice(&[9; 4]);
+                }
+                frame.normalize_hdr();
+                for row in frame.pixels.chunks_exact(8) {
+                    assert!(
+                        row[..3]
+                            .iter()
+                            .zip([200u8, 60, 170])
+                            .all(|(v, e)| v.abs_diff(e) <= 2),
+                        "{row:?}"
+                    );
+                    assert_eq!(&row[3..], &[255, 9, 9, 9, 9]);
+                }
+                let first = frame.pixels.clone();
+                frame.normalize_hdr();
+                assert_eq!(frame.format, VIDEO_FORMAT_BGRX);
+                assert_eq!(frame.pixels, first);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_colour_tags_determine_the_transfer() {
+        let fixed = |layout, transfer, primaries| {
+            let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_FORMAT]);
+            body.extend(property(
+                FORMAT_VIDEO_SIZE,
+                pod(TYPE_RECTANGLE, &words(&[2, 1])),
+            ));
+            for (id, v) in [
+                (FORMAT_VIDEO_FORMAT, layout),
+                (FORMAT_VIDEO_TRANSFER, transfer),
+                (FORMAT_VIDEO_PRIMARIES, primaries),
+            ] {
+                body.extend(property(id, pod(TYPE_ID, &words(&[v]))));
+            }
+            parse_format(&pod(TYPE_OBJECT, &body))
+        };
+        assert!(fixed(VIDEO_FORMAT_XRGB210, 0, 0).is_none());
+        assert!(fixed(VIDEO_FORMAT_BGRA, TRANSFER_PQ, PRIMARIES_BT709).is_none());
+        assert!(fixed(VIDEO_FORMAT_BGRA, TRANSFER_SRGB, PRIMARIES_BT2020).is_none());
+        assert_eq!(
+            fixed(VIDEO_FORMAT_BGRA, TRANSFER_PQ, PRIMARIES_BT2020)
+                .unwrap()
+                .hdr,
+            Some(hdr::Transfer::Pq)
+        );
+        assert_eq!(
+            fixed(VIDEO_FORMAT_XRGB210, TRANSFER_HLG, PRIMARIES_BT2020)
+                .unwrap()
+                .hdr,
+            Some(hdr::Transfer::Hlg)
+        );
+    }
+
+    #[test]
     fn the_format_pod_reads_back() {
         // A Format as PipeWire fixes it: BGRx, 1920x1080 (plain values), and the framerate as a choice.
         let mut body = words(&[TYPE_OBJECT_FORMAT, PARAM_FORMAT]);
@@ -1236,12 +1485,27 @@ mod tests {
         ));
         assert_eq!(
             parse_format(&pod(TYPE_OBJECT, &body)),
-            Some((VIDEO_FORMAT_BGRX, 1920, 1080))
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRX,
+                width: 1920,
+                height: 1080,
+                hdr: None,
+                rate: None,
+            })
         );
+        // A negotiated variable-rate stream can advertise its maximum separately.
+        body.extend(property(FORMAT_VIDEO_MAX_FRAMERATE, pod(TYPE_FRACTION, &words(&[144_000, 1001]))));
+        assert_eq!(parse_format(&pod(TYPE_OBJECT, &body)).unwrap().rate, Some((144_000, 1001)));
         // Our EnumFormat reads back with the defaults first.
         assert_eq!(
             parse_format(&enum_format(Asked::Default(1280, 720), Reading::Pictures)),
-            Some((VIDEO_FORMAT_BGRX, 1280, 720))
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRX,
+                width: 1280,
+                height: 720,
+                hdr: None,
+                rate: None,
+            })
         );
     }
 
@@ -1275,7 +1539,16 @@ mod tests {
             },
             Reading::PicturesAndPointer,
         );
-        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 2560, 1440)));
+        assert_eq!(
+            parse_format(&format),
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRX,
+                width: 2560,
+                height: 1440,
+                hdr: None,
+                rate: Some((60, 1)),
+            })
+        );
         let properties = properties(&format);
         // The size a plain rectangle (no choice for the screen's side to fixate otherwise), the highest frame rate
         // the refresh rate.
@@ -1314,6 +1587,27 @@ mod tests {
     }
 
     #[test]
+    fn both_buffer_paths_prefer_srgb_and_accept_untagged_desktops() {
+        let size = Asked::Default(1920, 1080);
+        for format in [
+            enum_format(size, Reading::Pictures),
+            enum_format_dmabuf(size, Reading::Pictures, VIDEO_FORMAT_BGRX, &[0]),
+        ] {
+            for (key, values) in [
+                (FORMAT_VIDEO_TRANSFER, &[7, 7, 5, 0][..]),
+                (FORMAT_VIDEO_PRIMARIES, &[1, 1, 0][..]),
+            ] {
+                let (_, kind, body) = properties(&format)
+                    .into_iter()
+                    .find(|p| p.0 == key)
+                    .unwrap();
+                assert_eq!(kind, TYPE_CHOICE);
+                assert_eq!(&body[16..], words(values));
+            }
+        }
+    }
+
+    #[test]
     fn dmabufs_are_asked_for_in_the_gpus_layouts() {
         // NVIDIA's block-linear layouts, LINEAR last: the first is the default, then each one.
         let modifiers = [0x0300_0000_0060_6010, 0x0300_0000_0060_6015, 0];
@@ -1323,7 +1617,16 @@ mod tests {
             VIDEO_FORMAT_BGRX,
             &modifiers,
         );
-        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 1920, 1080)));
+        assert_eq!(
+            parse_format(&format),
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRX,
+                width: 1920,
+                height: 1080,
+                hdr: None,
+                rate: None,
+            })
+        );
         assert_eq!(parse_modifier(&format), Some(0x0300_0000_0060_6010));
         // The modifier: mandatory, left to the screen's side to choose, an enumeration of 64-bit values.
         let size = word(&format, 0).unwrap() as usize;
@@ -1408,7 +1711,16 @@ mod tests {
             pod(TYPE_RECTANGLE, &words(&[2560, 1440])),
         ));
         let format = pod(TYPE_OBJECT, &body);
-        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRA, 2560, 1440)));
+        assert_eq!(
+            parse_format(&format),
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRA,
+                width: 2560,
+                height: 1440,
+                hdr: None,
+                rate: None,
+            })
+        );
         assert_eq!(parse_modifier(&format), Some(0x0300_0000_0060_6015));
         assert_eq!(
             drm_format(VIDEO_FORMAT_BGRA),
@@ -1420,7 +1732,16 @@ mod tests {
     #[test]
     fn a_stream_for_the_pointer_alone_asks_for_few_buffers_a_second() {
         let format = enum_format(Asked::Default(1920, 1080), Reading::Pointer);
-        assert_eq!(parse_format(&format), Some((VIDEO_FORMAT_BGRX, 1920, 1080)));
+        assert_eq!(
+            parse_format(&format),
+            Some(VideoFormat {
+                layout: VIDEO_FORMAT_BGRX,
+                width: 1920,
+                height: 1080,
+                hdr: None,
+                rate: None,
+            })
+        );
         let max = properties(&format)
             .into_iter()
             .find(|(key, _, _)| *key == FORMAT_VIDEO_MAX_FRAMERATE)

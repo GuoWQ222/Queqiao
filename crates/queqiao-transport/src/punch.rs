@@ -64,6 +64,8 @@ pub(crate) enum Nat {
     Cone,
     /// A new public port for every new destination, this far from the one before.
     Linear(i32),
+    /// Different public IPs, one observed external port. No assumption about inbound filtering.
+    Pool,
     /// A new public port for every new destination, not predictable.
     Random,
     /// One answer only: whether the NAT keeps one mapping is not known.
@@ -78,6 +80,7 @@ impl Nat {
             Some(Nat::Open) => "open",
             Some(Nat::Cone) => "cone",
             Some(Nat::Linear(_)) => "linear",
+            Some(Nat::Pool) => "pool",
             Some(Nat::Random) => "random",
             Some(Nat::Unknown) => "unknown",
         }
@@ -88,6 +91,7 @@ impl Nat {
             Nat::Open => "open".into(),
             Nat::Cone => "cone".into(),
             Nat::Linear(step) => format!("linear:{step}"),
+            Nat::Pool => "pool".into(),
             Nat::Random => "random".into(),
             Nat::Unknown => "unknown".into(),
         }
@@ -97,6 +101,7 @@ impl Nat {
         Some(match word {
             "open" => Nat::Open,
             "cone" => Nat::Cone,
+            "pool" => Nat::Pool,
             "random" => Nat::Random,
             "unknown" => Nat::Unknown,
             _ => {
@@ -122,7 +127,10 @@ impl Nat {
             Nat::Linear(step) => format!(
                 "a NAT with a new public port for each destination, {step:+} each time (predictable)"
             ),
-            Nat::Random => "a NAT with a new public port for each destination, at random".into(),
+            Nat::Pool => "a pool of public IPs with a stable external port".into(),
+            Nat::Random => {
+                "a NAT whose public IP or port varies across the sampled destinations".into()
+            }
             Nat::Unknown => "not known (one STUN answer)".into(),
         }
     }
@@ -181,8 +189,11 @@ pub(crate) fn classify(base: SocketAddr, mapped: &[SocketAddr]) -> Option<NatInf
         return info(Nat::Open);
     }
     if mapped.iter().any(|address| address.ip() != last.ip()) {
-        // A pool of public addresses, a different one per destination: nothing to predict.
-        return info(Nat::Random);
+        return info(if mapped.iter().all(|m| m.port() == last.port()) {
+            Nat::Pool
+        } else {
+            Nat::Random
+        });
     }
     if mapped.len() == 1 {
         return info(Nat::Unknown);
@@ -448,6 +459,20 @@ pub(crate) fn plan(
         Duration::ZERO,
         LIMIT,
     );
+    // With a stable port, use the observed endpoints only. ICE also checks the full
+    // list of server-reflexive candidates, including those beyond the SDP NAT hint.
+    if remote.nat == Nat::Pool || local.nat == Nat::Pool {
+        if remote.nat == Nat::Pool {
+            plans[0].targets = remote
+                .addresses()
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, remote.public.port()))
+                .collect();
+            plans[0].per_tick = plans[0].targets.len();
+            plans[0].what = "to the observed addresses with a stable port".into();
+        }
+        return plans;
+    }
     let ip = remote.public.ip();
     match (local.nat, remote.nat) {
         // Theirs predictable, ours one mapping (or predictable too, below): the ports its NAT hands out next, at once;
@@ -632,6 +657,9 @@ pub(crate) struct Puncher {
     /// Rounds (`rounds`): the pairs of sockets planned for again each round, this side's ICE role, the round under way
     /// and when it began, when the next begins (between rounds), and whether punching waits while the path is direct.
     pairs: Vec<(NatInfo, NatInfo)>,
+    // On an address pool use each existing retry slot for the next exact
+    // socket/mapping checked by ICE. No extra sockets, ticks or packets.
+    pool: Option<PoolRotation>,
     controlling: bool,
     round: u32,
     round_began: Instant,
@@ -639,6 +667,29 @@ pub(crate) struct Puncher {
     paused: bool,
     /// The most rounds (the server's `PunchSettings::rounds`; 0: no limit).
     max_rounds: u32,
+}
+
+#[derive(Default)]
+struct PoolRotation {
+    routes: Vec<(SocketAddr, SocketAddr)>,
+    next: usize,
+}
+
+impl PoolRotation {
+    fn insert(&mut self, route: (SocketAddr, SocketAddr)) -> bool {
+        if self.routes.len() >= 128 || self.routes.contains(&route) {
+            return false;
+        }
+        self.routes.push(route);
+        true
+    }
+
+    fn take(&mut self) -> (SocketAddr, SocketAddr) {
+        self.next %= self.routes.len();
+        let route = self.routes[self.next];
+        self.next += 1;
+        route
+    }
 }
 
 /// After round `round` ended without a direct path, how long until the next: a new round every minute for the first
@@ -665,6 +716,7 @@ impl Puncher {
             packets_noted: 0,
             notes: Vec::new(),
             pairs: Vec::new(),
+            pool: None,
             controlling: false,
             round: 0,
             round_began: started,
@@ -691,8 +743,45 @@ impl Puncher {
         let mut puncher = Puncher::new(key, Vec::new(), started);
         puncher.pairs = pairs;
         puncher.controlling = controlling;
-        puncher.running = running(puncher.plans(), false);
+        let plans = puncher.plans();
+        // Leave any mixed/non-pool strategies on their own schedules.
+        if !plans.is_empty()
+            && puncher
+                .pairs
+                .iter()
+                .all(|(l, r)| l.nat == Nat::Pool || r.nat == Nat::Pool)
+        {
+            let mut pool = PoolRotation::default();
+            for plan in &plans {
+                for &target in &plan.targets {
+                    pool.insert((plan.base, target));
+                }
+            }
+            if !pool.routes.is_empty() {
+                puncher.pool = Some(pool);
+            }
+        }
+        puncher.running = running(plans, false);
         puncher
+    }
+
+    /// Called after ICE first transmits a check for a signalled mapping.
+    /// Keep the rotation across rounds. A new ICE generation creates a new Puncher.
+    pub(crate) fn checked_mapping(&mut self, local: SocketAddr, remote: SocketAddr) {
+        if !self.stopped
+            && let Some(pool) = &mut self.pool
+            && pool.insert((local, remote))
+        {
+            self.notes.push(format!(
+                "pool retries: {} checked routes, {} local sockets",
+                pool.routes.len(),
+                pool.routes
+                    .iter()
+                    .map(|p| p.0)
+                    .collect::<HashSet<_>>()
+                    .len()
+            ));
+        }
     }
 
     /// The plans of the round under way.
@@ -843,7 +932,11 @@ impl Puncher {
                 for _ in 0..plan.per_tick.min(round - running.next % round) {
                     let target = plan.targets[running.next % round];
                     running.next += 1;
-                    out.push((plan.base, target, key.encode(Packet::Request(nonce()))));
+                    let (from, to) = self
+                        .pool
+                        .as_mut()
+                        .map_or((plan.base, target), PoolRotation::take);
+                    out.push((from, to, key.encode(Packet::Request(nonce()))));
                 }
                 continue;
             }
@@ -1044,6 +1137,79 @@ mod tests {
     }
 
     #[test]
+    fn pool_uses_25_mappings_and_five_sockets_with_the_original_packet_budget() {
+        let now = Instant::now();
+        let cd = NatInfo {
+            base: address("10.0.0.1:41000"),
+            nat: Nat::Cone,
+            public: address("192.0.2.1:41000"),
+            others: vec![],
+        };
+        let sd = NatInfo {
+            base: address("10.0.0.2:42000"),
+            nat: Nat::Pool,
+            public: address("203.0.113.3:42000"),
+            others: vec![ip("203.0.113.4"), ip("203.0.113.1")],
+        };
+        let key = Key::from_sdps("a=ice-pwd:a\r\n", "a=ice-pwd:b\r\n").unwrap();
+        let mut viewer = Puncher::rounds(key.clone(), vec![(cd.clone(), sd.clone())], true, now);
+        let mut agent = Puncher::rounds(key.clone(), vec![(sd.clone(), cd.clone())], false, now);
+        let mut expected = HashSet::new();
+        let mut late = Vec::new();
+        for (index, row) in ["ACD", "CDE", "BCDE", "ABCE", "BCE"].iter().enumerate() {
+            let mut local = sd.base;
+            local.set_port(sd.base.port() + index as u16);
+            agent.checked_mapping(local, cd.public);
+            for letter in b'A'..=b'E' {
+                let remote = SocketAddr::from(([203, 0, 113, letter - b'A' + 1], local.port()));
+                if row.as_bytes().contains(&letter) {
+                    viewer.checked_mapping(cd.base, remote);
+                } else {
+                    late.push(remote);
+                }
+                expected.insert((cd.base, remote));
+            }
+        }
+        assert_eq!(viewer.pool.as_ref().unwrap().routes.len(), 17);
+        let mut seen = HashSet::new();
+        let mut sources = HashSet::new();
+        for n in 0..20 {
+            if n == 2 {
+                for &r in &late {
+                    viewer.checked_mapping(cd.base, r);
+                    viewer.checked_mapping(cd.base, r);
+                }
+            }
+            let mut out = Vec::new();
+            let at = now + ROUND_GAP * n;
+            viewer.poll(at, &mut out);
+            assert_eq!(out.len(), 3);
+            for (from, to, _) in out.drain(..) {
+                assert!(expected.contains(&(from, to)));
+                if n >= 2 {
+                    seen.insert((from, to));
+                }
+            }
+            agent.poll(at, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].1, cd.public);
+            sources.insert(out[0].0);
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(sources.len(), 5);
+        assert_eq!(viewer.pool.as_ref().unwrap().routes.len(), 25);
+        assert_eq!(viewer.sockets_opened + agent.sockets_opened, 0);
+        viewer.pause();
+        let mut out = Vec::new();
+        viewer.poll(now + Duration::from_secs(3), &mut out);
+        assert!(out.is_empty());
+        viewer.resume(now + Duration::from_secs(4));
+        assert_eq!(viewer.pool.as_ref().unwrap().routes.len(), 25);
+        let fresh = Puncher::rounds(key, vec![(cd, sd)], true, now);
+        assert_eq!(fresh.pool.unwrap().routes.len(), 3);
+    }
+
+    #[test]
     fn nats_are_told_apart() {
         let base = address("33.252.114.161:62664");
         let nat = |mapped: &[&str]| {
@@ -1079,7 +1245,7 @@ mod tests {
             nat(&["1.2.3.4:5000", "1.2.3.4:5001", "1.2.3.4:5003"]),
             Nat::Random
         );
-        assert_eq!(nat(&["1.2.3.4:5000", "1.2.3.5:5000"]), Nat::Random);
+        assert_eq!(nat(&["1.2.3.4:5000", "1.2.3.5:5000"]), Nat::Pool);
         assert_eq!(nat(&["1.2.3.4:5000"]), Nat::Unknown);
         assert_eq!(
             nat(&["33.252.114.161:62664", "33.252.114.161:62664"]),
@@ -1110,6 +1276,23 @@ mod tests {
         assert_eq!(info.nat, Nat::Random);
         assert_eq!(info.public, address("203.0.113.93:6449"));
         assert_eq!(info.others, vec![ip("203.0.113.45"), ip("203.0.113.122")]);
+    }
+
+    #[test]
+    fn stable_port_pool_keeps_each_observed_endpoint_and_never_guesses_ports() {
+        let base = address("10.1.0.1:42002");
+        let mapped = ["192.0.2.1:42002", "192.0.2.2:42002", "198.51.100.1:42002"].map(address);
+        let pool = classify(base, &mapped).unwrap();
+        assert_eq!(pool.nat, Nat::Pool);
+        let parsed = from_sdp(&add_to_sdp("v=0\r\n", std::slice::from_ref(&pool)));
+        assert_eq!(parsed[0], pool);
+        let one = classify(base, &[mapped[0], mapped[0]]).unwrap();
+        let plans = plan(&one, &pool, true, &mut || panic!("only observed addresses"));
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].sockets, 0);
+        assert_eq!(plans[0].targets.len(), mapped.len());
+        assert!(mapped.iter().all(|m| plans[0].targets.contains(m)));
+        assert_eq!(plan(&pool, &one, false, &mut || unreachable!()).len(), 1);
     }
 
     #[test]

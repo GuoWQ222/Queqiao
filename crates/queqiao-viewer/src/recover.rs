@@ -96,6 +96,14 @@ impl Recovery {
         self.told
     }
 
+    /// Reset local prediction state while the new decoder opens. Its advertised
+    /// capabilities can be reconciled once the worker identifies the backend.
+    pub(crate) fn awaiting_decoder(&mut self, codec: VideoCodec) {
+        self.codec = Some(codec);
+        self.decoder = false;
+        self.forget();
+    }
+
     /// The decoder in use now (for `codec`) takes recovery frames, or not: the message telling the agent, when that is
     /// not what it was told.
     pub(crate) fn decoder_takes(&mut self, codec: VideoCodec, on: bool) -> Option<Message> {
@@ -175,6 +183,18 @@ impl Recovery {
         }
         self.kept.push_back(frame);
         Held::Kept
+    }
+
+    /// The timeout also runs when packets arrive but the recovery picture never assembles.
+    pub(crate) fn keyframe_due(&mut self, now: Instant) -> bool {
+        if let Some((_, since)) = self.asked {
+            if now.saturating_duration_since(since) < WAIT {
+                return false;
+            }
+            self.gave_up += 1;
+            self.keyframe();
+        }
+        true
     }
 
     fn ask_again(&mut self, now: Instant, good: u64) -> Held {
@@ -284,6 +304,17 @@ mod tests {
         assert!(frames.is_empty() && again.is_none());
         assert_eq!(recovery.hold(now, frame(6_000)), Held::Dropped);
         assert!(recovery.releases(now, 7_500));
+    }
+
+    #[test]
+    fn unanswered_recovery_times_out_even_without_another_frame() {
+        let (mut recovery, now) = recovering();
+        assert!(recovery.lost(now).is_some());
+        assert!(!recovery.keyframe_due(now + WAIT / 2));
+        assert!(recovery.keyframe_due(now + WAIT));
+        assert!(recovery.keyframe_due(now + WAIT * 2));
+        assert_eq!(recovery.gave_up, 1);
+        assert_eq!(recovery.hold(now + WAIT * 2, frame(3000)), Held::Keyframe);
     }
 
     #[test]

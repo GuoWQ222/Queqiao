@@ -353,8 +353,9 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             fec: hello.fec,
             codec_first: hello.codec,
             shapes_again: hello.shapes,
+            startup_screen: None,
             controller: viewer.to_string(),
-            server: None,
+            help: None,
         },
         &mut links,
         &mut deferred,
@@ -496,6 +497,72 @@ pub(crate) fn describe(error: windows::core::Error) -> String {
     format!("0x{:08X} {}", error.code().0, error.message())
 }
 
+/// Reopen the duplicator on each attempt: waking the monitor can replace the DXGI output.
+pub(crate) fn first_desktop_picture(
+    retry: bool,
+    lines: &mut Vec<String>,
+) -> Result<(Duplicator, BgraImage), String> {
+    capture_after_wake(retry, input_is_default_desktop, lines, || {
+        let mut screen = Duplicator::primary().map_err(|e| ("open desktop duplication", e))?;
+        let image = screen
+            .snapshot_image()
+            .map_err(|e| ("read first desktop picture", e))?;
+        Ok((screen, image))
+    })
+}
+
+/// A monitor returning from standby can report access denied even on Default.
+/// Ask only for its name. An unreadable or different desktop goes to the existing handoff.
+fn input_is_default_desktop() -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
+        OpenInputDesktop, UOI_NAME,
+    };
+    let Ok(desktop) = (unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) }) else {
+        return false;
+    };
+    let mut name = [0u16; 128];
+    let read = unsafe {
+        GetUserObjectInformationW(HANDLE(desktop.0), UOI_NAME, Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32, None)
+    };
+    let _ = unsafe { CloseDesktop(desktop) };
+    read.is_ok() && name.split(|c| *c == 0).next().is_some_and(|s| s.iter().copied().eq("Default".encode_utf16()))
+}
+
+fn capture_after_wake<T>(
+    retry: bool,
+    mut input_is_default: impl FnMut() -> bool,
+    lines: &mut Vec<String>,
+    mut capture: impl FnMut() -> Result<T, (&'static str, windows::core::Error)>,
+) -> Result<T, String> {
+    use windows::Win32::Foundation::E_ACCESSDENIED;
+
+    let start = Instant::now();
+    let mut delays = [100, 250, 500, 1000, 1000, 1000].into_iter().map(Duration::from_millis);
+    loop {
+        let (stage, error) = match capture() {
+            Ok(picture) => return Ok(picture),
+            Err(failure) => failure,
+        };
+        // Secure desktops belong to the service's desktop helper. Hand those off immediately.
+        let again = retry && (error.code() != E_ACCESSDENIED || input_is_default());
+        let failure = format!("{stage}: {}", describe(error));
+        let Some(delay) = delays
+            .next()
+            .filter(|delay| again && start.elapsed() + *delay <= Duration::from_secs(4))
+        else {
+            return Err(failure);
+        };
+        lines.push(format!(
+            "session startup: {failure}; retrying desktop capture in {} ms",
+            delay.as_millis()
+        ));
+        std::thread::sleep(delay);
+    }
+}
+
 /// The viewer beside this program, or the person's own installation's (the service's agent runs from Program Files,
 /// where the viewer is not).
 fn viewer_program() -> Option<PathBuf> {
@@ -567,4 +634,51 @@ fn at_screen() -> bool {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.is_err()
         || unsafe { WTSGetActiveConsoleSessionId() } == session
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_after_wake;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+    use windows::core::Error;
+
+    #[test]
+    fn capture_reopens_after_a_transient_snapshot_failure() {
+        let mut lines = Vec::new();
+        let mut attempts = 0;
+        let image = capture_after_wake(true, || false, &mut lines, || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(("read first desktop picture", Error::from(E_FAIL)))
+            } else {
+                Ok(42)
+            }
+        })
+        .unwrap();
+        assert_eq!((image, attempts), (42, 2));
+        assert!(lines[0].contains("read first desktop picture"));
+    }
+
+    #[test]
+    fn secure_desktop_errors_go_to_the_helper_without_retrying() {
+        for (retry, hr) in [(true, E_ACCESSDENIED), (false, E_FAIL)] {
+            let mut lines = Vec::new();
+            let result = capture_after_wake::<()>(retry, || false, &mut lines, || {
+                Err(("open desktop duplication", Error::from(hr)))
+            });
+            assert!(result.unwrap_err().contains("open desktop duplication"));
+            assert!(lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn display_wake_on_default_can_temporarily_deny_duplication() {
+        let mut calls = 0;
+        let image = capture_after_wake(true, || true, &mut Vec::new(), || {
+            calls += 1;
+            if calls == 1 { Err(("open desktop duplication", Error::from(E_ACCESSDENIED))) }
+            else { Ok(42) }
+        });
+        assert_eq!((image.unwrap(), calls), (42, 2));
+    }
 }

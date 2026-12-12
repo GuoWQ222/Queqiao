@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -65,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -81,6 +84,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
+    internal var sessionControllers: Controllers? = null
+
+    // A Compose overlay can take focus away from the video, including the page used to test a pad.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        sessionControllers?.key(event) == true || super.dispatchKeyEvent(event)
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        sessionControllers?.motion(event) == true || super.dispatchGenericMotionEvent(event)
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         SmallWindow.shown.value = isInPictureInPictureMode
@@ -178,8 +190,12 @@ fun LoginScreen(engine: Engine) {
     val busy by engine.busy.collectAsState()
     val error by engine.error.collectAsState()
     val showServer = BuildConfig.DEFAULT_SERVER.isEmpty() || BuildConfig.DEFAULT_PIN.isEmpty()
-    var server by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_SERVER) }
-    var pin by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_PIN) }
+    // A restored login screen may come from a previous APK. Only restore
+    // editable fields. A packaged server always uses this build's matching pin.
+    var enteredServer by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_SERVER) }
+    var enteredPin by rememberSaveable { mutableStateOf(BuildConfig.DEFAULT_PIN) }
+    val server = if (showServer) enteredServer else BuildConfig.DEFAULT_SERVER
+    val pin = if (showServer) enteredPin else BuildConfig.DEFAULT_PIN
     var user by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var repeat by rememberSaveable { mutableStateOf("") }
@@ -247,12 +263,12 @@ fun LoginScreen(engine: Engine) {
             }
             if (showServer) {
                 OutlinedTextField(
-                    server, { server = it }, Modifier.fillMaxWidth().testTag("server"),
+                    server, { enteredServer = it }, Modifier.fillMaxWidth().testTag("server"),
                     label = { Text(stringResource(R.string.server)) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 )
                 OutlinedTextField(
-                    pin, { pin = it }, Modifier.fillMaxWidth().testTag("pin"),
+                    pin, { enteredPin = it }, Modifier.fillMaxWidth().testTag("pin"),
                     label = { Text(stringResource(R.string.pin)) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                     keyboardActions = go,
@@ -555,8 +571,26 @@ fun DeviceCard(
 @Composable
 fun HelpCard(engine: Engine) {
     val helping by engine.helping.collectAsState()
+    HelpCard(helping, engine::help)
+}
+
+@Composable
+internal fun HelpCard(helping: Boolean, connect: (String, String) -> Unit) {
     var id by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
+
+    fun edit(value: String, editingId: Boolean) {
+        val pair = if (':' in value || '：' in value) Core.parseInvitation(value) else null
+        if (pair != null) {
+            id = pair.substringBefore('/')
+            code = pair.substringAfter('/')
+        } else if (editingId) {
+            id = value
+        } else {
+            code = value
+        }
+    }
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -568,18 +602,18 @@ fun HelpCard(engine: Engine) {
         Text(stringResource(R.string.help_someone), color = Q.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Text(stringResource(R.string.help_hint), color = Q.Secondary, fontSize = 13.sp)
         OutlinedTextField(
-            id, { id = it }, Modifier.fillMaxWidth().testTag("help_id"),
+            id, { edit(it, true) }, Modifier.fillMaxWidth().testTag("help_id"),
             label = { Text(stringResource(R.string.help_id)) }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
         OutlinedTextField(
-            code, { code = it }, Modifier.fillMaxWidth().testTag("help_code"),
+            code, { edit(it, false) }, Modifier.fillMaxWidth().testTag("help_code"),
             label = { Text(stringResource(R.string.help_code)) }, singleLine = true,
         )
         GoldButton(
             stringResource(if (helping) R.string.help_waiting else R.string.connect),
             Modifier.fillMaxWidth().testTag("help_connect"), enabled = !helping && id.isNotBlank(),
-        ) { engine.help(id, code) }
+        ) { connect(id, code) }
     }
 }
 
@@ -612,6 +646,82 @@ enum class Turning(val key: String, val label: Int, val requested: Int) {
 @Composable
 fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     val state by engine.session.collectAsState()
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onLeave() } }
+    // Start signaling on the tap. Give the lightweight screen a frame before
+    // constructing the SurfaceView, renderer, controller and audio threads.
+    var preparePlayback by remember(device.id) { mutableStateOf(false) }
+    LaunchedEffect(device.id) {
+        androidx.compose.runtime.withFrameNanos { preparePlayback = true }
+    }
+    if (!preparePlayback && state.stage == "connecting" && !state.passwordNeeded) {
+        BackHandler { engine.disconnect() }
+        ConnectionStage(engine, device, state, engine.filesOnly)
+        return
+    }
+    SessionPlayback(engine, device, state)
+}
+
+@Composable
+private fun ConnectionStage(engine: Engine, device: Device, state: SessionState, filesOnly: Boolean) {
+    Box(
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)
+            .pointerInput(Unit) {
+                // Do not forward taps on the connection screen to the remote PC.
+                awaitPointerEventScope { while (true) awaitPointerEvent() }
+            }.safeDrawingPadding(),
+    ) {
+        Column(
+            Modifier.align(Alignment.Center).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val stopped = state.stage == "failed" || state.stage == "busy"
+            if (!stopped) CircularProgressIndicator(color = Q.Gold)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                when (state.stage) {
+                    "failed" -> if (state.noRelay) {
+                        stringResource(R.string.no_relay_failed)
+                    } else {
+                        stringResource(R.string.session_failed, state.message)
+                    }
+                    "busy" -> if (state.controller.isEmpty()) {
+                        stringResource(R.string.busy_helper, device.name)
+                    } else {
+                        stringResource(R.string.busy_controller, state.controller, device.name)
+                    }
+                    "connected" -> stringResource(R.string.session_waiting)
+                    else -> stringResource(R.string.session_connecting, device.name)
+                },
+                color = Q.NightText, fontSize = 15.sp, modifier = Modifier.testTag("stage"),
+            )
+            // Another device of the account has it: asked whether to take control (Cancel: it keeps it).
+            if (state.stage == "busy" && state.mayTakeOver) {
+                TakeOverDialog(state.controller, { engine.disconnect() }) {
+                    engine.connect(device, true, filesOnly = filesOnly)
+                }
+            }
+            if (stopped) {
+                // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
+                // person's click (the switch stays on for the next sessions).
+                if (state.stage == "failed" && state.noRelay) {
+                    Spacer(Modifier.height(12.dp))
+                    GoldButton(stringResource(R.string.connect_direct_once), Modifier.testTag("direct_once")) {
+                        engine.connect(device, directOnce = true, filesOnly = filesOnly)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                GoldButton(stringResource(R.string.back)) { engine.disconnect() }
+            } else {
+                TextButton({ engine.disconnect() }, Modifier.testTag("cancel_connect")) {
+                    Text(stringResource(R.string.cancel), color = Q.Gold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionPlayback(engine: Engine, device: Device, state: SessionState) {
     val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
@@ -652,7 +762,6 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         onDispose {
             audio.stop()
             actions.left()
-            onLeave()
         }
     }
     // The app leaving the phone's screen (another app, the home screen, the screen off) pauses the session: the PC
@@ -747,6 +856,18 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     val pointerVisible by engine.pointerVisible.collectAsState()
     // The small window: its shape follows the picture, and it opens by itself on leaving the app when chosen.
     val small by SmallWindow.shown.collectAsState()
+    val routePad = focused && state.stage == "picture" && !files && !guide && !small &&
+        (!panel || page == ControlPage.Controllers)
+    androidx.compose.runtime.DisposableEffect(view, routePad) {
+        val activity = context as? MainActivity
+        val controllers = view?.controllers
+        controllers?.active = routePad
+        activity?.sessionControllers = if (routePad) controllers else null
+        onDispose {
+            activity?.sessionControllers = null
+            controllers?.active = false
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(choices.smallWindowAuto, state.stage) {
         // Files only: no picture for a small window.
         SmallWindow.auto = choices.smallWindowAuto && state.stage == "picture" && !filesOnly
@@ -779,6 +900,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
     var covered by remember { mutableStateOf(0) }
     BackHandler {
         when {
+            state.stage != "picture" -> engine.disconnect()
             guide -> {
                 guide = false
                 choices.guideDone()
@@ -803,6 +925,9 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             update = {
                 it.mode = choices.mode
                 it.viewOnly = choices.viewOnly
+                it.keyboardBackAsEsc = choices.keyboardBackAsEsc
+                it.keyboardActive = state.stage == "picture" && !choices.viewOnly && !state.passwordNeeded &&
+                    !panel && !files && !guide && !small
                 it.tabletTouch = choices.mode == SessionView.Mode.Touch && choices.tabletTouch && inputKinds.touch
                 it.virtualMouse = choices.mode == SessionView.Mode.Touch && choices.virtualMouse && !choices.viewOnly
                 it.controllers.limit = inputKinds.gamepads
@@ -815,49 +940,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
             },
         )
         if (state.stage != "picture") {
-            Column(
-                Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                val stopped = state.stage == "failed" || state.stage == "busy"
-                if (!stopped) CircularProgressIndicator(color = Q.Gold)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    when (state.stage) {
-                        "failed" -> if (state.noRelay) {
-                            stringResource(R.string.no_relay_failed)
-                        } else {
-                            stringResource(R.string.session_failed, state.message)
-                        }
-                        "busy" -> if (state.controller.isEmpty()) {
-                            stringResource(R.string.busy_helper, device.name)
-                        } else {
-                            stringResource(R.string.busy_controller, state.controller, device.name)
-                        }
-                        "connected" -> stringResource(R.string.session_waiting)
-                        else -> stringResource(R.string.session_connecting, device.name)
-                    },
-                    color = Q.NightText, fontSize = 15.sp, modifier = Modifier.testTag("stage"),
-                )
-                // Another device of the account has it: asked whether to take control (Cancel: it keeps it).
-                if (state.stage == "busy" && state.mayTakeOver) {
-                    TakeOverDialog(state.controller, { engine.disconnect() }) {
-                        engine.connect(device, true, filesOnly = filesOnly)
-                    }
-                }
-                if (stopped) {
-                    // "Always through a relay server" and no relay could carry it: the direct way, this once, at the
-                    // person's click (the switch stays on for the next sessions).
-                    if (state.stage == "failed" && state.noRelay) {
-                        Spacer(Modifier.height(12.dp))
-                        GoldButton(stringResource(R.string.connect_direct_once), Modifier.testTag("direct_once")) {
-                            engine.connect(device, directOnce = true, filesOnly = filesOnly)
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    GoldButton(stringResource(R.string.back)) { engine.disconnect() }
-                }
-            }
+            ConnectionStage(engine, device, state, filesOnly)
         }
         val pcNotice by engine.pcNotice.collectAsState()
         PcNoticeCard(pcNotice, small, Modifier.align(Alignment.TopCenter))
@@ -906,7 +989,7 @@ fun SessionScreen(engine: Engine, device: Device, onLeave: () -> Unit) {
         if (choices.keyboard && !small && !files && state.stage == "picture") {
             KeyboardPanel(landscape, !choices.railHidden, choices, actions) { covered = it }
         }
-        if (!small) QuickRail(
+        if (!small && state.stage == "picture") QuickRail(
             landscape = landscape,
             choices = choices,
             panelOpen = panel,

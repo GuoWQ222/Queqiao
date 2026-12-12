@@ -179,6 +179,9 @@ final class Engine: ObservableObject {
     /// Simulator tests: the device to connect to once listed, and text to type once its picture shows.
     private var testConnect = ProcessInfo.processInfo.environment["QUEQIAO_TEST_CONNECT"]
     private var testType = ProcessInfo.processInfo.environment["QUEQIAO_TEST_TYPE"]
+    // Only local to the app. A cancelled attempt can end after the next tap.
+    private var attempt = 0
+    private var activeAttempt: Int?
     /// The phone's networks watched: a change during a session makes the core look at its network at once (not at
     /// its next check, up to 2 s later), as Wi-Fi giving way to mobile data does.
     private let pathMonitor = NWPathMonitor()
@@ -270,6 +273,8 @@ final class Engine: ObservableObject {
     /// `directOnce`: this once without "always through a relay server" (the person's tap after no relay could carry
     /// it); `filesOnly`: for its files, without the picture.
     func connect(_ device: Device, takeOver: Bool = false, directOnce: Bool = false, filesOnly: Bool = false) {
+        attempt += 1
+        activeAttempt = attempt
         self.filesOnly = filesOnly
         Files.shared.sessionStarting()
         resetSessionState()
@@ -278,7 +283,11 @@ final class Engine: ObservableObject {
         stream = nil
         viewOnly = false
         screen = .session(device)
-        command(["connect": ["device": device.id, "take_over": takeOver, "direct_once": directOnce]])
+        if !command(["connect": ["device": device.id, "take_over": takeOver,
+                                 "direct_once": directOnce, "attempt": attempt]]) {
+            session.stage = "failed"
+            session.message = NSLocalizedString("Could not start the connection. Try again.", comment: "")
+        }
     }
 
     /// The relay switch and relay server: kept, and the session reconnects with them (the core says when: a note).
@@ -536,6 +545,9 @@ final class Engine: ObservableObject {
     }
 
     private func onEvent(_ event: [String: Any]) {
+        if let state = event["session"] as? [String: Any], state["attempt"] as? Int != activeAttempt {
+            return
+        }
         // The files' events (listings, transfers) are the files' own (Files.swift); it sees the others too.
         if Files.shared.onEvent(event) { return }
         if let loggedIn = event["logged_in"] as? [String: Any] {
@@ -670,6 +682,7 @@ final class Engine: ObservableObject {
             decoderLimit = limit
         } else if let granted = event["help_granted"] as? [String: Any] {
             helping = false
+            activeAttempt = nil
             filesOnly = false
             Files.shared.sessionStarting()
             resetSessionState()

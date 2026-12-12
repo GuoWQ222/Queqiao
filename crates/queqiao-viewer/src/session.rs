@@ -3,8 +3,10 @@
 //! per system comes through `crate::platform` (Windows: win.rs; Linux: linux.rs) and the platform layers of the
 //! crates; moved from win.rs.
 
+use crate::decode_fallback::RejectedCodecs;
 use crate::hotkeys;
 use crate::system_keys::SystemKey;
+use queqiao_core::protocol::VideoCodec;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use queqiao_audio::{Player, TEST_TONE_HZ};
 use queqiao_capture::{Context, Device};
-use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
+use queqiao_codec::DecoderChoice;
+use crate::presenter::Presentation;
+use crate::video_decode::{DECODE_DEADLINE, DecodeReport, Decoder, Picture};
+use crate::video_present::Report;
 use queqiao_core::protocol::{
     Command, InputEvent, MAX_CLIPBOARD_TEXT, Message, MouseButton, Quality, SCREEN_ADDED,
     SCREEN_OWN, SCREEN_VIRTUAL,
@@ -22,9 +27,11 @@ use queqiao_core::viewer_settings::{
     DisplayChoice, PictureTrial, RelayChoice, SessionChoices, SuperScreenChoice,
 };
 use queqiao_display::{
-    PictureScale, Placement, Presenter, ScreenAction, ScreenTab, TabKind, Window, WindowEvent,
-    ask_text, popup_menu, show_error,
+    PictureScale, ScreenAction, ScreenTab, TabKind, Window, WindowEvent, ask_text, popup_menu,
+    show_error,
 };
+#[cfg(any(windows, target_os = "macos"))]
+use queqiao_display::Placement;
 use queqiao_files::{ImageReceiver, ImageSender, image_fingerprint, test_picture};
 use queqiao_files::{Outcome, Transfers, downloads_folder};
 use queqiao_input::{ClipContent, Clipboard};
@@ -39,6 +46,7 @@ pub(crate) const MENU_CTRL_ALT_DEL: u16 = 0x1000;
 
 pub(crate) const MENU_LOCK: u16 = 0x1010;
 
+const MENU_SHUT_DOWN: u16 = 0x64FE;
 pub(crate) const MENU_RESTART: u16 = 0x1020;
 
 pub(crate) const MENU_SOUND: u16 = 0x1030;
@@ -128,6 +136,7 @@ pub(crate) const MAX_DISPLAY_MODES: u16 = 24;
 /// (MENU_SUPER_SIZES + 16 * index).
 pub(crate) const MENU_SUPER_OFF: u16 = 0x1980;
 pub(crate) const MENU_SUPER_FIT: u16 = 0x1990;
+pub(crate) const MENU_SUPER_BUTTON: u16 = 0x1AF0;
 pub(crate) const MENU_SUPER_SIZES: u16 = 0x19A0;
 /// Super Screen's scale: automatic (things there as large in this window as this PC's own), or one of
 /// `control::SUPER_SCALES` (+16 each).
@@ -170,6 +179,10 @@ pub(crate) const MENU_CODEC: [(u16, queqiao_core::protocol::CodecPreference, &st
 pub(crate) const MENU_CHROMA444: u16 = 0x1700;
 
 pub(crate) const MENU_TEN_BIT: u16 = 0x1710;
+#[cfg(windows)]
+pub(crate) const MENU_HDR: u16 = 0x1D00;
+#[cfg(windows)]
+pub(crate) const MENU_COMPATIBLE_FULLSCREEN: u16 = 0x1D60;
 
 /// The game mouse's speed: (menu id, percent, label).
 pub(crate) const MENU_MOUSE_SPEED: [(u16, u32, &str); 3] = [
@@ -230,16 +243,9 @@ fn fps_to_ask(choice: u8, local_hz: Option<u32>) -> u8 {
     }
 }
 
-/// The refresh rate a Super Screen is asked at for the frame rate chosen (MENU_FPS): that rate (the user, 2026-12-04:
-/// "implement higher fps for superscreen, up to 240Hz"; it was always 60), at least 60 Hz (a lower choice sends
-/// fewer of its frames, as of a PC's own screen) and 60 when "the most both screens show" is chosen and this PC's
-/// monitor's rate is not known.
-fn super_refresh(choice: u8, local_hz: Option<u32>) -> u8 {
-    match fps_to_ask(choice, local_hz) {
-        0 => 60,
-        fps => fps.clamp(60, 240),
-    }
-}
+/// Keep the virtual screen at its maximum refresh rate. The FPS choice changes
+/// the sender's frame pacing and must not reconfigure the display mode.
+const SUPER_REFRESH: u8 = 240;
 
 pub(crate) const MENU_QUALITY: [(u16, Quality, &str); 3] = [
     (
@@ -357,6 +363,7 @@ pub(crate) struct TitleStatus {
     pub(crate) relay: String,
     /// How this side's packets travel: "UDP", or "TCP" through a relay reached over TCP; empty until a path is known.
     pub(crate) transport: &'static str,
+    path_dirty: bool,
     pub(crate) title: String,
     /// The window's title as last set.
     pub(crate) shown: String,
@@ -374,6 +381,7 @@ impl TitleStatus {
             relayed: false,
             relay: String::new(),
             transport: "",
+            path_dirty: false,
             title: String::new(),
             shown: String::new(),
             notice: None,
@@ -393,9 +401,12 @@ impl TitleStatus {
         let now = Instant::now();
         let (at, shown, bytes) = self.last;
         let seconds = now.duration_since(at).as_secs_f64();
-        if seconds < 1.0 {
+        let sample_due = seconds >= 1.0;
+        if !std::mem::take(&mut self.path_dirty) && !sample_due {
             return None;
         }
+        // Refresh a path change immediately without moving the once-a-second rate baseline.
+        let seconds = seconds.max(1.0);
         let fps = f64::from(stats.shown.saturating_sub(shown)) / seconds;
         let kbit = stats.bytes.saturating_sub(bytes) as f64 * 8.0 / seconds / 1e3;
         // A still screen sends little: kbit/s then, so it does not read as 0.0.
@@ -408,7 +419,11 @@ impl TitleStatus {
             Some(rtt) => format!("{rtt:.0} ms"),
             None => "- ms".into(),
         };
-        let path = if self.relayed { "relayed" } else { "direct" };
+        let path = match (self.transport, self.relayed) {
+            ("", _) => "connecting",
+            (_, true) => "relayed",
+            (_, false) => "direct",
+        };
         // The relay's place after the word (the user, 2026-11-26: "add the relay's name").
         let place = if self.relayed && !self.relay.is_empty() {
             format!(" ({})", queqiao_core::text::relay_place(&self.relay))
@@ -429,6 +444,12 @@ impl TitleStatus {
                 self.notice = None;
             }
         }
+        // Keep the active mode visible even when the bottom toolbar is hidden.
+        if let PictureScale::Watch { percent, .. } = window.picture_scale()
+            && notice.as_ref().is_none_or(|s|s.starts_with("picture: "))
+        {
+            notice = Some(format!("{} · {percent}%", tr("Viewing mode")));
+        }
         let mut shown = format!("{} - {}", tr("Queqiao"), self.agent);
         if !window.set_bar_notice(notice.as_deref())
             && let Some(text) = &notice
@@ -440,33 +461,63 @@ impl TitleStatus {
             self.shown = shown;
         }
         self.title = title;
-        self.last = (now, stats.shown, stats.bytes);
+        if sample_due {
+            self.last = (now, stats.shown, stats.bytes);
+        }
         Some((fps, rate))
     }
 }
 
 thread_local! {
     /// Why this thread's last session ended when its connection was lost (not ended by either side): [`take_lost`].
-    static LOST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static LOST: std::cell::RefCell<Option<LostSession>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct LostSession {
+    pub reason: String,
+    pub reopen: Option<Then>,
+}
+
+impl LostSession {
+    fn new(reason: String, initial_tool: Option<Then>, side_only: bool, viewing: bool) -> Self {
+        let reopen = if viewing {
+            Some(Then::Watch)
+        } else if side_only {
+            initial_tool
+        } else {
+            None
+        };
+        Self { reason, reopen }
+    }
 }
 
 /// Why the session that last ended on this thread lost its connection (that PC was not reached again in
 /// `RESTART_LIMIT`): None when either side ended it (the person, that PC's person, a device taking over), when it never
 /// connected, or when it is still asked for again.
-pub(crate) fn take_lost() -> Option<String> {
+pub(crate) fn take_lost() -> Option<LostSession> {
     LOST.with_borrow_mut(Option::take)
 }
 
 /// Delay samples kept for a session's report at most (a long session, or a side that floods them).
 pub(crate) const MAX_SAMPLES: usize = 200_000;
 
+/// Keyboard conventions are per remote desktop, including when several sessions run in one viewer.
+pub(crate) struct RemoteDesktop<'a> {
+    #[cfg(windows)]
+    pub opening: Option<crate::opening::Opening>,
+    pub name: &'a str,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub mac_keyboard: bool,
+}
+
 /// One session: the agent's screen in a window, this window's input to the agent.
 pub(crate) fn session(
     options: &Options,
     device: &Device,
     context: &Context,
-    signal: &mut dyn Signaling,
-    agent: &str,
+    #[cfg(windows)] signal: &mut (dyn Signaling + Send),
+    #[cfg(not(windows))] signal: &mut dyn Signaling,
+    remote: RemoteDesktop<'_>,
     addresses: Addresses,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
@@ -474,24 +525,32 @@ pub(crate) fn session(
     // As the control center's Network group was left (the relay switch and the relay server).
     let relay = RelayChoice::load();
     let always = relay.always;
-    let peer = Peer::start_with_relay(Role::Viewer, signal, addresses, relay).map_err(|e| {
+    #[cfg(windows)]
+    let mut remote = remote;
+    #[cfg(windows)]
+    let Some(negotiated) = crate::opening::during(&mut remote.opening, || {
+        Peer::start_with_relay(Role::Viewer, signal, addresses, relay)
+    }) else {
+        return Ok(true);
+    };
+    #[cfg(not(windows))]
+    let negotiated = Peer::start_with_relay(Role::Viewer, signal, addresses, relay);
+    let peer = negotiated.map_err(|e| {
         let error = e.to_string();
         if always && error.starts_with(queqiao_transport::NO_RELAY) {
             // Opened from the desktop (--open): the switch never gives way by itself; the device list offers the
             // direct connection once (the security check of 2026-11-29, L-3).
             lines.push(format!("session failed: {error}"));
-            tr("No relay server can carry this session now, and “Always through a relay server” is on. In the device list, clicking the PC twice connects directly this once.").to_string()
+            tr("No relay server can carry this session now, and “Connect via a relay server” is on. In the device list, clicking the PC twice connects directly this once.").to_string()
         } else {
             error
         }
     })?;
     run_session(
-        options, device, context, peer, started, agent, signal, lines,
+        options, device, context, peer, started, remote, signal, lines,
     )
 }
 
-/// The Network group as things are now: `choice`, the relay servers the account offers (by name), whether the session
-/// was given a relay (a change then reaches it at once).
 /// The watchdog's name for a window event, and what tells it apart (a menu item's id).
 fn window_step(event: &WindowEvent) -> (&'static str, u32) {
     match event {
@@ -513,6 +572,7 @@ fn peer_step(event: &PeerEvent) -> &'static str {
         PeerEvent::Data(_) => "a network event: a message",
         PeerEvent::StreamData(..) => "a network event: stream data",
         PeerEvent::Path(_) => "a network event: the path",
+        PeerEvent::PathTransport(_, _) => "relay transport",
         PeerEvent::Closed(_) => "a network event: closed",
         _ => "a network event",
     }
@@ -531,6 +591,7 @@ fn relay_panel_now(
             .map(|relay| relay.name)
             .collect(),
         live: peer.relay_given(),
+        monitor: signal.relay_monitor(),
     }
 }
 
@@ -658,6 +719,26 @@ impl RelayTest {
     }
 }
 
+use queqiao_core::video_backlog::{TRANSPORT_FRAMES as MAX_VIDEO_BACKLOG, VideoProtection};
+pub(crate) use queqiao_core::video_backlog::{MAX_FRAME_AGE as MAX_VIDEO_AGE, DECODER_FRAMES as MAX_WAITING_VIDEO};
+const VIDEO_EVENT_BUDGET: Duration = Duration::from_millis(4);
+struct PendingDecode {
+    event: PeerEvent,
+    keyframe: bool,
+    retrying: bool,
+    started: Instant,
+    result: std::sync::mpsc::Receiver<DecodeReport>,
+}
+
+// A batch of freshly arrived packets is common on a healthy link. Only count
+// the waiting frames as decoder pressure when they have actually waited.
+fn decode_queue_delayed(queue: &std::collections::VecDeque<PeerEvent>, now: Instant) -> bool {
+    queue.len() > 1 && matches!(
+        queue.front(), Some(PeerEvent::Video { received, .. })
+            if now.saturating_duration_since(*received) >= Duration::from_millis(25)
+    )
+}
+
 /// A session once its peer is set up: the window, the picture, input, sound, files, command lines.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_session(
@@ -666,10 +747,26 @@ pub(crate) fn run_session(
     context: &Context,
     peer: Peer,
     started: Instant,
-    agent: &str,
+    remote: RemoteDesktop<'_>,
     signal: &mut dyn Signaling,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
+    use crate::watching;
+    let peer = watching::SessionPeer::new(peer, options.then == Some(Then::Watch));
+    peer.limit_video_backlog(MAX_VIDEO_BACKLOG);
+    #[cfg(any(windows, target_os = "linux"))]
+    peer.limit_track_video_backlogs(MAX_WAITING_VIDEO);
+    let watch_tools = std::cell::Cell::new(true);
+    let mut viewport = watching::Viewport::default();
+    let mut pressed_buttons = std::collections::HashSet::<u8>::new();
+    let mut pad_count = 0;
+    let agent = remote.name;
+    #[cfg(windows)]
+    let opening = remote.opening;
+    #[cfg(windows)]
+    let opened_at = opening.as_ref().map(|o| o.started);
+    #[cfg(windows)]
+    let restoring = opening.as_ref().and_then(|o| o.restoring.clone());
     lines.push(format!("agent: {agent}"));
     // The session loop's watchdog, and the viewer's own session log (watchdog.rs): a step that blocks is written down
     // as it happens.
@@ -677,6 +774,11 @@ pub(crate) fn run_session(
         &format!("{} {agent}", queqiao_core::local_time_minutes()),
         started,
     );
+    // A report copied while the session is open needs both ends' NAT notes and
+    // the actual ICE candidates, just as a report collected after disconnect does.
+    lines.extend(peer.candidates().iter().cloned());
+    watchdog.write_lines(lines);
+    let logged_at_start = lines.len();
     // ICE started again inside the session after a network change on either side (queqiao_transport::Restarter): its
     // signaling goes through `signal` (the account's session, or a link to the account's thread).
     let mut restarter = queqiao_transport::Restarter::new(Role::Viewer);
@@ -692,24 +794,23 @@ pub(crate) fn run_session(
     } else {
         (SessionChoices::default(), false)
     };
-    // Super Screen as the person last left it with this PC (viewer_settings::SuperScreenChoice; the user, 2026-12-02:
-    // "I turned super-screen on, close the remote window and reopen it. It's not super-screen?"), in sessions opened
-    // from the main window with one of the account's PCs (someone helping from another account cannot have it). It is
-    // asked for again once that PC told its screens, unless the session is for files or a command line only. What the
-    // person chooses is kept at once; what that PC did with it is not (a refusal leaves the choice for the next time).
-    let mut super_kept = own_device
+    // An acknowledged startup request is already in flight. For older agents and
+    // other platforms the first screen list still triggers the saved request.
+    #[cfg(not(windows))]
+    let restoring: Option<SuperScreenChoice> = None;
+    let mut super_kept = restoring.clone().unwrap_or_else(|| own_device
         .as_deref()
         .map(SuperScreenChoice::load)
-        .unwrap_or_default();
+        .unwrap_or_default());
     // The codec to ask for, and what this PC can decode.
     let mut codec_choice = options.codec.or(saved.codec()).unwrap_or_default();
     // AV1 at all (asked for by hand), and on the GPU (what "Automatic" needs: the CPU is too slow for a big screen).
     let can_decode_av1 = queqiao_codec::can_decode(queqiao_core::protocol::VideoCodec::Av1);
+    #[cfg(feature = "test-switches")]
+    let can_decode_av1 =
+        can_decode_av1 && queqiao_core::forced("decode_av1").as_deref() != Some("off");
     let av1_on_gpu = can_decode_av1 && queqiao_codec::av1_decodes_on_gpu(device);
-    let av1_for = |choice: queqiao_core::protocol::CodecPreference| match choice {
-        queqiao_core::protocol::CodecPreference::Automatic => av1_on_gpu,
-        _ => can_decode_av1,
-    };
+    let mut rejected = RejectedCodecs::default();
     // H.265: what this PC decodes (Intel's decoder: 4:4:4 and 10-bit too), and whether 4:4:4 and 10 bits are wanted.
     // And the codecs in which the decoders made below take recovery frames (recover.rs); none with the test switch
     // QUEQIAO_FORCE=recovery:off (a keyframe after each loss, as before them: to compare).
@@ -739,17 +840,51 @@ pub(crate) fn run_session(
     // Which codec to send (and whether this PC can decode AV1): first of all, before the window and the decoders are
     // made (the transport keeps it until the control channel opens). The agent's picture waits for it (our hello says
     // "codec"), so that it starts in this codec instead of starting again with a second keyframe (2026-11-28).
-    peer.send_data(
-        Message::Command(Command::VideoCodec {
-            prefer: codec_choice,
-            can_decode_av1: av1_for(codec_choice),
-            can_decode_hevc: hevc_caps,
-            chroma444,
-            ten_bit,
-            recovery: recovery_caps,
-        })
-        .encode(),
-    );
+    #[cfg(windows)]
+    let mut hdr_requested = saved.hdr.unwrap_or(false);
+    #[cfg(windows)]
+    let mut fullscreen_preference = saved.compatible_fullscreen;
+    #[cfg(windows)]
+    let mut presentation_adapter = crate::platform::adapter_name(device);
+    #[cfg(windows)]
+    let mut compatible_fullscreen = fullscreen_preference.unwrap_or(false);
+    #[cfg(windows)]
+    let mut reported_super_geometry = None;
+    #[cfg(windows)]
+    let mut hdr_output = false;
+    #[cfg(windows)]
+    let mut hdr_refused = false;
+    #[cfg(windows)]
+    let mut hdr_stream = false;
+    #[cfg(windows)]
+    let mut hdr_presented = false;
+    #[cfg(windows)]
+    let hdr_label = std::cell::Cell::new("HDR streaming");
+    #[cfg(windows)]
+    let mut hevc_caps = hevc_caps;
+    macro_rules! codec_command {
+        ($recovery:expr) => {{
+            #[cfg(windows)]
+            let hevc_caps = if hdr_requested
+                && hdr_output
+                && !hdr_refused
+                && hevc_caps & queqiao_core::protocol::hevc::MAIN10 != 0
+            {
+                hevc_caps | queqiao_core::protocol::hevc::HDR_PQ
+            } else {
+                hevc_caps
+            };
+            rejected.command(
+                codec_choice,
+                (can_decode_av1, av1_on_gpu),
+                hevc_caps,
+                chroma444,
+                ten_bit,
+                $recovery,
+            )
+        }};
+    }
+    peer.send_data(Message::Command(codec_command!(recovery_caps)).encode());
     // Opened for files or a command line only (the device list's Send files and Command line; the user, 2026-12-02:
     // "open a remote terminal or start a file transfer directly, without opening the remote desktop view", and
     // 2026-12-03: "The remote desktop window flashes on screen and closes almost immediately"): the session's window is
@@ -757,7 +892,12 @@ pub(crate) fn run_session(
     // other PC makes no pictures and sends no sound (Pause, its first command after the codec), and the session ends
     // with the last of those windows (and the last file on its way).
     // Connect clicked for this device meanwhile makes it the whole session (window_claim.rs).
-    let mut side_only = options.then.is_some();
+    let mut pending_power = match options.then {
+        Some(Then::Restart) => Some(MENU_RESTART),
+        Some(Then::ShutDown) => Some(MENU_SHUT_DOWN),
+        _ => None,
+    };
+    let mut side_only = options.then.is_some() && pending_power.is_none() && !peer.viewing();
     if side_only {
         peer.send_data(Message::Command(Command::Pause(true)).encode());
     }
@@ -777,44 +917,64 @@ pub(crate) fn run_session(
         window_kept.is_some_and(|kept| kept.maximized),
         size_kept.unwrap_or((width as u32, (width * 9 / 16) as u32)),
     );
-    let mut window = if side_only {
-        Window::new_hidden(&title, width, width * 9 / 16)
-    } else if window_under.0 {
-        Window::new_maximized(&title, width, width * 9 / 16)
-    } else {
-        // A Mac's window is made in points: its size in pixels comes just after.
-        match size_kept.filter(|_| !cfg!(target_os = "macos")) {
-            Some((kept_width, kept_height)) => {
-                Window::new(&title, kept_width as i32, kept_height as i32)
+    let create = || {
+        let window = if side_only {
+            Window::new_hidden(&title, width, width * 9 / 16)
+        } else if window_under.0 {
+            Window::new_maximized(&title, width, width * 9 / 16)
+        } else {
+            // On macOS the window is created in points and sized in pixels below.
+            match size_kept.filter(|_| !cfg!(target_os = "macos")) {
+                Some((kept_width, kept_height)) => {
+                    Window::new(&title, kept_width as i32, kept_height as i32)
+                }
+                None => Window::new(&title, width, width * 9 / 16),
             }
-            None => Window::new(&title, width, width * 9 / 16),
-        }
-    }
-    .map_err(|e| format!("window: {}", describe(e)))?;
+        };
+        window.map_err(|e| format!("window: {}", describe(e)))
+    };
+    #[cfg(windows)]
+    let mut window = match opening {
+        Some(o) => o.window,
+        None => create()?,
+    };
+    #[cfg(not(windows))]
+    let mut window = create()?;
+    #[cfg(target_os = "macos")]
+    window.set_remote_keyboard(remote.mac_keyboard);
     // At most the screen's free area.
-    if let Some((kept_width, kept_height)) = size_kept {
+    #[cfg(windows)]
+    let new_window = opened_at.is_none();
+    #[cfg(not(windows))]
+    let new_window = true;
+    if new_window && let Some((kept_width, kept_height)) = size_kept {
         window.set_client_size(kept_width, kept_height);
     }
     // Connect chosen in the main window: the session's window takes the keyboard (it stayed with the main window,
     // 2026-12-02), unless the person went on to another program while the connection was made.
     #[cfg(windows)]
     lines.push(if side_only {
-        "window: hidden (files or a command line only)".to_string()
+        "window: hidden (device tools only)".to_string()
+    } else if !new_window {
+        "window: using the session window shown at launch".to_string()
     } else if window.take_keyboard_from_queqiao() {
         "window: in front, with the keyboard".to_string()
     } else {
         "window: shown without the keyboard (another program is in front)".to_string()
     });
-    let mut presenter = Presenter::new(device, context, &window)
-        .map_err(|e| format!("presenter: {}", describe(e)))?;
-    // The picture last shown, kept (moved, not copied) to show again where the window lost it (Linux: X11 keeps no
-    // picture of it; a Mac's window shows it again at its new size), and where the part of it shown moved (its own
-    // size, scrolled: that PC's screen may be still and send nothing new). Windows: the decoder's texture, written again
-    // only after crate::decoder's RING newer pictures (shown in its place then).
-    let mut last_shown: Option<DecodedFrame> = None;
-    // Where the last picture shown was placed in the window (crate::view).
+    let mut presenter = Presentation::new(device, context, &window)?;
+    #[cfg(any(windows, target_os = "macos"))]
     let mut shown_placement: Option<Placement> = None;
-    let mut decoder = H264Decoder::new(device, context, DecoderChoice::from_env())
+    #[cfg(windows)]
+    let mut own_gpu: Option<Device> = None;
+    macro_rules! open_decoder {
+        ($codec:expr, $choice:expr) => {{
+            #[cfg(windows)]
+            let device = own_gpu.as_ref().unwrap_or(device);
+            Decoder::with_codec($codec, device, $choice)
+        }};
+    }
+    let mut decoder = open_decoder!(VideoCodec::H264, DecoderChoice::from_env())
         .map_err(|e| format!("decoder: {}", describe(e)))?;
     lines.push(format!("decoder: {}", decoder.name()));
     // The codec the frames come in (the decoder is made anew when it changes), and the frames of each.
@@ -822,25 +982,8 @@ pub(crate) fn run_session(
     // Recovery from a loss without a keyframe (recover.rs), when the agent's encoder makes recovery frames and the
     // decoder takes them; frames kept while waiting for the agent's answer go through again from the recovery frame on.
     let mut recovery = crate::recover::Recovery::telling(recovery_caps);
-    if let Some(tell) = recovery.decoder_takes(
-        decoder_codec,
-        !recovery_off && queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
-    ) {
-        lines.push(format!(
-            "recovery frames: {} {} them, unlike what the agent was told",
-            decoder.name(),
-            if tell == Message::Recovery(true) {
-                "takes"
-            } else {
-                "does not take"
-            }
-        ));
-        peer.send_data(tell.encode());
-    }
     // The window's own device once it came to a screen another GPU shows (gpu_follow.rs; else the one given), and
     // whether the pictures wait for a keyframe there.
-    #[cfg(windows)]
-    let mut own_gpu: Option<(Device, Context)> = None;
     #[cfg(windows)]
     let mut gpu_follow = crate::gpu_follow::GpuFollow::new();
     #[cfg(windows)]
@@ -853,7 +996,7 @@ pub(crate) fn run_session(
     // Decoders for the other codecs the picture may come in, made before they are needed: making Windows' AV1 decoder
     // takes a while, and doing it when the first AV1 frame comes would hold this window (and its keyboard hook) just
     // after the first picture. "Automatic" may bring AV1 or H.265 (the agent picks by its own GPU): one of each.
-    let mut spare_decoders: Vec<(queqiao_core::protocol::VideoCodec, H264Decoder)> = Vec::new();
+    let mut spare_decoders = Vec::new();
     let hevc_on_gpu = hevc_caps & queqiao_core::protocol::hevc::MAIN != 0;
     let spare_codecs: Vec<queqiao_core::protocol::VideoCodec> = {
         use queqiao_core::protocol::{CodecPreference, VideoCodec};
@@ -861,8 +1004,11 @@ pub(crate) fn run_session(
         if matches!(
             codec_choice,
             CodecPreference::Automatic | CodecPreference::Av1
-        ) && av1_for(codec_choice)
-        {
+        ) && (if codec_choice == CodecPreference::Automatic {
+            av1_on_gpu
+        } else {
+            can_decode_av1
+        }) {
             codecs.push(VideoCodec::Av1);
         }
         if matches!(
@@ -876,10 +1022,10 @@ pub(crate) fn run_session(
     };
     for spare in spare_codecs {
         let making = Instant::now();
-        match H264Decoder::with_codec(spare, device, context, DecoderChoice::from_env()) {
+        match open_decoder!(spare, DecoderChoice::from_env()) {
             Ok(made) => {
                 lines.push(format!(
-                    "decoder for {} ready: {} (made in {} ms)",
+                    "decoder for {}: {} (setup requested in {} ms)",
                     spare.name(),
                     made.name(),
                     making.elapsed().as_millis()
@@ -891,7 +1037,6 @@ pub(crate) fn run_session(
     }
     // Frames of each codec: H.264, AV1, H.265.
     let mut frames_by_codec = [0u32; 3];
-    lines.extend(peer.candidates().iter().cloned());
     let end = options.seconds.map(|s| started + Duration::from_secs(s));
     let mut stats = Stats::default();
     let (mut connected_after, mut first_picture_after) = (None, None);
@@ -899,19 +1044,19 @@ pub(crate) fn run_session(
     // This PC's game controllers played there (pads.rs), once the agent says it takes them (Message::InputKinds).
     let mut pads: Option<crate::pads::PadThread> = None;
     // The clipboard both ways (text); the last text from the agent is neither set again nor sent back.
-    let clipboard = Clipboard::start()
-        .map_err(|error| lines.push(format!("clipboard: not shared ({error})")))
-        .ok();
+    let mut clipboard = if peer.viewing() {None} else {Clipboard::start()
+        .map_err(|error| lines.push(format!("clipboard: not shared ({error})"))).ok()};
     let (mut clipboard_in, mut clipboard_out) = (0u32, 0u32);
-    let mut clipboard_last_in: Option<String> = None;
     let mut clipboard_test_received = false;
     let mut clipboard_test_at: Option<Instant> = None;
     let mut picture_size = (0u32, 0u32);
+    #[cfg(windows)]
+    let mut drag_window = crate::win_drag::DragWindow::new(&window, window.raw_handle(), None);
     let mut held_keys: HashSet<(u16, bool)> = HashSet::new();
     // This PC's Caps Lock told to that PC (caps_lock.rs): what was told (shared with the screens' own windows), the
     // state here at each of the session window's events, and a window of this viewer coming to the front. Not for files
     // or a command line only, nor the input test: their keys do not go.
-    let mut tells_caps_lock = !side_only && !options.input_test;
+    let mut tells_caps_lock = !peer.viewing() && !side_only && !options.input_test;
     let caps_told = crate::caps_lock::CapsLockTold::default();
     let mut caps_here = crate::caps_lock::CapsLockHere::default();
     let mut caps_front = crate::caps_lock::FrontWatch::new();
@@ -922,9 +1067,10 @@ pub(crate) fn run_session(
     // --gamepad-test: the states sent, then each controller gone.
     let mut pad_step = 0usize;
     let mut next_pad_step: Option<Instant> = None;
-    let mut decoded: Vec<DecodedFrame> = Vec::new();
+    let mut decoded: Vec<Picture> = Vec::new();
     // Files both ways: dropped on the window, or from the agent into Downloads\Queqiao.
     let mut transfers = Transfers::new(downloads_folder(), true);
+    transfers.share_clipboard(!peer.viewing());
     // Clipboard images both ways, on their own stream.
     let (mut images, mut image_in) = (ImageSender::default(), ImageReceiver::default());
     let (mut images_received, mut images_sent, mut image_test_received) = (0u32, 0u32, false);
@@ -971,6 +1117,8 @@ pub(crate) fn run_session(
         (MENU_PORT_MAPPING, tr("Port mapping...")),
         (MENU_FULL_SCREEN, full_screen_label.as_str()),
         (MENU_ON_TOP, tr("Always on top")),
+        #[cfg(windows)]
+        (MENU_COMPATIBLE_FULLSCREEN, tr("Compatible full screen (SDR)")),
         (MENU_SEND_FILES, tr("Send files...")),
         (MENU_FIGURES, tr("Session figures")),
         (MENU_TRANSFERS, tr("Transfers...")),
@@ -985,17 +1133,22 @@ pub(crate) fn run_session(
     // next time).
     let mut microphone_wanted = saved.microphone == Some(true);
     // Windows shortcuts go to that PC while the window is in front (on unless turned off).
-    window.set_send_shortcuts(saved.shortcuts != Some(false));
+    let mut control_shortcuts = saved.shortcuts != Some(false);
+    window.set_send_shortcuts(!peer.viewing() && control_shortcuts);
     window.check_menu_item(MENU_SHORTCUTS, window.is_sending_shortcuts());
     let mut on_top = saved.on_top == Some(true);
     if on_top {
         window.set_always_on_top(true);
     }
     window.check_menu_item(MENU_ON_TOP, on_top);
+    #[cfg(windows)]
+    window.check_menu_item(MENU_COMPATIBLE_FULLSCREEN, compatible_fullscreen);
     // The picture fitted to the window, or at its own size, as it was left with this PC.
     if saved.actual_size == Some(true) {
         window.set_picture_scale(PictureScale::Actual);
     }
+    let mut control_scale = window.picture_scale();
+    if peer.viewing() {window.set_picture_scale(viewport.scale());}
     show_picture_scale(&window);
     // The boss key: registered with Windows (it works with the window hidden); hidden: the window and its sound.
     let register_boss = |window: &Window, keys: &hotkeys::Keys, lines: &mut Vec<String>| -> bool {
@@ -1108,6 +1261,8 @@ pub(crate) fn run_session(
         .chain([
             (MENU_CHROMA444, tr("4:4:4 colour (H.265)")),
             (MENU_TEN_BIT, tr("10-bit colour (H.265)")),
+            #[cfg(windows)]
+            (MENU_HDR, tr("HDR streaming")),
         ])
         .collect();
     window.add_submenu(tr("Picture codec"), &codec_items);
@@ -1116,6 +1271,8 @@ pub(crate) fn run_session(
     }
     window.check_menu_item(MENU_CHROMA444, chroma444);
     window.check_menu_item(MENU_TEN_BIT, ten_bit);
+    #[cfg(windows)]
+    window.check_menu_item(MENU_HDR, hdr_requested);
     // That PC's pointer shape as this window's cursor (the last one, to show again when turned back on).
     let mut pointer_shape_on = saved.pointer_shape != Some(false);
     window.check_menu_item(MENU_POINTER_SHAPE, pointer_shape_on);
@@ -1141,16 +1298,6 @@ pub(crate) fn run_session(
     // Pointer moves at most one each 4 ms, the latest (pointer.rs); tests: a window dragged by input.
     let mut move_gate = crate::pointer::MoveGate::new();
     let mut drag_test = options.drag_test.map(crate::pointer::DragTest::new);
-    macro_rules! show_drawing {
-        () => {
-            crate::annotate::show(
-                &mut window,
-                &drawing,
-                last_pointer.as_ref().filter(|_| pointer_shape_on),
-                pointer_shape_on && pointer_hidden,
-            )
-        };
-    }
     // The game mouse's speed in percent, and the part of a count not sent yet (so slow loses nothing).
     let mut mouse_speed = saved
         .mouse_speed
@@ -1234,15 +1381,58 @@ pub(crate) fn run_session(
         scale: Some(super_kept.scale).filter(|scale| crate::control::SUPER_SCALES.contains(scale)),
         ..Default::default()
     };
-    // The kept Super Screen asked for (once, when that PC first told its screens).
-    let mut super_kept_asked = false;
+    // Ask only once, in the hello or when the first display modes arrive.
+    let mut super_kept_asked = restoring.is_some();
+    let mut switching = crate::screen_switch::ScreenSwitch::default();
+    if super_kept_asked {
+        switching.requested();
+    }
+    #[cfg(windows)]
+    let mut super_notice: Option<queqiao_display::ScreenNotice> = None;
     // The person's Super Screen choice kept for this PC.
     macro_rules! keep_super {
-        () => {
+        ($choice:expr) => {
             if let Some(device) = own_device.as_deref()
-                && let Err(error) = super_kept.save(device)
+                && let Err(error) = $choice.save(device)
             {
                 lines.push(format!("super screen: not kept: {error}"));
+            }
+        };
+    }
+    // Disarm automatic reapplication on disk before a request. A dropped session can then reconnect normally.
+    macro_rules! begin_super {
+        () => {{
+            switching.requested();
+            let off = SuperScreenChoice {
+                scale: super_kept.scale,
+                ..Default::default()
+            };
+            keep_super!(off);
+            super_kept_asked = true;
+        }};
+    }
+    macro_rules! finish_super {
+        ($result:expr) => {
+            match $result {
+                Some(crate::screen_switch::Outcome::Keep) => {
+                    keep_super!(super_kept);
+                }
+                Some(crate::screen_switch::Outcome::Failed(reason)) => {
+                    status.notice(&reason);
+                    lines.push(format!("Super Screen: {reason}"));
+                    #[cfg(windows)]
+                    {
+                        match queqiao_display::ScreenNotice::open(window.raw_handle(), &reason) {
+                            Ok(notice) => super_notice = Some(notice),
+                            Err(error) => lines.push(format!("Super Screen notice: {error}")),
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    std::thread::spawn(move || {
+                        queqiao_display::show_info(tr("Super Screen switch failed"), &reason)
+                    });
+                }
+                None => {}
             }
         };
     }
@@ -1270,14 +1460,14 @@ pub(crate) fn run_session(
                        display: Option<&crate::control::ThatResolution>,
                        super_screen: &crate::control::SuperScreen,
                        relay: &crate::control::RelayPanel| {
-        window.set_panel(crate::control::items(
-            screens,
-            display,
-            super_screen,
-            relay,
-            keys,
-            volume,
-        ));
+        let panel = if peer.viewing() {
+            watching::panel(screens, display, super_screen, watch_tools.get())
+        } else {
+            crate::control::items(screens, display, super_screen, relay, keys, volume)
+        };
+        window.set_panel(panel);
+        #[cfg(windows)]
+        window.rename_menu_item(MENU_HDR, tr(hdr_label.get()));
         show_relay_choice(window, relay);
         window.check_menu_item(MENU_SUPER_OFF, !super_screen.on);
         window.check_menu_item(
@@ -1379,7 +1569,7 @@ pub(crate) fn run_session(
                 .enumerate()
                 .map(|(index, (label, kind))| ScreenTab {
                     label,
-                    kind,
+                    kind: if peer.viewing() && kind==TabKind::Added {TabKind::Virtual} else {kind},
                     screen: index.min(255) as u8,
                 })
                 .filter(|tab| !away.contains(&tab.screen))
@@ -1388,12 +1578,12 @@ pub(crate) fn run_session(
                 .iter()
                 .position(|tab| tab.screen == current_screen)
                 .unwrap_or(0);
-            window.set_screen_tabs(agent, &tabs, current_tab, screen_list.can_add);
+            window.set_screen_tabs(agent, &tabs, current_tab, screen_list.can_add && !peer.viewing());
             window.set_detach(
                 stream_tracks as usize > away.len()
                     && tabs.len() >= 2
                     && !super_state.on
-                    && !side_only,
+                    && !side_only && !peer.viewing(),
             );
         }};
     }
@@ -1502,11 +1692,9 @@ pub(crate) fn run_session(
                         options.screen_tabs_test.clone(),
                         caps_told.clone(),
                     ));
-                    // Its bar's microphone button as the session window's.
                     if let Some(new) = detached.last_mut() {
-                        let (label, look) =
-                            microphone_look(microphone.is_some(), &microphone_listening);
-                        new.set_button(MENU_MICROPHONE, label, look);
+                        new.set_button(MENU_MICROPHONE, tr("Microphone").into(), switch_look(microphone.is_some()));
+                        new.set_button(MENU_SUPER_BUTTON, tr("Super Screen").into(), switch_look(super_state.on));
                     }
                     pointer_to_windows!();
                     // The control center to it at once (to all of them again).
@@ -1594,6 +1782,7 @@ pub(crate) fn run_session(
     let mut terminals = TerminalWindows::default();
     // Port mapping (on the command lines' stream).
     let mut tunnels = queqiao_tunnel::Tunnels::new();
+    let mut mapping_ui = crate::port_mapping::MappingUi::default();
     // Tests (--tunnel-test): the page fetched through the mapping comes back here.
     let (tunnel_answer, tunnel_result) = std::sync::mpsc::channel::<String>();
     let mut tunnel_test_started = false;
@@ -1613,29 +1802,48 @@ pub(crate) fn run_session(
     match options.then {
         Some(Then::Terminal) => terminals.open_early(agent, lines),
         Some(Then::Files) => files_ui.open(&mut transfers, lines),
-        None => {}
+        Some(Then::PortMapping) => mapping_ui.open(agent),
+        Some(Then::Watch | Then::Restart | Then::ShutDown) | None => {}
     }
     if side_only {
-        lines.push("files or command line only: no desktop view, no pictures".into());
+        lines.push("device tools only: no desktop view, no pictures".into());
+    } else if peer.viewing() {
+        lines.push("viewing mode: on".into());
     }
     // Queqiao's bar at the top (tucked away when the pointer leaves it; in a window as in full screen, below the
     // window's title bar with the screens' tabs): the other PC's name with the delay's dot
-    // and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center (everything else, grouped)
+    // and the session's time, file transfer, Super Screen, full screen, the control center (everything else, grouped)
     // and End; the card of figures at the bottom right. The window's menu (Alt+Space) stays.
     use queqiao_display::{BAR_MORE, Figures, SessionOverlay};
     let mut overlay = SessionOverlay::new(window.hwnd(), agent, bar_buttons())
         .map_err(|e| lines.push(format!("overlay: {}", describe(e))))
         .ok();
-    // The bar's microphone button (on each window's bar) as the microphone is: off, on, or heard there.
-    macro_rules! show_microphone {
+    macro_rules! show_drawing {
         () => {{
-            let (label, look) = microphone_look(microphone.is_some(), &microphone_listening);
+            crate::annotate::show(
+                &mut window, &drawing,
+                last_pointer.as_ref().filter(|_| !peer.viewing() && pointer_shape_on),
+                !peer.viewing() && pointer_shape_on && pointer_hidden,
+            );
+            if peer.viewing() {
+                viewport.end_drag();
+                if let Some(bar) = overlay.as_mut() {
+                    bar.set_viewing(Some(watch_tools.get()), watching::buttons(drawing.is_on()));
+                }
+            }
+        }};
+    }
+    // All the bars show the same switch state, including detached screen windows.
+    macro_rules! show_switch {
+        ($id:expr, $name:literal, $on:expr) => {{
+            let label = tr($name);
+            let look = switch_look($on);
             #[cfg(any(windows, target_os = "linux"))]
             for one in detached.iter_mut() {
-                one.set_button(MENU_MICROPHONE, label.clone(), look);
+                one.set_button($id, label.to_owned(), look);
             }
             if let Some(overlay) = overlay.as_mut() {
-                overlay.set_button(MENU_MICROPHONE, &label, look);
+                overlay.set_button($id, label, look);
             }
         }};
     }
@@ -1654,8 +1862,9 @@ pub(crate) fn run_session(
         let card = saved.figures != Some(false);
         overlay.set_card(card);
         window.check_menu_item(MENU_FIGURES, card);
-        // The bar where the person dragged it last (a user's report, 2026-12-07: it covered text there).
-        overlay.set_bar_place(saved.bar);
+        if peer.viewing() {
+            overlay.set_viewing(Some(true),watching::buttons(false));
+        }
     }
     if options.figures
         && let Some(overlay) = overlay.as_mut()
@@ -1671,14 +1880,137 @@ pub(crate) fn run_session(
     let mut course_at = (Instant::now(), 0usize, 0u32, 0u32);
     // After a loss: the last good picture kept until a keyframe comes.
     let mut held_after_loss = false;
-    // When a picture was last shown (one is shown at least every 100 ms while the viewer is behind).
-    let mut last_presented = Instant::now();
+    let mut packet_stall_since: Option<Instant> = None;
+    let mut wait_for_decode_keyframe = false;
+    let mut video_cutoff = None;
+    let mut protection = VideoProtection::default();
+    let mut decode_pending: Option<PendingDecode> = None;
+    let mut waiting_video = std::collections::VecDeque::new();
+    macro_rules! limit_video {
+        () => {{
+            let now = Instant::now();
+            if let Some(fps) = protection.overrun(now, fps_to_ask(fps_cap, local_hz))
+            {
+                peer.send_data(Message::Command(Command::Picture { fps, quality }).encode());
+                watchdog.note(&format!("limiting incoming video to {fps} fps while decoding falls behind"));
+            }
+        }};
+    }
+    macro_rules! catch_up_video {
+        () => {{
+            let now = Instant::now();
+            if video_cutoff.is_none() {
+                video_cutoff = Some(now);
+                waiting_video.clear();
+                replay.clear();
+                replaying = 0;
+                held_after_loss = false;
+                recovery.keyframe();
+                wait_for_decode_keyframe = true;
+                peer.request_keyframe();
+                watchdog.note("discarding a video backlog; waiting for a fresh keyframe");
+            }
+            limit_video!();
+        }};
+    }
+    let mut awaiting_fallback_picture = false;
+    let mut software_h264 = false;
+    #[cfg(feature = "test-switches")]
+    let mut fail_one_delta = queqiao_core::forced("decode_fail").as_deref() == Some("delta_once");
+    macro_rules! switch_from {
+        ($codec:expr, $why:expr) => {{
+            let failed = $codec;
+            let why = $why;
+            if rejected.reject(failed) {
+                lines.push(format!(
+                    "{} decoder refused the stream ({why}); renegotiating video",
+                    failed.name()
+                ));
+                peer.send_data(Message::Command(codec_command!(recovery.told())).encode());
+                peer.request_keyframe();
+                awaiting_fallback_picture = true;
+                wait_for_decode_keyframe = true;
+                held_after_loss = false;
+                recovery.keyframe();
+                replay.clear();
+                replaying = 0;
+            }
+        }};
+    }
     // Tests (--frame-times): a line for each picture shown, its time stamp and when (µs since 1970).
     let mut frame_times = options
         .frame_times
         .as_ref()
         .and_then(|path| std::fs::File::create(path).ok())
         .map(std::io::BufWriter::new);
+    macro_rules! record_presented {
+        ($time:expr, $received:expr, $finished:expr, $elapsed:expr) => {{
+            let finished = $finished;
+            let time = $time;
+            stats.show_ms.push($elapsed.as_secs_f64() * 1e3);
+            stats.shown += 1;
+            #[cfg(windows)]
+            if first_picture_after.is_none()
+                && let Some(launched) = opened_at
+            {
+                window.set_connecting(false);
+                lines.push(format!(
+                    "viewer startup: first picture after {} ms",
+                    finished.saturating_duration_since(launched).as_millis()
+                ));
+            }
+            first_picture_after.get_or_insert(finished.duration_since(started));
+            if let Some(file) = frame_times.as_mut() {
+                use std::io::Write;
+                let timestamp = queqiao_core::unix_micros()
+                    .saturating_sub(finished.elapsed().as_micros() as i64);
+                let _ = writeln!(file, "{time} {timestamp}");
+            }
+            let viewer_ms = finished.saturating_duration_since($received).as_secs_f64() * 1e3;
+            if stats.viewer_ms.len() < MAX_SAMPLES {
+                stats.viewer_ms.insert(time, viewer_ms);
+            }
+        }};
+    }
+    macro_rules! decoder_ready {
+        () => {{
+            if decoder.is_open() {
+                let takes = !recovery_off && queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec);
+                if let Some(tell) = recovery.decoder_takes(decoder_codec, takes) {
+                    lines.push(format!("recovery frames: {} changed support for {}", decoder.name(), decoder_codec.name()));
+                    peer.send_data(tell.encode());
+                }
+            } else {
+                recovery.awaiting_decoder(decoder_codec);
+            }
+            peer.picture_recovers(recovery.on());
+        }};
+    }
+    macro_rules! use_software_h264 {
+        ($error:expr) => {{
+            decoder = open_decoder!(VideoCodec::H264, DecoderChoice::Software)
+                .map_err(|error| format!("H.264 decode: {}; software decoder: {}", $error, describe(error)))?;
+            software_h264 = true;
+            if let Some(tell) = recovery.decoder_takes(VideoCodec::H264, false) {
+                peer.send_data(tell.encode());
+            }
+            peer.picture_recovers(false);
+            lines.push(format!("H.264 decoder failed ({}); using software", $error));
+            wait_for_decode_keyframe = true;
+            peer.request_keyframe();
+        }};
+    }
+    #[cfg(windows)]
+    macro_rules! refuse_hdr {
+        ($reason:expr) => {{
+            hdr_refused = true;
+            hdr_presented = false;
+            presenter.clear();
+            lines.push($reason);
+            peer.send_data(Message::Command(codec_command!(recovery.told())).encode());
+            peer.request_keyframe();
+        }};
+    }
     // Tests: pictures after a loss and after a keyframe (taken, and when due).
     let mut moment_pictures = (0u32, 0u32);
     let mut due_pictures: Vec<(Instant, String)> = Vec::new();
@@ -1705,6 +2037,10 @@ pub(crate) fn run_session(
                 max_bitrate: Some(custom_kbit),
                 chroma444: Some(chroma444),
                 ten_bit: Some(ten_bit),
+                #[cfg(windows)]
+                hdr: Some(hdr_requested),
+                #[cfg(windows)]
+                compatible_fullscreen: fullscreen_preference,
                 resolution: Some(resolution),
                 sound: Some(sound_on),
                 volume: Some(volume),
@@ -1713,17 +2049,16 @@ pub(crate) fn run_session(
                 lock_after: Some(lock_after),
                 opacity: Some(window.opacity()),
                 on_top: Some(on_top),
-                actual_size: Some(window.picture_scale() == PictureScale::Actual),
+                actual_size: Some((if peer.viewing(){control_scale}else{window.picture_scale()}) == PictureScale::Actual),
                 pointer_shape: Some(pointer_shape_on),
                 mouse_speed: Some(mouse_speed),
-                shortcuts: Some(window.is_sending_shortcuts()),
+                shortcuts: Some(if peer.viewing(){control_shortcuts}else{window.is_sending_shortcuts()}),
                 figures: overlay.as_ref().map(|overlay| overlay.card_shown()),
                 privacy: Some(privacy_on),
                 microphone: Some(microphone_wanted),
                 microphone_default: Some(microphone_as_default),
                 screen: screen_wanted,
                 pen: Some(drawing.pen()),
-                bar: overlay.as_ref().and_then(|overlay| overlay.bar_place()),
                 ..Default::default()
             };
             now.set_quality(quality);
@@ -1800,6 +2135,14 @@ pub(crate) fn run_session(
     }
 
     'session: loop {
+        #[cfg(windows)]
+        if super_notice
+            .as_ref()
+            .is_some_and(|notice| notice.dismissed())
+        {
+            super_notice = None;
+        }
+        finish_super!(switching.expired(Instant::now()));
         watchdog.step("the loop's own work", 0);
         if remember && choices_checked.elapsed() >= Duration::from_secs(1) {
             choices_checked = Instant::now();
@@ -2030,6 +2373,13 @@ pub(crate) fn run_session(
             };
             // The decoder's own word (NVDEC's name has no "D3D11" in it: the card said "CPU" for it, 2026-11-27).
             let place = if decoder.is_hardware() { "GPU" } else { "CPU" };
+            let decoding = format!("{codec} · {place}");
+            #[cfg(windows)]
+            let decoding = if hdr_requested || hdr_presented {
+                format!("{decoding} · {}", if hdr_presented { "HDR" } else { "SDR" })
+            } else {
+                decoding
+            };
             let figures = Figures {
                 relayed: status.relayed,
                 transport: status.transport,
@@ -2047,7 +2397,7 @@ pub(crate) fn run_session(
                     }
                     None => codec.to_string(),
                 },
-                decoding: format!("{codec} · {place}"),
+                decoding,
                 picture: picture_size,
                 elapsed: started.elapsed(),
                 delays: stats.rtt_ms.iter().rev().take(40).rev().copied().collect(),
@@ -2084,65 +2434,138 @@ pub(crate) fn run_session(
             break;
         }
         let pump_start = Instant::now();
+        // Handle the mapping window's Tab/Enter/Esc before the session pumps this thread's messages.
+        mapping_ui.poll(&mut tunnels);
         let open = window.pump();
         stats.pump_ms.push(pump_start.elapsed().as_secs_f64() * 1e3);
-        // On a screen another GPU shows: drawn there from now on (gpu_follow.rs).
+        if let Some(Ok(info)) = decoder.opened() {
+            decoder.update(info);
+            lines.push(format!("decoder ready: {}", decoder.name()));
+            decoder_ready!();
+        }
         #[cfg(windows)]
         {
-            let (device_now, context_now) = own_gpu
-                .as_ref()
-                .map_or((device, context), |(device, context)| (device, context));
-            match gpu_follow.step(
-                &window,
-                &mut presenter,
-                device_now,
-                context_now,
-                decoder_codec,
-            )? {
+            let compatible = crate::gpu_follow::compatible_fullscreen(
+                fullscreen_preference, &presentation_adapter, super_state.on, hdr_requested,
+            );
+            if compatible != compatible_fullscreen {
+                compatible_fullscreen = compatible;
+                window.check_menu_item(MENU_COMPATIBLE_FULLSCREEN, compatible);
+            }
+            if !super_state.on || !window.is_full_screen() {
+                reported_super_geometry = None;
+            }
+            match gpu_follow.step(&window, &mut presenter, own_gpu.as_ref().unwrap_or(device), decoder_codec, compatible_fullscreen)? {
                 Some(crate::gpu_follow::Change::Moved {
-                    device: new_device,
-                    context: new_context,
-                    decoder: new_decoder,
-                    line,
+                    device: new_device, decoder: new_decoder, codec, hevc_caps: caps, line,
                 }) => {
-                    // What the device before made goes with it; the next picture is decoded there from a keyframe.
-                    last_shown = None;
+                    decode_pending = None;
                     decoded.clear();
+                    waiting_video.clear();
+                    replay.clear();
+                    replaying = 0;
+                    recovery.keyframe();
+                    held_after_loss = false;
                     spare_decoders.clear();
-                    decoder = new_decoder;
-                    own_gpu = Some((new_device, new_context));
+                    presentation_adapter = crate::platform::adapter_name(&new_device);
+                    reported_super_geometry = None;
+                    own_gpu = Some(new_device);
+                    decoder = if codec == decoder_codec {
+                        new_decoder
+                    } else {
+                        open_decoder!(decoder_codec, DecoderChoice::from_env()).map_err(describe)?
+                    };
+                    software_h264 = false;
+                    hevc_caps = caps;
+                    hdr_refused = false;
+                    hdr_presented = false;
+                    hdr_output = presenter.hdr_output();
+                    decoder_ready!();
+                    peer.send_data(Message::Command(codec_command!(recovery.told())).encode());
                     gpu_waits_keyframe = true;
                     shown_placement = None;
                     peer.request_keyframe();
                     lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
-                    if let Some(tell) = recovery.decoder_takes(
-                        decoder_codec,
-                        !recovery_off
-                            && queqiao_codec::takes_recovery_frames(decoder.name(), decoder_codec),
-                    ) {
-                        peer.send_data(tell.encode());
-                    }
-                    peer.picture_recovers(recovery.on());
                 }
                 Some(crate::gpu_follow::Change::Stayed(line)) => {
-                    shown_placement = None;
+                    reported_super_geometry = None;
                     lines.push(format!("{} ms: {line}", started.elapsed().as_millis()));
                 }
                 None => {}
             }
+            let on = presenter.hdr_output();
+            if on != hdr_output {
+                hdr_output = on;
+                hdr_refused = false;
+                if hdr_requested {
+                    peer.send_data(Message::Command(codec_command!(recovery.told())).encode());
+                }
+            }
         }
-        // The last picture again where the window lost it (Linux and macOS), or where it is to be placed otherwise now
-        // (scrolled, resized, fitted or at its own size): the remote screen may send no new one.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let lost = window.needs_repaint();
+        {
+            let (reports, skipped) = presenter.reports();
+            let shown = reports.iter().filter(|r| matches!(r, Report::Shown(s) if s.stamp.is_some())).count();
+            if protection.presentation_drops(shown, skipped as usize) {
+                limit_video!();
+            }
+            for report in reports {
+                match report {
+                    Report::Shown(shown) => {
+                        #[cfg(any(windows, target_os = "macos"))]
+                        {
+                            shown_placement = Some(shown.placement);
+                            #[cfg(windows)]
+                            drag_window.shown(shown.placement);
+                        }
+                        #[cfg(windows)]
+                        {
+                            hdr_presented = shown.hdr && hdr_requested && !hdr_refused;
+                            if super_state.on && window.is_full_screen() {
+                                let geometry = (shown.placement.picture, shown.placement.area, shown.hdr);
+                                if reported_super_geometry != Some(geometry) {
+                                    reported_super_geometry = Some(geometry);
+                                    let ((w, h), (out_w, out_h), _) = geometry;
+                                    lines.push(format!("{} ms: fullscreen Super Screen: {w}x{h} to {out_w}x{out_h}, {}, {}", started.elapsed().as_millis(), decoder.name(), presenter.description()));
+                                }
+                            }
+                        }
+                        if let Some((time, received)) = shown.stamp {
+                            finish_super!(switching.presented(time));
+                            record_presented!(time, received, shown.finished, shown.elapsed);
+                        }
+                    }
+                    #[cfg(windows)]
+                    Report::Failed { hdr: true, error } if !hdr_refused => {
+                        refuse_hdr!(format!("HDR presentation fell back to SDR: {error}"));
+                    }
+                    #[cfg(windows)]
+                    Report::Failed { hdr: true, .. } => {}
+                    Report::Failed { error, .. } if open => return Err(format!("show: {error}")),
+                    Report::Failed { .. } => {}
+                }
+            }
+            presenter.redraw(&window);
+        }
         #[cfg(windows)]
-        let lost = false;
-        if let Some(picture) = &last_shown {
-            let size = (picture.width, picture.height);
-            let placement = window.placement(size);
-            if lost || shown_placement != Some(placement) {
-                let _ = presenter.show(&picture.texture, size, &window);
-                shown_placement = Some(placement);
+        {
+            let label = if !hdr_requested {
+                "HDR streaming"
+            } else if !hdr_output {
+                "HDR streaming · viewing display in SDR"
+            } else if hdr_refused
+                || rejected.contains(VideoCodec::H265)
+                || hevc_caps & queqiao_core::protocol::hevc::MAIN10 == 0
+            {
+                "HDR streaming · decoder or output unavailable"
+            } else if hdr_presented {
+                "HDR streaming · HDR active"
+            } else {
+                "HDR streaming · receiving SDR"
+            };
+            if label != hdr_label.get() {
+                window.rename_menu_item(MENU_HDR, tr(label));
+                window.check_menu_item(MENU_HDR, hdr_requested);
+                hdr_label.set(label);
             }
         }
         for slow in window.take_slow_messages() {
@@ -2209,19 +2632,95 @@ pub(crate) fn run_session(
         // (window_claim.rs; the user, 2026-12-06: "each remote device can have at most one connection window open"):
         // Connect brings it to the front, and makes a files or command line only session the whole one (that PC
         // sends pictures again, a keyframe first); Send files and Command line open here.
+        macro_rules! viewing_mode {
+            ($on:expr) => {{
+                let on=$on;
+                if on!=peer.viewing() {
+                    if on {
+                        control_scale=window.picture_scale();
+                        control_shortcuts=window.is_sending_shortcuts();
+                        #[cfg(any(windows,target_os="linux"))]
+                        while !detached.is_empty(){merge!(0,"viewing mode",false);}
+                        if let Some(thread) = pads.take() {
+                            thread.stop();
+                        }
+                        for event in std::iter::once(WindowEvent::FocusLost).chain(pressed_buttons.drain().map(|button|WindowEvent::MouseButton{button,down:false})) {
+                            #[cfg(windows)]
+                            drag_window.route(&event);
+                            for m in translate(event,&window.placement(picture_size),&mut held_keys){peer.send_data(m.encode());}
+                        }
+                        move_gate=crate::pointer::MoveGate::new();
+                        if microphone.take().is_some() {
+                            peer.send_data(Message::Command(Command::Microphone(false)).encode());
+                            microphone_listening.clear();
+                            microphone_told.clear();
+                        }
+                        window.check_menu_item(MENU_MICROPHONE,false);
+                        window.set_game_mouse(false);
+                        window.check_menu_item(MENU_GAME_MOUSE,false);
+                        clipboard = None;
+                        images = ImageSender::default();
+                        image_in = ImageReceiver::default();
+                        last_image_in = None;
+                        clip_files.clear();
+                        viewport=watching::Viewport::default();
+                    }
+                    for m in drawing.stop(){peer.send_data(m.encode());}
+                    peer.set_viewing(on);
+                    transfers.share_clipboard(!on);
+                    if !on {
+                        clipboard=Clipboard::start().ok();
+                        if pad_count>0 && !options.gamepad_test {pads=crate::pads::PadThread::start(peer.track_sender(),pad_count);}
+                    }
+                    tells_caps_lock=!on && !options.input_test;
+                    window.set_send_shortcuts(!on && control_shortcuts);
+                    window.set_picture_scale(if on {viewport.scale()} else {control_scale});
+                    watch_tools.set(true);
+                    if !on && let Some(bar) = overlay.as_mut() {
+                        bar.set_viewing(None, bar_buttons());
+                    }
+                    show_drawing!();
+                    show_picture_scale(&window);
+                    window.check_menu_item(MENU_SHORTCUTS, window.is_sending_shortcuts());
+                    show_switch!(MENU_SUPER_BUTTON,"Super Screen",super_state.on);
+                    show_switch!(MENU_MICROPHONE,"Microphone",microphone.is_some());
+                    show_screens!();
+                    lines.push(format!("viewing mode: {}",if on {"on"} else {"off"}));
+                }
+            }}
+        }
         for ask in crate::window_claim::asks() {
             match ask {
+                crate::window_claim::Ask::Restart | crate::window_claim::Ask::ShutDown => {
+                    if side_only {
+                        side_only = false;
+                        peer.send_data(Message::Command(Command::Pause(false)).encode());
+                    }
+                    window.come_forward();
+                    if peer.viewing() {
+                        queqiao_display::show_info(tr("Device tools"),tr("Switch to control mode to use power actions."));
+                    } else {
+                        pending_power = Some(if ask == crate::window_claim::Ask::Restart { MENU_RESTART } else { MENU_SHUT_DOWN });
+                    }
+                }
+                crate::window_claim::Ask::Watch => {
+                    if side_only {side_only=false;peer.send_data(Message::Command(Command::Pause(false)).encode());}
+                    viewing_mode!(true);
+                    if boss_hidden {later_events.push(WindowEvent::Hotkey(BOSS_HOTKEY));}
+                    window.come_forward();
+                }
                 crate::window_claim::Ask::Front if side_only => {
                     side_only = false;
                     tells_caps_lock = !options.input_test;
                     peer.send_data(Message::Command(Command::Pause(false)).encode());
                     window.come_forward();
                     lines.push(
-                        "Connect clicked for this device: the files or command line only session shows its desktop now"
+                        "Connect clicked for this device: the device tools session shows its desktop now"
                             .into(),
                     );
                 }
                 crate::window_claim::Ask::Front => {
+                    viewing_mode!(false);
                     // Hidden by the boss key: shown again with its sound, as by the key.
                     if boss_hidden {
                         later_events.push(WindowEvent::Hotkey(BOSS_HOTKEY));
@@ -2243,7 +2742,11 @@ pub(crate) fn run_session(
                         terminals.open_early(agent, lines);
                     }
                 }
+                crate::window_claim::Ask::PortMapping => mapping_ui.open(agent),
             }
+        }
+        if channel_open && let Some(id) = pending_power.take() {
+            test_events.push(WindowEvent::Menu(id));
         }
         let events = window.take_events();
         // Caps Lock here at each of them, read only when a key goes down among them.
@@ -2254,7 +2757,18 @@ pub(crate) fn run_session(
             let caps_lock_here = caps_here.at(&event);
             // The title bar's tabs (Windows): a tab is that screen's menu item, "+" the control center's "Add a
             // virtual screen"; a tab's close button takes that added screen away.
+            let mut fit_viewport = None;
+            let event = if peer.viewing() {
+                viewport.shortcut(&event, &keys).map(WindowEvent::Menu).unwrap_or(event)
+            } else {
+                event
+            };
+            if peer.viewing() && matches!(event,WindowEvent::Screen(ScreenAction::Add|ScreenAction::Detach{..}|ScreenAction::Remove(_))) {continue;}
             let event = match event {
+                WindowEvent::ScreenMenu { id, size, dpi } => {
+                    fit_viewport = Some((size, dpi));
+                    WindowEvent::Menu(id)
+                }
                 WindowEvent::Screen(ScreenAction::Show(index)) => {
                     WindowEvent::Menu(MENU_SCREENS + 16 * u16::from(index))
                 }
@@ -2291,30 +2805,50 @@ pub(crate) fn run_session(
                 continue;
             }
             if let WindowEvent::Menu(id) = event {
+                if id==watching::MODE {viewing_mode!(!peer.viewing());continue;}
+                if peer.viewing() {
+                    if !watching::outside_panel(id) && !window.panel_offers(id) {
+                        continue;
+                    }
+                    match id {
+                        watching::TOOLS => {
+                            watch_tools.set(!watch_tools.get());
+                            if let Some(bar)=overlay.as_mut(){bar.set_viewing(Some(watch_tools.get()),watching::buttons(drawing.is_on()));}
+                            show_screens!();
+                            continue;
+                        }
+                        watching::IN | watching::OUT => {
+                            viewport.zoom(id == watching::IN);
+                            window.set_picture_scale(viewport.scale());
+                            continue;
+                        }
+                        watching::HAND => {
+                            for m in drawing.stop(){peer.send_data(m.encode());}
+                            show_drawing!();
+                            continue;
+                        }
+                        _=>{}
+                    }
+                }
+                let id = if id == MENU_SUPER_BUTTON {
+                    let on = if switching.settled() {
+                        super_state.on
+                    } else {
+                        super_kept.size().is_some()
+                    };
+                    if on { MENU_SUPER_OFF } else { MENU_SUPER_FIT }
+                } else { id };
                 let command = match id {
                     MENU_CTRL_ALT_DEL => Some(Command::CtrlAltDel),
                     MENU_LOCK => Some(Command::Lock),
                     MENU_RESTART_QUEQIAO => Some(Command::RestartQueqiao),
                     id if MENU_FPS.iter().any(|(item, _, _)| *item == id) => {
-                        let refresh_before = super_refresh(fps_cap, local_hz);
+                        let previous = fps_to_ask(fps_cap, local_hz);
                         fps_cap = MENU_FPS.iter().find(|(item, _, _)| *item == id).map_or(60, |(_, fps, _)| *fps);
+                        let requested = fps_to_ask(fps_cap, local_hz);
+                        let fps = protection.select(Instant::now(), previous, requested);
                         show_picture_choice(&window, fps_cap, quality);
-                        let picture = Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality };
-                        // A Super Screen on refreshes at the frame rate chosen: made again at the new rate, after the
-                        // picture's new rate (which the new screen then gives).
-                        let refresh = super_refresh(fps_cap, local_hz);
-                        if super_state.on && refresh != refresh_before {
-                            peer.send_data(Message::Command(picture).encode());
-                            lines.push(format!("sent command: {picture:?}"));
-                            Some(Command::SuperScreen {
-                                width: super_state.size.0,
-                                height: super_state.size.1,
-                                refresh,
-                                scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
-                            })
-                        } else {
-                            Some(picture)
-                        }
+                        Some(Command::Picture { fps, quality })
                     }
                     id if MENU_QUALITY.iter().any(|(item, _, _)| *item == id) => {
                         quality = MENU_QUALITY
@@ -2322,7 +2856,7 @@ pub(crate) fn run_session(
                             .find(|(item, _, _)| *item == id)
                             .map_or(Quality::Balanced, |(_, level, _)| *level);
                         show_picture_choice(&window, fps_cap, quality);
-                        Some(Command::Picture { fps: fps_to_ask(fps_cap, local_hz), quality })
+                        Some(Command::Picture { fps: protection.cap().unwrap_or_else(|| fps_to_ask(fps_cap, local_hz)), quality })
                     }
                     id if id >= MENU_SCREENS && id < MENU_SCREENS + 16 * u16::from(screen_count) => {
                         let index = ((id - MENU_SCREENS) / 16) as u8;
@@ -2356,22 +2890,20 @@ pub(crate) fn run_session(
                     }
                     MENU_SUPER_OFF => {
                         super_kept.set_size(None);
-                        keep_super!();
                         Some(Command::SuperScreen { width: 0, height: 0, refresh: 0, scale: 0 })
                     }
                     MENU_SUPER_FIT => {
-                        let (width, height) = super_fit(window.client_size());
-                        let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
+                        let (size, dpi) = fit_viewport.unwrap_or_else(|| (window.client_size(), window.dpi()));
+                        let (width, height) = super_fit(size);
+                        let scale = super_state.scale_for((width, height), size, dpi);
                         super_kept.set_fit((width, height));
-                        keep_super!();
-                        Some(Command::SuperScreen { width, height, refresh: super_refresh(fps_cap, local_hz), scale })
+                        Some(Command::SuperScreen { width, height, refresh: SUPER_REFRESH, scale })
                     }
                     id if (MENU_SUPER_SIZES..MENU_SUPER_SIZES + 16 * crate::control::SUPER_SIZES.len() as u16).contains(&id) => {
                         let (width, height) = crate::control::SUPER_SIZES[usize::from((id - MENU_SUPER_SIZES) / 16)];
                         let scale = super_state.scale_for((width, height), window.client_size(), window.dpi());
                         super_kept.set_size(Some((width, height)));
-                        keep_super!();
-                        Some(Command::SuperScreen { width, height, refresh: super_refresh(fps_cap, local_hz), scale })
+                        Some(Command::SuperScreen { width, height, refresh: SUPER_REFRESH, scale })
                     }
                     // The scale: remembered for the next Super Screen, and changed at once on the one that is on (only
                     // the scale; the virtual screen stays).
@@ -2381,7 +2913,7 @@ pub(crate) fn run_session(
                         super_state.scale = (id != MENU_SUPER_SCALE_AUTO)
                             .then(|| crate::control::SUPER_SCALES[usize::from((id - MENU_SUPER_SCALES) / 16)]);
                         super_kept.scale = super_state.scale.unwrap_or(0);
-                        keep_super!();
+                        if !super_state.on && super_kept.size().is_none() { keep_super!(super_kept); }
                         window.check_menu_item(MENU_SUPER_SCALE_AUTO, super_state.scale.is_none());
                         for (index, scale) in crate::control::SUPER_SCALES.iter().enumerate() {
                             window.check_menu_item(MENU_SUPER_SCALES + 16 * index as u16, super_state.scale == Some(*scale));
@@ -2389,7 +2921,7 @@ pub(crate) fn run_session(
                         super_state.on.then(|| Command::SuperScreen {
                             width: super_state.size.0,
                             height: super_state.size.1,
-                            refresh: super_refresh(fps_cap, local_hz),
+                            refresh: SUPER_REFRESH,
                             scale: super_state.scale_for(super_state.size, window.client_size(), window.dpi()),
                         })
                     }
@@ -2424,7 +2956,7 @@ pub(crate) fn run_session(
                         None
                     }
                     MENU_PORT_MAPPING => {
-                        port_mapping_menu(|items| popup_menu(window.hwnd(), items), &mut tunnels, lines);
+                        mapping_ui.open(agent);
                         None
                     }
                     // The Network group (the user, 2026-11-29): the relay switch, the relay server.
@@ -2432,9 +2964,9 @@ pub(crate) fn run_session(
                         let mut choice = relay_panel.choice.clone();
                         choice.always = !choice.always;
                         let said = if choice.always {
-                            tr("Always through a relay server: on.")
+                            tr("Relay-only mode is on.")
                         } else {
-                            tr("Always through a relay server: off.")
+                            tr("Relay-only mode is off.")
                         };
                         change_relay!(choice, said);
                         None
@@ -2568,7 +3100,7 @@ pub(crate) fn run_session(
                                 }
                             }
                         };
-                        show_microphone!();
+                        show_switch!(MENU_MICROPHONE, "Microphone", microphone.is_some());
                         command
                     }
                     MENU_MICROPHONE_DEFAULT => {
@@ -2595,14 +3127,16 @@ pub(crate) fn run_session(
                         for (item, choice, _) in MENU_CODEC {
                             window.check_menu_item(item, choice == codec_choice);
                         }
-                        Some(Command::VideoCodec {
-                            prefer: codec_choice,
-                            can_decode_av1: av1_for(codec_choice),
-                            can_decode_hevc: hevc_caps,
-                            chroma444,
-                            ten_bit,
-                            recovery: recovery.told(),
-                        })
+                        Some(codec_command!(recovery.told()))
+                    }
+                    #[cfg(windows)]
+                    MENU_HDR => {
+                        hdr_requested = !hdr_requested;
+                        presenter.check_hdr();
+                        hdr_output = presenter.hdr_output();
+                        hdr_refused = false;
+                        window.check_menu_item(MENU_HDR, hdr_requested);
+                        Some(codec_command!(recovery.told()))
                     }
                     MENU_CHROMA444 | MENU_TEN_BIT => {
                         if id == MENU_CHROMA444 {
@@ -2612,14 +3146,7 @@ pub(crate) fn run_session(
                         }
                         window.check_menu_item(MENU_CHROMA444, chroma444);
                         window.check_menu_item(MENU_TEN_BIT, ten_bit);
-                        Some(Command::VideoCodec {
-                            prefer: codec_choice,
-                            can_decode_av1: av1_for(codec_choice),
-                            can_decode_hevc: hevc_caps,
-                            chroma444,
-                            ten_bit,
-                            recovery: recovery.told(),
-                        })
+                        Some(codec_command!(recovery.told()))
                     }
                     id if MENU_MOUSE_SPEED.iter().any(|(item, _, _)| *item == id) => {
                         mouse_speed = MENU_MOUSE_SPEED.iter().find(|(item, _, _)| *item == id).map_or(100, |(_, speed, _)| *speed);
@@ -2661,6 +3188,13 @@ pub(crate) fn run_session(
                             build_panel(&window, &screen_list, &keys, volume, that_resolution.as_ref(), &super_state, &relay_panel);
                             lines.push("hotkeys changed".into());
                         }
+                        None
+                    }
+                    #[cfg(windows)]
+                    MENU_COMPATIBLE_FULLSCREEN => {
+                        compatible_fullscreen = !compatible_fullscreen;
+                        fullscreen_preference = Some(compatible_fullscreen);
+                        window.check_menu_item(MENU_COMPATIBLE_FULLSCREEN, compatible_fullscreen);
                         None
                     }
                     MENU_ON_TOP => {
@@ -2709,20 +3243,23 @@ pub(crate) fn run_session(
                         window.check_menu_item(MENU_SOUND, sound_on);
                         Some(if sound_on { Command::SoundOn } else { Command::SoundOff })
                     }
-                    MENU_RESTART
-                        if window.confirm(
-                            "Queqiao",
-                            &format!("Restart {agent}? Programs there may ask to save their work; unsaved work can be lost."),
-                        ) =>
-                    {
-                        Some(Command::Restart)
-                    }
+                    MENU_SHUT_DOWN | MENU_RESTART if {
+                        let question = if id == MENU_RESTART {
+                            "Restart {name}? Unsaved work may be lost."
+                        } else {
+                            "Shut down {name}? Unsaved work may be lost."
+                        };
+                        window.confirm(tr("Device tools"), &queqiao_core::text::trf(question, &[("name", agent)]))
+                    } => Some(if id==MENU_RESTART {Command::Restart} else {Command::ShutDown}),
                     _ => None,
                 };
                 if let Some(Command::MaxBitrate(kbit)) = command {
                     custom_kbit = kbit;
                 }
                 if let Some(command) = command {
+                    if matches!(command, Command::SuperScreen { .. }) {
+                        begin_super!();
+                    }
                     peer.send_data(Message::Command(command).encode());
                     lines.push(format!("sent command: {command:?}"));
                 }
@@ -2752,6 +3289,19 @@ pub(crate) fn run_session(
                     "boss key: window {}",
                     if boss_hidden { "hidden" } else { "shown" }
                 ));
+                continue;
+            }
+            if peer.viewing() {
+                let place=window.placement(picture_size);
+                if drawing.takes_events() {
+                    let outcome=drawing.event(&event,&place,Instant::now());
+                    for m in outcome.messages {peer.send_data(m.encode());}
+                    if outcome.ended {show_drawing!();}
+                } else {
+                    viewport.event(&event,place);
+                    let scale=viewport.scale();
+                    if window.picture_scale()!=scale {window.set_picture_scale(scale);}
+                }
                 continue;
             }
             // The full-screen key (Ctrl+Alt+F unless changed): full screen on or off. Every other key goes to that PC.
@@ -2856,7 +3406,18 @@ pub(crate) fn run_session(
             {
                 peer.send_data(message.encode());
             }
-            for message in translate(event, &window.placement(picture_size), &mut held_keys) {
+            if let WindowEvent::MouseButton{button,down}=event {
+                if down {pressed_buttons.insert(button);} else {pressed_buttons.remove(&button);}
+            }
+            #[cfg(windows)]
+            let routed = drag_window.route(&event);
+            #[cfg(not(windows))]
+            let routed: Option<Message> = None;
+            let messages = routed.map_or_else(
+                || translate(event, &window.placement(picture_size), &mut held_keys),
+                |motion| vec![motion],
+            );
+            for message in messages {
                 for message in move_gate.send(message, Instant::now()) {
                     peer.send_data(message.encode());
                     stats.inputs_sent += 1;
@@ -2886,6 +3447,9 @@ pub(crate) fn run_session(
             let mut back: Vec<(usize, String, bool)> = Vec::new();
             let mut hint = None;
             for (at, one) in detached.iter_mut().enumerate() {
+                if peer.take_track_video_overflow(one.track) != 0 {
+                    one.video_overflowed();
+                }
                 for asked in one.take() {
                     use crate::detached::FromWindow;
                     match asked {
@@ -2899,6 +3463,8 @@ pub(crate) fn run_session(
                         FromWindow::Merge => back.push((at, "its button".into(), true)),
                         FromWindow::Session(event) => later_events.push(event),
                         FromWindow::Failed(error) => back.push((at, error, false)),
+                        FromWindow::CodecFailed(codec, error) => switch_from!(codec, error),
+                        FromWindow::VideoOverrun => limit_video!(),
                         FromWindow::TestDone(ok) => {
                             detach_test = Some(ok);
                             back.push((at, "its test ended".into(), false));
@@ -3249,12 +3815,9 @@ pub(crate) fn run_session(
                 next_pad_step = Some(due + Duration::from_millis(500));
             }
         }
-        if channel_open {
+        if channel_open && !peer.viewing() {
             match clipboard.as_ref().and_then(Clipboard::changed) {
-                Some(ClipContent::Text(text))
-                    if clipboard_last_in.as_ref() != Some(&text)
-                        && text.len() <= MAX_CLIPBOARD_TEXT =>
-                {
+                Some(ClipContent::Text(text)) if text.len() <= MAX_CLIPBOARD_TEXT => {
                     peer.send_data(Message::ClipboardText(text).encode());
                     clipboard_out += 1;
                 }
@@ -3310,7 +3873,7 @@ pub(crate) fn run_session(
                 type_test = Some((Instant::now(), 0));
             }
             if let Some((began, step)) = type_test {
-                let press = |peer: &Peer, scancode: u16, shift: bool| {
+                let press = |peer: &watching::SessionPeer, scancode: u16, shift: bool| {
                     let mut keys = Vec::new();
                     if shift {
                         keys.push((0x2A, true));
@@ -3462,7 +4025,7 @@ pub(crate) fn run_session(
         let outcomes = transfers.outcomes();
         for outcome in &outcomes {
             if let Outcome::Received { batch, top, .. } = outcome
-                && *batch > 0
+                && *batch > 0 && !peer.viewing()
             {
                 let files = clip_files.entry(*batch).or_default();
                 if !files.contains(top) {
@@ -3482,16 +4045,18 @@ pub(crate) fn run_session(
         }
         report_files(outcomes, agent, lines, started.elapsed());
         for message in images.take(peer.room(Stream::Clipboard)) {
-            peer.send_stream(Stream::Clipboard, message);
+            if !peer.viewing(){peer.send_stream(Stream::Clipboard, message);}
         }
         terminals.poll(&peer, lines);
         // Files still on their way keep it until they are there.
         if side_only
+            && !mapping_ui.is_open()
+            && !tunnels.has_rules()
             && !files_ui.is_open()
             && !terminals.lines.values().any(|line| line.window.is_some())
             && !transfers.busy()
         {
-            closed = Some("the files and command line windows were closed".to_string());
+            closed = Some("all device tools were closed".to_string());
             break 'session;
         }
         for message in tunnels.poll(peer.room(Stream::Terminal)) {
@@ -3523,7 +4088,61 @@ pub(crate) fn run_session(
         restarter.step(&peer, signal, lines);
 
         watchdog.step("waiting for the network", 0);
-        let mut event = peer.wait_event(Duration::from_millis(2));
+        if peer.take_video_overflow() != 0 {
+            catch_up_video!();
+        }
+        let mut finished = None;
+        let mut event = None;
+        if let Some(pending) = decode_pending.as_ref() {
+            use std::sync::mpsc::TryRecvError;
+            match pending.result.try_recv() {
+                Ok(completed) => {
+                    let pending = decode_pending.take().expect("picture in flight");
+                    if let Some(info) = completed.decoder {
+                        decoder.update(info);
+                        decoder_ready!();
+                    }
+                    decoded = completed.pictures;
+                    let result = completed.result.map_err(describe);
+                    finished = Some((pending.keyframe, pending.retrying, completed.elapsed, completed.skipped_pictures, result));
+                    event = Some(pending.event);
+                }
+                Err(TryRecvError::Empty) if pending.started.elapsed() < DECODE_DEADLINE => {}
+                Err(_) => {
+                    decode_pending = None;
+                    waiting_video.clear();
+                    let error = "the decoder stopped responding";
+                    match decoder_codec {
+                        VideoCodec::H264 if !software_h264 && decoder.is_hardware()
+                            && DecoderChoice::from_env() == DecoderChoice::Auto =>
+                        {
+                            use_software_h264!(error);
+                            catch_up_video!();
+                        }
+                        VideoCodec::H264 => return Err(format!("H.264: {error}")),
+                        #[cfg(windows)]
+                        VideoCodec::H265 if hdr_stream && !hdr_refused => {
+                            refuse_hdr!("HDR decoder stopped responding; requesting SDR".to_owned());
+                            catch_up_video!();
+                        }
+                        _ => switch_from!(decoder_codec, error),
+                    }
+                }
+            }
+        }
+        macro_rules! next_queued_event {
+            () => {{
+                if decode_pending.is_none() {
+                    replay.pop_front().or_else(|| waiting_video.pop_front())
+                } else {
+                    None
+                }
+            }};
+        }
+        event = event
+            .or_else(|| next_queued_event!())
+            .or_else(|| peer.wait_event(Duration::from_millis(2)));
+        let batch = Instant::now();
         while let Some(current) = event.take() {
             watchdog.step(peer_step(&current), 0);
             match current {
@@ -3551,17 +4170,17 @@ pub(crate) fn run_session(
                     }
                     // That PC's screen darkened (its own keyboard and mouse off): not for files or a command line
                     // only, unless asked for.
-                    if privacy_on && (!side_only || options.privacy) {
+                    if !peer.viewing() && privacy_on && (!side_only || options.privacy) {
                         peer.send_data(Message::Command(Command::PrivacyOn).encode());
                     }
                     // Before the microphone: that PC makes it its default microphone unless told otherwise.
-                    if !microphone_as_default {
+                    if !peer.viewing() && !microphone_as_default {
                         peer.send_data(
                             Message::Command(Command::MicrophoneAsDefault(false)).encode(),
                         );
                     }
                     // This PC's microphone, as last left with that PC.
-                    if microphone_wanted && microphone.is_none() && !options.mic_test && !side_only
+                    if !peer.viewing() && microphone_wanted && microphone.is_none() && !options.mic_test && !side_only
                     {
                         match peer.audio_sender() {
                             Ok(sender) => {
@@ -3570,7 +4189,7 @@ pub(crate) fn run_session(
                                     Box::new(move |packet, time| sender.send(packet, time)),
                                 ));
                                 window.check_menu_item(MENU_MICROPHONE, true);
-                                show_microphone!();
+                                show_switch!(MENU_MICROPHONE, "Microphone", microphone.is_some());
                                 peer.send_data(
                                     Message::Command(Command::Microphone(true)).encode(),
                                 );
@@ -3582,7 +4201,7 @@ pub(crate) fn run_session(
                         }
                     }
                     // Tests: a test tone as this PC's microphone.
-                    if options.mic_test
+                    if !peer.viewing() && options.mic_test
                         && microphone.is_none()
                         && let Ok(sender) = peer.audio_sender()
                     {
@@ -3592,11 +4211,11 @@ pub(crate) fn run_session(
                         ));
                         peer.send_data(Message::Command(Command::Microphone(true)).encode());
                     }
-                    if speakers_muted {
+                    if !peer.viewing() && speakers_muted {
                         peer.send_data(Message::Command(Command::MuteSpeakers(true)).encode());
                     }
                     // The agent puts them back unless told otherwise (also when they are muted later on).
-                    if !restore_speakers {
+                    if !peer.viewing() && !restore_speakers {
                         peer.send_data(
                             Message::Command(Command::RestoreSpeakersAfter(false)).encode(),
                         );
@@ -3610,13 +4229,13 @@ pub(crate) fn run_session(
                     if custom_kbit > 0 {
                         peer.send_data(Message::Command(Command::MaxBitrate(custom_kbit)).encode());
                     }
-                    if lock_after {
+                    if !peer.viewing() && lock_after {
                         peer.send_data(Message::Command(Command::LockAfter(true)).encode());
                     }
                     if options.picture.is_some() || (fps_cap, quality) != (60, Quality::Balanced) {
                         peer.send_data(
                             Message::Command(Command::Picture {
-                                fps: fps_to_ask(fps_cap, local_hz),
+                                fps: protection.select(Instant::now(), 60, fps_to_ask(fps_cap, local_hz)),
                                 quality,
                             })
                             .encode(),
@@ -3634,6 +4253,7 @@ pub(crate) fn run_session(
                     report_files(transfers.opened(), agent, lines, started.elapsed())
                 }
                 PeerEvent::StreamOpen(Stream::Clipboard) => {}
+                PeerEvent::StreamData(Stream::Clipboard, _) if peer.viewing() => {}
                 PeerEvent::StreamData(Stream::Clipboard, bytes) => {
                     if let Some(result) = image_in.handle(&bytes) {
                         match result {
@@ -3653,6 +4273,7 @@ pub(crate) fn run_session(
                     }
                 }
                 PeerEvent::StreamOpen(Stream::Terminal) => {
+                    mapping_ui.set_ready(true);
                     if options.terminal_test {
                         terminals.open(&peer, agent, true, lines);
                     }
@@ -3682,14 +4303,17 @@ pub(crate) fn run_session(
                     time_90khz,
                     contiguous,
                     codec,
+                    received,
                     ..
                 } => {
                     #[cfg(any(windows, target_os = "linux"))]
-                    if let Some(one) = detached.iter_mut().find(|one| one.track == track) {
-                        one.frame(data, time_90khz, contiguous, codec);
+                    if !rejected.contains(codec)
+                        && let Some(one) = detached.iter_mut().find(|one| one.track == track)
+                    {
+                        one.frame(data, time_90khz, contiguous, codec, received);
                     }
                     #[cfg(not(any(windows, target_os = "linux")))]
-                    let _ = (track, data, time_90khz, contiguous, codec);
+                    let _ = (track, data, time_90khz, contiguous, codec, received);
                 }
                 PeerEvent::Video {
                     data,
@@ -3697,121 +4321,182 @@ pub(crate) fn run_session(
                     contiguous,
                     received,
                     codec,
-                } => {
-                    // Another codec (the agent switched): a decoder for it.
-                    if codec != decoder_codec {
-                        let ready = spare_decoders
-                            .iter()
-                            .position(|(spare, _)| *spare == codec)
-                            .map(|at| spare_decoders.swap_remove(at));
-                        let next = match ready {
-                            Some((_, made)) => made,
-                            None => {
-                                #[cfg(windows)]
-                                let (device, context) = own_gpu
-                                    .as_ref()
-                                    .map_or((device, context), |(device, context)| {
-                                        (device, context)
-                                    });
-                                H264Decoder::with_codec(
-                                    codec,
-                                    device,
-                                    context,
-                                    DecoderChoice::from_env(),
-                                )
-                                .map_err(|e| {
-                                    format!("decoder for {}: {}", codec.name(), describe(e))
-                                })?
+                } => 'video: {
+                    let (keyframe, retrying_decode, decode_elapsed, skipped_pictures, result) = 'prepare: {
+                        if let Some(completed) = finished.take() {
+                            if video_cutoff.is_some_and(|after| received < after) {
+                                decoded.clear();
+                                break 'video;
                             }
-                        };
-                        // The one in use stays ready, for a switch back.
-                        let previous = std::mem::replace(&mut decoder, next);
-                        spare_decoders.push((decoder_codec, previous));
-                        decoder_codec = codec;
-                        lines.push(format!(
-                            "decoder: {} (the picture is {} now)",
-                            decoder.name(),
-                            codec.name()
-                        ));
-                        if let Some(tell) = recovery.decoder_takes(
-                            codec,
-                            !recovery_off
-                                && queqiao_codec::takes_recovery_frames(decoder.name(), codec),
-                        ) {
-                            lines.push(format!(
-                                "recovery frames: {} {} them, unlike what the agent was told",
-                                decoder.name(),
-                                if tell == Message::Recovery(true) {
-                                    "takes"
-                                } else {
-                                    "does not take"
+                            break 'prepare completed;
+                        }
+                        if decode_pending.is_some() {
+                            // A network burst can deliver several pictures together. Slow down
+                            // while the reference chain is intact if the queue also persists.
+                            if waiting_video.len() >= MAX_WAITING_VIDEO / 3
+                                && stats.shown > 0
+                                && video_cutoff.is_none()
+                                && decode_queue_delayed(&waiting_video, Instant::now())
+                            {
+                                limit_video!();
+                            }
+                            if waiting_video.len() >= MAX_WAITING_VIDEO
+                                || received.elapsed() > MAX_VIDEO_AGE
+                            {
+                                catch_up_video!();
+                                // Frames already in either queue preceded the keyframe request.
+                                waiting_video.clear();
+                            } else if video_cutoff.is_none_or(|after| received >= after) {
+                                waiting_video.push_back(PeerEvent::Video {
+                                    data,
+                                    time_90khz,
+                                    contiguous,
+                                    received,
+                                    codec,
+                                });
+                            }
+                            break 'video;
+                        }
+                        if replaying == 0 && received.elapsed() > MAX_VIDEO_AGE {
+                            catch_up_video!();
+                            break 'video;
+                        }
+                        if video_cutoff.is_some_and(|after| received < after) {
+                            break 'video;
+                        }
+                        // A frame kept for a recovery and going through again was counted when it came.
+                        let replayed = replaying > 0;
+                        replaying = replaying.saturating_sub(1);
+                        if rejected.contains(codec) {
+                            break 'video;
+                        }
+                        let keyframe = queqiao_codec::is_keyframe(codec, &data);
+                        if (wait_for_decode_keyframe || codec != decoder_codec) && !keyframe {
+                            peer.request_keyframe();
+                            break 'video;
+                        }
+                        #[cfg(windows)]
+                        if keyframe {
+                            let pq = codec == VideoCodec::H265 && queqiao_codec::hevc_hdr_pq(&data);
+                            if pq != hdr_stream && codec == decoder_codec {
+                                // A decoder can delay its output. Drain the old sequence by dropping the decoder.
+                                match open_decoder!(codec, DecoderChoice::from_env()) {
+                                    Ok(fresh) => {
+                                        decoder = fresh;
+                                        decoded.clear();
+                                        decoder_ready!();
+                                    }
+                                    Err(error) => {
+                                        switch_from!(codec, describe(error));
+                                        break 'video;
+                                    }
                                 }
+                            }
+                            hdr_stream = pq;
+                        }
+                        let retrying_decode = wait_for_decode_keyframe;
+                        wait_for_decode_keyframe = false;
+                        // Another codec (the agent switched): a decoder for it.
+                        if codec != decoder_codec {
+                            let ready = spare_decoders
+                                .iter()
+                                .position(|(spare, _)| *spare == codec)
+                                .map(|at| spare_decoders.swap_remove(at));
+                            let next = match ready {
+                                Some((_, made)) => made,
+                                None => {
+                                    let choice = if codec == VideoCodec::H264 && software_h264 {
+                                        DecoderChoice::Software
+                                    } else {
+                                        DecoderChoice::from_env()
+                                    };
+                                    match open_decoder!(codec, choice) {
+                                        Ok(decoder) => decoder,
+                                        Err(error) if codec != VideoCodec::H264 => {
+                                            switch_from!(codec, describe(error));
+                                            break 'video;
+                                        }
+                                        Err(error) => {
+                                            return Err(format!(
+                                                "decoder for H.264: {}",
+                                                describe(error)
+                                            ));
+                                        }
+                                    }
+                                }
+                            };
+                            // The one in use stays ready, for a switch back.
+                            let previous = std::mem::replace(&mut decoder, next);
+                            if !rejected.contains(decoder_codec) {
+                                spare_decoders.push((decoder_codec, previous));
+                            }
+                            decoder_codec = codec;
+                            if let Some(Ok(info)) = decoder.opened() {
+                                decoder.update(info);
+                            }
+                            lines.push(format!(
+                                "decoder: {} (the picture is {} now)",
+                                decoder.name(),
+                                codec.name()
                             ));
-                            peer.send_data(tell.encode());
+                            decoder_ready!();
                         }
-                        peer.picture_recovers(recovery.on());
-                    }
-                    // A frame kept for a recovery and going through again was counted when it came.
-                    let replayed = replaying > 0;
-                    replaying = replaying.saturating_sub(1);
-                    if !replayed {
-                        frames_by_codec[match codec {
-                            queqiao_core::protocol::VideoCodec::H264 => 0,
-                            queqiao_core::protocol::VideoCodec::Av1 => 1,
-                            queqiao_core::protocol::VideoCodec::H265 => 2,
-                        }] += 1;
-                        stats.pickup_ms.push(received.elapsed().as_secs_f64() * 1e3);
-                        stats.received += 1;
-                        stats.lost += u32::from(!contiguous);
-                        stats.bytes += data.len();
-                    }
-                    // Until the first picture a frame that is not a keyframe shows nothing, and no loss tells the agent:
-                    // over the internet it finished connecting seconds before this side, and its first keyframe was
-                    // dropped here (2026-11-21: the first picture after 19 s). Ask for one (the transport spaces the
-                    // requests 600 ms apart).
-                    if stats.shown == 0 && !queqiao_codec::is_keyframe(codec, &data) {
-                        stats.waiting_for_keyframe += 1;
-                        peer.request_keyframe();
-                    }
-                    // Tests: a picture of the window just after the first two frames after a loss and the first
-                    // two keyframes after the first picture (what the person saw then).
-                    if options.ui_pictures.is_some() && stats.shown > 0 {
-                        let soon = Instant::now() + Duration::from_millis(30);
-                        if !contiguous && moment_pictures.0 < 2 {
-                            moment_pictures.0 += 1;
-                            due_pictures
-                                .push((soon, format!("after_loss_{}.bmp", moment_pictures.0)));
+                        if !replayed {
+                            frames_by_codec[match codec {
+                                queqiao_core::protocol::VideoCodec::H264 => 0,
+                                queqiao_core::protocol::VideoCodec::Av1 => 1,
+                                queqiao_core::protocol::VideoCodec::H265 => 2,
+                            }] += 1;
+                            stats.pickup_ms.push(received.elapsed().as_secs_f64() * 1e3);
+                            stats.received += 1;
+                            stats.lost += u32::from(!contiguous);
+                            stats.bytes += data.len();
                         }
-                        if queqiao_codec::is_keyframe(codec, &data) && moment_pictures.1 < 2 {
-                            moment_pictures.1 += 1;
-                            due_pictures
-                                .push((soon, format!("after_keyframe_{}.bmp", moment_pictures.1)));
+                        // Until the first picture a frame that is not a keyframe shows nothing, and no loss tells the agent:
+                        // over the internet it finished connecting seconds before this side, and its first keyframe was
+                        // dropped here (2026-11-21: the first picture after 19 s). Ask for one (the transport spaces the
+                        // requests 600 ms apart).
+                        if stats.shown == 0 && !keyframe {
+                            stats.waiting_for_keyframe += 1;
+                            peer.request_keyframe();
                         }
-                    }
-                    // After a loss the frames that follow are made from a picture this side does not have:
-                    // decoded, they showed blocks out of place and doubled text (measured over the PC -> the test
-                    // laptop path, 2026-11-23: str0m gives up on missing packets after about three round trips, and
-                    // that path stalls for up to a second). The last good picture stays until a keyframe comes, asked
-                    // for again while waiting (the transport spaces the requests 600 ms apart).
-                    // With recovery frames (recover.rs) the agent is told the last frame decoded intact instead,
-                    // and the picture goes on from the frame it makes from that one.
-                    if !contiguous && stats.shown > 0 && !held_after_loss {
-                        held_after_loss = true;
-                        stats.holds += 1;
-                        if let Some(ask) = recovery.lost(Instant::now()) {
-                            peer.send_data(ask.encode());
+                        // Tests: a picture of the window just after the first two frames after a loss and the first
+                        // two keyframes after the first picture (what the person saw then).
+                        if options.ui_pictures.is_some() && stats.shown > 0 {
+                            let soon = Instant::now() + Duration::from_millis(30);
+                            if !contiguous && moment_pictures.0 < 2 {
+                                moment_pictures.0 += 1;
+                                due_pictures
+                                    .push((soon, format!("after_loss_{}.bmp", moment_pictures.0)));
+                            }
+                            if keyframe && moment_pictures.1 < 2 {
+                                moment_pictures.1 += 1;
+                                due_pictures
+                                    .push((soon, format!("after_keyframe_{}.bmp", moment_pictures.1)));
+                            }
                         }
-                    }
-                    let keyframe = queqiao_codec::is_keyframe(codec, &data);
-                    if keyframe {
-                        recovery.keyframe();
-                    }
-                    if held_after_loss
-                        && (keyframe || recovery.releases(Instant::now(), time_90khz))
-                    {
-                        held_after_loss = false;
-                    }
-                    'frame: {
+                        // After a loss the frames that follow are made from a picture this side does not have:
+                        // decoded, they showed blocks out of place and doubled text (measured over the PC -> the test
+                        // laptop path, 2026-11-23: str0m gives up on missing packets after about three round trips, and
+                        // that path stalls for up to a second). The last good picture stays until a keyframe comes, asked
+                        // for again while waiting (the transport spaces the requests 600 ms apart).
+                        // With recovery frames (recover.rs) the agent is told the last frame decoded intact instead,
+                        // and the picture goes on from the frame it makes from that one.
+                        if !contiguous && stats.shown > 0 && !held_after_loss {
+                            held_after_loss = true;
+                            stats.holds += 1;
+                            if let Some(ask) = recovery.lost(Instant::now()) {
+                                peer.send_data(ask.encode());
+                            }
+                        }
+                        if keyframe {
+                            recovery.keyframe();
+                        }
+                        if held_after_loss
+                            && (keyframe || recovery.releases(Instant::now(), time_90khz))
+                        {
+                            held_after_loss = false;
+                        }
                         if held_after_loss {
                             stats.held_back += 1;
                             let frame = crate::recover::Frame {
@@ -3825,7 +4510,7 @@ pub(crate) fn run_session(
                                 crate::recover::Held::AskAgain(ask) => peer.send_data(ask.encode()),
                                 crate::recover::Held::Keyframe => peer.request_keyframe(),
                             }
-                            break 'frame;
+                            break 'video;
                         }
                         // Drawn on another GPU now: its decoder starts from a keyframe.
                         #[cfg(windows)]
@@ -3833,37 +4518,127 @@ pub(crate) fn run_session(
                             if !keyframe {
                                 stats.held_back += 1;
                                 peer.request_keyframe();
-                                break 'frame;
+                                break 'video;
                             }
                             gpu_waits_keyframe = false;
                         }
+                        if keyframe {
+                            video_cutoff = None;
+                        }
                         let decode_start = Instant::now();
-                        watchdog.step("decode", data.len() as u32);
-                        if let Err(error) = decoder.decode(&data, time_90khz as i64, &mut decoded) {
+                        match decoder.submit(data.clone(), time_90khz as i64) {
+                            Ok(result) => {
+                                decode_pending = Some(PendingDecode {
+                                    event: PeerEvent::Video { data, time_90khz, contiguous, received, codec },
+                                    keyframe,
+                                    retrying: retrying_decode,
+                                    started: decode_start,
+                                    result,
+                                });
+                                break 'video;
+                            }
+                            Err(error) => {
+                                break 'prepare (
+                                    keyframe, retrying_decode, Duration::ZERO, 0, Err(describe(error)),
+                                );
+                            }
+                        }
+                    };
+                    'frame: {
+                        #[cfg(feature = "test-switches")]
+                        let result = if !keyframe && std::mem::take(&mut fail_one_delta) {
+                            lines.push("injected one inter-frame decode failure".into());
+                            Err("damaged inter-frame".into())
+                        } else if crate::decode_fallback::forced_failure(codec)
+                            && !(codec == VideoCodec::H264 && software_h264)
+                        {
+                            Err("decode failure injected at the decoder output".into())
+                        } else {
+                            result
+                        };
+                        if let Err(error) = result {
+                            decoded.clear();
                             // Soon after a recovery frame (a decoder that took it badly), or in a stream with
                             // long-term references this decoder does not take: a keyframe, and keyframes only
                             // from then on.
-                            let Some(tell) = recovery.forgives(Instant::now()) else {
-                                return Err(format!("decode: {}", describe(error)));
+                            let forgiven = if retrying_decode {
+                                None
+                            } else {
+                                recovery.forgives(Instant::now())
+                            };
+                            let Some(tell) = forgiven else {
+                                if !keyframe || !contiguous {
+                                    wait_for_decode_keyframe = true;
+                                    peer.request_keyframe();
+                                    break 'frame;
+                                }
+                                #[cfg(windows)]
+                                if hdr_stream {
+                                    if !hdr_refused {
+                                        refuse_hdr!(format!("HDR decoder refused the stream: {error}; requesting SDR"));
+                                    }
+                                    break 'frame;
+                                }
+                                if codec != VideoCodec::H264 {
+                                    switch_from!(codec, error);
+                                    break 'frame;
+                                }
+                                if !software_h264
+                                    && decoder.is_hardware()
+                                    && DecoderChoice::from_env() == DecoderChoice::Auto
+                                {
+                                    use_software_h264!(error);
+                                    break 'frame;
+                                }
+                                return Err(format!("decode: {error}"));
                             };
                             if let Some(tell) = tell {
                                 peer.send_data(tell.encode());
                                 lines.push(format!(
                                     "{} ms: decoding failed with recovery frames ({}): keyframes from now on",
                                     started.elapsed().as_millis(),
-                                    describe(error)
+                                    error
                                 ));
                             }
                             peer.picture_recovers(false);
+                            wait_for_decode_keyframe = true;
                             held_after_loss = true;
                             peer.request_keyframe();
                             decoded.clear();
                             break 'frame;
                         }
+                        if !decoded.is_empty() && awaiting_fallback_picture {
+                            awaiting_fallback_picture = false;
+                            lines.push(format!(
+                                "video resumed in {} with {}",
+                                codec.name(),
+                                decoder.name()
+                            ));
+                        }
                         recovery.decoded(time_90khz);
+                        let now = Instant::now();
+                        if !keyframe && !retrying_decode && replaying == 0
+                            && let Some(fps) = protection.decoded(
+                                now, fps_to_ask(fps_cap, local_hz), decode_elapsed,
+                                !decode_queue_delayed(&waiting_video, now),
+                            )
+                        {
+                            peer.send_data(Message::Command(Command::Picture { fps, quality }).encode());
+                            watchdog.note(&format!("adjusting incoming video to {fps} fps from decode timings"));
+                        }
+                        if let Some(since) = packet_stall_since.take() {
+                            lines.push(format!(
+                                "decoded a picture {} ms after stall detection",
+                                since.elapsed().as_millis()
+                            ));
+                        }
                         stats
                             .decode_ms
-                            .push(decode_start.elapsed().as_secs_f64() * 1e3);
+                            .push(decode_elapsed.as_secs_f64() * 1e3);
+                        stats.decoded += skipped_pictures as u32;
+                        if skipped_pictures > 0 && protection.presentation_drops(0, skipped_pictures) {
+                            limit_video!();
+                        }
                         for picture in decoded.drain(..) {
                             stats.decoded += 1;
                             if picture_size != (picture.width, picture.height) {
@@ -3890,7 +4665,7 @@ pub(crate) fn run_session(
                                             Message::Command(Command::SuperScreen {
                                                 width,
                                                 height,
-                                                refresh: super_refresh(fps_cap, local_hz),
+                                                refresh: SUPER_REFRESH,
                                                 scale,
                                             })
                                             .encode(),
@@ -3919,46 +4694,21 @@ pub(crate) fn run_session(
                                     super_test.0 = 4;
                                 }
                             }
-                            // Behind (newer frames came in already): decoded, as the next ones are made from it, but
-                            // not shown; the newest is. A viewer that shows slower than the frames come stays a
-                            // moment behind instead of falling further back (2026-12-03: 11 s behind after a minute of
-                            // 240 frames a second it showed at 90). Still one shown every 100 ms, should frames
-                            // never stop coming.
-                            if peer.videos_waiting() > 0
-                                && last_presented.elapsed() < Duration::from_millis(100)
-                            {
-                                stats.passed_over += 1;
+                            #[cfg(windows)]
+                            let hdr = hdr_stream;
+                            #[cfg(not(windows))]
+                            let hdr = false;
+                            #[cfg(windows)]
+                            if hdr && (!hdr_requested || !hdr_output || hdr_refused) {
                                 continue;
                             }
-                            last_presented = Instant::now();
-                            let show_start = Instant::now();
-                            watchdog.step("show the picture", 0);
-                            presenter
-                                .show(&picture.texture, picture_size, &window)
-                                .map_err(|e| format!("show: {}", describe(e)))?;
-                            shown_placement = Some(window.placement(picture_size));
-                            stats.show_ms.push(show_start.elapsed().as_secs_f64() * 1e3);
-                            stats.shown += 1;
-                            first_picture_after.get_or_insert(started.elapsed());
-                            if let Some(file) = frame_times.as_mut() {
-                                use std::io::Write;
-                                let _ = writeln!(
-                                    file,
-                                    "{} {}",
-                                    picture.time,
-                                    queqiao_core::unix_micros()
-                                );
-                            }
-                            let viewer_ms = received.elapsed().as_secs_f64() * 1e3;
-                            if stats.viewer_ms.len() < MAX_SAMPLES {
-                                stats.viewer_ms.insert(picture.time as u64, viewer_ms);
-                            }
-                            last_shown = Some(picture);
+                            presenter.submit(&window, picture, hdr, received);
                         }
                     }
                 }
                 PeerEvent::Data(bytes) => match Message::decode(&bytes) {
                     // Kept for the report, never more than MAX_SAMPLES: the other side sends these as often as it likes.
+                    Some(Message::RecheckRelay(_)) => {} // Legacy hint, never move a working session.
                     Some(Message::Pong { sent_us, .. }) if stats.rtt_ms.len() < MAX_SAMPLES => {
                         let now_us = started.elapsed().as_micros() as u64;
                         stats
@@ -4168,14 +4918,23 @@ pub(crate) fn run_session(
                                     size
                                 }
                             });
-                            if let Some(size) = size.filter(|_| !side_only) {
+                            if let Some(size) = size.filter(|_| !side_only && !peer.viewing()) {
+                                if super_kept.fit {
+                                    super_kept.set_fit(size);
+                                }
+                                switching.requested();
+                                let off = SuperScreenChoice {
+                                    scale: super_kept.scale,
+                                    ..Default::default()
+                                };
+                                keep_super!(off);
                                 let scale =
                                     super_state.scale_for(size, window.client_size(), window.dpi());
                                 peer.send_data(
                                     Message::Command(Command::SuperScreen {
                                         width: size.0,
                                         height: size.1,
-                                        refresh: super_refresh(fps_cap, local_hz),
+                                        refresh: SUPER_REFRESH,
                                         scale,
                                     })
                                     .encode(),
@@ -4199,7 +4958,7 @@ pub(crate) fn run_session(
                         } else if !display_kept_asked {
                             display_kept_asked = true;
                             let wanted = match display_wanted {
-                                _ if side_only
+                                _ if side_only || peer.viewing()
                                     || super_kept.size().is_some()
                                     || !note.is_empty() =>
                                 {
@@ -4233,13 +4992,13 @@ pub(crate) fn run_session(
                         {
                             lines.push(format!(
                                 "super screen test: {width}x{height} at {} Hz asked",
-                                super_refresh(fps_cap, local_hz)
+                                SUPER_REFRESH
                             ));
                             peer.send_data(
                                 Message::Command(Command::SuperScreen {
                                     width,
                                     height,
-                                    refresh: super_refresh(fps_cap, local_hz),
+                                    refresh: SUPER_REFRESH,
                                     scale: options.super_screen_scale.unwrap_or_else(|| {
                                         crate::control::automatic_scale(
                                             (width, height),
@@ -4343,6 +5102,7 @@ pub(crate) fn run_session(
                         ));
                         remote_encoder = Some((picture, gpu));
                     }
+                    Some(Message::SuperScreenVideoFrom(stamp)) => switching.boundary(stamp),
                     Some(Message::SuperScreenState { on, size, note }) => {
                         lines.push(if note.is_empty() {
                             format!(
@@ -4356,9 +5116,12 @@ pub(crate) fn run_session(
                         } else {
                             format!("Super Screen on that PC not changed: {note}")
                         });
-                        if !note.is_empty() {
-                            status.notice(&note);
+                        let result = switching.answered(on, &note, Instant::now());
+                        if !on && !note.is_empty() && switching.settled() {
+                            super_kept.set_size(None);
+                            keep_super!(super_kept);
                         }
+                        finish_super!(result);
                         if let Some(wanted) = options.super_screen_test {
                             match super_test.0 {
                                 1 if on && size == wanted => super_test = (2, Instant::now()),
@@ -4373,6 +5136,7 @@ pub(crate) fn run_session(
                                 _ => {}
                             }
                         }
+                        show_switch!(MENU_SUPER_BUTTON, "Super Screen", on);
                         super_state = crate::control::SuperScreen {
                             on,
                             size,
@@ -4413,7 +5177,6 @@ pub(crate) fn run_session(
                             }
                             microphone_told.extend(elsewhere);
                             microphone_listening = listening;
-                            show_microphone!();
                         }
                     }
                     Some(Message::Notice(text)) => {
@@ -4497,7 +5260,7 @@ pub(crate) fn run_session(
                         if shapes_kept.len() < queqiao_core::protocol::POINTER_SHAPES_KEPT {
                             shapes_kept.push((shape.fingerprint(), shape.clone()));
                         }
-                        if pointer_shape_on && !drawing.is_on() {
+                        if !peer.viewing() && pointer_shape_on && !drawing.is_on() {
                             window.set_remote_cursor(queqiao_display::RemoteCursor::from_shape(
                                 &shape,
                             ));
@@ -4510,7 +5273,7 @@ pub(crate) fn run_session(
                         match shapes_kept.iter().find(|(kept, _)| *kept == fingerprint) {
                             Some((_, shape)) => {
                                 pointer_again += 1;
-                                if pointer_shape_on && !drawing.is_on() {
+                                if !peer.viewing() && pointer_shape_on && !drawing.is_on() {
                                     window.set_remote_cursor(
                                         queqiao_display::RemoteCursor::from_shape(shape),
                                     );
@@ -4525,7 +5288,8 @@ pub(crate) fn run_session(
                     // What that PC takes besides a mouse and keys: this PC's game controllers go there (not for files
                     // or a command line only, nor with the scripted controller test).
                     Some(Message::InputKinds { gamepads, .. }) => {
-                        if gamepads > 0 && pads.is_none() && !side_only && !options.gamepad_test {
+                        pad_count=gamepads;
+                        if !peer.viewing() && gamepads > 0 && pads.is_none() && !side_only && !options.gamepad_test {
                             pads = crate::pads::PadThread::start(peer.track_sender(), gamepads);
                             lines.push(format!(
                                 "game controllers: that PC takes {gamepads}; this PC's {}",
@@ -4540,28 +5304,74 @@ pub(crate) fn run_session(
                     Some(Message::PointerVisible(visible)) => {
                         pointer_hidden = !visible;
                         window.set_pointer_hidden(
-                            pointer_shape_on && pointer_hidden && !drawing.is_on(),
+                            !peer.viewing() && pointer_shape_on && pointer_hidden && !drawing.is_on(),
                         );
                     }
-                    Some(Message::ClipboardText(text)) => {
+                    Some(Message::ClipboardText(text)) if !peer.viewing() => {
                         clipboard_in += 1;
                         clipboard_test_received |= text.starts_with(CLIPBOARD_TEST_TEXT);
-                        if let Some(clipboard) = &clipboard
-                            && clipboard_last_in.as_ref() != Some(&text)
-                        {
-                            clipboard.set_text(text.clone());
-                            clipboard_last_in = Some(text);
+                        if let Some(clipboard) = &clipboard {
+                            clipboard.set_text(text);
                         }
                     }
                     _ => {}
                 },
+                PeerEvent::PictureStalled => {
+                    if !restarter.busy() {
+                        let now = Instant::now();
+                        let first = packet_stall_since.is_none();
+                        packet_stall_since.get_or_insert(now);
+                        let ask = if !held_after_loss {
+                            held_after_loss = true;
+                            stats.holds += 1;
+                            recovery.lost(now)
+                        } else {
+                            None
+                        };
+                        if let Some(ask) = ask {
+                            lines.push("video packets and NACKs without a frame: requested reference recovery".into());
+                            peer.send_data(ask.encode());
+                        } else {
+                            let gave_up = recovery.gave_up;
+                            if recovery.keyframe_due(now) {
+                                if recovery.gave_up > gave_up {
+                                    lines.push("reference recovery timed out without a picture: requested a keyframe".into());
+                                } else if first {
+                                    lines.push(
+                                        "video packets without a frame: requested a keyframe"
+                                            .into(),
+                                    );
+                                }
+                                peer.request_keyframe();
+                            }
+                        }
+                    }
+                }
                 PeerEvent::KeyframeRequested | PeerEvent::TrackKeyframeRequested(_) => {}
+                PeerEvent::PathTransport(path, transport) => {
+                    restarter.media_path_changed();
+                    status.path_dirty |= status.transport != transport;
+                    status.transport = transport;
+                    lines.push(format!("relay media {transport}: {path}"));
+                }
                 PeerEvent::Path(path) => {
+                    restarter.media_path_changed();
+                    packet_stall_since = None;
+                    recovery.keyframe();
                     watchdog.note(&format!("path: {path}"));
+                    status.path_dirty = true;
                     status.relayed = path.starts_with("relayed");
                     status.relay = queqiao_transport::relay_name(&path)
                         .unwrap_or_default()
                         .to_string();
+                    if let Some(monitor) = &relay_panel.monitor {
+                        let name = if status.relayed && status.relay.is_empty() {
+                            "?".into()
+                        } else {
+                            status.relay.clone()
+                        };
+                        monitor.set_path(Some(name));
+                    }
                     status.transport = queqiao_transport::path_transport(&path);
                     last_path = Some((path.clone(), Instant::now()));
                     lines.push(format!(
@@ -4572,28 +5382,52 @@ pub(crate) fn run_session(
                 PeerEvent::Note(note) => {
                     lines.push(format!("{} ms: {note}", started.elapsed().as_millis()))
                 }
-                PeerEvent::Bitrate(_) => {}
+                PeerEvent::Bitrate(_) | PeerEvent::Delivery(_) => {}
                 PeerEvent::Audio { data, time_48khz } => player.push(data, time_48khz),
                 PeerEvent::Closed(reason) => {
                     // The connection is gone (no way back to that PC in RESTART_LIMIT): the caller may connect again.
                     if connected_after.is_some() {
-                        LOST.with_borrow_mut(|lost| *lost = Some(reason.clone()));
+                        LOST.with_borrow_mut(|lost| {
+                            *lost = Some(LostSession::new(
+                                reason.clone(), options.then, side_only, peer.viewing(),
+                            ));
+                        });
                     }
                     closed = Some(reason);
                     break 'session;
                 }
-                event @ (PeerEvent::NetworkChanged
+                event @ (PeerEvent::RelayPicture { .. }
+                | PeerEvent::NetworkChanged
                 | PeerEvent::Disconnected
                 | PeerEvent::Reconnected
                 | PeerEvent::Stalled
                 | PeerEvent::Regathered
+                | PeerEvent::DirectCandidate(_)
+                | PeerEvent::RelayCandidate(_)
                 | PeerEvent::RestartSdp(_)) => {
                     restarter.on_event(&event, &peer, signal, lines);
                 }
                 PeerEvent::PathReport(report) => signal.report_path(&report),
             }
-            event = replay.pop_front().or_else(|| peer.try_event());
+            // Give window messages a turn even if packets never stop arriving.
+            if batch.elapsed() >= VIDEO_EVENT_BUDGET {
+                break;
+            }
+            event = next_queued_event!().or_else(|| peer.try_event());
         }
+    }
+    {
+        let (reports, _) = presenter.reports();
+        for report in reports {
+            if let Report::Shown(shown) = report
+                && let Some((time, received)) = shown.stamp
+            {
+                record_presented!(time, received, shown.finished, shown.elapsed);
+            }
+        }
+        // The worker can still own a picture when the session ends. Count it with
+        // the decoded pictures superseded in the mailbox or skipped during a mode change.
+        stats.passed_over = stats.decoded.saturating_sub(stats.shown);
     }
     if remember {
         // Ended by the person here: a change that brought pictures is kept even before its time.
@@ -4659,7 +5493,7 @@ pub(crate) fn run_session(
         recovery.gave_up
     ));
     lines.push(format!(
-        "pictures decoded but not shown, newer frames waiting already: {}",
+        "pictures decoded but not shown: {}",
         stats.passed_over
     ));
     lines.push(format!("decode, ms: {}", summary(&mut stats.decode_ms)));
@@ -4813,7 +5647,7 @@ pub(crate) fn run_session(
         closed.unwrap_or_else(|| "time is up".into())
     ));
     watchdog.step("the session's end", 0);
-    watchdog.finish(lines);
+    watchdog.write_lines(&lines[logged_at_start..]);
     if let Some(pads) = pads.take() {
         lines.push(format!("game controllers: {} changes sent", pads.stop()));
     }
@@ -4828,8 +5662,8 @@ pub(crate) fn run_session(
     if relay_test.as_ref().is_some_and(|test| test.step < 4) {
         lines.push("relay test: FAIL (not finished)".into());
     }
-    // Every picture decoded was shown, or passed over for a newer one that was waiting already (not a failure: the
-    // viewer catching up; the report counts them).
+    // A connected viewer must present a picture. Additional decoded pictures may
+    // be passed over to keep latency bounded or when the window closes.
     Ok(connected_after.is_some()
         && first_picture_after.is_some()
         && stats.shown + stats.passed_over == stats.decoded
@@ -4839,7 +5673,7 @@ pub(crate) fn run_session(
 }
 
 /// The session bar's buttons, on the session window and on each screen's own window (detached.rs): the other PC's name
-/// with the delay's dot and the session's time, file transfer, Ctrl+Alt+Del, full screen, the control center
+/// with the delay's dot and the session's time, file transfer, Super Screen, full screen, the control center
 /// (everything else, grouped) and End.
 pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
     use queqiao_display::{BAR_END, BAR_MORE, BarButton};
@@ -4851,10 +5685,10 @@ pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
             ..Default::default()
         },
         BarButton {
-            glyph: "\u{E765}",
-            label: "Ctrl+Alt+Del".to_string(),
-            id: MENU_CTRL_ALT_DEL,
-            ..Default::default()
+            glyph: "\u{E7F4}",
+            label: tr("Super Screen").to_string(),
+            id: MENU_SUPER_BUTTON,
+            look: switch_look(false),
         },
         BarButton {
             glyph: "\u{E740}",
@@ -4862,14 +5696,11 @@ pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
             id: MENU_FULL_SCREEN,
             ..Default::default()
         },
-        {
-            let (label, look) = microphone_look(false, &[]);
-            BarButton {
-                glyph: "\u{E720}",
-                label,
-                id: MENU_MICROPHONE,
-                look,
-            }
+        BarButton {
+            glyph: "\u{E720}",
+            label: tr("Microphone").to_owned(),
+            id: MENU_MICROPHONE,
+            look: switch_look(false),
         },
         BarButton {
             glyph: "\u{E713}",
@@ -4886,17 +5717,9 @@ pub(crate) fn bar_buttons() -> Vec<queqiao_display::BarButton> {
     ]
 }
 
-/// The bar's microphone button: off; on; or on and heard by a program there.
-pub(crate) fn microphone_look(
-    on: bool,
-    listening: &[String],
-) -> (String, queqiao_display::ButtonLook) {
+fn switch_look(on: bool) -> queqiao_display::ButtonLook {
     use queqiao_display::ButtonLook;
-    match (on, listening.is_empty()) {
-        (false, _) => (tr("Microphone off").to_string(), ButtonLook::Off),
-        (true, true) => (tr("Microphone on").to_string(), ButtonLook::On),
-        (true, false) => (tr("Microphone in use").to_string(), ButtonLook::InUse),
-    }
+    if on { ButtonLook::On } else { ButtonLook::Off }
 }
 
 /// What to tell the person when that PC says who records (`Message::MicrophoneUse`), from what it said before
@@ -5002,6 +5825,7 @@ pub(crate) fn translate(
         }
         WindowEvent::FilesDropped(_)
         | WindowEvent::Menu(_)
+        | WindowEvent::ScreenMenu { .. }
         | WindowEvent::Hotkey(_)
         | WindowEvent::Screen(_)
         | WindowEvent::Value { .. } => {
@@ -5449,7 +6273,7 @@ pub(crate) fn summary(values: &mut [f64]) -> String {
 
 /// Super Screen's size to fit a window's drawing area of `window` pixels: even numbers (as encoders want), at least
 /// 1024 x 600.
-fn super_fit(window: (u32, u32)) -> (u16, u16) {
+pub(crate) fn super_fit(window: (u32, u32)) -> (u16, u16) {
     (
         (window.0 & !1).clamp(1024, 7680) as u16,
         (window.1 & !1).clamp(600, 4320) as u16,
@@ -5563,89 +6387,6 @@ fn start_tunnel_test(
     });
 }
 
-/// "Port mapping...": the mappings (each removed with a click) and "Add a port mapping...", which asks where it leads
-/// and which port of this PC it takes.
-fn port_mapping_menu(
-    menu: impl FnOnce(&[(u16, &str, bool)]) -> Option<u16>,
-    tunnels: &mut queqiao_tunnel::Tunnels,
-    lines: &mut Vec<String>,
-) {
-    const ADD: u16 = 0x3FF0;
-    let rules = tunnels.rules();
-    let mut labels: Vec<(u16, String)> = rules
-        .iter()
-        .enumerate()
-        .map(|(at, rule)| {
-            (
-                0x3000 + at as u16,
-                trf(
-                    "{local} → {target} on that PC ({count} open): remove",
-                    &[
-                        ("local", &rule.local.to_string()),
-                        ("target", &format!("{}:{}", rule.host, rule.port)),
-                        ("count", &rule.open.to_string()),
-                    ],
-                ),
-            )
-        })
-        .collect();
-    labels.push((ADD, tr("Add a port mapping...").to_string()));
-    let items: Vec<(u16, &str, bool)> = labels
-        .iter()
-        .map(|(id, label)| (*id, label.as_str(), false))
-        .collect();
-    let tell = |text: String| {
-        std::thread::spawn(move || queqiao_display::show_info(tr("Port mapping"), &text));
-    };
-    match menu(&items) {
-        Some(ADD) => {
-            let Some(typed) = ask_text(
-                tr("Port mapping"),
-                tr(
-                    "Where it leads: a port of that PC (22), or an address and port that PC reaches (192.168.1.5:80):",
-                ),
-                "",
-            ) else {
-                return;
-            };
-            let (host, port) = match queqiao_tunnel::parse_target(&typed) {
-                Ok(target) => target,
-                Err(error) => return tell(error),
-            };
-            let Some(local) = ask_text(
-                tr("Port mapping"),
-                tr("The port on this PC programs connect to (0: any free one):"),
-                &port.to_string(),
-            ) else {
-                return;
-            };
-            let Ok(local) = local.trim().parse::<u16>() else {
-                return tell(trf(
-                    "{port} is not a port (0 to 65535)",
-                    &[("port", local.trim())],
-                ));
-            };
-            match tunnels.add_rule(local, &host, port) {
-                Ok(rule) => tell(trf(
-                    "Programs on this PC connect to {local}: it leads to {target} on that PC.",
-                    &[
-                        ("local", &rule.local.to_string()),
-                        ("target", &format!("{host}:{port}")),
-                    ],
-                )),
-                Err(error) => tell(error),
-            }
-        }
-        Some(id) if id >= 0x3000 => {
-            if let Some(rule) = rules.get(usize::from(id - 0x3000)) {
-                tunnels.remove_rule(rule.id);
-            }
-        }
-        _ => {}
-    }
-    lines.extend(tunnels.notes());
-}
-
 /// The session menu's item for the system's shortcuts, as this system has them.
 fn shortcuts_label() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -5660,15 +6401,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn super_screen_refreshes_at_the_frame_rate_chosen() {
-        assert_eq!(super_refresh(144, Some(144)), 144);
-        assert_eq!(super_refresh(240, None), 240);
-        // The most both screens show: this monitor's rate, 60 when it is not known.
-        assert_eq!(super_refresh(0, Some(165)), 165);
-        assert_eq!(super_refresh(0, Some(360)), 240);
-        assert_eq!(super_refresh(0, None), 60);
-        // Below 60: the screen stays at 60 Hz, only fewer of its frames are sent.
-        assert_eq!(super_refresh(30, Some(60)), 60);
+    fn reconnect_reopens_the_mode_in_use_when_video_was_lost() {
+        let resume = |initial, tools_only, viewing| {
+            LostSession::new("disconnected".into(), initial, tools_only, viewing).reopen
+        };
+        assert_eq!(resume(None, false, true), Some(Then::Watch));
+        assert_eq!(resume(Some(Then::Watch), false, false), None);
+        assert_eq!(resume(Some(Then::Files), false, true), Some(Then::Watch));
+        assert_eq!(resume(Some(Then::Files), false, false), None);
+        assert_eq!(resume(Some(Then::Files), true, false), Some(Then::Files));
     }
 
     #[test]
@@ -5737,18 +6478,15 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_shows_the_microphone_off_on_and_in_use() {
+    fn the_bar_offers_super_screen_and_colours_the_microphone() {
         use queqiao_display::ButtonLook;
-        assert_eq!(
-            super::microphone_look(false, &["Zoom".into()]).1,
-            ButtonLook::Off
-        );
-        assert_eq!(super::microphone_look(true, &[]).1, ButtonLook::On);
-        assert_eq!(
-            super::microphone_look(true, &["Zoom".into()]).1,
-            ButtonLook::InUse
-        );
+        assert_eq!(super::switch_look(false), ButtonLook::Off);
+        assert_eq!(super::switch_look(true), ButtonLook::On);
         let buttons = super::bar_buttons();
+        let screen = buttons.iter().find(|b| b.id == MENU_SUPER_BUTTON).unwrap();
+        assert_eq!(screen.label, tr("Super Screen"));
+        assert_eq!(screen.look, ButtonLook::Off);
+        assert!(!buttons.iter().any(|b| b.id == MENU_CTRL_ALT_DEL));
         let microphone = buttons
             .iter()
             .position(|button| button.id == super::MENU_MICROPHONE)
@@ -5801,6 +6539,9 @@ mod tests {
         ids.extend(MENU_MOUSE_SPEED.iter().map(|(id, _, _)| *id));
         ids.extend(MENU_CODEC.iter().map(|(id, _, _)| *id));
         ids.extend([MENU_CHROMA444, MENU_TEN_BIT]);
+        ids.extend([crate::watching::MODE, crate::watching::HAND, crate::watching::IN, crate::watching::OUT, crate::watching::TOOLS]);
+        #[cfg(windows)]
+        ids.extend([MENU_HDR, MENU_COMPATIBLE_FULLSCREEN]);
         ids.extend(MENU_FPS.iter().map(|(id, _, _)| *id));
         ids.extend(MENU_QUALITY.iter().map(|(id, _, _)| *id));
         ids.extend(MENU_RESOLUTION.iter().map(|(id, _, _)| *id));
@@ -5813,7 +6554,7 @@ mod tests {
         // as many relay servers as there are ids for.
         ids.push(MENU_DISPLAY_OWN);
         ids.extend((0..MAX_DISPLAY_MODES).map(|index| MENU_DISPLAY_MODES + 16 * index));
-        ids.extend([MENU_SUPER_OFF, MENU_SUPER_FIT, MENU_SUPER_SCALE_AUTO]);
+        ids.extend([MENU_SUPER_OFF, MENU_SUPER_FIT, MENU_SUPER_BUTTON, MENU_SUPER_SCALE_AUTO]);
         ids.extend(
             (0..crate::control::SUPER_SIZES.len() as u16).map(|i| MENU_SUPER_SIZES + 16 * i),
         );
@@ -5841,5 +6582,43 @@ mod tests {
         let mut rest = 0;
         assert_eq!(scaled_move(7, 200, &mut rest), 14);
         assert_eq!(rest, 0);
+    }
+}
+
+#[cfg(test)]
+mod video_protection_tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_network_burst_is_not_a_stalled_decoder() {
+        let now = Instant::now();
+        let mut waiting = std::collections::VecDeque::new();
+        for time in 0..4 {
+            waiting.push_back(PeerEvent::Video {
+                data: std::sync::Arc::from([0]),
+                time_90khz: time,
+                contiguous: true,
+                received: now,
+                codec: VideoCodec::H265,
+            });
+        }
+        assert!(!decode_queue_delayed(&waiting, now));
+        let later = now + Duration::from_millis(30);
+        assert!(decode_queue_delayed(&waiting, later));
+        waiting.truncate(1);
+        assert!(!decode_queue_delayed(&waiting, later));
+    }
+
+    #[test]
+    fn overload_reduces_frame_rate_gradually_and_respects_a_low_user_limit() {
+        let start = Instant::now();
+        let mut protection = VideoProtection::default();
+        assert_eq!(protection.overrun(start, 240), Some(120));
+        assert_eq!(protection.overrun(start + Duration::from_millis(100), 240), None);
+        assert_eq!(protection.overrun(start + Duration::from_secs(2), 240), Some(90));
+        let mut low = VideoProtection::default();
+        assert_eq!(low.overrun(start, 60), Some(30));
+        assert_eq!(low.overrun(start + Duration::from_secs(2), 60), None);
+        assert_eq!(VideoProtection::default().overrun(start, 24), None);
     }
 }

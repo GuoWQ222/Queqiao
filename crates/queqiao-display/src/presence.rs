@@ -42,8 +42,8 @@ pub(crate) const BANNER_SHOWN: Duration = Duration::from_secs(3);
 pub(crate) const ID_NEW_CODE: u16 = 213;
 pub(crate) const ID_HELP_CLOSE: u16 = 214;
 const ID_COPY_INVITATION: u16 = 218;
-const ID_ALLOW: u16 = 211;
-const ID_DENY: u16 = 212;
+pub(crate) const ID_ALLOW: u16 = 211;
+pub(crate) const ID_DENY: u16 = 212;
 /// The tray window asks for its menu (not a control id).
 const SHOW_MENU: u16 = 0xFFFE;
 /// A left click on the tray icon: the main window (not a control id).
@@ -79,8 +79,12 @@ pub struct Presence {
     /// The help window's invitation text and its status line.
     help_invitation: String,
     help_status: Option<HWND>,
+    help_hint: Option<HWND>,
+    /// The copy confirmation never blocks the UI thread or decides a request.
+    copied: Option<Form>,
     prompt: Option<Prompt>,
     /// The main window, made when it is first opened.
+    tools: Option<crate::mapping_window::DeviceTools>,
     main: Option<MainWindow>,
     /// What it shows, kept also while it is closed.
     user: String,
@@ -94,6 +98,76 @@ pub struct Presence {
     icon: HICON,
     /// The update window, while an update the person asked for is shown.
     update: Option<crate::update_window::UpdateWindow>,
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "uses the isolated Windows test desktop and its clipboard"]
+fn invitation_copied_on_test_desktop() {
+    use crate::forms::{ID_CANCEL, ID_OK, pump, save_window_picture};
+    let mut ui = Presence::new(true, false, true, true, true, false, false).unwrap();
+    ui.show_main(Some(Page::Help)).unwrap();
+    assert!(ui.main_event(MainAction::CopyInvitation).is_none());
+    assert!(ui.copied.is_none());
+    ui.show_help("123456789", "K7Q2M9XD").unwrap();
+    let owner = ui.main_window().unwrap();
+    for (msg, key) in [
+        (WM_COMMAND, ID_OK),
+        (WM_COMMAND, ID_CANCEL),
+        (WM_KEYDOWN, 13),
+        (WM_KEYDOWN, 27),
+        (WM_CLOSE, 0),
+    ] {
+        assert!(ui.main_event(MainAction::CopyInvitation).is_none());
+        pump(25);
+        let notice = ui.copied.as_ref().unwrap().hwnd;
+        let ok = unsafe { GetDlgItem(Some(notice), i32::from(ID_OK)) }.unwrap();
+        assert_eq!(unsafe { GetWindow(notice, GW_OWNER) }.unwrap(), owner);
+        assert_eq!(crate::forms::text_of(ok), tr("OK"));
+        assert_eq!(queqiao_input::clipboard_text(Some(owner)).as_deref(), Some(ui.help_invitation.as_str()));
+        if msg == WM_COMMAND && key == ID_OK
+            && let Some(path) = std::env::var_os("QUEQIAO_TEST_UI_DIR")
+        {
+            save_window_picture(notice, &std::path::Path::new(&path).join("copied.bmp")).unwrap();
+        }
+        let target = if msg == WM_KEYDOWN { ok } else { notice };
+        unsafe { PostMessageW(Some(target), msg, WPARAM(key.into()), LPARAM(0)).unwrap() };
+        assert_eq!(ui.next(100), None);
+        assert!(ui.copied.is_none(), "message {msg}, key {key}");
+    }
+    // The helper may connect before the invitation sender dismisses the notice.
+    ui.main_event(MainAction::CopyInvitation);
+    ui.copied.as_ref().unwrap().post(ID_CANCEL);
+    ui.ask_consent("Incoming request", 25).unwrap();
+    assert!(ui.copied.is_none());
+    assert!(ui.next(10).is_none());
+    assert!(ui.prompt_window().is_some());
+    ui.main_event(MainAction::CopyInvitation);
+    assert!(ui.copied.is_none());
+    ui.press_consent(false);
+    assert_eq!(ui.next(50), Some(PresenceEvent::Consent(false)));
+    ui.main_event(MainAction::CopyInvitation);
+    ui.hide_help();
+    assert!(ui.copied.is_none());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "shows native consent prompts"]
+fn only_allow_accepts_a_consent_prompt() {
+    let mut ui = Presence::new(true, false, true, true, true, false, false).unwrap();
+    for allow in [false, true] {
+        ui.ask_consent("Test request", 25).unwrap();
+        ui.press_consent(allow);
+        assert_eq!(ui.next(50), Some(PresenceEvent::Consent(allow)));
+        assert!(ui.prompt_window().is_none());
+    }
+    ui.ask_consent("Test close", 25).unwrap();
+    unsafe { SendMessageW(ui.prompt_window().unwrap(), WM_CLOSE, None, None) };
+    assert_eq!(ui.next(50), Some(PresenceEvent::Consent(false)));
+    ui.ask_consent("Test timeout", 0).unwrap();
+    assert_eq!(ui.next(50), Some(PresenceEvent::Consent(false)));
+    assert!(ui.prompt_window().is_none());
 }
 
 impl Presence {
@@ -162,9 +236,12 @@ impl Presence {
             update: None,
             help_invitation: String::new(),
             help_status: None,
+            help_hint: None,
+            copied: None,
             menu: Tray::new(
                 allow, ask, clipboard, files, terminal, autostart, lock_after,
             ),
+            tools: None,
             main: None,
             user: String::new(),
             devices: Vec::new(),
@@ -191,12 +268,12 @@ impl Presence {
 
     /// The banner for a session with `viewer`, for BANNER_SHOWN.
     pub fn session_started(&mut self, viewer: &str) -> Result<()> {
+        self.copied = None;
         self.menu.viewer = Some(viewer.to_string());
         self.banner = None;
         self.banner_hidden = false;
         self.banner_until = Some(Instant::now() + BANNER_SHOWN);
-        let form = banner_form(viewer)?;
-        form.show();
+        let form = show_banner(viewer)?;
         // The drawing on this PC's screen lies below it (annotation.rs).
         crate::annotation::set_banner_window(Some(form.hwnd.0 as usize));
         self.banner = Some(form);
@@ -215,19 +292,19 @@ impl Presence {
 
     /// Asks the person `question` (who wants to control the PC); denied after `seconds`.
     pub fn ask_consent(&mut self, question: &str, seconds: u32) -> Result<()> {
+        self.ask_control(
+            &crate::ConsentRequest {
+                device: question.into(),
+                account: None,
+            },
+            seconds,
+        )
+    }
+
+    pub fn ask_control(&mut self, question: &crate::ConsentRequest, seconds: u32) -> Result<()> {
+        self.copied = None;
         self.prompt = None;
-        let form = Form::create(
-            tr("Queqiao - allow remote control?"),
-            420,
-            170,
-            Kind::Prompt,
-        )?;
-        form.text(question, [20, 18, 380, 40])?;
-        let countdown = form.label("", [20, 66, 380, 20])?;
-        // Deny is the default button: Enter (or Esc, or closing the window) never lets anyone in.
-        form.button(tr("Deny"), ID_DENY, true, [190, 122, 100, 30])?;
-        form.button(tr("Allow"), ID_ALLOW, false, [300, 122, 100, 30])?;
-        form.show();
+        let (form, countdown) = crate::consent_win::open(question)?;
         self.prompt = Some(Prompt {
             form,
             countdown,
@@ -336,7 +413,10 @@ impl Presence {
     /// Handles window messages for up to `wait_ms` and returns what the person did, if anything.
     /// Shows the help ID and code to give to whoever helps (replacing an earlier window).
     pub fn show_help(&mut self, help_id: &str, code: &str) -> Result<()> {
+        self.copied = None;
         self.help = None;
+        self.help_hint = None;
+        self.help_status = None;
         self.help_now = Some((help_id.to_string(), code.to_string()));
         self.help_invitation = queqiao_core::invitation::text(help_id, code);
         // With the main window open, its Help page shows them (no second window).
@@ -351,14 +431,12 @@ impl Presence {
             main.set_help(self.help_now.clone());
         }
         let form = Form::create(tr("Queqiao - let someone help you"), 420, 230, Kind::Dialog)?;
-        form.text(
-            tr("Give these to the person who helps you. They can ask once to control this PC; you decide in a prompt."),
+        let hint = form.text(
+            self.menu.help_mode.explanation(self.menu.ask),
             [20, 14, 380, 44],
         )?;
-        // The ID in groups of three, the code in two halves: easier to read out.
-        let spaced = queqiao_core::invitation::spaced_id(help_id);
         let halves = queqiao_core::invitation::halved_code(code);
-        form.label(&format!("{}   {spaced}", tr("Help ID:")), [20, 74, 380, 24])?;
+        form.label(&format!("{}   {help_id}", tr("Help ID:")), [20, 74, 380, 24])?;
         form.label(&format!("{}   {halves}", tr("Code:")), [20, 106, 380, 24])?;
         let status = form.label("", [20, 138, 380, 24])?;
         form.button(
@@ -371,14 +449,18 @@ impl Presence {
         form.button(tr("Close"), ID_HELP_CLOSE, true, [300, 176, 100, 30])?;
         form.show();
         self.help = Some(form);
-        self.help_invitation = queqiao_core::invitation::text(help_id, code);
+        self.help_hint = Some(hint);
         self.help_status = Some(status);
         Ok(())
     }
 
     pub fn hide_help(&mut self) {
+        self.copied = None;
         self.help = None;
         self.help_now = None;
+        self.help_status = None;
+        self.help_hint = None;
+        self.help_invitation.clear();
         if let Some(main) = self.main.as_mut() {
             main.set_help(None);
         }
@@ -561,6 +643,10 @@ impl Presence {
 
     /// The account's devices, as the main window shows them.
     pub fn set_devices(&mut self, devices: Vec<MainDevice>) {
+        if let Some(tools)=self.tools.as_mut() {
+            if let Some(device)=devices.iter().find(|d|d.id==tools.id && !d.this_pc) {tools.refresh(device);}
+            else {self.tools=None;}
+        }
         if let Some(main) = self.main.as_mut() {
             main.set_devices(devices.clone());
         }
@@ -610,7 +696,6 @@ impl Presence {
             user: self.menu.user.clone(),
             pc_name: self.menu.pc_name.clone(),
             password: self.menu.password_check.is_some(),
-            fixed_code: self.menu.fixed_code,
             language: queqiao_core::text::saved_choice(),
             keys: queqiao_core::hotkeys::Keys::load(),
             version: self.version.clone(),
@@ -620,6 +705,9 @@ impl Presence {
     /// The main window's settings and account line again, after a change.
     fn refresh_main(&mut self) {
         let shown = self.shown();
+        if let Some(hint) = self.help_hint {
+            set_text(hint, shown.help_mode.explanation(shown.ask));
+        }
         if let Some(main) = self.main.as_mut() {
             main.set_settings(shown);
             main.set_account(&self.user, self.menu.account);
@@ -639,57 +727,42 @@ impl Presence {
             MainAction::EndControl(id) => Some(PresenceEvent::EndControl(id)),
             MainAction::Files(id) => Some(PresenceEvent::SendFiles(id)),
             MainAction::Terminal(id) => Some(PresenceEvent::OpenCommandLine(id)),
+            MainAction::Watch(id) => Some(PresenceEvent::Watch(id)),
             MainAction::Wake(id) => Some(PresenceEvent::Wake(id)),
             MainAction::More(id) => {
                 let owner = self.main.as_ref()?.hwnd;
-                let name = self
+                let device = self
                     .devices
                     .iter()
-                    .find(|device| device.id == id)
-                    .map_or(id.clone(), |device| device.name.clone());
-                let chosen = crate::forms::popup_menu(
-                    owner,
-                    &[
-                        (2, tr("Rename..."), false),
-                        (1, tr("Remove from this account..."), false),
-                    ],
-                )?;
-                if chosen == 2 {
-                    return crate::forms::ask_text(
-                        tr("Rename"),
-                        &trf(
-                            "A new name for {name} (empty: its own):",
-                            &[("name", &name)],
-                        ),
-                        &name,
-                    )
-                    .map(|typed| PresenceEvent::RenameDevice {
-                        device_id: id,
-                        name: typed.trim().to_string(),
-                    });
+                    .find(|device| device.id == id && !device.this_pc)?;
+                match crate::mapping_window::DeviceTools::new(owner,device) {
+                    Ok(tools)=>self.tools=Some(tools),
+                    Err(error)=>crate::forms::show_error(tr("Device tools"),&error.to_string()),
                 }
-                let question = trf(
-                    "Take {name} out of your account? It can no longer control your devices or be controlled until it logs in again.",
-                    &[("name", &name)],
-                );
-                (chosen == 1 && crate::forms::confirm(owner, tr("Queqiao"), &question))
-                    .then_some(PresenceEvent::RemoveDevice(id))
+                None
             }
             MainAction::HelpSomeone { help_id, code } => {
                 Some(PresenceEvent::HelpSomeone { help_id, code })
             }
             MainAction::CopyInvitation => {
                 if let Some(main) = self.main.as_ref()
+                    && !self.help_invitation.is_empty()
                     && crate::forms::copy_text(main.hwnd, &self.help_invitation)
+                    && self.prompt.is_none()
                 {
-                    crate::forms::show_info(
-                        tr("Queqiao"),
-                        tr("Copied: send it to the person who helps you."),
-                    );
+                    self.copied = crate::consent_win::invitation_copied(main.hwnd).ok();
+                    if self.copied.is_none() {
+                        self.notify(&Notice::plain(tr("Invitation copied")));
+                    }
                 }
                 None
             }
+            MainAction::HelpNewCode => Some(PresenceEvent::HelpNewCode),
             MainAction::NewHelpId => Some(PresenceEvent::NewHelpId),
+            MainAction::HelpClose => {
+                self.hide_help();
+                Some(PresenceEvent::HelpClose)
+            }
             MainAction::OpenReceived => Some(PresenceEvent::OpenReceivedFiles),
             MainAction::ClearTransfers => Some(PresenceEvent::ClearTransfers),
             MainAction::Account => match self.menu.account {
@@ -708,7 +781,47 @@ impl Presence {
                     .then_some(PresenceEvent::LogOut)
                 }
             },
-            MainAction::Closed => None,
+            MainAction::Closed => {
+                self.copied = None;
+                None
+            }
+        }
+    }
+
+    fn tool_event(&mut self, hit: crate::mapping::Hit, id:String)->Option<PresenceEvent>{
+        use crate::device_tools::Tool;
+        let crate::mapping::Hit::DeviceTool(tool)=hit else{return None};
+        let owner=self.main.as_ref()?.hwnd;
+        let device=self.devices.iter().find(|d| d.id==id && !d.this_pc)?;
+        if !tool.enabled(device.online){return None;}
+        let name=device.name.clone();
+        match tool {
+            Tool::Mapping=>Some(PresenceEvent::OpenPortMapping(id)),
+            Tool::Wake=>Some(PresenceEvent::Wake(id)),
+            Tool::Restart=>Some(PresenceEvent::RestartDevice(id)),
+            Tool::ShutDown=>Some(PresenceEvent::ShutDownDevice(id)),
+            Tool::Rename=>{
+                    crate::forms::ask_text(
+                        tr("Rename"),
+                        &trf(
+                            "A new name for {name} (empty: its own):",
+                            &[("name", &name)],
+                        ),
+                        &name,
+                    )
+                    .map(|typed| PresenceEvent::RenameDevice {
+                        device_id: id,
+                        name: typed.trim().to_string(),
+                    })
+            },
+            Tool::Remove=>{
+                let question = trf(
+                    "Take {name} out of your account? It can no longer control your devices or be controlled until it logs in again.",
+                    &[("name", &name)],
+                );
+                crate::forms::confirm(owner, tr("Queqiao"), &question)
+                    .then_some(PresenceEvent::RemoveDevice(id))
+            }
         }
     }
 
@@ -718,15 +831,31 @@ impl Presence {
 
     pub fn next(&mut self, wait_ms: u32) -> Option<PresenceEvent> {
         // The prompt pumps for all windows of this thread (with keyboard navigation for itself).
-        let pumped = match (&self.prompt, &self.banner) {
-            (Some(prompt), _) => prompt.form.next_command(wait_ms),
-            (None, Some(banner)) => banner.next_command(wait_ms),
-            (None, None) => {
+        let pumped = match (&self.prompt, &self.copied, &self.banner) {
+            (Some(prompt), _, _) => prompt.form.next_command(wait_ms),
+            (None, Some(notice), _) => {
+                // Consume these commands here. Close and Escape must never
+                // be mistaken for an answer to an incoming consent request.
+                if matches!(
+                    notice.next_command(wait_ms),
+                    Some(crate::forms::ID_OK | crate::forms::ID_CANCEL | crate::forms::CLOSED)
+                ) {
+                    self.copied = None;
+                }
+                None
+            }
+            (None, None, Some(banner)) => banner.next_command(wait_ms),
+            (None, None, None) => {
                 // With keyboard navigation (Tab, Enter) for the main window.
-                crate::forms::pump_for(wait_ms, self.main.as_ref().map(|main| main.hwnd));
+                crate::forms::pump_for(wait_ms, self.tools.as_ref().map(|w|w.hwnd()).or_else(||self.main.as_ref().map(|main| main.hwnd)));
                 None
             }
         };
+        if let Some(hit)=self.tools.as_ref().and_then(|w|w.take()) {
+            let id=self.tools.as_ref()?.id.clone();
+            self.tools=None;
+            if let Some(event)=self.tool_event(hit,id){return Some(event);}
+        }
         while let Some(action) = self.main.as_mut().and_then(MainWindow::take) {
             if let Some(event) = self.main_event(action) {
                 return Some(event);
@@ -748,7 +877,7 @@ impl Presence {
                     }
                     ID_NEW_CODE => return Some(PresenceEvent::HelpNewCode),
                     ID_HELP_CLOSE | crate::forms::ID_CANCEL | crate::forms::CLOSED => {
-                        self.help = None;
+                        self.hide_help();
                         return Some(PresenceEvent::HelpClose);
                     }
                     _ => {}
@@ -892,15 +1021,14 @@ impl Presence {
         }
     }
 
-    /// The settings password's check (None: no password).
-    pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
-        self.menu.password_check = check;
+    pub fn set_autostart(&mut self, on: bool) {
+        self.menu.autostart = on;
         self.refresh_main();
     }
 
-    /// Whether a fixed help code is set (the menu offers to remove it).
-    pub fn set_fixed_code(&mut self, set: bool) {
-        self.menu.fixed_code = set;
+    /// The settings password's check (None: no password).
+    pub fn set_password_check(&mut self, check: Option<PasswordCheck>) {
+        self.menu.password_check = check;
         self.refresh_main();
     }
 
@@ -942,6 +1070,7 @@ impl Presence {
             // The main window made again in the new language, on Settings as it was.
             crate::tray::Local::Language => {
                 let open = self.main.as_ref().is_some_and(MainWindow::visible);
+                self.tools = None;
                 self.main = None;
                 if open {
                     let _ = self.show_main(Some(Page::Settings));
@@ -982,18 +1111,12 @@ impl Dialogs for WindowsDialogs {
 impl Presence {
     fn update_countdown(&self) {
         if let Some(prompt) = &self.prompt {
-            let left = prompt
-                .deadline
-                .saturating_duration_since(Instant::now())
-                .as_secs()
-                + 1;
-            set_text(
-                prompt.countdown,
-                &trf(
-                    "Denied automatically in {seconds} s unless you allow it.",
-                    &[("seconds", &left.to_string())],
-                ),
+            let text = crate::consent::countdown(
+                prompt.deadline.saturating_duration_since(Instant::now()),
             );
+            if crate::forms::text_of(prompt.countdown) != text {
+                set_text(prompt.countdown, &text);
+            }
         }
     }
 
@@ -1122,7 +1245,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// The banner's window: who controls this PC, no buttons.
-fn banner_form(viewer: &str) -> Result<Form> {
+fn show_banner(viewer: &str) -> Result<Form> {
     let form = Form::create(tr("Queqiao"), BANNER_SIZE.0, BANNER_SIZE.1, Kind::Banner)?;
     form.label(
         &format!(
@@ -1131,6 +1254,12 @@ fn banner_form(viewer: &str) -> Result<Form> {
         ),
         BANNER_TEXT,
     )?;
+    form.show();
+    // Use the banner on the desktop being shown. After locking, the user's ordinary
+    // desktop may be inactive while the helper's banner is on the input desktop.
+    unsafe {
+        DefWindowProcW(form.hwnd, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(-1));
+    }
     Ok(form)
 }
 
@@ -1145,8 +1274,7 @@ pub struct SessionBanner {
 
 impl SessionBanner {
     pub fn show(viewer: &str) -> Result<SessionBanner> {
-        let form = banner_form(viewer)?;
-        form.show();
+        let form = show_banner(viewer)?;
         Ok(SessionBanner {
             form,
             until: Instant::now() + BANNER_SHOWN,

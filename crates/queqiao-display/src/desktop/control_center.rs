@@ -22,6 +22,7 @@ use queqiao_core::text::tr;
 use super::Result;
 use super::gui::{self, Opened, View};
 use crate::panel::{Mark, PanelItem};
+use crate::relay_picker::{self, Paint, Picker};
 
 const INK: Color32 = Color32::from_rgb(0x14, 0x1A, 0x3B);
 const HOVER: Color32 = Color32::from_rgb(0x26, 0x31, 0x69);
@@ -36,6 +37,7 @@ const TRACK: Color32 = Color32::from_rgb(0x3A, 0x43, 0x70);
 // Sizes in points, as Windows' control center has them.
 const MAIN_WIDTH: f32 = 228.0;
 const SUB_WIDTH: f32 = 304.0;
+const NETWORK_WIDTH: f32 = relay_picker::WIDTH as f32;
 const ITEM: f32 = 36.0;
 const SUB_ITEM: f32 = 32.0;
 const SLIDER: f32 = 54.0;
@@ -242,6 +244,13 @@ enum Then {
     Choose(Choice),
 }
 
+fn picker_result(result: relay_picker::Result) -> Then {
+    match result {
+        relay_picker::Result::Stay => Then::Nothing,
+        relay_picker::Result::Choose(id) => Then::Choose(Choice::Menu(id)),
+    }
+}
+
 struct CenterView {
     title: String,
     items: Vec<PanelItem>,
@@ -250,6 +259,8 @@ struct CenterView {
     layout: Layout,
     /// The group open beside the column, and the group open inside it (their indexes in their lists).
     open: Option<usize>,
+    picker: Option<Picker>,
+    wheel: f32,
     side: Option<usize>,
     /// The row pointed at, or reached with the keys, on each card: the column, the open group, the group inside it.
     hover: [Option<usize>; 3],
@@ -367,7 +378,26 @@ impl CenterView {
             .filter(|index| matches!(self.items.get(*index), Some(PanelItem::Group { .. })))
             .map(|index| {
                 let (left, top) = beside(&column, index, self.layout.group_left);
-                card(1, left, top, SUB_WIDTH, false)
+                if let Some(p) = &self.picker {
+                    let height = p.height() as f32;
+                    let left = if self.layout.group_left {
+                        left + SUB_WIDTH - NETWORK_WIDTH
+                    } else {
+                        left
+                    };
+                    let at = pos2(
+                        left.min(size.x - NETWORK_WIDTH).max(0.),
+                        top.min(size.y - height).max(0.),
+                    );
+                    Card {
+                        rect: Rect::from_min_size(at, vec2(NETWORK_WIDTH, height)),
+                        places: vec![],
+                        scroll: 0.,
+                        content: height,
+                    }
+                } else {
+                    card(1, left, top, SUB_WIDTH, false)
+                }
             });
         let side = match (&group, self.side) {
             (Some(group), Some(index))
@@ -396,9 +426,36 @@ impl CenterView {
         Some((level, row))
     }
 
+    fn sync_picker(&mut self) {
+        if self.picker.is_none()
+            && let Some(PanelItem::Group {
+                network: Some(menu),
+                ..
+            }) = self.open.and_then(|i| self.items.get(i))
+        {
+            let work = self
+                .spot
+                .map(|s| (s.area.bottom - s.area.top) as f32 / self.layout.ppp)
+                .unwrap_or(self.layout.size.y);
+            let limit = (work * 0.60).min(self.layout.size.y).floor() as i32;
+            self.picker = Some(Picker::new(
+                menu,
+                self.list(1),
+                |id| self.checked(id),
+                limit,
+                |text| text.lines().count() as i32 * 17,
+            ));
+            self.wheel = 0.;
+        }
+    }
+
     fn open_group(&mut self, index: usize) {
+        if self.open != Some(index) {
+            self.picker = None;
+        }
         self.close_side();
         self.open = Some(index);
+        self.sync_picker();
         self.hover[1] = None;
         self.scroll[1] = 0.0;
         self.dragging = None;
@@ -407,6 +464,7 @@ impl CenterView {
     fn close_group(&mut self) {
         self.close_side();
         self.open = None;
+        self.picker = None;
         self.hover[1] = None;
         self.dragging = None;
         self.level = 0;
@@ -566,6 +624,17 @@ impl CenterView {
         );
         let enter = matches!(key, Key::Enter | Key::Space);
         self.waiting = None;
+        if self.level == 1
+            && let Some(p) = &mut self.picker
+        {
+            if vertical {
+                p.step(down);
+                return Then::Nothing;
+            }
+            if enter {
+                return picker_result(p.enter());
+            }
+        }
         match key {
             // In the group open inside the open group.
             Key::Escape | Key::ArrowLeft if self.level == 2 => {
@@ -605,6 +674,9 @@ impl CenterView {
             }
             Key::ArrowRight if self.open.is_some() => {
                 self.level = 1;
+                if let Some(p) = &mut self.picker {
+                    p.step(true);
+                }
                 self.hover[1] = step(self.list(1), None, true);
             }
             _ if enter && self.level == 1 => {
@@ -613,6 +685,9 @@ impl CenterView {
             _ if enter => match self.hover[0] {
                 Some(index) if self.open == Some(index) => {
                     self.level = 1;
+                    if let Some(p) = &mut self.picker {
+                        p.step(true);
+                    }
                     self.hover[1] = step(self.list(1), None, true);
                 }
                 Some(index) => return self.choose(self.items.get(index)),
@@ -650,6 +725,7 @@ impl CenterView {
         if (ppp - self.layout.ppp).abs() > 0.01 {
             let height = ctx.input(|input| input.viewport().monitor_size.map(|size| size.y));
             self.layout = Layout::new(self.spot, ppp, height);
+            self.picker = None;
         }
         if let Some(next) = self.next_cut.take()
             && let Some(cut) = &mut self.cut
@@ -689,8 +765,37 @@ impl CenterView {
         if moved != Vec2::ZERO {
             self.heading = Some((moved, now));
         }
+        self.sync_picker();
+        if let Some(p) = &mut self.picker {
+            p.tick();
+            ctx.request_repaint_after(Duration::from_millis(750));
+        }
         let cards = self.cards(ctx);
-        if let Some(point) = pointer {
+        if let (Some(point), Some(p), Some(card)) = (pointer, &mut self.picker, &cards[1])
+            && (card.rect.contains(point) || p.dragging())
+        {
+            let delta = point - card.rect.min;
+            let (x, y) = (delta.x.floor() as i32, delta.y.floor() as i32);
+            if moved != Vec2::ZERO || pressed || wheel != 0. {
+                self.waiting = None;
+                self.level = 1;
+                p.pointer(x, y);
+            }
+            if wheel != 0. {
+                self.wheel -= wheel;
+                let rows = (self.wheel / 28.).trunc() as i32;
+                self.wheel -= 28. * rows as f32;
+                if rows != 0 {
+                    p.scroll(rows);
+                }
+            }
+            if pressed {
+                p.press(x, y);
+            }
+            if released {
+                then = picker_result(p.release(x, y));
+            }
+        } else if let Some(point) = pointer {
             let under = self.under(&cards, point);
             if wheel != 0.0
                 && let Some((level, _)) = under
@@ -835,6 +940,47 @@ impl CenterView {
     /// Card `level` drawn: the column (icons, labels, a group's chevron, a check mark or the key) or a group's
     /// choices (check marks, dots, a line of explanation, the keys, a slider, a group's chevron).
     fn paint_card(&self, ctx: &egui::Context, painter: &egui::Painter, level: usize, card: &Card) {
+        if level == 1
+            && let Some(p) = &self.picker
+        {
+            let painter = painter.with_clip_rect(card.rect);
+            let color = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            let bounds = |[x, y, w, h]: [i32; 4]| {
+                Rect::from_min_size(
+                    card.rect.min + vec2(x as f32, y as f32),
+                    vec2(w as f32, h as f32),
+                )
+            };
+            p.paint(|op| match op {
+                Paint::Box(b, r, c) => {
+                    painter.rect_filled(bounds(b), r as f32, color(c));
+                }
+                Paint::Label(b, s, face, align, c) => {
+                    let a = match align {
+                        -1 => egui::Align2::LEFT_CENTER,
+                        1 => egui::Align2::RIGHT_CENTER,
+                        _ => egui::Align2::CENTER_CENTER,
+                    };
+                    use relay_picker::Face;
+                    let font = match face {
+                        Face::Detail => {
+                            let area = bounds(b);
+                            let galley = painter.layout(s, detail_font(), color(c), area.width());
+                            painter
+                                .with_clip_rect(area)
+                                .galley(area.min, galley, color(c));
+                            return;
+                        }
+                        Face::Heading => super::theme::bold(12.),
+                        Face::Metric => super::theme::bold(14.),
+                        Face::Label => label_font(),
+                        Face::Symbol => super::theme::regular(16.),
+                    };
+                    super::theme::text_in(&painter, bounds(b), a, &s, font, color(c));
+                }
+            });
+            return;
+        }
         painter.rect_filled(card.rect, RADIUS, INK);
         if level == 0 {
             painter.rect_filled(
@@ -1256,6 +1402,8 @@ impl ControlCenter {
                 ..Layout::new(spot, 1.0, None)
             },
             open: groups.first().copied(),
+            picker: None,
+            wheel: 0.,
             side: groups.get(1).copied(),
             hover: [None; 3],
             level: 0,

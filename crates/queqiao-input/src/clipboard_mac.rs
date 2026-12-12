@@ -26,7 +26,7 @@ use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL};
 
 use crate::clip::{ClipContent, MAX_IMAGE, dib_ok};
 use crate::clip_convert::{bmp_file, dib_from_png, files_from_uris, png_from_dib};
-use crate::pasteboard::{FILE_URL, Kind, PNG, TEXT, TIFF, kinds};
+use crate::pasteboard::{FILE_URL, Kind, PNG, TEXT, TIFF, WrittenText, kinds};
 
 /// How often the pasteboard's change count is looked at.
 const POLL: Duration = Duration::from_millis(250);
@@ -93,14 +93,14 @@ impl Drop for Clipboard {
 fn watch(pending: &Receiver<ClipContent>, changes: &Sender<ClipContent>, ready: &Sender<()>) {
     // What is there already was copied before the session: not reported, as on the other systems.
     let mut seen = autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount());
+    let mut written_text = WrittenText::default();
     let _ = ready.send(());
     loop {
         match pending.recv_timeout(POLL) {
             Ok(content) => {
                 seen = autoreleasepool(|_| {
                     let pasteboard = NSPasteboard::generalPasteboard();
-                    write(&pasteboard, &content);
-                    pasteboard.changeCount()
+                    write(&pasteboard, content, &mut written_text)
                 });
             }
             Err(RecvTimeoutError::Timeout) => {
@@ -194,18 +194,27 @@ fn read_files_from(pasteboard: &NSPasteboard) -> Option<Vec<PathBuf>> {
 }
 
 /// Replaces the pasteboard's content with `content`.
-fn write(pasteboard: &NSPasteboard, content: &ClipContent) {
-    pasteboard.clearContents();
+fn write(pasteboard: &NSPasteboard, content: ClipContent, written_text: &mut WrittenText) -> isize {
+    let current = pasteboard.changeCount();
+    if let ClipContent::Text(text) = &content
+        && written_text.is_current(current, text)
+    {
+        return current;
+    }
+    let count = pasteboard.clearContents();
+    written_text.last = None;
     match content {
         ClipContent::Text(text) => {
-            pasteboard.setString_forType(&NSString::from_str(text), &pasteboard_type(TEXT));
+            if pasteboard.setString_forType(&NSString::from_str(&text), &pasteboard_type(TEXT)) {
+                written_text.last = Some((count, text));
+            }
         }
         ClipContent::Image(dib) => {
             // 24- and 32-bit bitmaps straight to PNG; other depths through a bitmap file the system reads.
             let Some(png) =
-                png_from_dib(dib).or_else(|| convert(&bmp_file(dib), NSBitmapImageFileType::PNG))
+                png_from_dib(&dib).or_else(|| convert(&bmp_file(&dib), NSBitmapImageFileType::PNG))
             else {
-                return;
+                return count;
             };
             pasteboard.setData_forType(Some(&NSData::with_bytes(&png)), &pasteboard_type(PNG));
             if let Some(tiff) = convert(&png, NSBitmapImageFileType::TIFF) {
@@ -224,6 +233,7 @@ fn write(pasteboard: &NSPasteboard, content: &ClipContent) {
             pasteboard.writeObjects(&NSArray::from_retained_slice(&urls));
         }
     }
+    count
 }
 
 /// The clipboard's text, if it holds any (`_owner`: Windows' window to open the clipboard with; none here).

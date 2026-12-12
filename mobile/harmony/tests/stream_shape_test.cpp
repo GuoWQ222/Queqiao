@@ -35,7 +35,10 @@ struct Writer {
     void Ue(int value)
     {
         unsigned coded = static_cast<unsigned>(value) + 1;
-        int length = 32 - __builtin_clz(coded);
+        int length = 1;
+        for (unsigned remaining = coded; remaining > 1; remaining >>= 1) {
+            ++length;
+        }
         Put(0, length - 1);
         Put(static_cast<int>(coded), length);
     }

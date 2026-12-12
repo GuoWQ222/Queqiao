@@ -6,7 +6,7 @@
 //! blocks stops all of them. Each step marks itself here ([`Watchdog::step`]); a thread of its own looks every CHECK,
 //! and a step that has gone on for STUCK is written to the log at once (and every STUCK_AGAIN after, while it lasts),
 //! then how long it took in all once it ends. The lines are written as they happen, so a viewer that had to be ended
-//! by force still leaves them. At the session's end its report lines follow ([`Watchdog::finish`]).
+//! by force still leaves them. The initial path diagnostics and the final report use [`Watchdog::write_lines`].
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -194,10 +194,19 @@ impl Watchdog {
             .write(&format!("{} ms: {line}", self.shared.at(Instant::now())));
     }
 
-    /// The session's report lines, at its end.
-    pub(crate) fn finish(&self, lines: &[String]) {
-        for line in lines {
-            self.shared.write(line);
+    /// Write this portion of the session report under one lock and flush.
+    pub(crate) fn write_lines(&self, lines: &[String]) {
+        let mut file = self
+            .shared
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(file) = file.as_mut() {
+            let mut out = std::io::BufWriter::new(file);
+            for line in lines {
+                let _ = writeln!(out, "{line}\r");
+            }
+            let _ = out.flush();
         }
     }
 }

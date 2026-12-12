@@ -9,12 +9,12 @@
 //! added up and injected as one. Clicks, the wheel and keys keep their place, after every move before them. Tests:
 //! QUEQIAO_FORCE=moves:all injects every move, as before.
 
-use queqiao_core::protocol::{InputEvent, is_pointer_delta, is_pointer_move};
+use queqiao_core::protocol::{InputEvent, Message, is_pointer_delta, is_pointer_move};
 
 pub(crate) struct Moves {
     on: bool,
     /// Relative moves added up and not injected yet.
-    carry: (i32, i32),
+    carry: (i16, i16),
     /// Moves left out (the report).
     pub(crate) skipped: u32,
 }
@@ -40,21 +40,24 @@ impl Moves {
                 None
             }
             InputEvent::MouseDelta { dx, dy } => {
-                self.carry.0 += i32::from(dx);
-                self.carry.1 += i32::from(dy);
-                if next.is_some_and(is_pointer_delta) {
+                // Combine only when the next event really can hold both moves.
+                // A pending delta must never leak past a later mouse release.
+                let dx = self.carry.0.saturating_add(dx);
+                let dy = self.carry.1.saturating_add(dy);
+                if let Some(bytes) = next.filter(|bytes| is_pointer_delta(bytes))
+                    && let Some(Message::Input(InputEvent::MouseDelta {
+                        dx: next_x,
+                        dy: next_y,
+                    })) = Message::decode(bytes)
+                    && dx.checked_add(next_x).is_some()
+                    && dy.checked_add(next_y).is_some()
+                {
+                    self.carry = (dx, dy);
                     self.skipped += 1;
                     return None;
                 }
-                // At most what one move holds; the rest goes with the next one.
-                let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-                let (dx, dy) = (clamp(self.carry.0), clamp(self.carry.1));
-                self.carry.0 -= dx;
-                self.carry.1 -= dy;
-                Some(InputEvent::MouseDelta {
-                    dx: dx as i16,
-                    dy: dy as i16,
-                })
+                self.carry = (0, 0);
+                Some(InputEvent::MouseDelta { dx, dy })
             }
             other => Some(other),
         }
@@ -64,7 +67,7 @@ impl Moves {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use queqiao_core::protocol::{Message, MouseButton};
+    use queqiao_core::protocol::MouseButton;
 
     fn encoded(event: InputEvent) -> Vec<u8> {
         Message::Input(event).encode()
@@ -102,13 +105,81 @@ mod tests {
         let by = |dx, dy| InputEvent::MouseDelta { dx, dy };
         assert_eq!(moves.take(by(3, -1), Some(&encoded(by(4, 2)))), None);
         assert_eq!(moves.take(by(4, 2), None), Some(by(7, 1)));
-        // More than one move holds: the rest goes with the next.
+        // Split at the original event boundary and leave nothing for a later drag.
         assert_eq!(
             moves.take(by(30_000, 0), Some(&encoded(by(30_000, 0)))),
-            None
+            Some(by(30_000, 0))
         );
-        assert_eq!(moves.take(by(30_000, 0), None), Some(by(i16::MAX, 0)));
-        assert_eq!(moves.take(by(1, 0), None), Some(by(27_234, 0)));
+        assert_eq!(moves.take(by(30_000, 0), None), Some(by(30_000, 0)));
+        assert_eq!(moves.take(by(1, 0), None), Some(by(1, 0)));
+    }
+
+    #[test]
+    fn large_motion_does_not_carry_into_the_next_drag() {
+        let mut moves = Moves {
+            on: true,
+            carry: (0, 0),
+            skipped: 0,
+        };
+        let by = InputEvent::MouseDelta {
+            dx: 30_000,
+            dy: -30_000,
+        };
+        let release = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down: false,
+        };
+        let first = moves.take(by, Some(&encoded(by)));
+        let second = moves.take(by, Some(&encoded(release)));
+        assert_eq!([first, second], [Some(by), Some(by)]);
+        assert_eq!(moves.take(release, None), Some(release));
+        let next = InputEvent::MouseDelta { dx: 1, dy: 1 };
+        assert_eq!(moves.take(next, None), Some(next));
+    }
+
+    #[test]
+    fn drag_order_survives_both_move_queues_and_the_wire() {
+        use queqiao_core::moves::{MOVE_GAP, MoveGate};
+        use std::time::Instant;
+
+        let at = |x| InputEvent::MouseMove { x, y: 7 };
+        let by = |dx, dy| InputEvent::MouseDelta { dx, dy };
+        let button = |down| InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down,
+        };
+        // Only one axis overflows. Neither queue may split the other axis off
+        // or carry part of the first drag past its release into the second.
+        for (large, step) in [
+            (by(i16::MAX, 3), by(1, -1)),
+            (by(i16::MIN, 3), by(-1, 1)),
+            (by(3, i16::MAX), by(-1, 1)),
+            (by(3, i16::MIN), by(1, -1)),
+        ] {
+            let down = button(true);
+            let up = button(false);
+            let events = [at(1), down, at(2), large, step, up, down, step, at(3), up];
+            let now = Instant::now();
+            let mut sender = MoveGate::new();
+            let wire: Vec<_> = events
+                .into_iter()
+                .flat_map(|event| sender.send(Message::Input(event), now))
+                .map(|message| message.encode())
+                .collect();
+            assert!(sender.due(now + MOVE_GAP).is_empty());
+
+            let mut receiver = Moves::new();
+            let mut injected = Vec::new();
+            for (i, bytes) in wire.iter().enumerate() {
+                let Some(Message::Input(event)) = Message::decode(bytes) else {
+                    panic!("expected an input message");
+                };
+                if let Some(event) = receiver.take(event, wire.get(i + 1).map(Vec::as_slice)) {
+                    injected.push(event);
+                }
+            }
+            assert_eq!(injected, events);
+        }
     }
 
     #[test]

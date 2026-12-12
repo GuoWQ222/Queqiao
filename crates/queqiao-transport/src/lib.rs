@@ -2,6 +2,7 @@
 //! SCTP data channel for input and control), driven on its own thread ([`Peer`]), and the signaling that
 //! sets it up ([`Signaling`]: a direct TCP connection ([`Signal`]) or queqiao-server through queqiao-account).
 
+mod direct;
 mod fec;
 /// Windows: lets its firewall ask, once per program, whether the program may take connections ([`firewall::let_windows_ask`]).
 #[cfg(windows)]
@@ -26,8 +27,8 @@ pub use interfaces::{
     uplinks,
 };
 pub use peer::{
-    Addresses, AudioSender, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role, STALL_AFTER,
-    STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
+    Addresses, AudioSender, DeliverySample, PathVia, Peer, PeerEvent, RESTART_LIMIT, Role,
+    STALL_AFTER, STREAM_IN_FLIGHT, Stream, TrackSender, start_bitrate, tune,
 };
 pub use portmap::prepare as prepare_port_mapping;
 pub use resolve::resolve_server;

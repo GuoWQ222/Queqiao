@@ -24,7 +24,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use super::window::Window;
+use super::present::PresenterTarget;
+use crate::Placement;
 use super::{Result, x11_error};
 
 /// A shared library opened for the rest of the process (graphics drivers are not unloaded: some do not take it).
@@ -485,7 +486,7 @@ impl GlPresenter {
     /// OpenGL 3.3 (core) through EGL on the X display, drawing into a child window over `window`'s picture area. An
     /// error where there is no EGL or OpenGL 3.3, or the shaders do not build, or OpenGL is a software renderer (it
     /// draws on the CPU too, slower than yuv.rs, unless `forced`): present.rs then draws on the CPU.
-    pub(super) fn new(window: &Window, forced: bool) -> Result<GlPresenter> {
+    pub(super) fn new(target: &PresenterTarget, forced: bool) -> Result<GlPresenter> {
         let x11 = Library::open(&[c"libX11.so.6"])?;
         let init_threads: unsafe extern "C" fn() -> c_int = x11.function(c"XInitThreads")?;
         let open_display: unsafe extern "C" fn(*const c_char) -> *mut c_void =
@@ -606,13 +607,13 @@ impl GlPresenter {
                 .map_err(x11_error)?;
             aux = aux.colormap(colormap);
         }
-        let (width, height) = window.client_size();
-        let top = window.picture_top();
+        let (width, height) = target.size;
+        let top = target.top;
         connection
             .create_window(
                 depth,
                 child,
-                window.window,
+                target.window,
                 0,
                 top,
                 width as u16,
@@ -631,8 +632,6 @@ impl GlPresenter {
             )
             .map_err(x11_error)?;
         connection.map_window(child).map_err(x11_error)?;
-        // Its exposures reach the session window's loop, which then shows the last picture again.
-        window.watch_exposure(child);
         // The server knows the window before EGL, on its own connection, uses it.
         connection.sync().map_err(x11_error)?;
         let surface = unsafe {
@@ -814,15 +813,18 @@ impl GlPresenter {
 
     /// Shows a decoded picture of `size` in the window's picture area, where the window places it
     /// (`Window::placement`: fitted, or a part at its own size beside the scroll bars).
+    pub(super) fn child(&self) -> u32 {
+        self.child
+    }
+
     pub(super) fn show(
         &mut self,
         picture: &Picture,
         size: (u32, u32),
-        window: &Window,
+        placement: Placement,
+        top: i16,
     ) -> Result<()> {
-        let placement = window.placement(size);
         let (width, height) = placement.area;
-        let top = window.picture_top();
         // The child window follows the picture area (a change of size, of full screen, of the bar).
         if self.placed != (top, width, height) {
             self.connection

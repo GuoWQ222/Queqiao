@@ -11,8 +11,8 @@
 // - The PCs send keyframes only when asked, so this asks the core for one ({"keyframe": {}}, at most every 500 ms):
 //   while it waits for one (the start, after a loss, after a new decoder) and when frames go in but no picture comes
 //   out (a stall).
-// - One thread feeds frames as they come (waiting for an input buffer rather than dropping a frame: a frame left out
-//   breaks the pictures after it); pictures are rendered as the decoder puts them out (its callback thread).
+// - A feeder submits encoded frames. A presentation thread returns old decoded buffers and renders the newest
+//   one. The codec callbacks only report the available input and output buffers.
 //
 // The picture's size and what decodes it go to the app as events ({"video_size": ...}, {"decoding": ...}).
 #pragma once
@@ -63,6 +63,7 @@ class VideoDecoder {
 public:
     VideoDecoder(QqCore *core, OHNativeWindow *window, EventSink sink);
     ~VideoDecoder();
+    void Stop();
     VideoDecoder(const VideoDecoder &) = delete;
     VideoDecoder &operator=(const VideoDecoder &) = delete;
 
@@ -82,6 +83,7 @@ private:
     };
 
     void FeedLoop();
+    void RenderLoop();
     void Feed(const uint8_t *data, size_t length, uint32_t codec, bool afterLoss, uint64_t time90khz);
     bool Prepare(const uint8_t *data, size_t length, uint32_t codec);
     bool Start(uint32_t codec, const StreamShape &shape);
@@ -102,6 +104,12 @@ private:
     // holding it (a callback of a decoder that is no longer this one does nothing).
     std::mutex lock_;
     std::condition_variable inputReady_;
+    std::condition_variable outputReady_;
+    // Buffer indices are owned by the codec until returned. The codec's output
+    // pool bounds the number waiting here.
+    std::deque<uint32_t> outputs_;
+    // The feeder retires a codec only after its current render call has returned.
+    std::mutex rendering_;
     OH_AVCodec *active_ = nullptr;
     std::deque<Input> inputs_;
     uint32_t activeCodec_ = 0;
@@ -133,6 +141,7 @@ private:
     int reportedHeight_ = 0;
 
     std::thread feeder_;
+    std::thread renderer_;
 };
 
 // What the phone's decoders take, as the core's {"decoders": ...} command wants it: whether a hardware decoder takes

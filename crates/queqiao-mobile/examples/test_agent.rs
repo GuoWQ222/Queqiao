@@ -144,7 +144,13 @@ fn session(account: &mut Account, deadline: Instant, report: &mut String) -> Res
         sizes: vec![(WIDTH as u16, HEIGHT as u16); usize::from(displays)],
     };
     let mut display = 0;
-    let mut next_frame = Instant::now();
+    // A slow first picture for the phones' cancel/retry tests. Keep processing
+    // signaling and Leave while the screen is being prepared.
+    let delay_ms = std::env::var("QQ_TEST_FIRST_FRAME_DELAY_MS")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let mut next_frame = Instant::now() + Duration::from_millis(u64::from(delay_ms));
     let ended = 'session: loop {
         if Instant::now() > deadline {
             peer.send_data(Message::Leave.encode());

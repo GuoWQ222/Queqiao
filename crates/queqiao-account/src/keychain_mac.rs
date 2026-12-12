@@ -1,5 +1,5 @@
 //! The person's login keychain on macOS (docs/MACOS.md), with the API of Linux' keyring.rs: where this person's key for
-//! sealed data (`config::protect`: the saved login's refresh token, the device key, the fixed help code) is kept. As
+//! sealed data (`config::protect`: the saved login's refresh token and the device key) is kept. As
 //! DPAPI and the Secret Service keep theirs, the keychain keeps it encrypted with the person's login password and out
 //! of the home folder's plain files: a copy of the home folder (a backup, a stolen disk) holds it only sealed.
 //!

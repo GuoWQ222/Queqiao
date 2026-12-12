@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::null_mut;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use queqiao_core::protocol::VideoCodec;
@@ -257,8 +257,8 @@ pub(crate) struct NvdecDecoder {
     codec: VideoCodec,
     pub(crate) name: String,
     /// The pictures' GPU memory (it keeps the CUDA context while pictures live).
-    pool: Rc<Pool>,
-    cuda: Rc<Cuda>,
+    pool: Arc<Pool>,
+    cuda: Arc<Cuda>,
 }
 
 impl NvdecDecoder {
@@ -275,7 +275,7 @@ impl NvdecDecoder {
                 codec_name(codec)
             ));
         }
-        let cuda = Rc::new(Cuda::open(0)?);
+        let cuda = Arc::new(Cuda::open(0)?);
         let api = Box::new(Api::open()?);
         let mut shared = Box::new(Shared {
             api: &*api,
@@ -359,7 +359,7 @@ impl NvdecDecoder {
 /// says.
 fn show(
     api: &Api,
-    pool: &Rc<Pool>,
+    pool: &Arc<Pool>,
     shared: &Shared,
     index: i32,
     time: i64,

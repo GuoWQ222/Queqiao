@@ -151,6 +151,13 @@ class DecodersTest {
         assertEquals(Keys.LEFT to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_DPAD_LEFT))
         assertEquals(Keys.ENTER to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_NUMPAD_ENTER))
         assertEquals(0x49 to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_NUMPAD_9))
+        assertEquals(Keys.ESC to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_ESCAPE))
+        assertEquals(Keys.ESC to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_BACK, 1))
+        assertNull(Keys.forPhysical(android.view.KeyEvent.KEYCODE_BACK, 158))
+        assertEquals(Keys.ESC to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_BACK, 158, true))
+        assertNull(Keys.forPhysical(android.view.KeyEvent.KEYCODE_BACK, 0, true))
+        assertEquals(Keys.WIN to true, Keys.forPhysical(android.view.KeyEvent.KEYCODE_META_LEFT))
+        assertEquals(Keys.TAB to false, Keys.forPhysical(android.view.KeyEvent.KEYCODE_TAB))
         assertNull(Keys.forPhysical(android.view.KeyEvent.KEYCODE_VOLUME_UP))
     }
 

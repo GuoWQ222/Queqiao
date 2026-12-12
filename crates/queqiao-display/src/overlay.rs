@@ -6,7 +6,7 @@
 //! other programs; they are drawn with GDI into a 32-bit bitmap given per-pixel alpha (rounded, translucent). The bar
 //! sends its commands to the session window as its menu items do (WM_SYSCOMMAND), "More" opens that same menu.
 
-use crate::model::{BAR_END, BAR_MORE, BarButton, ButtonLook, Figures, bar_place};
+use crate::model::{BAR_END, BAR_MORE, BarButton, ButtonLook, CARD_SIZE, Figures, bar_place};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::Once;
@@ -63,6 +63,7 @@ const TAB_REACH: (i32, i32) = (16, 20);
 
 /// What the bar's window procedure needs: its layout and the session window it serves.
 struct BarState {
+    fixed: bool,
     owner: HWND,
     /// Where its buttons' commands go: the window it is on, or the session window for a bar on a screen's own window
     /// (`commands_to`), but for the commands in `own`.
@@ -78,6 +79,7 @@ struct BarState {
     /// (`dragging`), and letting go clicks nothing.
     press: Option<(POINT, POINT)>,
     dragging: bool,
+    pressed_tab: bool,
     /// The picture's area (screen) and the bar's size when last drawn out: where a drag may put it.
     area: RECT,
     size: (i32, i32),
@@ -128,6 +130,8 @@ pub struct SessionOverlay {
     name: String,
     buttons: Vec<BarButton>,
     bar: HWND,
+    center: HWND,
+    watch_tools: Option<bool>,
     card: HWND,
     /// The label of the button under the pointer, under the bar, when the bar shows no labels.
     tip: HWND,
@@ -188,6 +192,8 @@ impl SessionOverlay {
         // The card takes the mouse: it is dragged about and has a close button.
         let card = make(WINDOW_EX_STYLE(0))?;
         let tip = make(WS_EX_TRANSPARENT)?;
+        let center = make(WINDOW_EX_STYLE(0))?;
+        unsafe { SetWindowLongPtrW(center, GWLP_USERDATA, 1); }
         let dpi = unsafe { GetDpiForWindow(owner) }.max(96);
         let scale = f64::from(dpi) / 96.0;
         let font = |size: i32, weight: i32, face: PCWSTR| unsafe {
@@ -217,6 +223,7 @@ impl SessionOverlay {
         );
         BAR.with_borrow_mut(|state| {
             *state = Some(BarState {
+                fixed: false,
                 owner,
                 target: owner,
                 own: Vec::new(),
@@ -226,6 +233,7 @@ impl SessionOverlay {
                 place: None,
                 press: None,
                 dragging: false,
+                pressed_tab: false,
                 area: RECT::default(),
                 size: (0, 0),
             })
@@ -249,6 +257,8 @@ impl SessionOverlay {
             scale,
             name: name.to_string(),
             buttons,
+            center,
+            watch_tools: None,
             bar,
             card,
             tip,
@@ -473,13 +483,12 @@ impl SessionOverlay {
         self.keep_out = on;
     }
 
-    /// Where the person dragged the bar ([`bar_place`]: ten-thousandths of its room across and down), to keep for
-    /// the next session; None: the top centre.
+    /// The tab's position within this session. A new session starts at the top centre.
     pub fn bar_place(&self) -> Option<(u16, u16)> {
         BAR.with_borrow(|state| state.as_ref().and_then(|state| state.place))
     }
 
-    /// Puts the bar where it was left (the last session's [`SessionOverlay::bar_place`]).
+    /// Positions the toolbar within this session. Passing None restores the top centre.
     pub fn set_bar_place(&mut self, place: Option<(u16, u16)>) {
         let place = place.map(|(x, y)| (x.min(bar_place::WHOLE), y.min(bar_place::WHOLE)));
         BAR.with_borrow_mut(|state| {
@@ -540,10 +549,12 @@ impl SessionOverlay {
         self.tick();
         let _ = unsafe { GetWindowRect(self.bar, &mut place) };
         let (corner, client) = crate::window::picture_area(self.owner);
-        place.left >= corner.x
-            && place.top >= corner.y
-            && place.right <= corner.x + client.right
-            && place.bottom <= corner.y + client.bottom
+        let area = (corner.x,corner.y,client.right,client.bottom);
+        let layout = bar_place::Layout::new(area,self.bar_size(),(px(TAB_SIZE.0,self.scale),px(TAB_SIZE.1,self.scale)));
+        let (left,top) = layout.tab_origin(self.bar_place(),px(TAB_TOP,self.scale));
+        layout.origin(self.bar_place(),px(BAR_TOP,self.scale)) == (place.left,place.top)
+            && left >= corner.x && top >= corner.y
+            && left + layout.tab.0 <= corner.x + client.right && top + layout.tab.1 <= corner.y + client.bottom
     }
 
     /// Tests: a click on the bar's button `id` (as the mouse gives it to the bar's window): false when the bar does not
@@ -603,8 +614,31 @@ impl SessionOverlay {
         });
     }
 
-    /// The bar's button `id` with a new label and look (the microphone's, as it goes on and off and a program there
-    /// listens): measured and drawn again at once (the next tick fits as much of the bar as there is room for).
+    /// None restores remote control. Some(false) leaves only the viewing control center.
+    pub fn set_viewing(&mut self, toolbar: Option<bool>, buttons: Vec<BarButton>) {
+        crate::title_bar::set_viewing(self.owner, toolbar.is_some());
+        self.watch_tools = toolbar;
+        self.buttons = buttons;
+        self.measure();
+        self.placed.1 = false;
+        self.hover_drawn = None;
+        self.last_near = Instant::now();
+        BAR.with_borrow_mut(|state| {
+            if let Some(state) = state {
+                state.fixed = toolbar.is_some();
+                state.press = None;
+                state.dragging = false;
+                state.hover = None;
+                state.places.clear();
+            }
+        });
+        if toolbar.is_none() {
+            let _ = unsafe { ShowWindow(self.center, SW_HIDE) };
+        }
+        self.tick();
+    }
+
+    /// The bar's button with a new label and look.
     pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
         let Some(button) = self.buttons.iter_mut().find(|button| button.id == id) else {
             return;
@@ -647,7 +681,7 @@ impl SessionOverlay {
             if IsIconic(self.owner).as_bool() || !IsWindowVisible(self.owner).as_bool() {
                 // Hidden with it (Windows left the card on the desktop: hidden here, not left to it); all drawn and
                 // shown again once it is back.
-                for window in [self.bar, self.card, self.tip] {
+                for window in [self.bar, self.card, self.tip, self.center] {
                     if IsWindowVisible(window).as_bool() {
                         let _ = ShowWindow(window, SW_HIDE);
                     }
@@ -670,6 +704,7 @@ impl SessionOverlay {
         let level = (0..2)
             .find(|&level| self.width_at(level) <= room)
             .unwrap_or(2);
+        let level = if self.watch_tools.is_some() {2} else {level};
         let relaid = level != self.level;
         self.level = level;
         let mut cursor = POINT::default();
@@ -682,19 +717,15 @@ impl SessionOverlay {
                 .map_or((None, false), |state| (state.place, state.dragging))
         });
         let (bar_left, bar_top) =
-            bar_place::origin(place, parts(area), (bar_width, bar_height), px(BAR_TOP, s));
+            bar_layout(area, (bar_width,bar_height), s).origin(place,px(BAR_TOP,s));
         // Out: kept out while the pointer is on it (or drags it). Tucked: only the tab (and a little around it) brings
         // it out, where the bar was.
         let over_bar = self.bar_out
             && (bar_left..bar_left + bar_width).contains(&cursor.x)
             && (bar_top..bar_top + bar_height).contains(&cursor.y);
-        let tab = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
-        let (tab_left, tab_top) = bar_place::tab(
-            (bar_left, bar_top, bar_width),
-            tab,
-            parts(area),
-            px(BAR_TOP - TAB_TOP, s),
-        );
+        let layout = bar_layout(area,(bar_width,bar_height),s);
+        let tab = layout.tab;
+        let (tab_left, tab_top) = layout.tab_origin(place,px(TAB_TOP,s));
         let reach = px(TAB_REACH.0, s);
         let reach_top = tab_top - px(TAB_TOP, s);
         let near_tab = (tab_left - reach..tab_left + tab.0 + reach).contains(&cursor.x)
@@ -702,7 +733,7 @@ impl SessionOverlay {
         if over_bar || near_tab || dragging {
             self.last_near = Instant::now();
         }
-        let out = self.keep_out || self.last_near.elapsed() < BAR_STAYS;
+        let out = self.watch_tools.is_some() || self.keep_out || self.last_near.elapsed() < BAR_STAYS;
         let hover = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.hover));
         let moved = self.placed.0 != area;
         // A drag moves the bar's window itself; drawn again at its place once it ends.
@@ -791,17 +822,32 @@ impl SessionOverlay {
         let s = self.scale;
         let place = BAR.with_borrow(|state| state.as_ref().and_then(|state| state.place));
         self.drawn_place = place;
+        if let Some(shown) = self.watch_tools {
+            // Full screen has no title bar. Keep its control center reachable even with the tools hidden.
+            if crate::title_bar::height(self.owner) == 0 {
+                let h = px(30,s);
+                let dc = unsafe { GetDC(None) };
+                let width = text_width(dc, tr("Control center"), self.fonts.0) + px(42,s);
+                unsafe { ReleaseDC(None,dc) };
+                let left = (area.right - width - px(8,s)).max(area.left);
+                paint_layered(self.center,left,area.top+px(6,s),width,h,px(10,s),|dc,w,h| {
+                    fill(dc,0,0,w,h,INK);
+                    text(dc,"\u{E713}",rect(0,0,px(30,s),h),self.fonts.2,GOLD,DT_CENTER.0);
+                    text(dc,tr("Control center"),rect(px(30,s),0,w-px(32,s),h),self.fonts.0,TEXT,DT_LEFT.0);
+                });
+            } else {
+                let _ = unsafe { ShowWindow(self.center, SW_HIDE) };
+            }
+            if !shown {
+                unsafe {let _=ShowWindow(self.bar,SW_HIDE);let _=ShowWindow(self.tip,SW_HIDE);}
+                return;
+            }
+        }
         if !self.bar_out {
             // The tab: a small gold-edged pill where the bar's top centre is (the top centre until it is dragged).
-            let (width, height) = (px(TAB_SIZE.0, s), px(TAB_SIZE.1, s));
-            let bar = self.bar_size();
-            let (bar_left, bar_top) = bar_place::origin(place, parts(area), bar, px(BAR_TOP, s));
-            let (left, top) = bar_place::tab(
-                (bar_left, bar_top, bar.0),
-                (width, height),
-                parts(area),
-                px(BAR_TOP - TAB_TOP, s),
-            );
+            let layout = bar_layout(area, self.bar_size(), s);
+            let (width, height) = layout.tab;
+            let (left, top) = layout.tab_origin(place,px(TAB_TOP,s));
             BAR.with_borrow_mut(|state| {
                 if let Some(state) = state {
                     state.places.clear();
@@ -816,7 +862,9 @@ impl SessionOverlay {
             return;
         }
         let (width, height) = self.bar_size();
-        let (left, top) = bar_place::origin(place, parts(area), (width, height), px(BAR_TOP, s));
+        let (left,top) = if self.watch_tools.is_some() {
+            (area.left+((area.right-area.left-width)/2).max(0), (area.bottom-height-px(12,s)).max(area.top))
+        } else {bar_layout(area,(width,height),s).origin(place,px(BAR_TOP,s))};
         BAR.with_borrow_mut(|state| {
             if let Some(state) = state {
                 state.area = area;
@@ -882,50 +930,44 @@ impl SessionOverlay {
                     bottom: h - px(4, s),
                 };
                 let end = button.id == BAR_END;
-                if end || hover == Some(index) {
+                let selected = self.watch_tools.is_some() && button.look == ButtonLook::On;
+                if self.watch_tools.is_some() && matches!(index, 2 | 4 | 5) {
+                    fill(dc, x, h/2-px(7,s), 1, px(14,s), 0x003A_4370);
+                }
+                if selected || end || hover == Some(index) {
                     let color = match (end, hover == Some(index)) {
                         (true, true) => 0x00DE_5C4C,
                         (true, false) => END_RED,
+                        _ if selected => GOLD,
                         _ => 0x0026_3169,
                     };
-                    fill_round(dc, &place, px(14, s), color);
+                    let mut highlight = place;
+                    if self.watch_tools.is_some() {
+                        highlight.left += px(4,s);
+                        highlight.right -= px(4,s);
+                    }
+                    fill_round(dc, &highlight, px(14, s), color);
                 }
                 let color = if end { 0x00FF_FFFF } else { TEXT };
                 let mut cx = x + px(12, s);
-                let glyph_color = match button.look {
-                    _ if end => color,
-                    ButtonLook::Off => MUTED,
-                    ButtonLook::InUse => GOOD,
-                    ButtonLook::Plain | ButtonLook::On => GOLD,
-                };
-                text(
-                    dc,
-                    button.glyph,
-                    rect(cx, 0, px(16, s), h),
-                    fonts.2,
-                    glyph_color,
-                    DT_CENTER.0,
-                );
-                // A switch off: struck through; on and in use there: a dot at its top right.
-                let glyph_top = h / 2 - px(8, s);
-                match button.look {
-                    ButtonLook::Off => stroke(
+                let glyph_color = if selected { INK } else if end { color } else { button.glyph_colour(GOLD) };
+                if button.glyph == "\u{ECE9}" {
+                    pan_hand(dc, cx, h / 2 - px(8,s), s, glyph_color);
+                } else {
+                    text(dc, button.glyph, rect(cx, 0, px(16,s), h), fonts.2, glyph_color, DT_CENTER.0);
+                }
+                if button.microphone_off() {
+                    let backing = if hover == Some(index) { HOVER } else { INK };
+                    microphone_slash(dc, cx, h / 2 - px(8, s), s, glyph_color, backing);
+                } else if button.look == ButtonLook::InUse {
+                    let glyph_top = h / 2 - px(8, s);
+                    let size = px(6, s);
+                    fill_round(
                         dc,
-                        (cx + px(1, s), glyph_top + px(1, s)),
-                        (cx + px(15, s), glyph_top + px(15, s)),
-                        px(2, s),
+                        &rect(cx + px(17, s) - size, glyph_top - px(1, s), size, size),
+                        size,
                         glyph_color,
-                    ),
-                    ButtonLook::InUse => {
-                        let size = px(6, s);
-                        fill_round(
-                            dc,
-                            &rect(cx + px(17, s) - size, glyph_top - px(1, s), size, size),
-                            size,
-                            glyph_color,
-                        );
-                    }
-                    ButtonLook::Plain | ButtonLook::On => {}
+                    );
                 }
                 cx += px(16, s);
                 if level == 0 && !button.label.is_empty() {
@@ -935,7 +977,7 @@ impl SessionOverlay {
                         &button.label,
                         rect(cx, 0, w - cx, h),
                         fonts.0,
-                        color,
+                        if button.look == ButtonLook::Plain { color } else { glyph_color },
                         DT_LEFT.0,
                     );
                 }
@@ -993,7 +1035,7 @@ impl SessionOverlay {
 
     fn draw_card_at(&mut self, area: RECT) {
         let s = self.scale;
-        let (width, height) = (px(214, s), px(216, s));
+        let (width, height) = (px(CARD_SIZE.0, s), px(CARD_SIZE.1, s));
         // Where the person put it (or the bottom right), inside the drawing area; the close button at the top right.
         let close = RECT {
             left: width - px(30, s),
@@ -1057,20 +1099,10 @@ impl SessionOverlay {
                     px(8, s),
                     dot,
                 );
-                let path = if figures.relayed {
-                    tr("Relayed")
-                } else {
-                    tr("Direct")
-                };
-                // With how the packets travel: "Relayed · TCP", "Direct · UDP".
-                let path = if figures.transport.is_empty() {
-                    path.to_string()
-                } else {
-                    format!("{path} · {}", figures.transport)
-                };
+                let path = figures.path_label();
                 text(
                     dc,
-                    &path,
+                    path,
                     rect(pad + px(14, s), px(8, s), w - 2 * pad, px(20, s)),
                     fonts.1,
                     TEXT,
@@ -1086,6 +1118,7 @@ impl SessionOverlay {
                 );
                 let elapsed = figures.elapsed.as_secs();
                 let rows = [
+                    (tr("Protocol"), figures.protocol_label().to_owned()),
                     (tr("Frame rate"), format!("{:.0} fps", figures.fps)),
                     (tr("Data"), or_dash(&figures.rate)),
                     (tr("Encoding"), or_dash(&figures.encoding)),
@@ -1111,7 +1144,7 @@ impl SessionOverlay {
                     (tr("Relay"), or_dash(&figures.relay)),
                 ];
                 for (index, (label, value)) in rows.iter().enumerate() {
-                    let y = px(32, s) + index as i32 * px(20, s);
+                    let y = px(32 + index as i32 * 20, s);
                     text(
                         dc,
                         label,
@@ -1130,7 +1163,7 @@ impl SessionOverlay {
                     );
                 }
                 // The delay's recent course, as bars (taller is slower).
-                let graph_top = px(180, s);
+                let graph_top = height - px(36, s);
                 let graph_height = px(24, s);
                 let delays: Vec<f64> = figures
                     .delays
@@ -1176,6 +1209,7 @@ impl Drop for SessionOverlay {
             let _ = DestroyWindow(self.bar);
             let _ = DestroyWindow(self.card);
             let _ = DestroyWindow(self.tip);
+            let _ = DestroyWindow(self.center);
             for font in [
                 self.fonts.0,
                 self.fonts.1,
@@ -1218,6 +1252,35 @@ pub(crate) fn colorref(rgb: u32) -> COLORREF {
     COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
+// A thin cutout keeps the diagonal distinct where it crosses the microphone.
+fn pan_hand(dc: HDC, x: i32, y: i32, scale: f64, colour: u32) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, Polyline, PS_SOLID};
+    let points: Vec<_> = crate::model::PAN_HAND.iter().map(|&(a,b)| POINT {
+        x:x+px(a,scale), y:y+px(b,scale),
+    }).collect();
+    unsafe {
+        let pen = CreatePen(PS_SOLID, px(1,scale).max(1), colorref(colour));
+        let previous = SelectObject(dc,pen.into());
+        let _ = Polyline(dc,&points);
+        SelectObject(dc,previous);
+        let _ = DeleteObject(pen.into());
+    }
+}
+
+fn microphone_slash(dc: HDC, x: i32, y: i32, scale: f64, colour: u32, backing: u32) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
+    unsafe {
+        for (width, rgb) in [(3.7, backing), (1.7, colour)] {
+            let pen = CreatePen(PS_SOLID, (width * scale).round().max(1.0) as i32, colorref(rgb));
+            let previous = SelectObject(dc, pen.into());
+            let _ = MoveToEx(dc, x + px(1, scale), y + px(1, scale), None);
+            let _ = LineTo(dc, x + px(15, scale), y + px(15, scale));
+            SelectObject(dc, previous);
+            let _ = DeleteObject(pen.into());
+        }
+    }
+}
+
 pub(crate) fn fill(dc: HDC, x: i32, y: i32, width: i32, height: i32, rgb: u32) {
     unsafe {
         let brush = CreateSolidBrush(colorref(rgb));
@@ -1226,17 +1289,43 @@ pub(crate) fn fill(dc: HDC, x: i32, y: i32, width: i32, height: i32, rgb: u32) {
     }
 }
 
-/// A straight line `width` pixels wide from `from` to `to`.
-fn stroke(dc: HDC, from: (i32, i32), to: (i32, i32), width: i32, rgb: u32) {
-    use windows::Win32::Graphics::Gdi::{CreatePen, LineTo, MoveToEx, PS_SOLID};
-    unsafe {
-        let pen = CreatePen(PS_SOLID, width.max(1), colorref(rgb));
-        let old = SelectObject(dc, pen.into());
-        let _ = MoveToEx(dc, from.0, from.1, None);
-        let _ = LineTo(dc, to.0, to.1);
-        SelectObject(dc, old);
-        let _ = DeleteObject(pen.into());
+/// Copy an opaque, already DPI-scaled tiny-skia picture to the DC's origin.
+pub(crate) fn draw_pixmap(dc: HDC, picture: tiny_skia::Pixmap) {
+    use windows::Win32::Graphics::Gdi::SetDIBitsToDevice;
+    let (width, height) = (picture.width(), picture.height());
+    // tiny-skia's RGBA (opaque: premultiplied is the same) as the BGRA GDI takes.
+    let mut pixels = picture.take();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
     }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        SetDIBitsToDevice(
+            dc,
+            0,
+            0,
+            width,
+            height,
+            0,
+            0,
+            0,
+            height,
+            pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+        )
+    };
 }
 
 pub(crate) fn fill_round(dc: HDC, area: &RECT, round: i32, rgb: u32) {
@@ -1473,12 +1562,27 @@ extern "system" fn overlay_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if unsafe { GetWindowLongPtrW(hwnd,GWLP_USERDATA) } == 1 {
+        if message==WM_LBUTTONUP {
+            unsafe {
+                if let Ok(owner)=GetWindow(hwnd,GW_OWNER) {
+                    let mut r=RECT::default();
+                    let _=GetWindowRect(hwnd,&mut r);
+                    let packed=((r.bottom as u32 & 65535)<<16) | (r.right as u32 & 65535);
+                    let _=PostMessageW(Some(owner), WM_SYSCOMMAND, WPARAM(BAR_MORE as usize), LPARAM(packed as i32 as isize));
+                }
+            }
+            return LRESULT(0);
+        }
+        if message==WM_MOUSEACTIVATE {return LRESULT(MA_NOACTIVATE as isize);}
+        return unsafe {DefWindowProcW(hwnd,message,wparam,lparam)};
+    }
     if CARD.with_borrow(|state| state.as_ref().is_some_and(|state| state.card == hwnd)) {
         return card_proc(hwnd, message, wparam, lparam);
     }
     match message {
         // A press: a click when let go there without moving, a drag of the bar once moved past the system's drag
-        // distance (a user's report, 2026-12-07: it covered text). Only the bar out: the tab brings it out first.
+        // distance. A press on the tab keeps its anchor even as the bar opens.
         WM_LBUTTONDOWN => {
             let mut cursor = POINT::default();
             let mut place = RECT::default();
@@ -1488,16 +1592,14 @@ extern "system" fn overlay_proc(
             }
             let pressed = BAR.with_borrow_mut(|state| {
                 let state = state.as_mut()?;
-                (!state.places.is_empty()).then(|| {
-                    state.press = Some((
-                        cursor,
-                        POINT {
-                            x: place.left,
-                            y: place.top,
-                        },
-                    ));
-                    state.dragging = false;
-                })
+                let layout = bar_layout(state.area,state.size,state.scale);
+                state.pressed_tab = state.places.is_empty();
+                let origin = if state.pressed_tab {
+                    layout.expanded_at_tab((place.left,place.top))
+                } else {(place.left,place.top)};
+                state.press = Some((cursor, POINT {x:origin.0,y:origin.1}));
+                state.dragging = false;
+                Some(())
             });
             if pressed.is_some() {
                 unsafe { SetCapture(hwnd) };
@@ -1565,7 +1667,8 @@ extern "system" fn overlay_proc(
             let dragged = BAR.with_borrow_mut(|state| {
                 state.as_mut().is_some_and(|state| {
                     state.press = None;
-                    std::mem::take(&mut state.dragging)
+                    let dragged = std::mem::take(&mut state.dragging);
+                    std::mem::take(&mut state.pressed_tab) || dragged
                 })
             });
             if unsafe { GetCapture() } == hwnd {
@@ -1665,12 +1768,22 @@ fn parts(area: RECT) -> (i32, i32, i32, i32) {
     )
 }
 
+fn bar_layout(area: RECT, size: (i32, i32), scale: f64) -> bar_place::Layout {
+    bar_place::Layout::new(
+        parts(area),
+        size,
+        (px(TAB_SIZE.0, scale), px(TAB_SIZE.1, scale)),
+    )
+}
+
 /// The bar dragged with the pointer now at `cursor` (screen): once past the system's drag distance from where it was
-/// pressed it follows, kept inside the picture, and its place is kept (`BarState::place`). Its top left, or None while
-/// it is not dragged.
+/// pressed, the bar follows with its collapsed tab inside the picture. Returns the visible piece's top left.
 fn bar_drag(cursor: POINT) -> Option<(i32, i32)> {
     BAR.with_borrow_mut(|state| {
         let state = state.as_mut()?;
+        if state.fixed {
+            return None;
+        }
         let (start, origin) = state.press?;
         let (dx, dy) = (cursor.x - start.x, cursor.y - start.y);
         if !state.dragging {
@@ -1682,12 +1795,13 @@ fn bar_drag(cursor: POINT) -> Option<(i32, i32)> {
             state.dragging = true;
             state.hover = None;
         }
-        let area = parts(state.area);
-        let (width, height) = state.size;
-        let x = (origin.x + dx).min(area.0 + area.2 - width).max(area.0);
-        let y = (origin.y + dy).min(area.1 + area.3 - height).max(area.1);
-        state.place = Some(bar_place::of((x, y), area, state.size));
-        Some((x, y))
+        let layout = bar_layout(state.area, state.size, state.scale);
+        state.place = Some(layout.dragged((origin.x + dx, origin.y + dy)));
+        Some(if state.places.is_empty() {
+            layout.tab_origin(state.place, 0)
+        } else {
+            layout.origin(state.place, 0)
+        })
     })
 }
 
@@ -1848,5 +1962,80 @@ fn card_drag(card: POINT, moved: POINT) {
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             )
         };
+    }
+}
+
+#[cfg(test)]
+mod bar_window_tests {
+    use super::*;
+    use crate::Window;
+
+    #[test]
+    #[ignore = "uses a visible Windows overlay"]
+    fn tab_at_every_corner_and_fresh_session_at_top_center() {
+        let window = Window::new("Queqiao toolbar test", 640, 480).unwrap();
+        let buttons = vec![BarButton {
+            id: 7,
+            label: "Test button".into(),
+            ..Default::default()
+        }];
+        let mut overlay = SessionOverlay::new(window.hwnd(), "Test", buttons.clone()).unwrap();
+        overlay.tick();
+        let area = overlay.placed.0;
+        let rect_of = |hwnd| {
+            let mut rect = RECT::default();
+            unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+            rect
+        };
+        for (dx, dy) in [(-9000, -9000), (9000, -9000), (9000, 9000), (-9000, 9000)] {
+            assert!(overlay.drag_bar_for_test(dx, dy));
+            let expanded = rect_of(overlay.bar);
+            assert!(expanded.left < area.left || expanded.right > area.right);
+            overlay.bar_out = false;
+            overlay.draw_bar(area);
+            let tab = rect_of(overlay.bar);
+            assert_eq!(
+                if dx < 0 { tab.left } else { tab.right },
+                if dx < 0 { area.left } else { area.right }
+            );
+            assert_eq!(
+                if dy < 0 { tab.top } else { tab.bottom },
+                if dy < 0 { area.top } else { area.bottom }
+            );
+            assert!(
+                tab.left >= area.left
+                    && tab.top >= area.top
+                    && tab.right <= area.right
+                    && tab.bottom <= area.bottom
+            );
+        }
+        unsafe {
+            SendMessageW(
+                overlay.bar,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            )
+        };
+        let start = BAR.with_borrow(|bar| bar.as_ref().unwrap().press.unwrap().0);
+        let from_tab = bar_drag(POINT {
+            x: start.x + 9000,
+            y: start.y - 9000,
+        });
+        assert_eq!(
+            from_tab,
+            Some((area.right - px(TAB_SIZE.0, overlay.scale), area.top))
+        );
+        unsafe { SendMessageW(overlay.bar, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(0))) };
+        overlay.draw_bar(area);
+        let tab = rect_of(overlay.bar);
+        assert_eq!((tab.right, tab.top), (area.right, area.top));
+        drop(overlay);
+        let mut next = SessionOverlay::new(window.hwnd(), "Test", buttons).unwrap();
+        next.tick();
+        assert!(next.bar_place().is_none());
+        let fresh = rect_of(next.bar);
+        assert!((fresh.left + fresh.right - area.left - area.right).abs() <= 1);
+        assert_eq!(fresh.top, area.top + px(BAR_TOP, next.scale));
     }
 }

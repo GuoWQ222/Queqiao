@@ -1,3 +1,4 @@
+import queqiao from 'libqueqiao.so';
 import { Res } from '../common/Res';
 import { Q } from '../common/Theme';
 import { Field, GoldButton, Header } from '../common/Widgets';
@@ -162,16 +163,30 @@ struct HelpCard {
   @State helpId: string = '';
   @State code: string = '';
 
+  private pasteInvitation(value: string): boolean {
+    const pair = queqiao.parseInvitation(value).split('/');
+    if (pair.length !== 2) {
+      return false;
+    }
+    this.helpId = pair[0];
+    this.code = pair[1];
+    return true;
+  }
+
   build() {
     Column({ space: 10 }) {
       Text(Res.s('help_someone')).fontColor(Q.Text).fontSize(17).fontWeight(FontWeight.Bold).width('100%')
       Text(Res.s('help_hint')).fontColor(Q.Secondary).fontSize(13).width('100%')
-      Field({ label: Res.s('help_id'), value: this.helpId, numeric: true, onEdit: (v: string) => {
-        this.helpId = v;
-      } })
-      Field({ label: Res.s('help_code'), value: this.code, onEdit: (v: string) => {
-        this.code = v;
-      } })
+      Field({
+        label: Res.s('help_id'), value: this.helpId, numeric: true,
+        consumePaste: (v: string) => this.pasteInvitation(v),
+        onEdit: (v: string) => { this.helpId = v; }
+      })
+      Field({
+        label: Res.s('help_code'), value: this.code,
+        consumePaste: (v: string) => this.pasteInvitation(v),
+        onEdit: (v: string) => { this.code = v; }
+      })
       GoldButton({
         text: Res.s(this.helping ? 'help_waiting' : 'connect'),
         active: !this.helping && this.helpId.trim().length > 0,

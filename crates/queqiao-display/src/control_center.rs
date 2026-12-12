@@ -30,6 +30,7 @@ use crate::overlay::{
     fill, fill_round, paint_layered_at, px, rect, text, text_width, text_wrapped, wrapped_height,
 };
 use crate::panel::{Mark, PanelItem};
+use crate::relay_picker::{self, DIM, DIVIDER, Face, GOLD, HOVER, INK, MUTED, Paint, Picker, TEXT};
 
 const CLASS: PCWSTR = w!("QueqiaoControlCenter");
 static REGISTER: Once = Once::new();
@@ -38,13 +39,6 @@ static REGISTER: Once = Once::new();
 pub(crate) const WM_PANEL_VALUE: u32 = WM_APP + 0x52;
 
 // Colours (0x00RRGGBB): Queqiao's night ink and gold, as on the bar.
-const INK: u32 = 0x0014_1A3B;
-const HOVER: u32 = 0x0026_3169;
-const GOLD: u32 = 0x00E3_B45A;
-const TEXT: u32 = 0x00EE_F0FA;
-const MUTED: u32 = 0x00A9_B1D6;
-const DIM: u32 = 0x0066_6E99;
-const DIVIDER: u32 = 0x002E_3666;
 const DANGER: u32 = 0x00FF_8A7A;
 const TRACK: u32 = 0x003A_4370;
 /// Nearly opaque: text over the remote picture must stay readable.
@@ -71,6 +65,8 @@ struct Place {
 struct Fonts {
     label: HFONT,
     glyph: HFONT,
+    strong: HFONT,
+    symbol: HFONT,
     detail: HFONT,
     heading: HFONT,
     /// The groups' chevron (a glyph).
@@ -87,6 +83,8 @@ struct Center {
     fonts: Fonts,
     main_rect: RECT,
     sub_rect: Option<RECT>,
+    picker: Option<Picker>,
+    wheel: i32,
     main_places: Vec<Place>,
     sub_places: Vec<Place>,
     /// The group open beside the column (its index in `items`).
@@ -202,6 +200,8 @@ pub(crate) fn open(
     let fonts = Fonts {
         label: font(14, 400, w!("Segoe UI")),
         glyph: font(16, 400, w!("Segoe MDL2 Assets")),
+        strong: font(14, 600, w!("Segoe UI")),
+        symbol: font(18, 400, w!("Segoe UI Symbol")),
         detail: font(12, 400, w!("Segoe UI")),
         heading: font(12, 600, w!("Segoe UI")),
         chevron: font(10, 400, w!("Segoe MDL2 Assets")),
@@ -217,6 +217,8 @@ pub(crate) fn open(
         fonts,
         main_rect: RECT::default(),
         sub_rect: None,
+        picker: None,
+        wheel: 0,
         main_places: Vec::new(),
         sub_places: Vec::new(),
         open: None,
@@ -273,6 +275,8 @@ pub(crate) fn close(refocus: bool) {
         for font in [
             center.fonts.label,
             center.fonts.glyph,
+            center.fonts.strong,
+            center.fonts.symbol,
             center.fonts.detail,
             center.fonts.heading,
             center.fonts.chevron,
@@ -403,16 +407,62 @@ impl Center {
         self.open = Some(index);
         self.hover_sub = None;
         self.dragging = None;
-        let width = self.px(SUB_WIDTH);
-        let places = self.places(self.group_items());
-        let height = places.last().map_or(0, |place| place.top + place.height) + self.px(PAD);
-        self.sub_places = places;
+        self.wheel = 0;
+        self.picker = match &self.items[index] {
+            PanelItem::Group {
+                network: Some(menu),
+                ..
+            } => {
+                let limit =
+                    ((self.work.bottom - self.work.top) as f64 * 0.60 / self.scale).floor() as i32;
+                unsafe {
+                    SetTimer(Some(self.main), 1, 750, None);
+                }
+                let dc = unsafe { GetDC(None) };
+                let mut p = Picker::new(
+                    menu,
+                    self.group_items(),
+                    |id| self.checked(id),
+                    limit,
+                    |note| {
+                        let height = wrapped_height(
+                            dc,
+                            note,
+                            self.px(relay_picker::NOTE_WIDTH),
+                            self.fonts.detail,
+                        );
+                        (height as f64 / self.scale).ceil() as i32
+                    },
+                );
+                unsafe { ReleaseDC(None, dc) };
+                p.tick();
+                Some(p)
+            }
+            _ => {
+                let _ = unsafe { KillTimer(Some(self.main), 1) };
+                None
+            }
+        };
+        self.layout_group(index);
+    }
+
+    fn layout_group(&mut self, index: usize) {
+        let (width, height) = if let Some(p) = &self.picker {
+            self.sub_places.clear();
+            (self.px(relay_picker::WIDTH), self.px(p.height()))
+        } else {
+            let places = self.places(self.group_items());
+            let height = places.last().map_or(0, |place| place.top + place.height) + self.px(PAD);
+            self.sub_places = places;
+            (self.px(SUB_WIDTH), height)
+        };
         let row = self.main_places.get(index).copied().unwrap_or_default();
         let left = if self.main_rect.left - width - self.px(GAP) >= self.work.left {
             self.main_rect.left - width - self.px(GAP)
         } else {
             self.main_rect.right + self.px(GAP)
         };
+        let left = left.min(self.work.right - width).max(self.work.left);
         let top = (self.main_rect.top + row.top - self.px(PAD))
             .min(self.work.bottom - height)
             .max(self.work.top);
@@ -426,6 +476,9 @@ impl Center {
 
     fn close_group(&mut self) {
         self.close_side();
+        if self.picker.take().is_some() {
+            let _ = unsafe { KillTimer(Some(self.main), 1) };
+        }
         self.open = None;
         self.sub_rect = None;
         self.hover_sub = None;
@@ -579,6 +632,58 @@ impl Center {
     }
 
     fn paint_sub(&self) {
+        if let (Some(p), Some(area)) = (&self.picker, self.sub_rect) {
+            let s = self.scale;
+            let f = &self.fonts;
+            let bounds = |[x, y, w, h]: [i32; 4]| {
+                rect(
+                    px(x, s),
+                    px(y, s),
+                    px(x + w, s) - px(x, s),
+                    px(y + h, s) - px(y, s),
+                )
+            };
+            paint_layered_at(
+                self.sub,
+                area.left,
+                area.top,
+                area.right - area.left,
+                area.bottom - area.top,
+                px(12, s),
+                OPAQUE,
+                |dc, _, _| {
+                    p.paint(|op| match op {
+                        Paint::Box(b, r, color) => {
+                            let a = bounds(b);
+                            if r == 0 {
+                                fill(dc, a.left, a.top, a.right - a.left, a.bottom - a.top, color);
+                            } else {
+                                fill_round(dc, &a, px(r * 2, s), color);
+                            }
+                        }
+                        Paint::Label(b, value, face, align, color) => {
+                            let font = match face {
+                                Face::Detail => {
+                                    text_wrapped(dc, &value, bounds(b), f.detail, color);
+                                    return;
+                                }
+                                Face::Heading => f.heading,
+                                Face::Label => f.label,
+                                Face::Metric => f.strong,
+                                Face::Symbol => f.symbol,
+                            };
+                            let align = match align {
+                                -1 => DT_LEFT,
+                                1 => DT_RIGHT,
+                                _ => DT_CENTER,
+                            };
+                            text(dc, &value, bounds(b), font, color, align.0);
+                        }
+                    });
+                },
+            );
+            return;
+        }
         self.paint_list(
             self.sub,
             self.sub_rect,
@@ -873,8 +978,40 @@ impl Center {
         }
     }
 
+    fn picker_at(&self, point: POINT) -> Option<(i32, i32)> {
+        let p = self.picker.as_ref()?;
+        let a = self.sub_rect?;
+        if !contains(&a, point) && !p.dragging() {
+            return None;
+        }
+        let logical = |n: i32| (f64::from(n) / self.scale).floor() as i32;
+        Some((logical(point.x - a.left), logical(point.y - a.top)))
+    }
+
+    fn picker_result(&mut self, action: relay_picker::Result) -> Then {
+        match action {
+            relay_picker::Result::Choose(id) => Then::Choose(self.owner, id),
+            relay_picker::Result::Stay => {
+                if let Some(index) = self.open {
+                    self.layout_group(index);
+                }
+                self.paint_sub();
+                Then::Nothing
+            }
+        }
+    }
+
     /// The pointer moved to `point` (screen): highlights, the group under it opened, a slider dragged.
     fn moved(&mut self, point: POINT) -> Then {
+        if let Some((x, y)) = self.picker_at(point)
+            && let Some(p) = &mut self.picker
+        {
+            self.in_sub = true;
+            if p.pointer(x, y) {
+                self.paint_sub();
+            }
+            return Then::Nothing;
+        }
         if let Some(index) = self.dragging {
             let changed = self.slide(index, point.x);
             self.paint_sub();
@@ -932,6 +1069,14 @@ impl Center {
 
     /// A press at `point`: a slider grabbed; outside both columns, the control center closes.
     fn pressed(&mut self, point: POINT) -> Then {
+        if let Some((x, y)) = self.picker_at(point)
+            && let Some(p) = &mut self.picker
+        {
+            self.in_sub = true;
+            p.press(x, y);
+            self.paint_sub();
+            return Then::Nothing;
+        }
         if let Some(index) = self.sub_at(point)
             && matches!(self.group_items()[index], PanelItem::Slider { .. })
         {
@@ -955,6 +1100,13 @@ impl Center {
 
     /// A release at `point`: the choice under it made.
     fn released(&mut self, point: POINT) -> Then {
+        if let Some((x, y)) = self.picker_at(point)
+            && let Some(p) = &mut self.picker
+        {
+            self.in_sub = true;
+            let result = p.release(x, y);
+            return self.picker_result(result);
+        }
         if self.dragging.take().is_some() {
             self.paint_sub();
             return Then::Nothing;
@@ -983,6 +1135,19 @@ impl Center {
     /// A key: Up and Down move, Right or Enter open a group (also one inside a group), Left goes back, Enter or Space
     /// choose, Esc goes back a column or closes.
     fn key(&mut self, key: u16) -> Then {
+        if self.in_sub
+            && let Some(p) = &mut self.picker
+        {
+            if key == VK_RETURN.0 || key == VK_SPACE.0 {
+                let result = p.enter();
+                return self.picker_result(result);
+            }
+            if key == VK_UP.0 || key == VK_DOWN.0 {
+                p.step(key == VK_DOWN.0);
+                self.paint_sub();
+                return Then::Nothing;
+            }
+        }
         let step = |items: &[PanelItem], from: Option<usize>, down: bool| -> Option<usize> {
             let count = items.len();
             let mut at = from.unwrap_or(if down { count - 1 } else { 0 });
@@ -1087,6 +1252,11 @@ impl Center {
             }
             _ => Then::Nothing,
         };
+        if self.in_sub
+            && let Some(p) = &mut self.picker
+        {
+            p.step(true);
+        }
         self.paint_all();
         then
     }
@@ -1121,6 +1291,24 @@ extern "system" fn center_proc(
         };
         let center = state.as_mut().filter(|center| ours(center))?;
         Some(match message {
+            WM_TIMER if wparam.0 == 1 => {
+                if center.picker.as_mut().is_some_and(Picker::tick) {
+                    center.paint_sub();
+                }
+                Then::Nothing
+            }
+            WM_MOUSEWHEEL if center.picker.is_some() => {
+                center.wheel += (wparam.0 >> 16) as i16 as i32;
+                let steps = center.wheel / 120;
+                center.wheel %= 120;
+                if steps != 0
+                    && let Some(p) = &mut center.picker
+                {
+                    p.scroll(-steps * 3);
+                    center.paint_sub();
+                }
+                Then::Nothing
+            }
             WM_MOUSEMOVE => center.moved(screen_point(hwnd, lparam)),
             WM_LBUTTONDOWN => center.pressed(screen_point(hwnd, lparam)),
             WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -1173,4 +1361,63 @@ extern "system" fn center_proc(
             LRESULT(0)
         }
     }
+}
+
+#[test]
+#[ignore = "requires an isolated Windows test desktop"]
+fn network_card_and_consent_on_test_desktop() {
+    let (owner, timer) = crate::consent_win::open(&crate::ConsentRequest {
+        device: "the test laptop".into(),
+        account: Some("alice".into()),
+    })
+    .unwrap();
+    crate::forms::set_text(
+        timer,
+        &crate::consent::countdown(std::time::Duration::from_secs(18)),
+    );
+    crate::forms::pump(25);
+    let menu = crate::relay_picker::test_menu();
+    let item = PanelItem::Group {
+        icon: crate::PanelIcon::Network,
+        label: "Network".into(),
+        items: vec![
+            PanelItem::check(10, queqiao_core::text::tr("Connect via a relay server")).detail(
+                queqiao_core::text::tr(
+                    "Prefer direct, relay if needed.\nChanges reconnect this session.",
+                ),
+            ),
+            PanelItem::radio(20, queqiao_core::text::tr("Automatic")).detail(
+                queqiao_core::text::tr("Pick a relay near both devices\nwith enough bandwidth."),
+            ),
+        ],
+        network: Some(Box::new(menu)),
+    };
+    open(
+        owner.hwnd,
+        POINT { x: 750, y: 40 },
+        vec![item],
+        HashMap::from([(20, true)]),
+        &[0],
+    );
+    CENTER.with_borrow_mut(|c| {
+        let c = c.as_mut().expect("open");
+        let area = c.sub_rect.unwrap();
+        assert!((area.bottom - area.top) * 10 <= (c.work.bottom - c.work.top) * 6);
+        assert_eq!(area.right - area.left, c.px(relay_picker::WIDTH));
+        let first = POINT {
+            x: area.left + c.px(60),
+            y: area.top + c.px(40),
+        };
+        c.pressed(first);
+        assert!(matches!(c.released(first), Then::Choose(_, 10)));
+        c.picker.as_mut().unwrap().scroll(100);
+        c.paint_sub();
+        let pos = POINT {
+            x: area.left + c.px(70),
+            y: area.bottom - c.px(20),
+        };
+        c.pressed(pos);
+        assert!(matches!(c.released(pos), Then::Choose(_, 520)));
+    });
+    close(false);
 }

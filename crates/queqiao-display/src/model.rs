@@ -112,8 +112,6 @@ pub enum PresenceEvent {
     UpdateInstall,
     /// The update window was hidden or closed (an update under way goes on by itself).
     UpdateClosed,
-    /// A fixed help code for this PC (normalized: upper-case letters and digits), or none any more.
-    SetFixedHelpCode(Option<String>),
     /// "Wake-on-LAN check...".
     CheckWakeOnLan,
     /// The main window: connect to this device of the account.
@@ -127,6 +125,11 @@ pub enum PresenceEvent {
     SendFiles(String),
     /// The main window: connect to this device and open a command line on it.
     OpenCommandLine(String),
+    /// Open this device's TCP port mappings in its account session.
+    OpenPortMapping(String),
+    RestartDevice(String),
+    ShutDownDevice(String),
+    Watch(String),
     /// The main window: wake this device up (Wake-on-LAN through a device of the account next to it).
     Wake(String),
     /// The main window: take this device out of the account (after the person confirmed it).
@@ -152,13 +155,13 @@ pub enum PresenceEvent {
     ClearTransfers,
     /// The main window was opened (the agent fills in what it shows).
     MainShown,
-    /// How someone of another account may start helping (Settings).
+    /// How a remote assistance session may start (Settings).
     SetHelpMode(HelpMode),
     /// Files also while someone of another account helps (true) or not.
     SetHelpFiles(bool),
 }
 
-/// How someone of another account may start helping this PC with its help ID: three ways.
+/// How a remote assistance session may start this PC with its help ID: three ways.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HelpMode {
     /// The help code, then the person at this PC allows it (the default).
@@ -168,6 +171,28 @@ pub enum HelpMode {
     CodeOnly,
     /// No code: the person at this PC allows each request.
     AskOnly,
+}
+
+impl HelpMode {
+    /// The general "Ask before each session" setting also applies to helpers.
+    pub fn requires_confirmation(self, ask_before_session: bool) -> bool {
+        self != Self::CodeOnly || ask_before_session
+    }
+
+    pub(crate) fn explanation(self, ask_before_session: bool) -> &'static str {
+        match self {
+            Self::AskOnly => tr("No code is needed. You must allow each request on this PC."),
+            Self::CodeOnly if !self.requires_confirmation(ask_before_session) => {
+                tr("Anyone with the help ID and code can connect without further approval.")
+            }
+            Self::CodeOnly => {
+                tr("Ask before each session is on. You must also approve the connection.")
+            }
+            Self::CodeAndAsk => {
+                tr("After code verification, select Allow even for your own account.")
+            }
+        }
+    }
 }
 
 /// How this PC stands with the account server (the tray menu's first line).
@@ -284,6 +309,8 @@ pub enum WindowEvent {
     FilesDropped(Vec<PathBuf>),
     /// An item added with [`Window::add_menu_items`] was chosen.
     Menu(u16),
+    /// Screen command forwarded with the originating window's client area in pixels.
+    ScreenMenu { id: u16, size: (u32, u32), dpi: u32 },
     /// Game mouse: the mouse moved by this much (raw counts), while the pointer is held in the window.
     MouseDelta {
         dx: i32,
@@ -478,6 +505,13 @@ pub enum FileWindowEvent {
     Closed,
 }
 
+/// Open hand for the viewing toolbar. Draw the same outline at each platform's icon scale.
+pub(crate) const PAN_HAND: &[(i32, i32)] = &[
+    (5, 9), (5, 4), (6, 3), (7, 4), (7, 7), (7, 2), (8, 1), (9, 2),
+    (9, 7), (9, 3), (10, 2), (11, 3), (11, 8), (11, 5), (12, 4), (13, 5),
+    (13, 11), (11, 14), (6, 14), (2, 10), (1, 8), (2, 7), (5, 9),
+];
+
 /// A button of the bar: its glyph (Segoe MDL2 Assets), its label, the menu id it sends to the session window, and how
 /// it looks. `MORE` opens the session window's menu, `END` closes the session window.
 #[derive(Clone, Debug, Default)]
@@ -488,15 +522,29 @@ pub struct BarButton {
     pub look: ButtonLook,
 }
 
-/// How a bar button looks: an action, or a switch (the microphone) off, on, or on and in use there.
+impl BarButton {
+    pub(crate) fn microphone_off(&self) -> bool {
+        self.glyph == "\u{E720}" && self.look == ButtonLook::Off
+    }
+
+    pub(crate) fn glyph_colour(&self, action: u32) -> u32 {
+        match self.look {
+            ButtonLook::Off => 0x00FF_8278,
+            ButtonLook::On | ButtonLook::InUse => 0x006F_D3A0,
+            ButtonLook::Plain => action,
+        }
+    }
+}
+
+/// A bar action or the current state of a switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonLook {
     /// An action: its glyph gold.
     #[default]
     Plain,
-    /// A switch that is off: its glyph grey and struck through.
+    /// A switch that is off: coral red. A muted microphone also has a diagonal stroke.
     Off,
-    /// A switch that is on: gold.
+    /// A switch that is on: green.
     On,
     /// On and in use there (a program on that PC hears the microphone): green, with a dot.
     InUse,
@@ -506,67 +554,72 @@ pub enum ButtonLook {
 pub const BAR_MORE: u16 = 0xFFF0;
 pub const BAR_END: u16 = 0xFFE0;
 
-/// Where the session bar is (each system's overlays: overlay.rs on Windows, session_bar.rs on Linux and macOS). The
-/// person may drag it anywhere in the picture (a user's report, 2026-12-07: it covered text) by its empty parts, or by
-/// a button moved past the system's drag distance (a press let go without moving stays that button's click). Its
-/// place is kept as ten-thousandths of the room the picture leaves it across and down (0 the left or top edge, 10000
-/// the right or bottom), so a window made bigger, smaller or full screen keeps it in the same part, and always inside;
-/// none is the top centre. Tucked away, its tab is where the bar's top centre was, and only the tab brings it out there.
+/// A dragged toolbar is positioned by its collapsed tab, in fractions of the
+/// session picture. Both states use the same anchor across DPI and size changes.
 pub mod bar_place {
-    /// Ten-thousandths: the bar at the far right or bottom of its room (fine enough that a place comes back to the same
-    /// pixel in any window up to 10000 pixels across).
     pub const WHOLE: u16 = 10000;
 
-    /// The bar's top left in `area` (left, top, width, height): at `place`, or the top centre `top` below the area's
-    /// top; always inside (a bar wider or taller than the area at its left or top edge).
-    pub fn origin(
-        place: Option<(u16, u16)>,
+    pub struct Layout {
         area: (i32, i32, i32, i32),
-        size: (i32, i32),
-        top: i32,
-    ) -> (i32, i32) {
-        let (room_x, room_y) = ((area.2 - size.0).max(0), (area.3 - size.1).max(0));
-        // Rounded to the nearest pixel, as `of` rounds to the nearest part.
-        let along = |room: i32, part: u16| {
-            let whole = i64::from(WHOLE);
-            ((i64::from(room) * i64::from(part.min(WHOLE)) + whole / 2) / whole) as i32
-        };
-        match place {
-            Some((x, y)) => (area.0 + along(room_x, x), area.1 + along(room_y, y)),
-            None => (area.0 + room_x / 2, area.1 + top.min(room_y)),
-        }
+        bar: (i32, i32),
+        pub tab: (i32, i32),
     }
 
-    /// The place of a bar whose top left is `at` (as dragged), kept inside `area`: what [`origin`] takes back.
-    pub fn of(at: (i32, i32), area: (i32, i32, i32, i32), size: (i32, i32)) -> (u16, u16) {
-        let part = |offset: i32, room: i32| {
-            if room <= 0 {
-                WHOLE / 2
-            } else {
-                let (offset, room) = (i64::from(offset.clamp(0, room)), i64::from(room));
-                ((offset * i64::from(WHOLE) + room / 2) / room) as u16
+    impl Layout {
+        pub fn new(area: (i32, i32, i32, i32), bar: (i32, i32), tab: (i32, i32)) -> Self {
+            Self {
+                area,
+                bar,
+                tab: (tab.0.min(area.2.max(1)), tab.1.min(area.3.max(1))),
             }
-        };
-        (
-            part(at.0 - area.0, area.2 - size.0),
-            part(at.1 - area.1, area.3 - size.1),
-        )
-    }
+        }
 
-    /// The tucked bar's tab, `tab` (width, height) big: centred on the top centre of a bar at `bar` (left, top,
-    /// width), `above` higher than the bar's top (the tab sits a little higher than the bar), kept inside `area`.
-    pub fn tab(
-        bar: (i32, i32, i32),
-        tab: (i32, i32),
-        area: (i32, i32, i32, i32),
-        above: i32,
-    ) -> (i32, i32) {
-        let left = bar.0 + (bar.2 - tab.0) / 2;
-        let top = bar.1 - above;
-        (
-            left.min(area.0 + area.2 - tab.0).max(area.0),
-            top.min(area.1 + area.3 - tab.1).max(area.1),
-        )
+        fn room(&self) -> (i32, i32) {
+            (
+                (self.area.2 - self.tab.0).max(0),
+                (self.area.3 - self.tab.1).max(0),
+            )
+        }
+
+        pub fn tab_origin(&self, place: Option<(u16, u16)>, top: i32) -> (i32, i32) {
+            let (w, h) = self.room();
+            let along = |room: i32, part: u16| {
+                let whole = i64::from(WHOLE);
+                ((i64::from(room) * i64::from(part.min(WHOLE)) + whole / 2) / whole) as i32
+            };
+            let (x, y) = place.map_or((w / 2, top.min(h)), |(x, y)| (along(w, x), along(h, y)));
+            (self.area.0 + x, self.area.1 + y)
+        }
+
+        pub fn expanded_at_tab(&self, tab: (i32, i32)) -> (i32, i32) {
+            (
+                tab.0 - (self.bar.0 - self.tab.0) / 2,
+                tab.1 - (self.bar.1 - self.tab.1) / 2,
+            )
+        }
+
+        pub fn origin(&self, place: Option<(u16, u16)>, top: i32) -> (i32, i32) {
+            match place {
+                Some(_) => self.expanded_at_tab(self.tab_origin(place, 0)),
+                None => (
+                    self.area.0 + ((self.area.2 - self.bar.0) / 2).max(0),
+                    self.area.1 + top.min((self.area.3 - self.bar.1).max(0)),
+                ),
+            }
+        }
+
+        pub fn dragged(&self, at: (i32, i32)) -> (u16, u16) {
+            let (w, h) = self.room();
+            let (left, top) = self.expanded_at_tab((self.area.0, self.area.1));
+            let part = |offset: i32, room: i32| {
+                if room == 0 {
+                    return WHOLE / 2;
+                }
+                let offset = i64::from(offset.clamp(0, room));
+                ((offset * i64::from(WHOLE) + i64::from(room) / 2) / i64::from(room)) as u16
+            };
+            (part(at.0 - left, w), part(at.1 - top, h))
+        }
     }
 }
 
@@ -574,7 +627,7 @@ pub mod bar_place {
 #[derive(Clone, Debug, Default)]
 pub struct Figures {
     pub relayed: bool,
-    /// How the packets travel (the user, 2026-12-01: "show the tcp or udp"): "UDP", "TCP"; empty until known.
+    /// Media transport on this PC's leg, either a shared protocol or a directional pair. Empty until known.
     pub transport: &'static str,
     /// The relay's place as shown ("Shanghai", "上海"); empty for a direct session or a relay without a name.
     pub relay: String,
@@ -592,6 +645,29 @@ pub struct Figures {
     /// The latest delays, oldest first.
     pub delays: Vec<f64>,
 }
+
+impl Figures {
+    /// Until the first path event, even a subsequently relayed session has no transport.
+    pub(crate) fn path_label(&self) -> &'static str {
+        match (self.transport, self.relayed) {
+            ("", _) => tr("Connecting…"),
+            (_, true) => tr("Relayed"),
+            (_, false) => tr("Direct"),
+        }
+    }
+
+    pub(crate) fn protocol_label(&self) -> &'static str {
+        match self.transport {
+            "" => "—",
+            "UDP" => "↑UDP ↓UDP",
+            "TCP" => "↑TCP ↓TCP",
+            directions => directions,
+        }
+    }
+}
+
+/// Size of the desktop session figures card before display scaling.
+pub(crate) const CARD_SIZE: (i32, i32) = (214, 236);
 
 /// A page of the main window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -614,12 +690,10 @@ impl Page {
         }
     }
 
-    pub(crate) fn subtitle(self) -> &'static str {
+    pub(crate) fn subtitle(self, settings: &crate::settings::Shown) -> &'static str {
         match self {
             Page::Devices => tr("Devices logged in to your account can control each other."),
-            Page::Help => tr(
-                "Help across accounts: always with the help ID and code, and only after an Allow.",
-            ),
+            Page::Help => settings.help_mode.explanation(settings.ask),
             Page::Transfers => tr("Files sent and received in sessions."),
             Page::Settings => tr("What may happen on this PC, and how Queqiao runs."),
         }
@@ -739,6 +813,40 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 #[cfg(test)]
+mod figures_tests {
+    use super::{Figures, tr};
+
+    #[test]
+    fn path_is_unknown_until_the_first_media_path() {
+        let mut f = Figures::default();
+        assert_eq!(f.path_label(), tr("Connecting…"));
+        f.transport = "TCP";
+        f.relayed = true;
+        assert_eq!(f.path_label(), tr("Relayed"));
+        f.transport = "UDP";
+        f.relayed = false;
+        assert_eq!(f.path_label(), tr("Direct"));
+        f.relayed = true;
+        assert_eq!(f.path_label(), tr("Relayed"));
+    }
+
+    #[test]
+    fn protocol_row_follows_the_current_upload_and_download() {
+        let mut figures = Figures::default();
+        assert_eq!(figures.protocol_label(), "—");
+        for (transport, label) in [
+            ("TCP", "↑TCP ↓TCP"),
+            ("↑UDP ↓TCP", "↑UDP ↓TCP"),
+            ("UDP", "↑UDP ↓UDP"),
+            ("↑TCP ↓UDP", "↑TCP ↓UDP"),
+        ] {
+            figures.transport = transport;
+            assert_eq!(figures.protocol_label(), label);
+        }
+    }
+}
+
+#[cfg(test)]
 mod sign_up_tests {
     use super::*;
 
@@ -772,48 +880,43 @@ mod sign_up_tests {
 
 #[cfg(test)]
 mod bar_place_tests {
-    use super::bar_place::{WHOLE, of, origin, tab};
-
-    const AREA: (i32, i32, i32, i32) = (100, 50, 1000, 600);
-    const BAR: (i32, i32) = (400, 36);
+    use super::bar_place::{Layout, WHOLE};
 
     #[test]
-    fn the_bar_starts_at_the_top_centre() {
-        assert_eq!(origin(None, AREA, BAR, 8), (100 + 300, 58));
-        // Its tab where its top centre is, 4 higher: as before the bar could move.
-        assert_eq!(tab((400, 58, 400), (64, 10), AREA, 4), (400 + 168, 54));
-    }
-
-    #[test]
-    fn a_dragged_place_comes_back_and_stays_inside() {
-        let place = of((700, 614), AREA, BAR);
-        assert_eq!(place, (WHOLE, WHOLE));
-        assert_eq!(origin(Some(place), AREA, BAR, 8), (700, 614));
-        // Dragged far out: at the edges, never past them.
-        assert_eq!(of((-5000, -5000), AREA, BAR), (0, 0));
-        assert_eq!(
-            origin(Some(of((9000, 9000), AREA, BAR)), AREA, BAR, 8),
-            (700, 614)
-        );
-        // Halfway across and a quarter down stays so in a bigger window.
-        let middle = of((400, 191), AREA, BAR);
-        assert_eq!(middle, (WHOLE / 2, WHOLE / 4));
-        assert_eq!(origin(Some(middle), (0, 0, 2000, 1200), BAR, 8), (800, 291));
-        // Any pixel comes back as it was.
-        for x in 0..=600 {
-            let at = (100 + x, 50 + x * 564 / 600);
-            assert_eq!(origin(Some(of(at, AREA, BAR)), AREA, BAR, 8), at);
+    fn only_the_tab_must_fit_in_all_four_corners() {
+        for scale in [1, 2, 3] {
+            let area = (-1600, 50, 1000, 600);
+            let bar = (400 * scale, 36 * scale);
+            let tab = (64 * scale, 10 * scale);
+            let layout = Layout::new(area, bar, tab);
+            assert_eq!(
+                layout.tab_origin(None, 4 * scale),
+                (area.0 + (1000 - tab.0) / 2, 50 + 4 * scale)
+            );
+            for x in [0, WHOLE] {
+                for y in [0, WHOLE] {
+                    let pos = Some((x, y));
+                    let anchor = layout.tab_origin(pos, 0);
+                    assert_eq!(
+                        anchor.0,
+                        if x == 0 {
+                            area.0
+                        } else {
+                            area.0 + 1000 - tab.0
+                        }
+                    );
+                    assert_eq!(anchor.1, if y == 0 { area.1 } else { area.1 + 600 - tab.1 });
+                    let expanded = layout.origin(pos, 8 * scale);
+                    assert_eq!(layout.dragged(expanded), (x, y));
+                    assert_eq!(layout.expanded_at_tab(anchor), expanded);
+                    assert!(expanded.0 < area.0 || expanded.0 + bar.0 > area.0 + area.2);
+                    assert!(expanded.1 < area.1 || expanded.1 + bar.1 > area.1 + area.3);
+                }
+            }
         }
-        // A bar wider than the window: at its left edge.
-        assert_eq!(origin(Some((WHOLE, 0)), (0, 0, 300, 600), BAR, 8), (0, 0));
-    }
-
-    #[test]
-    fn the_tab_stays_inside_at_an_edge() {
-        // The bar at the very top left: the tab cannot go above the area.
-        assert_eq!(tab((100, 50, 400), (64, 10), AREA, 4), (100 + 168, 50));
-        // The bar at the bottom right: the tab within the area.
-        assert_eq!(tab((700, 614, 400), (64, 10), AREA, 4), (700 + 168, 610));
+        let small = Layout::new((5, 7, 26, 8), (400, 36), (64, 10));
+        assert_eq!(small.tab, (26, 8));
+        assert_eq!(small.tab_origin(Some((WHOLE, WHOLE)), 4), (5, 7));
     }
 }
 

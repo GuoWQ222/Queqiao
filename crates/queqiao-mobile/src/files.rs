@@ -227,6 +227,9 @@ pub fn job_json(job: &Job) -> Value {
         "bytes_done": job.bytes_done,
         "state": state,
         "reason": reason,
+        // Older PCs still send the old rejection when an upload does not fit.
+        "storage_full": reason == queqiao_files::INSUFFICIENT_SPACE
+            || (job.sending && reason == "there is not enough free disk space on that PC"),
         "arrived": job.arrived.as_deref().map(Path::to_string_lossy),
         "can_pause": job.can_pause,
     })
@@ -278,6 +281,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("the sides did not settle");
+    }
+
+    #[test]
+    fn storage_failure_flag_covers_local_downloads_and_older_pc_uploads() {
+        let mut job = Job {
+            id: 1,
+            name: "porthole.png".into(),
+            sending: false,
+            from: String::new(),
+            to: String::new(),
+            files: 1,
+            files_done: 0,
+            bytes: 1024,
+            bytes_done: 0,
+            state: JobState::Failed(queqiao_files::INSUFFICIENT_SPACE.into()),
+            arrived: None,
+            can_pause: false,
+        };
+        assert_eq!(job_json(&job)["storage_full"], true);
+        job.state = JobState::Failed("there is not enough free disk space on that PC".into());
+        assert_eq!(job_json(&job)["storage_full"], false);
+        job.sending = true;
+        assert_eq!(job_json(&job)["storage_full"], true);
+        job.state = JobState::Failed("permission denied".into());
+        assert_eq!(job_json(&job)["storage_full"], false);
     }
 
     #[test]

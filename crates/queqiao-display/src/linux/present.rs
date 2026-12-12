@@ -5,7 +5,10 @@
 //!   request (a display over the network). Works without a GPU (Xvfb, virtual machines). Also where the GPU fails
 //!   during the session: its window goes and the CPU draws from then on.
 
+use std::sync::{Arc, atomic::{AtomicU32, Ordering}};
+
 use queqiao_capture::{Context, Device};
+use crate::Placement;
 use queqiao_codec::{Picture, PictureFormat};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::shm::ConnectionExt as _;
@@ -60,7 +63,38 @@ impl Drop for Segment {
     }
 }
 
+/// X11 data the drawing thread needs. The window owns its event connection.
+pub struct PresenterTarget {
+    pub(super) window: u32,
+    pub(super) size: (u32, u32),
+    pub(super) top: i16,
+    depth: u8,
+    video_child: Arc<AtomicU32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PresentGeometry {
+    pub placement: Placement,
+    top: i16,
+}
+
+impl PresentGeometry {
+    pub fn for_window(window: &Window, size: (u32, u32)) -> Self {
+        Self { placement: window.placement(size), top: window.picture_top() }
+    }
+}
+
+impl PresenterTarget {
+    pub fn for_window(window: &Window) -> Self {
+        Self {
+            window: window.window, size: window.client_size(), top: window.picture_top(),
+            depth: window.depth, video_child: window.video_child.clone(),
+        }
+    }
+}
+
 pub struct Presenter {
+    video_child: Arc<AtomicU32>,
     connection: RustConnection,
     window: u32,
     gc: u32,
@@ -78,10 +112,14 @@ pub struct Presenter {
 
 impl Presenter {
     pub fn new(_device: &Device, _context: &Context, window: &Window) -> Result<Presenter> {
+        Self::for_target(PresenterTarget::for_window(window))
+    }
+
+    pub fn for_target(target: PresenterTarget) -> Result<Presenter> {
         let (connection, _) = x11rb::connect(None).map_err(x11_error)?;
         let gc = connection.generate_id().map_err(x11_error)?;
         connection
-            .create_gc(gc, window.window, &Default::default())
+            .create_gc(gc, target.window, &Default::default())
             .map_err(x11_error)?;
         let shm = connection
             .shm_query_version()
@@ -92,7 +130,7 @@ impl Presenter {
         let gpu = if asked == "cpu" {
             Err(Error::from("the CPU was asked for (QUEQIAO_PRESENTER=cpu)"))
         } else {
-            GlPresenter::new(window, asked == "gpu")
+            GlPresenter::new(&target, asked == "gpu")
         };
         let gpu = match gpu {
             Ok(gpu) => Some(gpu),
@@ -103,11 +141,15 @@ impl Presenter {
                 None
             }
         };
+        if let Some(gpu) = &gpu {
+            target.video_child.store(gpu.child(), Ordering::Release);
+        }
         Ok(Presenter {
             connection,
-            window: window.window,
+            video_child: target.video_child,
+            window: target.window,
             gc,
-            depth: window.depth,
+            depth: target.depth,
             shared: None,
             shm,
             image: Vec::new(),
@@ -133,8 +175,12 @@ impl Presenter {
     /// Shows a decoded picture of `size` (width, height) in the window, scaled to its drawing area (below its title
     /// bar).
     pub fn show(&mut self, picture: &Picture, size: (u32, u32), window: &Window) -> Result<()> {
+        self.show_placed(picture, size, PresentGeometry::for_window(window, size))
+    }
+
+    pub fn show_placed(&mut self, picture: &Picture, size: (u32, u32), geometry: PresentGeometry) -> Result<()> {
         if let Some(gpu) = self.gpu.as_mut() {
-            match gpu.show(picture, size, window) {
+            match gpu.show(picture, size, geometry.placement, geometry.top) {
                 Ok(()) => return Ok(()),
                 // The CPU from now on (the GPU's window goes with it, the session window shows again).
                 Err(why) => {
@@ -143,12 +189,13 @@ impl Presenter {
                         why.message()
                     );
                     self.gpu = None;
+                    self.video_child.store(0, Ordering::Release);
                 }
             }
         }
         // A picture on the GPU is copied into memory first.
         let mut scratch = std::mem::take(&mut self.scratch);
-        let shown = self.show_cpu(picture, size, window, &mut scratch);
+        let shown = self.show_cpu(picture, size, geometry, &mut scratch);
         self.scratch = scratch;
         shown
     }
@@ -157,14 +204,14 @@ impl Presenter {
         &mut self,
         picture: &Picture,
         size: (u32, u32),
-        window: &Window,
+        geometry: PresentGeometry,
         scratch: &mut Vec<u8>,
     ) -> Result<()> {
         let data = picture.bytes(scratch)?;
         // Where the window places it (fitted, or a part at its own size beside the scroll bars).
-        let placement = window.placement(size);
+        let placement = geometry.placement;
         let (width, height) = placement.area;
-        let top = window.picture_top();
+        let top = geometry.top;
         let bytes = width as usize * height as usize * 4;
         let layout = match picture.format {
             PictureFormat::Nv12 => Layout::Nv12,

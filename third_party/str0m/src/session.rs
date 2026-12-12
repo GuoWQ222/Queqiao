@@ -115,6 +115,7 @@ pub(crate) struct Session {
     // Total RTP payload bytes for media, including retransmissions.
     media_bytes_rx: u64,
     media_bytes_tx: u64,
+    acknowledged_bytes: u64,
 
     pub ice_lite: bool,
 
@@ -200,7 +201,9 @@ impl Session {
             last_twcc: already_happened(),
             twcc: 0,
             twcc_rx_register: TwccRecvRegister::new(100),
-            twcc_tx_register: TwccSendRegister::new(1000),
+            // At desktop video rates 1000 packets can disappear before a queued
+            // feedback report returns. Allow the last second to grow on busy paths.
+            twcc_tx_register: TwccSendRegister::new(8192),
             max_rx_seq_lookup: HashMap::new(),
             bwe,
             bwe_last_event: None,
@@ -211,6 +214,7 @@ impl Session {
             pending_packet: None,
             media_bytes_rx: 0,
             media_bytes_tx: 0,
+            acknowledged_bytes: 0,
             ice_lite: config.ice_lite,
             rtp_mode: config.rtp_mode,
             vp9_packetizer_mode: config.vp9_packetizer_mode,
@@ -944,7 +948,17 @@ impl Session {
                 let maybe_records = self.twcc_tx_register.apply_report(twcc, now);
 
                 if let (Some(maybe_records), Some(bwe)) = (maybe_records, &mut self.bwe) {
-                    bwe.update(maybe_records, now);
+                    // apply_report yields a packet again only if it was previously missing.
+                    // Count newly confirmed bytes, excluding explicit probe clusters.
+                    let acknowledged = &mut self.acknowledged_bytes;
+                    bwe.update(
+                        maybe_records.inspect(|r| {
+                            if r.remote_recv_time().is_some() && r.cluster().is_none() {
+                                *acknowledged += r.size() as u64;
+                            }
+                        }),
+                        now,
+                    );
                 }
                 need_configure_pacer = true;
 
@@ -1392,12 +1406,22 @@ impl Session {
         }
 
         snapshot.tx = self.media_bytes_tx;
+        snapshot.acknowledged_bytes = self.acknowledged_bytes;
         snapshot.rx = self.media_bytes_rx;
         snapshot.bwe_tx = self.bwe.as_ref().and_then(|bwe| bwe.last_estimate());
 
         snapshot.egress_loss_fraction = self.twcc_tx_register.loss(Duration::from_secs(1), now);
         snapshot.rtt = self.twcc_tx_register.rtt();
         snapshot.ingress_loss_fraction = self.twcc_rx_register.loss();
+    }
+
+    pub fn set_pacing_limit(&mut self, limit: Option<Bitrate>) {
+        if let PacerImpl::LeakyBucket(pacer) = &mut self.pacer {
+            pacer.set_application_limit(limit);
+            if let Some(bwe) = self.bwe.as_mut() {
+                bwe.set_pacing_limit(limit);
+            }
+        }
     }
 
     pub fn set_bwe_bitrate(&mut self, minimum: Bitrate, desired: Bitrate) {

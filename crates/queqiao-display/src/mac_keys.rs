@@ -10,6 +10,7 @@
 //! Pure logic, tested on every system; the session window (mac/window.rs) runs every key through it.
 
 use queqiao_core::viewer_settings::MacKeyboard;
+use queqiao_input::scancode::scancode_from_mac_keycode;
 
 /// A key by scancode and extended flag.
 pub(crate) type Key = (u16, bool);
@@ -69,6 +70,9 @@ enum Command {
 pub(crate) struct KeyMapper {
     options: MacKeyboard,
     command: Command,
+    /// Left/right Command bits last observed on the keyboard. A key equivalent can be the first event after focus.
+    command_sides: u64,
+    next_options: MacKeyboard,
 }
 
 impl KeyMapper {
@@ -76,12 +80,61 @@ impl KeyMapper {
         KeyMapper {
             options,
             command: Command::Up,
+            command_sides: 0,
+            next_options: options,
         }
     }
 
     /// The window lost the keyboard: what was held is forgotten (the session lets go of the keys it sent).
     pub(crate) fn reset(&mut self) {
         self.command = Command::Up;
+        self.command_sides = 0;
+    }
+
+    /// Keep an in-progress chord paired with the mode in which its Command went down.
+    pub(crate) fn configure(&mut self, mut options: MacKeyboard, remote_mac: bool) {
+        options.mac_shortcuts &= !remote_mac;
+        self.next_options = options;
+    }
+
+    /// Both AppKit and the optional event tap supply flags on each key. A Command chord can start before this
+    /// window takes focus, and some keyboards supply the aggregate Command flag alone. Reconcile it before the key.
+    pub(crate) fn event(&mut self, code: u16, flags: u64, down: Option<bool>) -> Vec<(Key, bool)> {
+        const COMMAND: u64 = 0x0010_0000;
+        const LEFT: u64 = 0x08;
+        const RIGHT: u64 = 0x10;
+        let mut sides = flags & (LEFT | RIGHT);
+        if sides == 0 && flags & COMMAND != 0 {
+            sides = match (down, code, self.command_sides) {
+                (_, _, held) if held != 0 => held,
+                (None, 0x36, _) => RIGHT,
+                _ => LEFT,
+            };
+        }
+        if self.command_sides == 0 {
+            self.options = self.next_options;
+        }
+        let old = std::mem::replace(&mut self.command_sides, sides);
+        let mut out = Vec::new();
+        for (bit, key) in [(LEFT, LEFT_WINDOWS), (RIGHT, RIGHT_WINDOWS)] {
+            if (old ^ sides) & bit != 0 {
+                out.extend(self.key(key, sides & bit != 0));
+            }
+        }
+        if !matches!(code, 0x36 | 0x37) {
+            if let Some(down) = down {
+                if let Some(key) = scancode_from_mac_keycode(code) {
+                    out.extend(self.key(key, down));
+                }
+            } else {
+                for (modifier, down) in modifier_change(code, flags) {
+                    if let Some(key) = scancode_from_mac_keycode(modifier) {
+                        out.extend(self.key(key, down));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The keys (scancode, extended, down) to send for `key` going down or up.
@@ -281,6 +334,91 @@ mod tests {
         assert_eq!(
             sent,
             vec![(LEFT_CTRL, true), (C, true), (C, false), (LEFT_CTRL, false)]
+        );
+    }
+
+    #[test]
+    fn copy_and_paste_reach_the_remote_keyboard() {
+        use queqiao_core::protocol::{InputEvent, Message};
+        use queqiao_input::scancode::mac_keycode_from_scancode;
+
+        // Exercise the actual capture mapping, wire format and agent's inverse table for both Command keys.
+        for (code, side, mac_modifier) in [(0x37, 0x08, 0x37), (0x36, 0x10, 0x36)] {
+            for letter in [0x08, 0x09] {
+                for (remote_mac, options, expected) in [
+                    (true, MacKeyboard::default(), mac_modifier),
+                    (true, options(false, false), mac_modifier),
+                    (
+                        false,
+                        MacKeyboard::default(),
+                        if code == 0x37 { 0x3B } else { 0x3E },
+                    ),
+                    (
+                        true,
+                        options(true, true),
+                        if code == 0x37 { 0x3B } else { 0x3E },
+                    ),
+                ] {
+                    let mut mapper = KeyMapper::new(options);
+                    mapper.configure(options, remote_mac);
+                    let flags = 0x0010_0000 | side;
+                    let events = [
+                        (code, flags, None),
+                        (letter, flags, Some(true)),
+                        (letter, flags, Some(false)),
+                        (code, 0, None),
+                    ];
+                    let sent: Vec<_> = events
+                        .into_iter()
+                        .flat_map(|(key, flags, down)| mapper.event(key, flags, down))
+                        .map(|((scancode, extended), down)| {
+                            let bytes = Message::Input(InputEvent::Key {
+                                scancode,
+                                extended,
+                                down,
+                            })
+                            .encode();
+                            let Some(Message::Input(InputEvent::Key {
+                                scancode,
+                                extended,
+                                down,
+                            })) = Message::decode(&bytes)
+                            else {
+                                panic!("invalid key on the wire")
+                            };
+                            (mac_keycode_from_scancode(scancode, extended).unwrap(), down)
+                        })
+                        .collect();
+                    assert_eq!(
+                        sent,
+                        [
+                            (expected, true),
+                            (letter, true),
+                            (letter, false),
+                            (expected, false)
+                        ]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortcut_after_focus_and_a_setting_changed_mid_chord() {
+        let defaults = MacKeyboard::default();
+        let mut keys = KeyMapper::new(defaults);
+        keys.configure(defaults, true);
+        // AppKit delivers the equivalent without an earlier flagsChanged, with only the generic Command bit.
+        assert_eq!(
+            keys.event(0x08, 1 << 20, Some(true)),
+            [(LEFT_WINDOWS, true), (C, true)]
+        );
+        keys.configure(options(true, true), true);
+        assert_eq!(keys.event(0x08, 1 << 20, Some(false)), [(C, false)]);
+        assert_eq!(keys.event(0x37, 0, None), [(LEFT_WINDOWS, false)]);
+        assert_eq!(
+            keys.event(0x09, 1 << 20, Some(true)),
+            [(LEFT_CTRL, true), ((0x2F, false), true)]
         );
     }
 

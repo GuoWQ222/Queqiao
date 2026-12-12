@@ -356,6 +356,7 @@ fn watch(shared: &Shared) {
 /// can change desktops only while it has no windows).
 fn capture_loop(shared: &Arc<Shared>) {
     let mut last_error = String::new();
+    let mut last_generation = None;
     loop {
         let screen = shared.capture.lock().ok().and_then(|capture| *capture);
         let Some(screen) = screen else {
@@ -363,6 +364,10 @@ fn capture_loop(shared: &Arc<Shared>) {
             continue;
         };
         let generation = shared.generation.load(Ordering::SeqCst);
+        if last_generation != Some(generation) {
+            last_error.clear();
+            last_generation = Some(generation);
+        }
         let worker = {
             let shared = shared.clone();
             std::thread::spawn(move || {

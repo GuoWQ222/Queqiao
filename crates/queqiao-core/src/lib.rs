@@ -25,8 +25,11 @@ pub mod platform;
 #[path = "platform_mac.rs"]
 pub mod platform;
 pub mod protocol;
+pub mod relay_monitor;
+pub mod relay_path;
 pub mod stun;
 pub mod text;
+pub mod video_backlog;
 pub mod viewer_settings;
 
 /// Version of the messages exchanged between agent, viewer and server.

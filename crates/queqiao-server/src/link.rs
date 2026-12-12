@@ -68,7 +68,12 @@ pub enum FromRelay {
     },
     /// HMAC-SHA256 (`proof`) with its key over both nonces, hex.
     #[serde(rename = "relay_proof")]
-    Proof { proof: String },
+    Proof {
+        proof: String,
+        /// Binds the witness's failover report to this authenticated exchange.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term_proof: Option<String>,
+    },
     /// Where clients reach it (host:port, UDP), its capacity and what it relays now, in Mbit/s. `tcp`: clients are to
     /// come over TCP, and it relays only between its own allocations (`relay --prefer-tcp`); false from relays before
     /// it (and account servers before it ignore it: such a relay is then handed out as any other).
@@ -152,8 +157,12 @@ fn signed(name: &str, relay_nonce: &str, server_nonce: &str) -> String {
 
 /// The proof a relay sends: HMAC-SHA256 with its key over its name and both nonces, hex.
 pub fn proof(key: &[u8; 32], name: &str, relay_nonce: &str, server_nonce: &str) -> String {
+    sign_statement(key, &signed(name, relay_nonce, server_nonce))
+}
+
+pub fn sign_statement(key: &[u8; 32], statement: &str) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    hex(hmac::sign(&key, signed(name, relay_nonce, server_nonce).as_bytes()).as_ref())
+    hex(hmac::sign(&key, statement.as_bytes()).as_ref())
 }
 
 /// Whether `proof` is right (compared in constant time).
@@ -164,16 +173,25 @@ pub fn proof_valid(
     server_nonce: &str,
     proof: &str,
 ) -> bool {
+    verify_tag(key, &signed(name, relay_nonce, server_nonce), proof)
+}
+
+pub fn term_statement(
+    name: &str,
+    relay_nonce: &str,
+    server_nonce: &str,
+    term: i64,
+    promised: i64,
+) -> String {
+    format!("queqiao failover witness 1\n{name}\n{relay_nonce}\n{server_nonce}\n{term}\n{promised}")
+}
+
+pub fn verify_tag(key: &[u8; 32], statement: &str, proof: &str) -> bool {
     let Some(tag) = crate::store::unhex(proof) else {
         return false;
     };
     let key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    hmac::verify(
-        &key,
-        signed(name, relay_nonce, server_nonce).as_bytes(),
-        &tag,
-    )
-    .is_ok()
+    hmac::verify(&key, statement.as_bytes(), &tag).is_ok()
 }
 
 /// A nonce is 32 random bytes as hex; a relay's must look like one.
@@ -430,6 +448,10 @@ async fn connect(side: &RelaySide, index: usize) -> Result<Socket, String> {
         STEP_TIMEOUT,
         socket.send(send(&FromRelay::Proof {
             proof: proof(&side.key, &side.name, &nonce, &server_nonce),
+            term_proof: Some(sign_statement(
+                &side.key,
+                &term_statement(&side.name, &nonce, &server_nonce, term, promised),
+            )),
         })),
     )
     .await

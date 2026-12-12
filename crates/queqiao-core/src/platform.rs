@@ -98,6 +98,119 @@ fn own_token(access: windows::Win32::Security::TOKEN_ACCESS_MASK) -> Option<Toke
     Some(Token(token))
 }
 
+/// The token's user, as a SID string (S-1-5-21-...).
+pub fn user_sid(token: windows::Win32::Foundation::HANDLE) -> Result<String, String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_USER, TokenUser};
+    use windows::core::PWSTR;
+    let mut size = 0u32;
+    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut size) };
+    // u64s: TOKEN_USER holds pointers.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(1)];
+    unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            (buffer.len() * 8) as u32,
+            &mut size,
+        )
+    }
+    .map_err(|e| format!("GetTokenInformation(TokenUser): {e}"))?;
+    let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
+    let mut text = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) }
+        .map_err(|e| format!("ConvertSidToStringSidW: {e}"))?;
+    let sid = unsafe { text.to_string() }.map_err(|e| e.to_string());
+    unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
+    sid
+}
+
+pub fn machine_dword(key: &str, value: &str) -> Option<u32> {
+    registry_dword(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        key,
+        value,
+    )
+}
+
+fn registry_dword(
+    hive: windows::Win32::System::Registry::HKEY,
+    key: &str,
+    value: &str,
+) -> Option<u32> {
+    use windows::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::PCWSTR;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let (key, value) = (wide(key), wide(value));
+    let mut data = 0u32;
+    let mut size = 4u32;
+    unsafe {
+        RegGetValueW(
+            hive,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut data).cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(data)
+}
+
+/// Per-account opt-outs, kept under the service key across application upgrades. Only the service writes here.
+pub const AUTOSTART_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Services\Queqiao\Parameters\AutostartOff";
+
+/// The supervisor supplies the SID of the session that made the request over its private channel.
+pub fn set_service_autostart(sid: &str, on: bool) -> Result<(), String> {
+    store_service_autostart(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        AUTOSTART_KEY,
+        sid,
+        on,
+    )
+}
+
+fn store_service_autostart(
+    hive: windows::Win32::System::Registry::HKEY,
+    key: &str,
+    sid: &str,
+    on: bool,
+) -> Result<(), String> {
+    use windows::Win32::System::Registry::{REG_DWORD, RegSetKeyValueW};
+    use windows::core::PCWSTR;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let (key, sid) = (wide(key), wide(sid));
+    let off = u32::from(!on);
+    unsafe {
+        RegSetKeyValueW(
+            hive,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(sid.as_ptr()),
+            REG_DWORD.0,
+            Some((&raw const off).cast()),
+            size_of_val(&off) as u32,
+        )
+    }
+    .ok()
+    .map_err(|error| error.to_string())
+}
+
+pub fn service_autostart_enabled(sid: &str) -> bool {
+    machine_dword(AUTOSTART_KEY, sid).unwrap_or(0) == 0
+}
+
+pub fn own_service_autostart_enabled() -> bool {
+    own_token(windows::Win32::Security::TOKEN_QUERY)
+        .and_then(|token| user_sid(token.0).ok())
+        .is_none_or(|sid| service_autostart_enabled(&sid))
+}
+
 /// A token's integrity level (MEDIUM_INTEGRITY, HIGH_INTEGRITY, ...).
 pub fn integrity_level(token: windows::Win32::Foundation::HANDLE) -> Option<u32> {
     use windows::Win32::Security::{
@@ -675,6 +788,25 @@ fn keep_newest(folder: &std::path::Path, count: usize) {
 #[cfg(test)]
 mod folder_tests {
     use super::*;
+
+    #[test]
+    fn service_autostart_survives_reopening_and_is_per_user() {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
+        use windows::core::PCWSTR;
+        let key = format!(r"Software\Queqiao\AutostartTest-{}", std::process::id());
+        let enabled = |sid| registry_dword(HKEY_CURRENT_USER, &key, sid).unwrap_or(0) == 0;
+        let sid = "S-1-5-21-1001";
+        assert!(enabled(sid));
+        store_service_autostart(HKEY_CURRENT_USER, &key, sid, false).unwrap();
+        assert!(!enabled(sid));
+        assert!(enabled("S-1-5-21-1002"));
+        store_service_autostart(HKEY_CURRENT_USER, &key, sid, true).unwrap();
+        assert!(enabled(sid));
+        let key: Vec<_> = key.encode_utf16().chain(Some(0)).collect();
+        unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) }
+            .ok()
+            .unwrap();
+    }
 
     #[test]
     fn machine_folders_come_from_the_registry_not_the_environment() {

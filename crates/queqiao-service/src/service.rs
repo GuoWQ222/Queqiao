@@ -19,9 +19,7 @@ use windows::Win32::Foundation::{
     WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authentication::Identity::SendSAS;
-use windows::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
-};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
 use windows::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
@@ -222,31 +220,12 @@ fn read_string(key: &str, value: &str) -> Option<String> {
     ))
 }
 
-pub fn read_dword(key: &str, value: &str) -> Option<u32> {
-    let (key, value) = (wide(key), wide(value));
-    let mut data = 0u32;
-    let mut size = 4u32;
-    unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut data).cast()),
-            Some(&mut size),
-        )
-    }
-    .ok()
-    .ok()?;
-    Some(data)
-}
-
 impl Settings {
     fn read() -> Settings {
         Settings {
             agent_arguments: test_arguments("AgentArguments"),
-            restart_agent: read_dword(PARAMETERS, "RestartAgent").is_none_or(|v| v != 0),
+            restart_agent: queqiao_core::platform::machine_dword(PARAMETERS, "RestartAgent")
+                .is_none_or(|v| v != 0),
             logon_arguments: test_arguments("LogonArguments"),
         }
     }
@@ -326,6 +305,7 @@ fn start_pair(
     settings: &Settings,
     requests: &SyncSender<(u64, ToService)>,
     wake: HANDLE,
+    requested_by: Option<&str>,
 ) -> Result<Pair, String> {
     let folder = folder();
     // The person signed in at the screen, as them; nobody signed in: the agent for the sign-in screen as
@@ -333,7 +313,12 @@ fn start_pair(
     // it (the device was handed over).
     let (token, sid, logon_identity) = match launch::user_token(session) {
         Ok(user) => {
-            let sid = launch::user_sid(&user)?;
+            let sid = queqiao_core::platform::user_sid(user.0)?;
+            if requested_by != Some(&sid)
+                && !queqiao_core::platform::service_autostart_enabled(&sid)
+            {
+                return Err("automatic start is off for this account".into());
+            }
             let agent = launch::raised(&user)?;
             // The privacy screen above the shell's surfaces; without it, as before (under them).
             if let Err(error) = launch::set_ui_access(&agent) {
@@ -350,6 +335,9 @@ fn start_pair(
             let identity = logon::load().ok_or(
                 "the device for the sign-in screen cannot be read (made anew at the next sign-in)",
             )?;
+            if !queqiao_core::platform::service_autostart_enabled(&identity.owner_sid) {
+                return Err("automatic start is off for the sign-in screen's owner".into());
+            }
             (
                 launch::without_privileges(
                     &launch::local_service_token()?,
@@ -605,6 +593,7 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
     let mut next_start = Instant::now();
     // The session whose agent left by itself (quit, not logged in, or a test run over): not started again until
     // someone signs in anew.
+    let mut manual_start: Option<(u32, String)> = None;
     let mut done_in: Option<u32> = None;
     let mut last_error = String::new();
     loop {
@@ -614,6 +603,12 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
         if START_ASKED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             if console != NO_SESSION && asked_at_screen(console) {
                 log::line("asked to start Queqiao now (a Queqiao started by hand at the screen)");
+                manual_start = pair
+                    .is_none()
+                    .then(|| launch::user_token(console).ok())
+                    .flatten()
+                    .and_then(|user| queqiao_core::platform::user_sid(user.0).ok())
+                    .map(|sid| (console, sid));
                 done_in = None;
                 failures = 0;
                 next_start = Instant::now();
@@ -639,8 +634,23 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
                     let reply = FromService::Reply("Ctrl+Alt+Del sent".into());
                     stalled |= !current.to_agent.send(reply.encode());
                 }
+                ToService::SetAutostart(on) => {
+                    let saved = if current.logon {
+                        Err("the sign-in screen cannot change startup settings".into())
+                    } else {
+                        queqiao_core::platform::set_service_autostart(&current.sid, on)
+                    };
+                    let reply = saved.map_or_else(
+                        |error| format!("refused: {error}"),
+                        |()| "autostart saved".into(),
+                    );
+                    stalled |= !current.to_agent.send(FromService::Reply(reply).encode());
+                }
                 ToService::Restart => {
                     if let Some(old) = pair.take() {
+                        if !old.logon {
+                            manual_start = Some((old.session, old.sid.clone()));
+                        }
                         old.end("the agent asked to restart Queqiao");
                     }
                     failures = 0;
@@ -857,7 +867,12 @@ fn supervise(stop: HANDLE, wake: HANDLE) {
         {
             let id = next_id;
             next_id += 1;
-            match start_pair(id, console, &Settings::read(), &requests, wake) {
+            let requested = manual_start.take();
+            let sid = requested
+                .as_ref()
+                .filter(|(session, _)| *session == console)
+                .map(|(_, sid)| sid.as_str());
+            match start_pair(id, console, &Settings::read(), &requests, wake, sid) {
                 Ok(started) => {
                     pair = Some(started);
                     last_error.clear();

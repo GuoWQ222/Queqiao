@@ -146,8 +146,8 @@ DISPLAY=:94 "$bin/queqiao-viewer" $account --test-device viewer2 --device agent-
 for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
 kill "$agent" 2> /dev/null
 check "$out/viewer2.txt" "relay hong-kong-2 chosen, but not given to this session" "session 2: hong-kong-2 not given to the pair"
-check "$out/viewer2.txt" "relayed through 127.0.0.2:$turn_udp (z-main) to 127.0.0.2:" "session 2: the viewer relayed through z-main"
-absent "$out/viewer2.txt" "over TCP" "session 2: nothing over TCP"
+check "$out/viewer2.txt" "relayed through 127.0.0.2:$turn_udp.* (z-main) to 127.0.0.2:" "session 2: the viewer relayed through z-main"
+absent "$out/agent2.txt" "over TCP" "session 2: UDP-only agent"
 check "$out/viewer2.txt" "RESULT PASS" "session 2: the session passed"
 check "$out/agent2.txt" "relayed through 127.0.0.2:$turn_udp (z-main) to 127.0.0.2:" "session 2: the agent relayed through z-main"
 
@@ -204,7 +204,7 @@ for _ in $(seq 40); do kill -0 "$agent" 2> /dev/null || break; sleep 0.5; done
 kill "$agent" 2> /dev/null
 check "$out/viewer5.txt" "relay test: relay server a2 chosen" "session 5: a2 chosen during the session"
 check "$out/viewer5.txt" "the agent asked to gather with the relay 127.0.0.3 too" "session 5: the agent asked to follow a2"
-check "$out/viewer5.txt" "relayed through 127.0.0.3:$turn_a2 (a2) to 127.0.0.3:" "session 5: relayed through a2"
+check "$out/viewer5.txt" "relayed through 127.0.0.3:$turn_a2.* (a2) to 127.0.0.3:" "session 5: relayed through a2"
 check "$out/viewer5.txt" "the agent asked to go back to the automatic relay too" "session 5: the agent asked back to automatic"
 check "$out/viewer5.txt" "relay test: PASS" "session 5: the relay test passed (relayed, a2, direct again)"
 check "$out/agent5.txt" "the viewer's relay 127.0.0.3: gathering again with it first" "session 5: the agent followed a2"

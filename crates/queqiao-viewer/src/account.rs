@@ -11,7 +11,7 @@ use queqiao_account::{
     SavedLogin, new_session_id,
 };
 use queqiao_capture::{Context, Device as Gpu};
-use queqiao_core::text::{tr, trf};
+use queqiao_core::text::{tr, tr_known, trf};
 use queqiao_core::viewer_settings::RelayChoice;
 use queqiao_display::{
     DeviceList, DeviceRow, HelpAction, HelpForm, ListAction, LoginAction, LoginFields, LoginForm,
@@ -23,6 +23,30 @@ use crate::options::*;
 use crate::platform;
 use crate::session::*;
 pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
+    #[cfg(windows)]
+    let started = Instant::now();
+    // The main window can launch another viewer while the first is waiting for consent.
+    #[cfg(windows)]
+    let attempt = if options.help_go && (options.help_id.is_some() || options.may_ask()) {
+        let Some(attempt) = crate::help_attempt::Attempt::begin(options.help_id.as_deref(), lines)
+        else {
+            return Ok(true);
+        };
+        attempt
+    } else {
+        crate::help_attempt::Attempt::default()
+    };
+    #[cfg(windows)]
+    let show_error = || attempt.show_error();
+    #[cfg(not(windows))]
+    let show_error = queqiao_display::show_help_error;
+    let refused = |message: &str, lines: &mut Vec<String>| {
+        help_refused(options, message, lines, show_error)
+    };
+    // Never echo a malformed invitation (it may include a verification code).
+    if options.help_go && options.help_id.is_none() {
+        return refused("wrong help ID or code", lines);
+    }
     let mut identity = match &options.test_device {
         Some(label) => DeviceIdentity::in_memory(label),
         None => DeviceIdentity::load_or_create(),
@@ -59,18 +83,53 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         },
         _ => None,
     };
-    let mut turn = (options.opened && options.test_device.is_none()).then(|| setup_turn(lines));
-    let Some(mut account) = log_in(
-        options,
-        &mut login,
-        &mut identity,
-        pictures.as_deref(),
-        lines,
-    )?
-    else {
+    // Claim first so a second click cannot show another session window.
+    #[cfg(windows)]
+    let mut opening = crate::opening::Opening::new(options, started, lines)?;
+    #[cfg(windows)]
+    let gpu_job = opening.as_ref().and_then(|_| {
+        std::thread::Builder::new()
+            .name("queqiao-viewer-gpu".into())
+            .spawn(platform::create_device)
+            .ok()
+    });
+    #[cfg(windows)]
+    let cancel = opening.as_ref().map(|o| o.cancelled.clone());
+    #[cfg(not(windows))]
+    let cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
+    let mut sign_in = || {
+        let cancelled = || {
+            cancel
+                .as_ref()
+                .is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let turn = (options.opened && options.test_device.is_none())
+            .then(|| setup_turn(lines, &cancelled));
+        if cancelled() {
+            return Ok((turn, None));
+        }
+        let account = log_in(
+            options,
+            &mut login,
+            &mut identity,
+            pictures.as_deref(),
+            lines,
+        )?;
+        Ok::<_, String>((turn, account))
+    };
+    #[cfg(windows)]
+    let Some(signed_in) = crate::opening::during(&mut opening, &mut sign_in) else {
+        return Ok(true);
+    };
+    #[cfg(not(windows))]
+    let signed_in = sign_in();
+    let (mut turn, Some(mut account)) = signed_in? else {
         lines.push("the login form was closed".into());
         return Ok(true);
     };
+    if let Some(cancel) = cancel {
+        account.cancel_setup_on(cancel);
+    }
     if options.test_device.is_none() {
         login.save(AccountRole::Viewer).map_err(|e| e.to_string())?;
     }
@@ -157,6 +216,16 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         }
         return Ok(true);
     }
+    #[cfg(windows)]
+    let (device, context, gpu) = if let Some(job) = gpu_job {
+        let Some(result) = crate::opening::during(&mut opening, || job.join()) else {
+            return Ok(true);
+        };
+        result.map_err(|_| "viewer graphics initialization failed".to_string())??
+    } else {
+        platform::create_device()?
+    };
+    #[cfg(not(windows))]
     let (device, context, gpu) = platform::create_device()?;
     lines.push(format!("device: {gpu}"));
     if let (Some(first), Some(second)) = (&options.device, &options.also_device) {
@@ -164,7 +233,7 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         let mut running = Vec::new();
         for key in [first, second] {
             let target = wait_for_device(&mut account, key, Duration::from_secs(30))?;
-            let (peer, started, _) = start_peer(
+            let (peer, started, _, mac_keyboard) = start_peer(
                 &mut account,
                 &target,
                 options,
@@ -178,8 +247,8 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
                     options,
                     peer,
                     started,
-                    target.id.clone(),
-                    target.name.clone(),
+                    target.clone(),
+                    mac_keyboard,
                     crate::link::unlinked(),
                     None,
                 ),
@@ -207,22 +276,32 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
         return Ok(passed);
     }
     if let Some(key) = &options.device {
-        let target = wait_for_device(&mut account, key, Duration::from_secs(30))?;
+        let mut find = || wait_for_device(&mut account, key, Duration::from_secs(30));
+        #[cfg(windows)]
+        let Some(target) = crate::opening::during(&mut opening, &mut find) else {
+            return Ok(true);
+        };
+        #[cfg(not(windows))]
+        let target = find();
+        let target = target?;
         return connect_to(
             &mut account,
             &target,
             options,
             &device,
             &context,
-            Addresses::All,
+            ConnectVia::Devices,
             turn.take(),
             claim,
+            #[cfg(windows)]
+            opening,
             lines,
         );
     }
     if let Some(invite) = &options.invite {
-        let prefill = queqiao_core::invitation::parse(invite)
-            .ok_or_else(|| format!("not a Queqiao help link: {invite}"))?;
+        let Some(prefill) = queqiao_core::invitation::parse(invite) else {
+            return refused("wrong help ID or code", lines);
+        };
         lines.push(format!(
             "help: from the invitation link, help ID {}",
             prefill.0
@@ -244,18 +323,22 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             options,
             &device,
             &context,
-            Addresses::RouteOnly,
+            ConnectVia::Help,
             None,
+            None,
+            #[cfg(windows)]
             None,
             lines,
         );
     }
     if let Some(help_id) = &options.help_id {
-        // Without --help-code: ask the person there to allow it.
-        let code = options.help_code.clone().unwrap_or_default();
-        let target = account
-            .request_help(help_id, &code)
-            .map_err(|e| e.to_string())?;
+        // --help-connect from the main window, or --help-id in a test.
+        // Only the latter may omit the code and ask the person there to allow it.
+        let code = options.help_code.as_deref().unwrap_or_default();
+        let target = match account.request_help(help_id, code) {
+            Ok(target) => target,
+            Err(e) => return refused(&e.0, lines),
+        };
         lines.push(format!("help granted: {} ({})", target.name, target.id));
         // A PC of another account: this PC's other addresses stay unknown to it.
         return connect_to(
@@ -264,8 +347,10 @@ pub(crate) fn run_account(options: &Options, lines: &mut Vec<String>) -> Result<
             options,
             &device,
             &context,
-            Addresses::RouteOnly,
+            ConnectVia::Help,
             None,
+            None,
+            #[cfg(windows)]
             None,
             lines,
         );
@@ -467,9 +552,13 @@ fn device_list(
     // for and when. A click on it again within DIRECT_ONCE connects directly this once; the switch stays on and never
     // gives way by itself (the security check of 2026-11-29, L-3).
     let mut direct_once: Option<(String, Instant)> = None;
+    let mut device_tool = None;
     let test_deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        match list.next(15) {
+        // Tools go through the same account checks and single-window claim as Connect.
+        let (target, tool) = device_tool.take().unzip();
+        let action = target.map(ListAction::Connect).or_else(|| list.next(15));
+        match action {
             Some(ListAction::Closed) => break,
             Some(ListAction::More(id)) => {
                 let name = account
@@ -478,11 +567,15 @@ fn device_list(
                     .find(|d| d.id == id)
                     .map_or(id.clone(), |d| d.name.clone());
                 let favourite = notes.get(&id).favourite;
-                let items = [
+                let mut items = vec![
                     (1u16, tr("Rename..."), false),
                     (2, tr("Favourite"), favourite),
                     (3, tr("Remove from the account..."), false),
                 ];
+                if id != account.device_id && account.devices.iter().any(|d| d.id == id && d.controllable) {
+                    items.insert(0, (4, tr("Port mapping"), false));
+                    items.insert(0, (5, tr("Viewing mode"), false));
+                }
                 match popup_menu(list.hwnd(), &items) {
                     Some(1) => {
                         let current = notes.get(&id).remark;
@@ -506,6 +599,8 @@ fn device_list(
                             account.remove_device(&id);
                         }
                     }
+                    Some(4) => device_tool = Some((id, crate::options::Then::PortMapping)),
+                    Some(5) => device_tool = Some((id, crate::options::Then::Watch)),
                     _ => {}
                 }
                 list.set_rows(rows(&account.devices, &account.device_id, &notes));
@@ -524,8 +619,10 @@ fn device_list(
                         options,
                         device,
                         context,
-                        Addresses::RouteOnly,
+                        ConnectVia::Help,
                         None,
+                        None,
+                        #[cfg(windows)]
                         None,
                         lines,
                     ) {
@@ -562,11 +659,13 @@ fn device_list(
                     // path too, as a person's click does (2026-11-27: it took a session on the list's own thread
                     // instead, so no test ever ran a session through its link, which carries the ICE restarts).
                     Some(target) if target.controllable => 'connect: {
+                        let mut device_options = options.clone();
+                        device_options.then = tool.or(options.then);
                         // One window per device (window_claim.rs): one open already (or still connecting) comes to
                         // the front instead.
                         let Some(claim) = crate::window_claim::claim(
                             &target.id,
-                            crate::window_claim::Ask::Front,
+                            crate::window_claim::Ask::of(device_options.then),
                             lines,
                         ) else {
                             list.set_status(&trf(
@@ -592,10 +691,10 @@ fn device_list(
                             saved.clone()
                         };
                         match start_peer(account, &target, options, Addresses::All, relay, lines) {
-                            Ok((peer, started, session_id)) => {
+                            Ok((peer, started, session_id, mac_keyboard)) => {
                                 list.set_status(&if direct {
                                     trf(
-                                        "Connected to {name} directly, this once (“Always through a relay server” stays on).",
+                                        "Connected to {name} directly, this once (“Connect via a relay server” stays on).",
                                         &[("name", &target.name)],
                                     )
                                 } else {
@@ -606,11 +705,11 @@ fn device_list(
                                 running.push((
                                     target.name.clone(),
                                     session_thread(
-                                        options,
+                                        &device_options,
                                         peer,
                                         started,
-                                        target.id.clone(),
-                                        target.name.clone(),
+                                        target.clone(),
+                                        mac_keyboard,
                                         signal,
                                         Some(claim),
                                     ),
@@ -625,7 +724,7 @@ fn device_list(
                                 lines.push(format!("session failed: {error}"));
                                 direct_once = Some((target.id.clone(), Instant::now()));
                                 list.set_status(&trf(
-                                    "No relay server can carry a session to {name} now, and “Always through a relay server” is on. Click {name} again within a minute to connect directly this once.",
+                                    "No relay server can carry a session to {name} now, and “Connect via a relay server” is on. Click {name} again within a minute to connect directly this once.",
                                     &[("name", &target.name)],
                                 ));
                             }
@@ -829,6 +928,9 @@ fn rows(devices: &[Device], own: &str, notes: &DeviceNotes) -> Vec<DeviceRow> {
 fn wait_for_device(account: &mut Account, key: &str, timeout: Duration) -> Result<Device, String> {
     let deadline = Instant::now() + timeout;
     loop {
+        if account.setup_cancelled() {
+            return Err("viewer window closed".into());
+        }
         let found = account
             .devices
             .iter()
@@ -852,7 +954,41 @@ fn wait_for_device(account: &mut Account, key: &str, timeout: Duration) -> Resul
     }
 }
 
-/// A session with the agent on `target`, set up through the server.
+/// The main window still has the inputs. Report once and exit without a second form
+/// or the launcher's general error box. Scripts receive the original diagnosis.
+fn help_refused(
+    options: &Options,
+    message: &str,
+    lines: &mut Vec<String>,
+    show: impl FnOnce(),
+) -> Result<bool, String> {
+    if message == "wrong help ID or code" && options.may_ask() {
+        lines.push(format!("help refused: {message}"));
+        show();
+        return Ok(false);
+    }
+    if options.may_ask() {
+        Err(help_request_error(message))
+    } else {
+        Err(message.to_owned())
+    }
+}
+
+/// Translate only the account service's known replies, preserving transport errors.
+fn help_request_error(message: &str) -> String {
+    if let Some(minutes) = message
+        .strip_prefix("too many wrong tries: try again in ")
+        .and_then(|s| s.strip_suffix(" min"))
+        .filter(|s| s.parse::<u32>().is_ok())
+    {
+        return trf(
+            "Too many attempts. Try again in {minutes} minutes.",
+            &[("minutes", minutes)],
+        );
+    }
+    tr_known(message)
+}
+
 /// The "Help someone..." dialog: the help ID and code, until the server grants them (or the person gives up).
 /// Filled in from an invitation link, or else from an invitation on the clipboard; Connect stays the person's click.
 fn ask_for_help_target(
@@ -893,9 +1029,6 @@ fn ask_for_help_target(
             let _ = form.save_picture(&folder.join("help_form.bmp"));
         }
         form.press_connect();
-    } else if options.help_go {
-        settle(|| form.next(20).is_some());
-        form.press_connect();
     }
     loop {
         match form.next(50) {
@@ -909,7 +1042,11 @@ fn ask_for_help_target(
                         lines.push(format!("help refused: {error}"));
                         return None;
                     }
-                    Err(error) => form.set_status(&error.0),
+                    Err(error) if error.0 == "wrong help ID or code" => {
+                        form.set_status("");
+                        queqiao_display::show_help_error();
+                    }
+                    Err(error) => form.set_status(&help_request_error(&error.0)),
                 }
             }
             Some(HelpAction::Cancel) => return None,
@@ -924,18 +1061,34 @@ fn hello_to(
     account: &mut Account,
     target: &Device,
     options: &Options,
+    via: ConnectVia,
+    screen: Option<queqiao_core::protocol::StartupScreen>,
     lines: &mut Vec<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, bool, bool)>, String> {
     let mut take_over = options.take_over;
     loop {
         let id = new_session_id();
         let mut signal = account.session(&target.id, AccountRole::Agent, &id);
-        let error = match signal.hello_with("viewer", take_over) {
-            Ok(_) => return Ok(Some(id)),
+        let response = match via {
+            ConnectVia::Help => signal.hello_for_help(),
+            ConnectVia::Devices => signal.hello_with_screen("viewer", take_over, screen),
+        };
+        let error = match response {
+            Ok(hello) => {
+                return Ok(Some((
+                    id,
+                    hello.mac_keyboard || target.platform == "macos",
+                    screen.is_some() && hello.startup_screen == screen,
+                )));
+            }
             Err(error) => error.0,
         };
         let Some(controller) = busy_controller(&error) else {
-            return Err(error);
+            return Err(if matches!(via, ConnectVia::Help) && options.may_ask() {
+                help_request_error(&error)
+            } else {
+                error
+            });
         };
         lines.push(format!(
             "{} is busy: {} controls it",
@@ -948,10 +1101,14 @@ fn hello_to(
         ));
         // Someone of another account helping there cannot be taken over (they are named to nobody), and a test asks
         // nobody.
-        if take_over || controller.is_empty() || !options.may_ask() {
+        if matches!(via, ConnectVia::Help)
+            || take_over
+            || controller.is_empty()
+            || !options.may_ask()
+        {
             return Err(busy_text(&target.name, controller));
         }
-        if !queqiao_display::confirm_take_over(controller) {
+        if account.setup_cancelled() || !queqiao_display::confirm_take_over(controller) {
             lines.push(format!("the person let {controller} keep control"));
             return Ok(None);
         }
@@ -975,6 +1132,12 @@ fn busy_text(target: &str, controller: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ConnectVia {
+    Devices,
+    Help,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn connect_to(
     account: &mut Account,
@@ -982,28 +1145,61 @@ fn connect_to(
     options: &Options,
     device: &Gpu,
     context: &Context,
-    addresses: Addresses,
+    via: ConnectVia,
     turn: Option<SetupTurn>,
     claim: Option<crate::window_claim::Claim>,
+    #[cfg(windows)] mut opening: Option<crate::opening::Opening>,
     lines: &mut Vec<String>,
 ) -> Result<bool, String> {
     // This session's window is the device's one on this PC (asks of later clicks come to it).
     let _held = crate::window_claim::hold(claim);
-    let Some(id) = hello_to(account, target, options, lines)? else {
+    let addresses = match via {
+        ConnectVia::Devices => Addresses::All,
+        ConnectVia::Help => Addresses::RouteOnly,
+    };
+    #[cfg(windows)]
+    let screen = opening.as_mut().and_then(|o| {
+        o.identify(&target.name);
+        o.requested_screen(options)
+    });
+    #[cfg(not(windows))]
+    let screen = None;
+    let mut greet = || hello_to(account, target, options, via, screen, lines);
+    #[cfg(windows)]
+    let Some(greeting) = crate::opening::during(&mut opening, &mut greet) else {
         return Ok(true);
     };
+    #[cfg(not(windows))]
+    let greeting = greet();
+    let Some((id, mac_keyboard, _accepted)) = greeting? else {
+        return Ok(true);
+    };
+    #[cfg(windows)]
+    if let Some(o) = &mut opening {
+        o.acknowledged(
+            options.device.as_deref().unwrap_or(&target.id),
+            _accepted,
+            lines,
+        );
+    }
     // Answered: the next viewer of this PC may log in.
     drop(turn);
-    let mut id = id;
+    let (mut id, mut mac_keyboard) = (id, mac_keyboard);
+    let mut session_options = options.clone();
     loop {
         let mut signal = account.session(&target.id, AccountRole::Agent, &id);
         let (began, since) = (queqiao_account::connections::local_now(), Instant::now());
         let result = session(
-            options,
+            &session_options,
             device,
             context,
             &mut signal,
-            &target.name,
+            RemoteDesktop {
+                name: &target.name,
+                mac_keyboard,
+                #[cfg(windows)]
+                opening: opening.take(),
+            },
             addresses,
             lines,
         );
@@ -1014,17 +1210,18 @@ fn connect_to(
         // "If the original controller needs to reconnect after a connection failure"). That PC takes it up at once:
         // its session there was this device's own. A device that took over ended it with a word, so this one never
         // comes back by itself. Not for tests, which end with their session.
-        let Some(reason) = crate::session::take_lost() else {
+        let Some(lost) = crate::session::take_lost() else {
             return result;
         };
         if !options.may_ask() {
             return result;
         }
         lines.push(format!(
-            "the connection was lost ({reason}): connecting again"
+            "the connection was lost ({}): connecting again", lost.reason
         ));
-        match reconnect(account, target, options, lines) {
-            Reconnect::Again(again) => id = again,
+        session_options.then = lost.reopen;
+        match reconnect(account, target, options, via, lines) {
+            Reconnect::Again(again, keyboard) => (id, mac_keyboard) = (again, keyboard),
             Reconnect::Declined => return result,
             Reconnect::Failed => {
                 queqiao_display::show_error(
@@ -1043,7 +1240,7 @@ fn connect_to(
 /// How a lost session's reconnection went.
 enum Reconnect {
     /// Answered: the new session's id.
-    Again(String),
+    Again(String, bool),
     /// Another device controls it now, and the person let it keep it.
     Declined,
     /// Not answered after RECONNECT_TRIES.
@@ -1056,13 +1253,14 @@ fn reconnect(
     account: &mut Account,
     target: &Device,
     options: &Options,
+    via: ConnectVia,
     lines: &mut Vec<String>,
 ) -> Reconnect {
     for tries in 1..=RECONNECT_TRIES {
         std::thread::sleep(RECONNECT_AFTER * tries);
         lines.push(format!("connecting again, {tries} of {RECONNECT_TRIES}"));
-        match hello_to(account, target, options, lines) {
-            Ok(Some(id)) => return Reconnect::Again(id),
+        match hello_to(account, target, options, via, None, lines) {
+            Ok(Some((id, keyboard, _))) => return Reconnect::Again(id, keyboard),
             Ok(None) => return Reconnect::Declined,
             Err(error) => lines.push(format!("connecting again failed: {error}")),
         }
@@ -1086,9 +1284,9 @@ const SETUP_WAIT: Duration = Duration::from_secs(15);
 /// connection"). A file lock in the person's Queqiao folder, which the system lets go when the program ends; waited
 /// for SETUP_WAIT at most, so that a viewer stuck at a question (the other PC's person asked) holds up no other for
 /// long.
-fn setup_turn(lines: &mut Vec<String>) -> SetupTurn {
+fn setup_turn(lines: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> SetupTurn {
     match queqiao_core::config_folder() {
-        Ok(folder) => setup_turn_in(&folder, SETUP_WAIT, lines),
+        Ok(folder) => setup_turn_in(&folder, SETUP_WAIT, lines, cancelled),
         Err(error) => {
             lines.push(format!("setup turn: no Queqiao folder ({error})"));
             SetupTurn(None)
@@ -1097,7 +1295,12 @@ fn setup_turn(lines: &mut Vec<String>) -> SetupTurn {
 }
 
 /// `setup_turn` with the lock in `folder`, waiting `wait` at most.
-fn setup_turn_in(folder: &Path, wait: Duration, lines: &mut Vec<String>) -> SetupTurn {
+fn setup_turn_in(
+    folder: &Path,
+    wait: Duration,
+    lines: &mut Vec<String>,
+    cancelled: &dyn Fn() -> bool,
+) -> SetupTurn {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1112,6 +1315,9 @@ fn setup_turn_in(folder: &Path, wait: Duration, lines: &mut Vec<String>) -> Setu
     };
     let asked = Instant::now();
     loop {
+        if cancelled() {
+            return SetupTurn(None);
+        }
         match file.try_lock() {
             Ok(()) => {
                 if asked.elapsed() >= Duration::from_millis(100) {
@@ -1162,8 +1368,10 @@ fn start_peer(
     addresses: Addresses,
     relay: RelayChoice,
     lines: &mut Vec<String>,
-) -> Result<(Peer, Instant, String), String> {
-    let Some(id) = hello_to(account, target, options, lines)? else {
+) -> Result<(Peer, Instant, String, bool), String> {
+    let Some((id, mac_keyboard, _)) =
+        hello_to(account, target, options, ConnectVia::Devices, None, lines)?
+    else {
         return Err(trf(
             "{device} stays with the device controlling it.",
             &[("device", &target.name)],
@@ -1175,7 +1383,7 @@ fn start_peer(
     // once at the person's click.
     let peer = Peer::start_with_relay(Role::Viewer, &mut signal, addresses, relay)
         .map_err(|e| e.to_string())?;
-    Ok((peer, started, id))
+    Ok((peer, started, id, mac_keyboard))
 }
 
 /// A session on a thread of its own, with a graphics device of its own (several run at once): its outcome and
@@ -1184,8 +1392,8 @@ fn session_thread(
     options: &Options,
     peer: Peer,
     started: Instant,
-    device_id: String,
-    agent: String,
+    target: Device,
+    mac_keyboard: bool,
     mut signal: crate::link::LinkedSignal,
     claim: Option<crate::window_claim::Claim>,
 ) -> std::thread::JoinHandle<(Result<bool, String>, Vec<String>)> {
@@ -1202,13 +1410,18 @@ fn session_thread(
                 &context,
                 peer,
                 started,
-                &agent,
+                RemoteDesktop {
+                    name: &target.name,
+                    mac_keyboard,
+                    #[cfg(windows)]
+                    opening: None,
+                },
                 &mut signal,
                 &mut lines,
             )
         });
         if result.is_ok() {
-            remember(&device_id, &agent, began, started);
+            remember(&target.id, &target.name, began, started);
         }
         (result, lines)
     })
@@ -1219,15 +1432,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_submissions_stop_before_login_without_echoing_the_invitation() {
+        for link in [
+            "queqiao://help/123/ABCDEFGH",
+            "queqiao://help/123456789/ABC",
+        ] {
+            let mut opts = parse(["--help-connect".into(), link.into()].into_iter()).unwrap();
+            opts.report = Some("test-report".into());
+            let mut log = Vec::new();
+            assert_eq!(run_account(&opts, &mut log), Err("wrong help ID or code".into()));
+            assert!(log.is_empty());
+        }
+    }
+
+    #[test]
+    fn help_refusals_are_distinct_from_connection_errors() {
+        let wrong = help_request_error("wrong help ID or code");
+        assert_eq!(wrong, tr("wrong help ID or code"));
+        for message in [
+            "the person at that PC declined",
+            "no answer to the help request",
+            "too many wrong tries: try again in 3 min",
+        ] {
+            assert_ne!(help_request_error(message), wrong);
+        }
+        assert_eq!(help_request_error("network unreachable"), "network unreachable");
+    }
+
+    #[test]
     fn viewers_of_one_pc_set_up_one_after_the_other() {
         let folder = std::env::temp_dir().join(format!("qq_setup_turn_{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut lines = Vec::new();
-        let first = setup_turn_in(&folder, Duration::from_secs(1), &mut lines);
+        let first = setup_turn_in(&folder, Duration::from_secs(1), &mut lines, &|| false);
         assert!(first.0.is_some(), "{lines:?}");
         // A second viewer waits its turn, and goes on without it after the wait.
+        let stopped = setup_turn_in(&folder, Duration::from_secs(30), &mut lines, &|| true);
+        assert!(stopped.0.is_none());
+        assert!(lines.is_empty());
         let asked = Instant::now();
-        let second = setup_turn_in(&folder, Duration::from_millis(300), &mut lines);
+        let second = setup_turn_in(&folder, Duration::from_millis(300), &mut lines, &|| false);
         assert!(second.0.is_none());
         assert!(asked.elapsed() >= Duration::from_millis(300));
         assert!(
@@ -1236,7 +1480,7 @@ mod tests {
         );
         // The first one answered: the next one's turn at once.
         drop(first);
-        let third = setup_turn_in(&folder, Duration::from_millis(300), &mut lines);
+        let third = setup_turn_in(&folder, Duration::from_millis(300), &mut lines, &|| false);
         assert!(third.0.is_some(), "{lines:?}");
         drop(third);
         let _ = std::fs::remove_dir_all(&folder);

@@ -2,6 +2,37 @@
 //! A compact binary encoding: one tag byte, then little-endian fields. Unknown tags are ignored by the
 //! receiver, so newer peers can add messages.
 
+/// Optional first display in the signed account hello. The agent echoes it only
+/// when it can handle startup selection. Older peers ignore the extra word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartupScreen {
+    pub width: u16,
+    pub height: u16,
+    pub scale: u16,
+}
+
+impl StartupScreen {
+    pub fn word(self) -> String {
+        format!("super={}x{}x{}", self.width, self.height, self.scale)
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        let mut parts = word.strip_prefix("super=")?.split('x');
+        let width = parts.next()?.parse().ok()?;
+        let height = parts.next()?.parse().ok()?;
+        let scale = parts.next()?.parse().ok()?;
+        (parts.next().is_none()
+            && (640..=7680).contains(&width)
+            && (480..=4320).contains(&height)
+            && (100..=500).contains(&scale))
+        .then_some(Self {
+            width,
+            height,
+            scale,
+        })
+    }
+}
+
 /// A mouse button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
@@ -59,6 +90,8 @@ pub enum PasswordReason {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     Input(InputEvent),
+    /// Legacy request to switch relays. Still decoded for compatibility, ignored by viewers.
+    RecheckRelay(std::net::IpAddr),
     /// Round-trip measurement: the receiver answers with `Pong` carrying the same values.
     Ping {
         id: u32,
@@ -134,6 +167,8 @@ pub enum Message {
         size: (u16, u16),
         note: String,
     },
+    /// Lower bound of the next screen's RTP time, sent just before its SuperScreenState.
+    SuperScreenVideoFrom(u64),
     // Drawing on that PC's screen (annotation, 2026-11-28).
     /// Viewer -> agent: drawing on the shown screen of that PC for the person there (help sessions): pen strokes on top
     /// of everything, which clicks and keys pass through. An agent before it drops these, and then never answers with
@@ -544,6 +579,8 @@ pub mod hevc {
     pub const CHROMA444: u8 = 4;
     /// 4:4:4, 10 bits.
     pub const CHROMA444_10: u8 = 8;
+    /// Request native HDR on this output when both ends can deliver HEVC Main 10.
+    pub const HDR_PQ: u8 = 16;
 
     /// The bit for a format.
     pub fn bit(chroma444: bool, ten_bit: bool) -> u8 {
@@ -584,6 +621,7 @@ pub enum Command {
     Lock,
     /// Restart the PC.
     Restart,
+    ShutDown,
     /// Send this PC's sound (the default) or stop sending it.
     SoundOn,
     SoundOff,
@@ -757,6 +795,13 @@ const RECOVERY: u8 = 85;
 const RECOVERED: u8 = 86;
 const CAPS_LOCK: u8 = 87;
 const MICROPHONE_USE: u8 = 88;
+const RECHECK_RELAY: u8 = 89;
+const SUPER_SCREEN_VIDEO_FROM: u8 = 90;
+
+pub const SUPER_ENCODER_FAILED: &str = "The remote PC could not start the video encoder.";
+pub const SUPER_CAPTURE_FAILED: &str = "The remote PC could not capture the new screen.";
+pub const SUPER_RESTORE_FAILED: &str =
+    "The remote PC could not restore the ordinary screen. Reconnect to try again.";
 
 /// Whether an encoded message is an absolute pointer move (`InputEvent::MouseMove`): the agent injects only the last
 /// of moves waiting behind each other, without decoding the ones it skips.
@@ -868,6 +913,14 @@ impl Message {
                 out.extend_from_slice(&time_90khz.to_le_bytes());
                 out.extend_from_slice(&agent_ms.to_le_bytes());
             }
+            Message::SuperScreenVideoFrom(time) => {
+                out.push(SUPER_SCREEN_VIDEO_FROM);
+                out.extend(time.to_le_bytes());
+            }
+            Message::RecheckRelay(ip) => {
+                out.push(RECHECK_RELAY);
+                out.extend_from_slice(ip.to_string().as_bytes());
+            }
             Message::Leave => out.push(LEAVE),
             Message::ClipboardText(ref text) => {
                 out.push(CLIPBOARD_TEXT);
@@ -903,11 +956,12 @@ impl Message {
                         },
                         u8::from(can_decode_av1),
                         // Earlier programs read the first three bytes only.
-                        can_decode_hevc & 0x0F,
+                        can_decode_hevc & 0x1F,
                         // Earlier programs read the first two bits only.
                         u8::from(chroma444) | (u8::from(ten_bit) << 1) | ((recovery & 3) << 2),
                     ]),
                     Command::Restart => out.push(3),
+                    Command::ShutDown => out.push(32),
                     Command::SoundOn => out.push(4),
                     Command::SoundOff => out.push(5),
                     Command::PrivacyOn => out.push(6),
@@ -1197,6 +1251,10 @@ impl Message {
                 extended: flag(2)?,
                 down: flag(3)?,
             }),
+            SUPER_SCREEN_VIDEO_FROM if rest.len() == 8 => Message::SuperScreenVideoFrom(u64_at(0)?),
+            RECHECK_RELAY if rest.len() <= 45 => {
+                Message::RecheckRelay(std::str::from_utf8(rest).ok()?.parse().ok()?)
+            }
             PING => Message::Ping {
                 id: u32_at(0)?,
                 sent_us: u64_at(4)?,
@@ -1265,12 +1323,13 @@ impl Message {
                         _ => return None,
                     },
                     // Not there from viewers before H.265.
-                    can_decode_hevc: rest.get(3).copied().unwrap_or(0) & 0x0F,
+                    can_decode_hevc: rest.get(3).copied().unwrap_or(0) & 0x1F,
                     chroma444: rest.get(4).is_some_and(|flags| flags & 1 != 0),
                     ten_bit: rest.get(4).is_some_and(|flags| flags & 2 != 0),
                     recovery: rest.get(4).map_or(0, |flags| (flags >> 2) & 3),
                 },
                 3 => Command::Restart,
+                32 => Command::ShutDown,
                 4 => Command::SoundOn,
                 5 => Command::SoundOff,
                 6 => Command::PrivacyOn,
@@ -1973,6 +2032,7 @@ mod tests {
                 refresh: 0,
                 scale: 0,
             }),
+            Message::SuperScreenVideoFrom(4_294_967_299),
             Message::SuperScreenState {
                 on: true,
                 size: (3840, 2160),
@@ -2007,7 +2067,7 @@ mod tests {
             Message::Command(Command::VideoCodec {
                 prefer: CodecPreference::Automatic,
                 can_decode_av1: false,
-                can_decode_hevc: hevc::MAIN | hevc::MAIN10,
+                can_decode_hevc: hevc::MAIN | hevc::MAIN10 | hevc::HDR_PQ,
                 chroma444: false,
                 ten_bit: true,
                 recovery: recovery::H264,
@@ -2021,6 +2081,7 @@ mod tests {
                 recovery: recovery::H264 | recovery::H265,
             }),
             Message::Command(Command::Restart),
+            Message::Command(Command::ShutDown),
             Message::Command(Command::CtrlAltDel),
             Message::Command(Command::SoundOn),
             Message::Command(Command::SoundOff),
@@ -2229,6 +2290,15 @@ mod tests {
         );
         assert_eq!(Message::decode(&[CAPS_LOCK]), None);
         assert_eq!(Message::decode(&[CAPS_LOCK, 2]), None);
+    }
+
+    #[test]
+    fn relay_recheck_round_trips_both_address_families() {
+        for address in ["192.0.2.1", "2001:db8::1"] {
+            let msg = Message::RecheckRelay(address.parse().unwrap());
+            assert_eq!(Message::decode(&msg.encode()), Some(msg));
+        }
+        assert!(Message::decode(&[RECHECK_RELAY, 0xff]).is_none());
     }
 
     #[test]

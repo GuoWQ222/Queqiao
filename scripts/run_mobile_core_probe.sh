@@ -119,7 +119,7 @@ grep -qF "$expected" "$out/typed.txt" 2> /dev/null || finish "MOBILE_CORE_FAIL t
 # the first user, asks with its help ID and code (as the phone's Help someone).
 printf '%s\n' "$password" | "$bin/queqiao-server" add-user helped --data "$data" > /dev/null 2>&1
 DISPLAY=:93 "$bin/queqiao-agent" --server "127.0.0.1:$port" --pin "$pin" --user helped --password "$password" \
-    --test-device probe-helped --help-mode code --fixed-help-code 482915 --help-id-file "$out/help_id.txt" \
+    --test-device probe-helped --help-mode code --help-code 482915 --help-id-file "$out/help_id.txt" \
     --sessions 1 --seconds 60 --report "$out/agent_help_report.txt" > "$out/agent_help.txt" 2>&1 &
 pids+=($!)
 for _ in $(seq 60); do [ -s "$out/help_id.txt" ] && break; sleep 0.5; done

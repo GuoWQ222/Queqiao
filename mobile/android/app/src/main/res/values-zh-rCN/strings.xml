@@ -87,6 +87,7 @@
     <string name="remove">移除</string>
     <string name="cancel">取消</string>
     <string name="back">返回</string>
+    <string name="connect_not_started">连接未能启动，请重试。</string>
     <string name="session_connecting">正在连接 %1$s…</string>
     <string name="session_waiting">已连接，正在等待画面…</string>
     <string name="session_failed">无法连接：%1$s</string>
@@ -140,9 +141,9 @@
     <string name="wake_up">唤醒</string>
     <string name="wake_sent">正在唤醒…</string>
     <string name="help_someone">帮助他人</string>
-    <string name="help_hint">输入对方鹊桥上显示的帮助 ID 和帮助码。不填帮助码时，由对方决定。</string>
+    <string name="help_hint">将对方发来的邀请粘贴到任一栏，即可自动填入帮助 ID 和验证码。核对后点“连接”。</string>
     <string name="help_id">帮助 ID</string>
-    <string name="help_code">帮助码</string>
+    <string name="help_code">验证码</string>
     <string name="help_waiting">正在等待对方回应…</string>
     <string name="clipboard_sent">手机剪贴板已发到电脑</string>
     <string name="clipboard_empty">手机剪贴板里没有文字</string>
@@ -343,6 +344,8 @@
     <string name="files_waiting">等待中</string>
     <string name="files_paused">已暂停</string>
     <string name="files_done">已完成</string>
+    <string name="files_no_space_here">本设备存储空间不足，请清理空间后重试</string>
+    <string name="files_no_space_pc">电脑目标磁盘空间不足，请清理空间或选择其他磁盘后重试</string>
     <string name="files_failed">失败：%1$s</string>
     <string name="files_cancelled">已取消</string>
     <string name="files_pause">暂停</string>
@@ -380,7 +383,7 @@
     <string name="screen_failed">无法显示那块屏幕（%1$d）：已重新显示之前的屏幕（%2$d）。</string>
     <string name="size_failed">那台电脑无法使用该画面尺寸：已恢复为 %1$d × %2$d。</string>
     <string name="keyboard_service">鹊桥键盘</string>
-    <string name="keyboard_service_description">在鹊桥会话中，把连接到这部手机的键盘上的每个按键都发送给电脑，包括 Android 自己的快捷键占用的按键（单独按 Windows 键、Alt+Tab、Win+字母、Ctrl+空格）。它只在会话画面位于前台时接收按键，并且只接收实体键盘的按键和鼠标侧键：音量键和电源键照常工作。它不读取屏幕上的任何内容，也不保存任何内容。</string>
+    <string name="keyboard_service_description">仅在远控画面获得焦点时，向电脑发送外接键盘按键和鼠标侧键，包括系统允许转发的快捷键。音量键和电源键照常工作。不读取屏幕内容，不保存按键。</string>
     <string name="mouse_middle">中键</string>
     <string name="tablet_touch">平板触控模式</string>
     <string name="caption_tablet_touch_switch">手指作为触摸操作传给那台电脑，就像在触摸屏上一样：电脑上的程序直接接收点按、双指缩放和滑动。期间手机上不缩放画面。</string>
@@ -397,17 +400,21 @@
     <string name="none_attached">这部手机没有连接</string>
     <string name="section_attached">已连接到这部手机</string>
     <string name="section_on_pc">在那台电脑上</string>
-    <string name="controller_on_pc">电脑上的手柄 %1$d</string>
+    <string name="controller_on_pc">正在发送为手柄 %1$d</string>
+    <string name="controller_input_seen">已检测到输入</string>
     <string name="controller_press">按任意键开始使用</string>
     <string name="controllers_pc_yes">那台电脑可以使用这部手机上的手柄，每个都作为一个虚拟 Xbox 手柄（最多 %1$d 个）。</string>
-    <string name="controllers_pc_no">那台电脑不支持鹊桥的手柄。鹊桥在 Linux 电脑上支持手柄，前提是登录的账号可以创建输入设备（/dev/uinput，Steam 的手柄规则会允许）。在 Windows 上这需要一个虚拟手柄驱动，鹊桥暂时还没有；在 macOS 上则需要系统扩展。</string>
+    <string name="controllers_pc_no">电脑报告无法接收手柄。在 Windows 上，请重新运行鹊桥完整安装包以安装或修复 ViGEmBus，然后重新连接。在 Linux 上，请检查 /dev/uinput 权限。在 macOS 13 或更高版本上，请更新 Mac 上的鹊桥，将 OpenJoystickDriver 0.7.1 或更高正式版本安装到“应用程序”，打开并完成设置，启用虚拟手柄输出后重新连接。</string>
     <string name="controllers_pc_older">那台电脑上的鹊桥版本还不支持手柄：请在那台电脑上更新鹊桥。</string>
     <string name="controllers_how">通过蓝牙或 USB 把手柄连接到这部手机，然后按任意键：按首次使用的顺序，它们成为那台电脑上的手柄 1 到 4。按键、扳机、摇杆和十字键按位置对应（下方的面键是 A）。暂不支持把震动传回手机。</string>
+    <string name="keyboard_back_as_esc">外接键盘返回键用作 Esc</string>
+    <string name="keyboard_back_as_esc_hint">如果外接键盘的 Esc 会打开控制菜单，可开启此项。屏幕返回手势和鼠标侧键不变。</string>
+    <string name="keyboard_service_pending">鹊桥键盘已开启，等待系统连接。</string>
     <string name="keyboards_how">按键作为按键发送给电脑，不会交给这部手机的输入法：字符由电脑自己的键盘布局和输入法生成（像在电脑上一样切换：Windows 上用 Win+空格，中文输入法中按 Shift 切换中英文）。Ctrl+Alt+Enter 把鼠标锁定在画面内或解除锁定。</string>
-    <string name="keyboards_android">Android 会在任何应用收到之前占用一些快捷键：单独按 Windows 键、Alt+Tab、Windows 键加某些字母或方向键、Ctrl+空格和 Win+空格。按住 Windows 键时的其他组合键仍会发送给电脑（Win+E、Win+R、Win+Shift+S）。要把这些快捷键也发送给电脑，请在手机的无障碍设置中开启“鹊桥键盘”。</string>
+    <string name="keyboards_android">要向电脑发送 Win+Tab、Alt+Tab 等快捷键，可在系统无障碍设置中开启“鹊桥键盘”。部分系统仍会保留快捷键。点工具栏的“窗口”可直接向电脑发送 Win+Tab。</string>
     <!-- 不含鹊桥键盘的版本（Google Play 版）中代替 keyboards_android。 -->
-    <string name="keyboards_android_without_service">Android 会在任何应用收到之前占用一些快捷键：单独按 Windows 键、Alt+Tab、Windows 键加某些字母或方向键、Ctrl+空格和 Win+空格。按住 Windows 键时的其他组合键仍会发送给电脑（Win+E、Win+R、Win+Shift+S）。“快捷操作”页面可以发送 Windows 键、Alt+Tab、Win+D 和 Win+Tab。</string>
-    <string name="keyboard_service_on">鹊桥键盘已开启：会话期间键盘的每个按键都会发送给电脑。</string>
+    <string name="keyboards_android_without_service">部分快捷键由 Android 处理。点工具栏的“窗口”可向电脑发送 Win+Tab，也可在“快捷操作”里选择 Win、Alt+Tab 或 Win+D。</string>
+    <string name="keyboard_service_on">鹊桥键盘已连接。返回远控画面后生效。</string>
     <string name="keyboard_service_off">鹊桥键盘未开启。</string>
     <string name="keyboard_service_open">打开无障碍设置</string>
     <string name="keyboard_service_restricted">如果 Android 将其显示为灰色（Android 13 及以上版本，对于不是从应用商店安装的应用）：打开本应用的应用信息，点 ⋮，选择“允许受限制的设置”，然后重试。无论如何，电源键和音量键都仍由手机使用。</string>

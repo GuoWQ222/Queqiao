@@ -29,6 +29,14 @@ class FilesTest {
         TransferJob(1, "a.pdf", false, 1, 0, bytes, done, state, "", null, true)
 
     @Test
+    fun storageFailuresIdentifyTheReceivingDeviceOnly() {
+        val received = job("failed", 10, 0).copy(storageFull = true)
+        assertEquals(R.string.files_no_space_here, storageFailureText(received))
+        assertEquals(R.string.files_no_space_pc, storageFailureText(received.copy(sending = true)))
+        assertEquals(null, storageFailureText(received.copy(storageFull = false)))
+    }
+
+    @Test
     fun aJobsProgressIsAShareOfItsBytes() {
         assertEquals(0.25f, job("going", 400, 100).fraction, 0.001f)
         assertEquals(1f, job("going", 400, 500).fraction, 0.001f)

@@ -23,11 +23,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use queqiao_codec::{DecodedFrame, DecoderChoice, H264Decoder};
+use queqiao_codec::DecoderChoice;
+use crate::presenter::Presentation;
+use crate::video_decode::{DECODE_DEADLINE, DecodeReport, Decoder};
+use crate::video_present::Report;
 use queqiao_core::protocol::{Command, Message, PointerShape, VideoCodec};
 use queqiao_core::text::tr;
 use queqiao_display::{
-    Figures, PanelItem, PictureScale, Placement, Presenter, ScreenAction, ScreenTab,
+    Figures, PanelItem, PictureScale, ScreenAction, ScreenTab,
     SessionOverlay, TabKind, Window, WindowEvent,
 };
 use queqiao_transport::TrackSender;
@@ -38,7 +41,7 @@ use crate::platform::describe;
 use crate::session::{
     MAX_DISPLAY_MODES, MENU_ACTUAL_SIZE, MENU_BACK_TO_SESSION, MENU_DISPLAY_MODES,
     MENU_DISPLAY_OWN, MENU_FIGURES, MENU_FIT_WINDOW, MENU_FULL_SCREEN, MENU_ON_TOP, MENU_OPACITY,
-    MENU_REMOVE_SCREEN,
+    MENU_REMOVE_SCREEN, MENU_SUPER_BUTTON, MENU_SUPER_FIT,
 };
 
 /// How long the window's loop waits for a frame before it looks at its messages again.
@@ -48,12 +51,6 @@ const MOVE_EVERY: Duration = Duration::from_millis(8);
 
 /// From the session to the window.
 pub(crate) enum ToWindow {
-    Frame {
-        data: Arc<[u8]>,
-        time_90khz: u64,
-        contiguous: bool,
-        codec: VideoCodec,
-    },
     /// The screen counted anew (another was added or taken away): its tab.
     Tab(ScreenTab),
     /// That PC's pointer shape, as the session window shows it (None: the usual arrow).
@@ -76,6 +73,78 @@ pub(crate) enum ToWindow {
     Close,
 }
 
+// Keep video and window commands in separate queues. A stalled decoder cannot fill
+// the command queue or postpone a close request.
+#[derive(Default)]
+struct VideoQueue {
+    frames: std::collections::VecDeque<VideoFrame>,
+    overflow: bool,
+    discard_before: Option<Instant>,
+}
+
+struct VideoFrame {
+    data: Arc<[u8]>,
+    time: u64,
+    contiguous: bool,
+    codec: VideoCodec,
+    received: Instant,
+}
+
+struct PendingDecode {
+    frame: VideoFrame,
+    sent: Instant,
+    keyframe: bool,
+    discard: bool,
+    result: Receiver<DecodeReport>,
+}
+
+impl VideoQueue {
+    fn push(&mut self, frame: VideoFrame) {
+        if self.discard_before.is_some_and(|cutoff| frame.received < cutoff) {
+            return;
+        }
+        if self.frames.len() >= crate::session::MAX_WAITING_VIDEO {
+            self.frames.clear();
+            self.overflow = true;
+        }
+        self.frames.push_back(frame);
+    }
+
+    fn take(&mut self, idle: bool) -> (bool, Option<VideoFrame>) {
+        if self.frames.front().is_some_and(|frame| frame.received.elapsed() > crate::session::MAX_VIDEO_AGE) {
+            self.frames.clear();
+            self.overflow = true;
+        }
+        (std::mem::take(&mut self.overflow), if idle { self.frames.pop_front() } else { None })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn detached_video_drops_a_backlog_even_with_a_decode_in_flight() {
+    let mut queue = VideoQueue::default();
+    let now = Instant::now();
+    let frame = |time, received| VideoFrame {
+        data: Arc::from([0u8]),
+        time,
+        contiguous: true,
+        codec: VideoCodec::H264,
+        received,
+    };
+    for time in 0..=crate::session::MAX_WAITING_VIDEO as u64 {
+        queue.push(frame(time, now));
+    }
+    assert_eq!(queue.frames.len(), 1);
+    let (overflow, video) = queue.take(false);
+    assert!(overflow && video.is_none());
+    let (overflow, video) = queue.take(true);
+    assert!(!overflow);
+    assert_eq!(video.unwrap().time, crate::session::MAX_WAITING_VIDEO as u64);
+    queue.push(frame(0, now - crate::session::MAX_VIDEO_AGE));
+    let (overflow, video) = queue.take(true);
+    assert!(overflow && video.is_none());
+}
+
 /// From the window to the session.
 pub(crate) enum FromWindow {
     /// Dragged by its title bar: the pointer is there now (on this PC's screen).
@@ -90,6 +159,9 @@ pub(crate) enum FromWindow {
     Session(WindowEvent),
     /// It could not be made, or its picture cannot be shown.
     Failed(String),
+    /// Every track follows the session's codec. Ask the main window to renegotiate.
+    CodecFailed(VideoCodec, String),
+    VideoOverrun,
     /// Tests (the screen tabs test): its bar's test ended, passed or not (its lines say how).
     TestDone(bool),
 }
@@ -101,6 +173,7 @@ pub(crate) struct Detached {
     /// The video track it comes on.
     pub(crate) track: u8,
     to: Sender<ToWindow>,
+    video: Arc<std::sync::Mutex<VideoQueue>>,
     from: Receiver<FromWindow>,
     thread: Option<JoinHandle<Vec<String>>>,
     pub(crate) frames: u32,
@@ -126,11 +199,14 @@ impl Detached {
         let screen = tab.screen;
         let agent = agent.to_string();
         let failed = outbox.clone();
+        let video = Arc::new(std::sync::Mutex::new(VideoQueue::default()));
+        let video_in = video.clone();
         let thread = std::thread::Builder::new()
             .name(format!("queqiao-screen{}", u32::from(screen) + 1))
             .spawn(move || {
                 run(
                     agent, tab, size, track, sender, session, test, caps_told, inbox, outbox,
+                    video_in,
                 )
             })
             .map_err(|error| {
@@ -141,6 +217,7 @@ impl Detached {
             screen,
             track,
             to,
+            video,
             from,
             thread,
             frames: 0,
@@ -154,14 +231,17 @@ impl Detached {
         time_90khz: u64,
         contiguous: bool,
         codec: VideoCodec,
+        received: Instant,
     ) {
         self.frames += 1;
-        let _ = self.to.send(ToWindow::Frame {
-            data,
-            time_90khz,
-            contiguous,
-            codec,
-        });
+        self.video.lock().unwrap().push(VideoFrame { data, time: time_90khz, contiguous, codec, received });
+    }
+
+    pub(crate) fn video_overflowed(&self) {
+        let mut video = self.video.lock().unwrap();
+        video.frames.clear();
+        video.overflow = true;
+        video.discard_before = Some(Instant::now());
     }
 
     /// Its screen counted anew.
@@ -314,6 +394,7 @@ fn run(
     caps_told: CapsLockTold,
     inbox: Receiver<ToWindow>,
     outbox: Sender<FromWindow>,
+    video: Arc<std::sync::Mutex<VideoQueue>>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Err(error) = show(
@@ -327,6 +408,7 @@ fn run(
         &caps_told,
         &inbox,
         &outbox,
+        &video,
         &mut lines,
     ) {
         lines.push(error.clone());
@@ -347,25 +429,27 @@ fn show(
     caps_told: &CapsLockTold,
     inbox: &Receiver<ToWindow>,
     outbox: &Sender<FromWindow>,
+    video: &std::sync::Mutex<VideoQueue>,
     lines: &mut Vec<String>,
 ) -> Result<(), String> {
     let made = Instant::now();
     // Made again on another GPU when the window comes to a screen it shows (Windows: gpu_follow.rs).
     #[cfg_attr(not(windows), allow(unused_mut))]
-    let (mut device, mut context, gpu) = crate::platform::create_device()?;
+    let (mut device, context, gpu) = crate::platform::create_device()?;
     #[cfg(windows)]
     let mut gpu_follow = crate::gpu_follow::GpuFollow::new();
     // Drawn on another GPU now: its decoder starts from a keyframe.
     let mut gpu_waits_keyframe = false;
+    let mut rejected = crate::decode_fallback::RejectedCodecs::default();
+    let mut software_h264 = false;
     let mut decoder_codec = VideoCodec::H264;
-    let mut decoder = H264Decoder::new(&device, &context, DecoderChoice::from_env())
+    let mut decoder = Decoder::with_codec(VideoCodec::H264, &device, DecoderChoice::from_env())
         .map_err(|error| format!("decoder: {}", describe(error)))?;
     let title = |tab: &ScreenTab| format!("{} - {agent} - {}", tr("Queqiao"), tab.label);
     let mut window = Window::new_detached(&title(&tab), size.0 as i32, size.1 as i32)
         .map_err(|error| format!("window: {}", describe(error)))?;
     window.set_screen_tabs(agent, std::slice::from_ref(&tab), 0, false);
-    let mut presenter = Presenter::new(&device, &context, &window)
-        .map_err(|error| format!("presenter: {}", describe(error)))?;
+    let mut presenter = Presentation::new(&device, &context, &window)?;
     let watch = outbox.clone();
     window.set_move_watch(Some(Box::new(move |x, y, ended| {
         let _ = watch.send(if ended {
@@ -400,11 +484,10 @@ fn show(
         decoder.name()
     ));
     sender.request_keyframe(track);
-    let mut decoded: Vec<DecodedFrame> = Vec::new();
-    let mut last: Option<DecodedFrame> = None;
-    // Where the last picture shown was placed (crate::view).
-    let mut shown_placement: Option<Placement> = None;
+    let mut pending: Option<PendingDecode> = None;
     let mut picture_size = (0u32, 0u32);
+    #[cfg(windows)]
+    let mut drag_window = crate::win_drag::DragWindow::new(&window, session, Some(track));
     let mut held_after_loss = false;
     let mut held_keys = HashSet::new();
     // Caps Lock here at each of this window's events (caps_lock.rs).
@@ -428,37 +511,75 @@ fn show(
     // The resolution test: the size chosen there; how many times a waiting step looked again.
     let mut resolution_test: Option<(u16, u16)> = None;
     let mut step_tries = 0u32;
+    macro_rules! decode_failed {
+        ($codec:expr, $retry:expr, $error:expr) => {{
+            gpu_waits_keyframe = true;
+            sender.request_keyframe(track);
+            if !$retry {
+                let error = $error;
+                if rejected.reject($codec) {
+                    let _ = outbox.send(FromWindow::CodecFailed($codec, error));
+                } else if $codec == VideoCodec::H264 && !software_h264 && decoder.is_hardware()
+                    && DecoderChoice::from_env() == DecoderChoice::Auto
+                {
+                    decoder = Decoder::with_codec(VideoCodec::H264, &device, DecoderChoice::Software)
+                        .map_err(|e| format!("H.264 decode: {error}; software decoder: {}", describe(e)))?;
+                    software_h264 = true;
+                } else {
+                    return Err(format!("decode: {error}"));
+                }
+            }
+        }};
+    }
     loop {
         if !window.pump() {
             // Gone without being asked (it never is: closing it asks to go back): back into the session window.
             let _ = outbox.send(FromWindow::Merge);
             break;
         }
-        // On a screen another GPU shows: drawn there from now on.
+        if let Some(Ok(info)) = decoder.opened() {
+            decoder.update(info);
+            lines.push(format!("{}: decoder ready: {}", screen_name(&tab), decoder.name()));
+        }
         #[cfg(windows)]
-        match gpu_follow.step(&window, &mut presenter, &device, &context, decoder_codec)? {
-            Some(crate::gpu_follow::Change::Moved {
-                device: new_device,
-                context: new_context,
-                decoder: new_decoder,
-                line,
-            }) => {
-                // What the device before made goes with it; the next picture is decoded there from a keyframe.
-                last = None;
-                decoded.clear();
-                decoder = new_decoder;
-                device = new_device;
-                context = new_context;
-                gpu_waits_keyframe = true;
-                shown_placement = None;
-                sender.request_keyframe(track);
-                lines.push(format!("{}: {line}", screen_name(&tab)));
+        {
+            let compatible = session_panel.1.get(&crate::session::MENU_COMPATIBLE_FULLSCREEN) == Some(&true);
+            match gpu_follow.step(&window, &mut presenter, &device, decoder_codec, compatible)? {
+                Some(crate::gpu_follow::Change::Moved {
+                    device: new_device, decoder: new_decoder, codec, line, ..
+                }) => {
+                    pending = None;
+                    video.lock().unwrap().frames.clear();
+                    device = new_device;
+                    decoder = if codec == decoder_codec {
+                        new_decoder
+                    } else {
+                        Decoder::with_codec(decoder_codec, &device, DecoderChoice::from_env()).map_err(describe)?
+                    };
+                    software_h264 = false;
+                    gpu_waits_keyframe = true;
+                    sender.request_keyframe(track);
+                    lines.push(format!("{}: {line}", screen_name(&tab)));
+                }
+                Some(crate::gpu_follow::Change::Stayed(line)) => {
+                    lines.push(format!("{}: {line}", screen_name(&tab)));
+                }
+                None => {}
             }
-            Some(crate::gpu_follow::Change::Stayed(line)) => {
-                shown_placement = None;
-                lines.push(format!("{}: {line}", screen_name(&tab)));
+        }
+        {
+            let (reports, _) = presenter.reports();
+            for report in reports {
+                match report {
+                    Report::Shown(frame) => {
+                        #[cfg(windows)]
+                        drag_window.shown(frame.placement);
+                        shown += u32::from(frame.stamp.is_some());
+                    }
+                    Report::Failed { error, .. } => return Err(format!("show: {error}")),
+                }
             }
-            None => {}
+            presenter.redraw(&window);
         }
         let events = window.take_events();
         caps_here.batch(&events, queqiao_input::caps_lock_state);
@@ -470,6 +591,15 @@ fn show(
             }
             // The bar's full screen and the control center's choices: this window's own here, the others the session's.
             match event {
+                WindowEvent::Menu(id @ (MENU_SUPER_BUTTON | MENU_SUPER_FIT)) => {
+                    let event = WindowEvent::ScreenMenu {
+                        id,
+                        size: window.client_size(),
+                        dpi: window.dpi(),
+                    };
+                    let _ = outbox.send(FromWindow::Session(event));
+                    continue;
+                }
                 WindowEvent::Menu(id) if own_choice(id) => {
                     let done = match id {
                         MENU_FULL_SCREEN => {
@@ -563,6 +693,11 @@ fn show(
                     | WindowEvent::MouseDelta { .. }
             );
             let moving = matches!(event, WindowEvent::MouseMove { .. });
+            #[cfg(windows)]
+            if let Some(message) = drag_window.route(&event) {
+                pending_move = Some(message);
+                continue;
+            }
             // This PC's Caps Lock first, where that PC was told otherwise.
             if let Some(message) = caps_told.before(&event, caps_lock_here, &held_keys) {
                 sender.send_data(message.encode());
@@ -803,16 +938,80 @@ fn show(
                 sender.send_data(message.encode());
             }
         }
-        // The picture again where it is placed otherwise now: the window's new size, scrolled, fitted or at its own
-        // size (that PC's screen may be still and send nothing new).
-        if let Some(picture) = &last {
-            let size = (picture.width, picture.height);
-            let placement = window.placement(size);
-            if shown_placement != Some(placement) {
-                presenter
-                    .show(&picture.texture, size, &window)
-                    .map_err(|error| format!("show: {}", describe(error)))?;
-                shown_placement = Some(placement);
+        {
+            let (overrun, frame) = video.lock().unwrap().take(pending.is_none());
+            if overrun {
+                gpu_waits_keyframe = true;
+                sender.request_keyframe(track);
+                let _ = outbox.send(FromWindow::VideoOverrun);
+                if let Some(job) = pending.as_mut() {
+                    job.discard = true;
+                }
+            }
+            if let Some(job) = pending.as_ref() {
+                use std::sync::mpsc::TryRecvError;
+                match job.result.try_recv() {
+                    Ok(report) => {
+                        let job = pending.take().expect("picture in flight");
+                        if let Some(info) = report.decoder {
+                            decoder.update(info);
+                        }
+                        if let Err(error) = report.result {
+                            if !job.discard {
+                                decode_failed!(job.frame.codec, !job.keyframe || !job.frame.contiguous, describe(error));
+                            }
+                        } else if !job.discard {
+                            for picture in report.pictures {
+                                picture_size = (picture.width, picture.height);
+                                presenter.submit(&window, picture, false, job.frame.received);
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Empty) if job.sent.elapsed() < DECODE_DEADLINE => {}
+                    Err(_) => {
+                        let job = pending.take().expect("picture in flight");
+                        video.lock().unwrap().frames.clear();
+                        decode_failed!(job.frame.codec, false, "the decoder stopped responding".into());
+                    }
+                }
+            }
+            if let Some(frame) = frame.filter(|frame| !rejected.contains(frame.codec)) {
+                let codec = frame.codec;
+                let keyframe = queqiao_codec::is_keyframe(codec, &frame.data);
+                if !frame.contiguous && shown > 0 && !held_after_loss {
+                    held_after_loss = true;
+                    lost += 1;
+                }
+                let switching = codec != decoder_codec;
+                if !keyframe && (held_after_loss || shown == 0 || gpu_waits_keyframe || switching) {
+                    held_back += 1;
+                    sender.request_keyframe(track);
+                } else {
+                    if switching {
+                        let choice = if codec == VideoCodec::H264 && software_h264 {
+                            DecoderChoice::Software
+                        } else {
+                            DecoderChoice::from_env()
+                        };
+                        match Decoder::with_codec(codec, &device, choice) {
+                            Ok(next) => {
+                                decoder = next;
+                                decoder_codec = codec;
+                            }
+                            Err(error) => {
+                                decode_failed!(codec, false, describe(error));
+                                continue;
+                            }
+                        }
+                    }
+                    held_after_loss = false;
+                    gpu_waits_keyframe = false;
+                    let sent = Instant::now();
+                    match decoder.submit(frame.data.clone(), frame.time as i64) {
+                        Ok(result) => pending = Some(PendingDecode { frame, sent, keyframe, discard: false, result }),
+                        Err(error) => decode_failed!(codec, false, describe(error)),
+                    }
+                }
             }
         }
         let first = match inbox.recv_timeout(WAIT) {
@@ -820,8 +1019,7 @@ fn show(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        // Every frame that came decoded (each is made from the one before), the newest shown.
-        let mut fresh = false;
+        let batch = Instant::now();
         for message in std::iter::once(first).chain(inbox.try_iter()) {
             match message {
                 ToWindow::Close => {
@@ -862,59 +1060,10 @@ fn show(
                     own.display = Some(display);
                     show_panel(&window, &session_panel, &tab, &own);
                 }
-                ToWindow::Frame {
-                    data,
-                    time_90khz,
-                    contiguous,
-                    codec,
-                } => {
-                    if codec != decoder_codec {
-                        decoder = H264Decoder::with_codec(
-                            codec,
-                            &device,
-                            &context,
-                            DecoderChoice::from_env(),
-                        )
-                        .map_err(|error| {
-                            format!("decoder for {}: {}", codec.name(), describe(error))
-                        })?;
-                        decoder_codec = codec;
-                        lines.push(format!("decoder: {} ({})", decoder.name(), codec.name()));
-                    }
-                    let keyframe = queqiao_codec::is_keyframe(codec, &data);
-                    // As the session window: after a loss the last good picture stays until a keyframe comes.
-                    if !contiguous && shown > 0 && !held_after_loss {
-                        held_after_loss = true;
-                        lost += 1;
-                    }
-                    if held_after_loss && keyframe {
-                        held_after_loss = false;
-                    }
-                    if gpu_waits_keyframe && keyframe {
-                        gpu_waits_keyframe = false;
-                    }
-                    if held_after_loss || (shown == 0 && !keyframe) || gpu_waits_keyframe {
-                        held_back += 1;
-                        sender.request_keyframe(track);
-                        continue;
-                    }
-                    decoder
-                        .decode(&data, time_90khz as i64, &mut decoded)
-                        .map_err(|error| format!("decode: {}", describe(error)))?;
-                    for picture in decoded.drain(..) {
-                        picture_size = (picture.width, picture.height);
-                        last = Some(picture);
-                        fresh = true;
-                    }
-                }
             }
-        }
-        if fresh && let Some(picture) = &last {
-            presenter
-                .show(&picture.texture, picture_size, &window)
-                .map_err(|error| format!("show: {}", describe(error)))?;
-            shown_placement = Some(window.placement(picture_size));
-            shown += 1;
+            if batch.elapsed() >= WAIT {
+                break;
+            }
         }
     }
     lines.push(format!(

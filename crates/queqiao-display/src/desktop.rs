@@ -15,6 +15,7 @@ pub(crate) mod icon;
 pub(crate) mod lists;
 pub(crate) mod login;
 pub(crate) mod main_view;
+pub(crate) mod mapping;
 pub(crate) mod presence;
 pub(crate) mod theme;
 pub(crate) mod update;

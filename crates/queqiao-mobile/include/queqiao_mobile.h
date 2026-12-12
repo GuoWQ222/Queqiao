@@ -19,6 +19,9 @@ typedef struct {
     uint64_t time_90khz;
 } QqFrameInfo;
 
+// Complete invitation as NUL-terminated "id/code" (27 bytes suffice). Returns its length or zero.
+size_t qq_parse_invitation(const char *text, uint8_t *out, size_t capacity);
+
 // Starts the core: folder for this device's files (the app's own), device_name as the device list shows the phone.
 QqCore *qq_start(const char *folder, const char *device_name);
 void qq_stop(QqCore *core);
@@ -28,6 +31,7 @@ int32_t qq_command(QqCore *core, const char *json);
 intptr_t qq_next_event(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity);
 // The next frame (Annex B) into out: its length, 0 if none came, minus its length if out is too small (it is dropped).
 intptr_t qq_next_frame(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity, QqFrameInfo *info);
+void qq_video_decoded(QqCore *core, uint32_t micros, uint32_t delayed);
 // The next Opus packet: as qq_next_frame; time in 48 kHz units.
 intptr_t qq_next_audio(QqCore *core, uint32_t timeout_ms, uint8_t *out, size_t capacity, uint64_t *time_48khz);
 // The next sound packet decoded: 48 kHz stereo float samples, interleaved; returns samples per channel, 0 if none.

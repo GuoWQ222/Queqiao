@@ -1,7 +1,8 @@
 //! The words people see, in their language: the one chosen in Settings (Display language), else the system's:
 //! Simplified Chinese when Windows' display language is Chinese (Linux: LANG; macOS: the preferred languages), English
 //! otherwise.
-//! `QUEQIAO_LANG=en` or `zh` decides above both (tests). Reports and logs stay English (tests read them).
+//! `QUEQIAO_LANG=en` or `zh` supplies a default before a person saves a choice (tests). Reports and logs stay English
+//! (tests read them).
 //!
 //! A text is looked up by its English wording, so code reads as English; one without a translation shows in
 //! English. `{name}` marks a value filled in by [`trf`].
@@ -47,12 +48,11 @@ impl LanguageChoice {
         }
     }
 
-    /// As the file keeps it (anything else: the system's).
-    fn from_word(word: &str) -> LanguageChoice {
+    /// As the file keeps it (an unknown value is not a saved choice).
+    fn from_word(word: &str) -> Option<LanguageChoice> {
         LanguageChoice::ALL
             .into_iter()
             .find(|choice| choice.word() == word.trim())
-            .unwrap_or_default()
     }
 }
 
@@ -80,14 +80,37 @@ fn code(language: Language) -> u8 {
 }
 
 fn decide() -> Language {
-    match std::env::var("QUEQIAO_LANG").ok().as_deref() {
-        Some("en") => Language::English,
-        Some("zh") => Language::Chinese,
-        _ => match saved_choice() {
-            LanguageChoice::English => Language::English,
-            LanguageChoice::Chinese => Language::Chinese,
-            LanguageChoice::System => system_language(),
+    resolve_language(
+        read_choice(),
+        std::env::var("QUEQIAO_LANG").ok().as_deref(),
+        system_language(),
+    )
+}
+
+/// A saved Settings choice belongs to the person and wins over a launch-time language override. The override supplies
+/// a language only before a person has chosen one, which keeps test launches predictable without undoing their choice.
+fn resolve_language(
+    choice: Option<LanguageChoice>,
+    override_language: Option<&str>,
+    system: Language,
+) -> Language {
+    match choice {
+        Some(LanguageChoice::English) => Language::English,
+        Some(LanguageChoice::Chinese) => Language::Chinese,
+        Some(LanguageChoice::System) => system,
+        None => match override_language {
+            Some("en") => Language::English,
+            Some("zh") => Language::Chinese,
+            _ => system,
         },
+    }
+}
+
+fn language_for_choice(choice: LanguageChoice) -> Language {
+    match choice {
+        LanguageChoice::English => Language::English,
+        LanguageChoice::Chinese => Language::Chinese,
+        LanguageChoice::System => system_language(),
     }
 }
 
@@ -100,9 +123,11 @@ fn choice_file() -> Option<std::path::PathBuf> {
 
 /// The display language chosen in Settings (the system's when none was).
 pub fn saved_choice() -> LanguageChoice {
-    let word = choice_file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .unwrap_or_default();
+    read_choice().unwrap_or_default()
+}
+
+fn read_choice() -> Option<LanguageChoice> {
+    let word = std::fs::read_to_string(choice_file()?).ok()?;
     LanguageChoice::from_word(&word)
 }
 
@@ -110,7 +135,7 @@ pub fn saved_choice() -> LanguageChoice {
 pub fn choose_language(choice: LanguageChoice) -> std::io::Result<()> {
     let path = choice_file().ok_or_else(|| std::io::Error::other("no settings folder"))?;
     std::fs::write(path, choice.word())?;
-    CURRENT.store(code(decide()), Ordering::Relaxed);
+    CURRENT.store(code(language_for_choice(choice)), Ordering::Relaxed);
     Ok(())
 }
 
@@ -224,35 +249,41 @@ pub fn relay_place_for(name: &str, chinese: bool) -> String {
 }
 
 fn relay_place_in(name: &str, language: Language) -> String {
-    let words: Vec<String> = name
+    let words = crate::account::relay_public_name(name)
         .split(['-', '_', ' '])
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut chars = word.chars();
             match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
                 None => String::new(),
             }
         })
-        .collect();
-    // A number after the place ("los-angeles-2": a second server there, the user's two in Los Angeles of 2026-11-27)
-    // stays a number after the place's name, in either language.
-    let (place, number) = match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() && last.chars().all(|c| c.is_ascii_digit()) => {
-            (rest.join(" "), Some(last.clone()))
-        }
-        _ => (words.join(" "), None),
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The server also advertises compact names, such as "北京4" and "shanghai2".
+    let city = words.trim_end_matches(|c: char| c.is_ascii_digit());
+    if city.is_empty() {
+        return words;
+    }
+    let number = &words[city.len()..];
+    let place = city.trim_end();
+    let place = if place.eq_ignore_ascii_case("hongkong") {
+        "Hong Kong"
+    } else {
+        place
     };
     let shown = match language {
         Language::English => place,
         Language::Chinese => CHINESE
             .iter()
-            .find(|(source, _)| *source == place)
-            .map_or(place.clone(), |(_, chinese)| (*chinese).to_string()),
+            .find(|(source, _)| source.eq_ignore_ascii_case(place))
+            .map_or(place, |(_, chinese)| *chinese),
     };
-    match number {
-        Some(number) => format!("{shown} {number}"),
-        None => shown,
+    if number.is_empty() {
+        shown.to_owned()
+    } else {
+        format!("{shown} {number}")
     }
 }
 
@@ -266,7 +297,24 @@ fn fill(text: &str, values: &[(&str, &str)]) -> String {
 
 /// English -> Simplified Chinese.
 const CHINESE: &[(&str, &str)] = &[
+    ("Account  {name}", "账号  {name}"),
+    ("A device of your account", "本账号的设备"),
+    ("Queqiao  ·  Remote help", "鹊桥  ·  远程帮助"),
+    ("Queqiao  ·  Remote control", "鹊桥  ·  远程控制"),
+    ("Allow control of this computer?", "允许对方控制这台电脑？"),
+    (
+        "They can see your screen and use your keyboard and mouse.",
+        "允许后，对方可以查看屏幕并操作键盘和鼠标。",
+    ),
+    (
+        "Declining automatically in {seconds} s",
+        "{seconds} 秒后自动拒绝",
+    ),
     ("Queqiao", "鹊桥"),
+    (
+        "OpenJoystickDriver could not deliver gamepad input. Open it on the Mac, check virtual gamepad output and reconnect.",
+        "OpenJoystickDriver 无法转发手柄输入。请在 Mac 上打开它，检查虚拟手柄输出，然后重新连接。",
+    ),
     // Notifications: their headings and buttons.
     ("New device on your account", "账号有新设备登录"),
     ("A device's key changed", "设备密钥已更换"),
@@ -530,6 +578,10 @@ const CHINESE: &[(&str, &str)] = &[
         "Allow remote command lines and port mapping",
         "允许远程命令行和端口映射",
     ),
+    (
+        "Could not save the startup setting: {error}",
+        "无法保存自启动设置：{error}",
+    ),
     ("Start with Windows", "开机自动启动"),
     ("Start when I sign in", "登录时自动启动"),
     ("Yes", "是"),
@@ -558,8 +610,8 @@ const CHINESE: &[(&str, &str)] = &[
     ("Restart Queqiao on that PC", "重启那台电脑上的鹊桥"),
     ("Restart that PC...", "重启那台电脑……"),
     ("Play that PC's sound", "播放那台电脑的声音"),
-    ("Mute that PC's speakers", "让那台电脑的扬声器静音"),
-    ("Darken that PC's screen", "让那台电脑黑屏（隐私屏）"),
+    ("Mute that PC's speakers", "被控端静音"),
+    ("Darken that PC's screen", "隐私屏"),
     ("Open a command line on that PC", "在那台电脑上打开命令行"),
     ("Full screen ({key})", "全屏（{key}）"),
     ("Game mouse ({key})", "游戏鼠标（{key}）"),
@@ -918,6 +970,28 @@ const CHINESE: &[(&str, &str)] = &[
         "这台笔记本电脑接通电源时，合上盖子不会让它睡眠，你的设备仍能连接并控制它。鹊桥服务会设置 Windows 的合盖操作，关闭此项时恢复原来的设置。",
     ),
     (
+        crate::protocol::SUPER_ENCODER_FAILED,
+        "被控端未能启动视频编码器。",
+    ),
+    (
+        crate::protocol::SUPER_CAPTURE_FAILED,
+        "被控端未能采集新屏幕的画面。",
+    ),
+    (
+        crate::protocol::SUPER_RESTORE_FAILED,
+        "被控端未能恢复普通屏幕，请重新连接。",
+    ),
+    ("Super Screen switch failed", "超级屏幕切换失败"),
+    (
+        "The ordinary screen is back. You can continue controlling it.",
+        "已返回普通屏幕，可以继续控制。",
+    ),
+    (
+        "The ordinary screen has not appeared yet. Try reconnecting.",
+        "暂未收到普通屏幕画面，可以尝试重新连接。",
+    ),
+    ("Got it", "知道了"),
+    (
         crate::protocol::NO_SCREEN_STAND_IN,
         "那台电脑没有亮着的屏幕（笔记本电脑合上了盖子，或没有接显示器）：本次会话期间鹊桥用一个虚拟屏幕代替。",
     ),
@@ -1053,8 +1127,20 @@ const CHINESE: &[(&str, &str)] = &[
     ("Let someone help me...", "让别人帮助我……"),
     ("Queqiao - let someone help you", "鹊桥 - 让别人帮助你"),
     (
-        "Give these to the person who helps you. They can ask once to control this PC; you decide in a prompt.",
-        "把下面的信息告诉帮助你的人。对方可以请求一次控制这台电脑，由你在弹出的提示中决定是否允许。",
+        "After code verification, select Allow even for your own account.",
+        "验证后须点“允许”，同账号也一样。",
+    ),
+    (
+        "Anyone with the help ID and code can connect without further approval.",
+        "对方只需帮助 ID 和验证码即可连接，本机不会再弹窗确认。",
+    ),
+    (
+        "Ask before each session is on. You must also approve the connection.",
+        "已开启“每次会话前询问”，验证通过后仍需你在本机点击“允许”。",
+    ),
+    (
+        "No code is needed. You must allow each request on this PC.",
+        "对方可只填写帮助 ID，无需验证码。每次连接都需你在本机点击“允许”。",
     ),
     ("Help ID:", "帮助 ID："),
     ("Code:", "验证码："),
@@ -1062,10 +1148,16 @@ const CHINESE: &[(&str, &str)] = &[
     ("Close", "关闭"),
     ("Help someone...", "帮助别人……"),
     (
-        "Please help me on my PC with Queqiao: in Queqiao choose Help someone... (or open the link).",
-        "请用鹊桥远程帮我看看电脑：在鹊桥中选择“帮助别人……”（或打开链接）。",
+        "Please help me with Queqiao. Paste this message into either field under Help someone or open the link below.",
+        "请用鹊桥远程帮助我。复制整条消息，粘贴到“帮助别人”的任一输入框，或打开下方链接。",
     ),
+    ("Create invitation", "生成临时邀请"),
     ("Copy invitation", "复制邀请"),
+    ("Invitation copied", "邀请已复制"),
+    (
+        "Paste it in a chat with someone you trust.",
+        "请粘贴到聊天窗口，发给你信任的人。",
+    ),
     ("Create an account", "注册账号"),
     (
         "The two passwords are not the same.",
@@ -1082,6 +1174,14 @@ const CHINESE: &[(&str, &str)] = &[
     ("AV1 (both PCs need it)", "AV1（两台电脑都需支持）"),
     ("H.265 (both PCs need it)", "H.265（两台电脑都需支持）"),
     ("4:4:4 colour (H.265)", "4:4:4 色彩（H.265）"),
+    ("HDR streaming", "HDR 串流"),
+    ("Compatible full screen (SDR)", "兼容全屏（SDR）"),
+    ("Use desktop composition if the picture breaks up in full screen.", "全屏花屏时，使用 Windows 桌面合成显示画面。"),
+    ("Uses HEVC Main 10 when both displays have HDR enabled.", "两端当前屏幕均开启 HDR 时，使用 H.265 10 位串流。"),
+    ("HDR streaming · HDR active", "HDR 串流 · 正在显示 HDR"),
+    ("HDR streaming · receiving SDR", "HDR 串流 · 当前画面为 SDR"),
+    ("HDR streaming · viewing display in SDR", "HDR 串流 · 本地屏幕为 SDR"),
+    ("HDR streaming · decoder or output unavailable", "HDR 串流 · 本地解码或输出不支持"),
     ("10-bit colour (H.265)", "10 位色彩（H.265）"),
     ("Slow (x0.5)", "慢（×0.5）"),
     ("Normal", "正常"),
@@ -1101,19 +1201,6 @@ const CHINESE: &[(&str, &str)] = &[
     (
         "Detached: the command line keeps running on that PC (Command lines... in the session menu shows it again).",
         "已分离：命令行仍在那台电脑上运行（会话菜单中的“命令行……”可再次显示）。",
-    ),
-    (
-        "A fixed help code for this PC...",
-        "为这台电脑设置固定验证码……",
-    ),
-    ("Remove the fixed help code", "取消固定验证码"),
-    (
-        "A fixed help code (8 or more letters or digits):",
-        "固定验证码（8 位以上字母或数字）：",
-    ),
-    (
-        "A fixed help code needs 8 or more letters or digits.",
-        "固定验证码至少需要 8 位字母或数字。",
     ),
     (
         "Copied: send it to the person who helps you.",
@@ -1148,6 +1235,21 @@ const CHINESE: &[(&str, &str)] = &[
         "请向你要帮助的人索取鹊桥显示的帮助 ID 和验证码（托盘菜单：让别人帮助我……）。",
     ),
     ("Help ID", "帮助 ID"),
+    ("wrong help ID or code", "帮助 ID 或验证码错误"),
+    ("the person at that PC declined", "对方已拒绝远程帮助请求"),
+    ("no answer to the help request", "远程帮助请求超时，请稍后重试"),
+    (
+        "that PC is answering another request: try again in a minute",
+        "对方正在处理其他请求，请稍后重试",
+    ),
+    (
+        "too many requests: please wait a moment, then ask again",
+        "请求过于频繁，请稍后重试",
+    ),
+    (
+        "Too many attempts. Try again in {minutes} minutes.",
+        "尝试次数过多，请在 {minutes} 分钟后重试",
+    ),
     ("Code", "验证码"),
     (
         "Code (leave empty to ask the person to allow it)",
@@ -1190,10 +1292,6 @@ const CHINESE: &[(&str, &str)] = &[
         "登录同一账号的设备之间可以互相控制。",
     ),
     (
-        "Help across accounts: always with the help ID and code, and only after an Allow.",
-        "跨账号帮助：始终需要帮助 ID 和验证码，并且只有在对方点击“允许”之后。",
-    ),
-    (
         "Files sent and received in sessions.",
         "会话中发送和接收的文件。",
     ),
@@ -1203,7 +1301,6 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Log in to see your devices.", "登录后即可看到你的设备。"),
     ("Stop", "停止"),
-    ("Fixed help code...", "固定帮助码……"),
     (
         "Nothing yet: files sent in a session (drag them onto its window) and files received appear here.",
         "还没有记录：会话中发送的文件（拖到会话窗口上）和接收的文件会显示在这里。",
@@ -1235,13 +1332,13 @@ const CHINESE: &[(&str, &str)] = &[
     ("Not logged in", "未登录"),
     ("Let someone help this PC", "让别人帮助这台电脑"),
     (
-        "Someone of another account can control this PC with its help ID and code, after you allow it each time. Command lines, files, restarting and the sign-in screen stay closed to them.",
-        "其他账号的人可以凭这台电脑的帮助 ID 和验证码控制它，每次都要你先允许。命令行、文件、重启和登录界面对他们保持关闭。",
+        "Copy the invitation and send it to someone you trust. The code changes after use. Select Stop to close the invitation.",
+        "生成邀请后，复制并发给你信任的人。验证码使用后会自动更换，点击“停止”可立即关闭邀请。",
     ),
     ("Help someone", "帮助别人"),
     (
-        "Pasting an invitation into either field fills in both. The person there is asked before you see their screen.",
-        "把邀请粘贴到任一栏即可同时填好两栏。在你看到对方屏幕之前，对方会先被询问。",
+        "Paste their invitation into either field. Check the ID and code, then select Connect.",
+        "把对方发来的邀请粘贴到任一栏，核对帮助 ID 和验证码后点击“连接”。",
     ),
     ("This PC", "这台电脑"),
     ("Version {version}", "版本 {version}"),
@@ -1347,16 +1444,19 @@ const CHINESE: &[(&str, &str)] = &[
     ("Figures", "数据"),
     ("Session figures", "会话数据"),
     ("Direct", "直连"),
-    ("Relayed", "中继"),
+    ("Relayed", "中转"),
+    ("Protocol", "协议"),
     // The relay a session goes through, by its place (relay_place).
-    ("Relay", "中继服务器"),
+    ("Relay", "中转服务器"),
     ("Beijing", "北京"),
     ("Shanghai", "上海"),
     ("Guangzhou", "广州"),
+    ("Heyuan", "河源"),
     ("Shenzhen", "深圳"),
     ("Chengdu", "成都"),
     ("Chongqing", "重庆"),
     ("Hangzhou", "杭州"),
+    ("Wulanchabu", "乌兰察布"),
     ("Nanjing", "南京"),
     ("Wuhan", "武汉"),
     ("Xian", "西安"),
@@ -1409,7 +1509,7 @@ const CHINESE: &[(&str, &str)] = &[
     ("Volume here", "本机音量"),
     (
         "Lock that PC when the session ends",
-        "远控结束后锁定那台电脑",
+        "远程结束后锁定被控端",
     ),
     (
         "Its screen locks as soon as you leave.",
@@ -1425,7 +1525,7 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     (
         "Restore that PC's sound settings when the session ends",
-        "远程结束后，恢复那台电脑的声音设置",
+        "恢复被控端声音设置",
     ),
     (
         "Off: speakers muted from here stay muted after you leave.",
@@ -1458,7 +1558,7 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     (
         "Make it that PC's default microphone",
-        "设为那台电脑的默认麦克风",
+        "设为被控端的默认麦克风",
     ),
     (
         "While it is sent, programs there that use the default microphone hear it; the old default comes back when it stops.",
@@ -1484,65 +1584,59 @@ const CHINESE: &[(&str, &str)] = &[
     ("Show the session's figures", "显示网络状态"),
     (
         "Direct or relayed, delay, frames, data and codec, at the bottom right.",
-        "在右下角显示直连或中继、延迟、帧率、码率和编码。",
+        "在右下角显示直连或中转、延迟、帧率、码率和编码。",
     ),
     // The control center's Network group (the user, 2026-11-29: a relay switch and a choice of relay server).
     ("Network", "网络"),
     ("Connection", "连接方式"),
-    ("Always through a relay server", "始终通过中继服务器"),
+    ("Connect via a relay server", "使用中转服务器连接"),
     (
-        "Off: direct when possible, through a relay when not. A change reconnects the session at once.",
-        "关闭时：能直连就直连，不能时通过中继。更改后会话立即重新连接。",
+        "Prefer direct, relay if needed.\nChanges reconnect this session.",
+        "优先直连，失败时自动中转。\n切换后会立即重连。",
     ),
     (
-        "Off: direct when possible, through a relay when not. This session has no relay server: changes apply from the next session.",
-        "关闭时：能直连就直连，不能时通过中继。本次会话没有中继服务器：更改从下次会话起生效。",
+        "Prefer direct, relay if needed.\nChanges apply next session.",
+        "优先直连，失败时自动中转。\n更改从下次会话生效。",
     ),
-    ("Relay server", "中继服务器"),
+    ("Relay server", "中转服务器"),
     (
-        "The account server's choice: the one nearest to both PCs with room.",
-        "由账号服务器选择：离两台电脑都近且有余量的一台。",
+        "Pick a relay near both devices\nwith enough bandwidth.",
+        "选择离双方近、带宽充足的节点。",
     ),
-    ("No relay server to choose from", "没有可选的中继服务器"),
+    ("No relay server to choose from", "没有可选的中转服务器"),
     (
         "Not offered by the account now: the account server chooses instead.",
         "账号现在不提供它：改由账号服务器选择。",
     ),
-    (
-        "Always through a relay server: on.",
-        "始终通过中继服务器：开。",
-    ),
-    (
-        "Always through a relay server: off.",
-        "始终通过中继服务器：关。",
-    ),
-    ("Relay server: automatic.", "中继服务器：自动。"),
-    ("Relay server: {name}.", "中继服务器：{name}。"),
+    ("Relay-only mode is on.", "使用中转服务器连接：开。"),
+    ("Relay-only mode is off.", "使用中转服务器连接：关。"),
+    ("Relay server: automatic.", "中转服务器：自动。"),
+    ("Relay server: {name}.", "中转服务器：{name}。"),
     ("The session reconnects with it.", "会话正按此重新连接。"),
     (
         "It applies from the next session (this one has no relay server).",
-        "从下次会话起生效（本次会话没有中继服务器）。",
+        "从下次会话起生效（本次会话没有中转服务器）。",
     ),
-    // "Always through a relay server" never gives way by itself (the security check of 2026-11-29, L-3).
+    // "Connect via a relay server" never gives way by itself (the security check of 2026-11-29, L-3).
     (
-        "No relay server can carry a session to {name} now, and “Always through a relay server” is on. Click {name} again within a minute to connect directly this once.",
-        "现在没有中继服务器能承载到 {name} 的会话，而“始终通过中继服务器”已开启。一分钟内再次点击 {name}，可本次直接连接。",
-    ),
-    (
-        "No relay server can carry this session now, and “Always through a relay server” is on. In the device list, clicking the PC twice connects directly this once.",
-        "现在没有中继服务器能承载此会话，而“始终通过中继服务器”已开启。在设备列表中连续点击该电脑两次，可本次直接连接。",
+        "No relay server can carry a session to {name} now, and “Connect via a relay server” is on. Click {name} again within a minute to connect directly this once.",
+        "现在没有中转服务器能承载到 {name} 的会话，而“使用中转服务器连接”已开启。一分钟内再次点击 {name}，可本次直接连接。",
     ),
     (
-        "Connected to {name} directly, this once (“Always through a relay server” stays on).",
-        "已直接连接到 {name}，仅本次（“始终通过中继服务器”仍开启）。",
+        "No relay server can carry this session now, and “Connect via a relay server” is on. In the device list, clicking the PC twice connects directly this once.",
+        "现在没有中转服务器能承载此会话，而“使用中转服务器连接”已开启。在设备列表中连续点击该电脑两次，可本次直接连接。",
     ),
     (
-        "On: only through a relay server; without one the session does not start. A change reconnects the session at once.",
-        "开启时：只通过中继服务器；没有中继时会话不会开始。更改后会话立即重新连接。",
+        "Connected to {name} directly, this once (“Connect via a relay server” stays on).",
+        "已直接连接到 {name}，仅本次（“使用中转服务器连接”仍开启）。",
     ),
     (
-        "On: only through a relay server; without one the session does not start. This session has no relay server: changes apply from the next session.",
-        "开启时：只通过中继服务器；没有中继时会话不会开始。本次会话没有中继服务器：更改从下次会话起生效。",
+        "Only connect through a relay.\nChanges reconnect this session.",
+        "只用中转，无可用节点时无法连接。\n切换后会立即重连。",
+    ),
+    (
+        "Only connect through a relay.\nChanges apply next session.",
+        "只用中转，无可用节点时无法连接。\n更改从下次会话生效。",
     ),
     // The file transfer window (2026-11-25).
     (
@@ -1563,6 +1657,13 @@ const CHINESE: &[(&str, &str)] = &[
     ("Drive", "磁盘"),
     ("New folder", "新建文件夹"),
     ("Open", "打开"),
+    ("Switch to control mode to use power actions.", "请先切换到控制模式，再进行电源操作。"),
+    ("Restart {name}? Unsaved work may be lost.", "重启 {name}？未保存的工作可能丢失。"),
+    ("Shut down {name}? Unsaved work may be lost.", "关闭 {name}？未保存的工作可能丢失。"),
+    ("Device tools", "设备工具"),
+    ("Remove from account", "从账号移除"),
+    ("Restart", "重启"),
+    ("Shut down", "关机"),
     ("Rename", "重命名"),
     ("Delete", "删除"),
     ("Send to {pc}", "发送到 {pc}"),
@@ -1581,7 +1682,44 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("{count} items", "{count} 项"),
     ("Port mapping...", "端口映射……"),
+    ("Switch to remote control", "切换到远程控制"),
+    ("Viewing mode", "观看模式"),
+    ("End viewing session", "结束观看"),
+    ("Pan picture", "拖动浏览"),
+    ("Zoom in", "放大"),
+    ("Zoom out", "缩小"),
+    ("Hide viewing toolbar", "隐藏观看工具栏"),
+    ("Show viewing toolbar", "显示观看工具栏"),
+    ("Annotate picture", "批注"),
     ("Port mapping", "端口映射"),
+    ("Connected", "已连接"),
+    ("Connecting…", "连接中…"),
+    ("Add rule", "添加规则"),
+    ("No mapping rules yet", "暂无映射规则"),
+    ("Add mapping rule", "添加映射规则"),
+    ("Target address", "目标地址"),
+    ("Target port", "目标端口"),
+    ("Add and enable", "添加并启用"),
+    ("Local endpoint", "本机地址"),
+    ("Open connections", "当前连接数"),
+    ("Listening", "正在监听"),
+    ("Remove rule", "移除规则"),
+    ("Close mapping window?", "关闭端口映射窗口？"),
+    ("Running in the background keeps current connections open. Stopping all mappings disconnects them and removes this session’s rules.", "选择后台运行会保留当前连接。停止全部映射会断开连接并移除本次会话的所有规则。"),
+    ("Stop all mappings", "停止全部映射"),
+    ("Run in background", "后台运行"),
+    ("Enter a target port from 1 to 65535.", "请输入 1 到 65535 之间的目标端口。"),
+    ("Enter an IP address or hostname without a port.", "请输入 IP 地址或主机名，端口请填在下方。"),
+    ("TCP port mapping · {name}", "TCP 端口映射 · {name}"),
+    ("Local port (0 = automatic)", "本机端口（0 为自动分配）"),
+    ("Local port (0 = auto)", "本机端口（0 为自动）"),
+    ("Target port or host:port", "目标端口或地址:端口"),
+    ("Add mapping", "添加映射"),
+    ("Remove selected", "移除选中映射"),
+    ("Mappings stay active until removed or the session ends.", "关闭此窗口后映射继续运行，移除映射或结束会话即可停止。"),
+    ("Waiting for the device to connect…", "正在等待设备连接……"),
+    ("Enter a target such as 8080 or nas.local:443.", "请输入目标，例如 8080 或 nas.local:443。"),
+    ("{local} → {target}  ({count} open)", "{local} → {target}  （{count} 个连接）"),
     ("Add a port mapping...", "添加端口映射……"),
     (
         "{local} → {target} on that PC ({count} open): remove",
@@ -1667,11 +1805,6 @@ const CHINESE: &[(&str, &str)] = &[
         "检查你的其他设备能否在这台电脑睡眠或关机时把它唤醒。",
     ),
     ("Check...", "检查..."),
-    ("Fixed help code", "固定协助码"),
-    (
-        "A code of your own that stays the same, instead of a new one each time.",
-        "使用固定不变的协助码，而不是每次换一个新的。",
-    ),
     ("Remove", "移除"),
     ("Set...", "设置..."),
     (
@@ -1682,16 +1815,9 @@ const CHINESE: &[(&str, &str)] = &[
         "Someone at this PC allows or declines each session first.",
         "每次远控前，先由这台电脑前的人允许或拒绝。",
     ),
+    ("How remote assistance starts", "远程帮助的确认方式"),
     (
-        "How someone of another account starts helping",
-        "他人远程协助本机的方式",
-    ),
-    (
-        "With this PC's help ID and the code it shows.",
-        "使用本机的协助 ID 和本机显示的验证码。",
-    ),
-    (
-        "Files can go both ways while someone of another account helps.",
+        "Files can go both ways during remote assistance.",
         "被他人远程协助时，可以双向传输文件。",
     ),
     ("Settings password", "设置密码"),
@@ -1854,8 +1980,8 @@ const CHINESE: &[(&str, &str)] = &[
     ),
     ("Use Mac shortcuts", "使用 Mac 快捷键"),
     (
-        "Cmd+C, V, X, Z, A and F work as Ctrl+C, V, X, Z, A and F on that PC.",
-        "Cmd+C、V、X、Z、A 和 F 在那台电脑上作为 Ctrl+C、V、X、Z、A 和 F。",
+        "On Windows and Linux, Cmd+C, V, X, Z, A and F use Ctrl. A remote Mac uses Command.",
+        "控制 Windows 和 Linux 时，Cmd+C、V、X、Z、A 和 F 会使用 Ctrl。控制 Mac 时使用 Command。",
     ),
     ("The Command key on that PC", "Command 键在那台电脑上是"),
     (
@@ -1914,6 +2040,11 @@ const CHINESE: &[(&str, &str)] = &[
     ("Allowed", "已允许"),
     ("Not allowed", "未允许"),
     ("Unknown", "未知"),
+    ("Check in System Settings", "在系统设置中确认"),
+    (
+        "macOS does not expose this permission's status. Check Queqiao in System Settings.",
+        "macOS 不提供此权限的状态，请在系统设置中确认鹊桥开关。",
+    ),
     (
         "Send the system's shortcuts to that PC (Cmd+Tab, Cmd+Space)",
         "将系统快捷键发送到那台电脑（Cmd+Tab、Cmd+Space）",
@@ -1929,6 +2060,12 @@ mod tests {
         assert_eq!(relay_place_in("shanghai", Language::English), "Shanghai");
         assert_eq!(relay_place_in("hong-kong", Language::English), "Hong Kong");
         assert_eq!(relay_place_in("shanghai", Language::Chinese), "上海");
+        assert_eq!(relay_place_in("hangzhou", Language::Chinese), "杭州");
+        assert_eq!(relay_place_in("wulanchabu", Language::Chinese), "乌兰察布");
+        assert_eq!(relay_place_in("Wulanchabu", Language::English), "乌兰察布");
+        assert_eq!(relay_place_in("heyuan", Language::Chinese), "河源");
+        assert_eq!(relay_place_in("heyuan", Language::English), "河源");
+        assert_eq!(relay_place_in("河源", Language::English), "河源");
         assert_eq!(relay_place_in("hong_kong", Language::Chinese), "香港");
         // A place the table does not have stays as written; no name, nothing.
         assert_eq!(relay_place_in("frankfurt", Language::Chinese), "Frankfurt");
@@ -1944,6 +2081,19 @@ mod tests {
         );
         assert_eq!(relay_place_in("los-angeles", Language::Chinese), "洛杉矶");
         assert_eq!(relay_place_in("shanghai-2", Language::Chinese), "上海 2");
+        for (name, expected) in [
+            ("北京4", "北京 4"),
+            ("广州2", "广州 2"),
+            ("guangzhou-2", "广州 2"),
+            ("广州3", "广州 3"),
+            ("武汉2", "武汉 2"),
+            ("Chengdu2", "成都 2"),
+            ("Shanghai2", "上海 2"),
+            ("Hongkong3", "香港 3"),
+            ("香港 3", "香港 3"),
+        ] {
+            assert_eq!(relay_place_in(name, Language::Chinese), expected, "{name}");
+        }
         assert_eq!(relay_place_in("2", Language::Chinese), "2");
     }
 
@@ -1958,6 +2108,18 @@ mod tests {
     }
 
     #[test]
+    fn chinese_session_menu_and_status_use_the_same_relay_terms() {
+        for (key, expected) in [
+            ("Relayed", "中转"),
+            ("Direct", "直连"),
+            ("Relay", "中转服务器"),
+            ("Relay server", "中转服务器"),
+            ("Connect via a relay server", "使用中转服务器连接"),
+        ] {
+            assert_eq!(translate(key, Language::Chinese), expected);
+        }
+    }
+    #[test]
     fn translations_are_unique_and_keep_their_placeholders() {
         for (index, (english, chinese)) in CHINESE.iter().enumerate() {
             assert!(
@@ -1971,19 +2133,43 @@ mod tests {
     #[test]
     fn the_language_choice_is_kept_as_a_word() {
         for choice in LanguageChoice::ALL {
-            assert_eq!(LanguageChoice::from_word(choice.word()), choice);
+            assert_eq!(LanguageChoice::from_word(choice.word()), Some(choice));
             assert_eq!(
                 LanguageChoice::from_word(&format!(
                     "{}
 ",
                     choice.word()
                 )),
-                choice
+                Some(choice)
             );
         }
-        assert_eq!(LanguageChoice::from_word("fr"), LanguageChoice::System);
+        assert_eq!(LanguageChoice::from_word("fr"), None);
         assert_eq!(LanguageChoice::English.label(), "English");
         assert_eq!(LanguageChoice::Chinese.label(), "简体中文");
+    }
+
+    #[test]
+    fn a_saved_language_choice_wins_over_the_launch_override() {
+        assert_eq!(
+            resolve_language(Some(LanguageChoice::English), Some("zh"), Language::Chinese),
+            Language::English
+        );
+        assert_eq!(
+            resolve_language(Some(LanguageChoice::Chinese), Some("en"), Language::English),
+            Language::Chinese
+        );
+        assert_eq!(
+            resolve_language(Some(LanguageChoice::System), Some("en"), Language::Chinese),
+            Language::Chinese
+        );
+        assert_eq!(
+            resolve_language(None, Some("zh"), Language::English),
+            Language::Chinese
+        );
+        assert_eq!(
+            resolve_language(None, None, Language::English),
+            Language::English
+        );
     }
 
     #[test]

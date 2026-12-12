@@ -189,6 +189,11 @@ impl PadThread {
                     }
                     std::thread::sleep(READ_EVERY);
                 }
+                // A live session can stop forwarding without disconnecting (viewing mode).
+                for message in forwarder.step(&[None; SLOTS], false, limit) {
+                    sender.send_data(message.encode());
+                    sent += 1;
+                }
                 sent
             })
             .ok()?;

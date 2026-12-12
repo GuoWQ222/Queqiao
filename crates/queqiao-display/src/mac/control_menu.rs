@@ -38,6 +38,8 @@ use objc2_foundation::{
 };
 
 use super::main_loop::on_main;
+#[path = "network_card.rs"]
+mod network_card;
 use crate::panel::{Mark, PanelIcon, PanelItem};
 
 /// What the person chose: a menu id, or the slider's new value.
@@ -80,6 +82,7 @@ thread_local! {
 }
 
 struct TargetState {
+    card_limit: i32,
     chosen: Arc<Chosen>,
     pending: RefCell<Option<Pending>>,
     /// The menu while it tracks the pointer (`ControlMenu::close` cancels it).
@@ -148,8 +151,9 @@ define_class!(
 );
 
 impl MenuTarget {
-    fn new(chosen: Arc<Chosen>, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(chosen: Arc<Chosen>, card_limit: i32, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(TargetState {
+            card_limit,
             chosen,
             pending: RefCell::new(None),
             tracking: RefCell::new(None),
@@ -199,7 +203,11 @@ impl ControlMenu {
     ) -> ControlMenu {
         let chosen = Arc::new(Chosen::default());
         chosen.open.store(true, Ordering::Relaxed);
-        let target = MenuTarget::new(chosen.clone(), mtm);
+        let work = view
+            .window()
+            .and_then(|w| w.screen())
+            .map_or(view.bounds().size.height, |s| s.visibleFrame().size.height);
+        let target = MenuTarget::new(chosen.clone(), (work * 0.60).floor() as i32 - 12, mtm);
         let mut shown = items;
         for &index in groups {
             if let Some(PanelItem::Group { items, .. }) = shown.get(index) {
@@ -296,10 +304,20 @@ fn menu_item(
         PanelItem::Separator => NSMenuItem::separatorItem(mtm),
         PanelItem::Heading(label) => heading(label, mtm),
         PanelItem::Slider { id, label, value } => slider(*id, label, *value, target, mtm),
-        PanelItem::Group { icon, label, items } => {
+        PanelItem::Group {
+            icon,
+            label,
+            items,
+            network,
+        } => {
             let entry = plain(label, mtm);
             show_icon(&entry, *icon);
-            entry.setSubmenu(Some(&menu_of(items, checks, target, mtm)));
+            let submenu = if let Some(menu) = network {
+                network_card::submenu(menu, items, checks, target, mtm)
+            } else {
+                menu_of(items, checks, target, mtm)
+            };
+            entry.setSubmenu(Some(&submenu));
             entry
         }
         PanelItem::Action {

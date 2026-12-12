@@ -146,7 +146,10 @@ pub enum ToService {
     KeepAwake(AwakeMode),
     /// macOS: restart (or shut down) this Mac in `delay` seconds (only root may; the service does it for the agent of
     /// the person at the Mac's screen). Answered with [`FromService::Reply`].
-    Power { restart: bool, delay: u32 },
+    Power {
+        restart: bool,
+        delay: u32,
+    },
     /// macOS: put Queqiao's virtual microphone (the driver in the app's own resources) where Core Audio loads it and
     /// restart Core Audio, unless it is there already. Answered with [`FromService::Reply`].
     InstallMicrophone,
@@ -155,6 +158,9 @@ pub enum ToService {
     LidClosed(bool),
     /// Windows: the virtual monitor `id` this agent asked for goes, the others stay (a screen added beside the PC's
     /// own, taken away again). Not answered. A service before it ignores it (2026-12-03).
+    /// Windows and Linux: persist the autostart preference of the signed-in account on this channel.
+    /// The service returns a Reply after saving.
+    SetAutostart(bool),
     RemoveMonitor(u32),
 }
 
@@ -634,6 +640,7 @@ impl ToService {
             }
             ToService::InstallMicrophone => vec![12],
             ToService::LidClosed(on) => vec![13, u8::from(*on)],
+            ToService::SetAutostart(on) => vec![15, u8::from(*on)],
             ToService::RemoveMonitor(id) => {
                 let mut out = vec![14];
                 out.extend_from_slice(&id.to_le_bytes());
@@ -688,6 +695,7 @@ impl ToService {
                 delay: u32::from_le_bytes(delay.try_into().ok()?),
             }),
             [12] => Some(ToService::InstallMicrophone),
+            [15, on @ (0 | 1)] => Some(ToService::SetAutostart(*on == 1)),
             [13, on @ (0 | 1)] => Some(ToService::LidClosed(*on == 1)),
             [14, id @ ..] if id.len() == 4 => Some(ToService::RemoveMonitor(u32::from_le_bytes(
                 id.try_into().ok()?,
@@ -1014,6 +1022,8 @@ mod tests {
             ToService::InstallMicrophone,
             ToService::LidClosed(true),
             ToService::LidClosed(false),
+            ToService::SetAutostart(true),
+            ToService::SetAutostart(false),
             ToService::RemoveMonitor(3),
         ] {
             assert_eq!(ToService::decode(&message.encode()), Some(message));

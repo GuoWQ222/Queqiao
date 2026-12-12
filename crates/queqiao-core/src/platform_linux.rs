@@ -38,6 +38,16 @@ pub fn install_crash_log(program: &'static str) {
     }));
 }
 
+pub const SERVICE_START_SOCKET: &str = "/run/queqiao/start.sock";
+
+pub fn autostart_off_file(uid: u32) -> std::path::PathBuf {
+    std::path::Path::new("/var/lib/queqiao").join(format!("autostart-off-{uid}"))
+}
+
+pub fn own_service_autostart_enabled() -> bool {
+    !autostart_off_file(unsafe { libc::geteuid() }).exists()
+}
+
 /// A folder only this user can reach, for the agent's single-instance lock and its "show your window" socket:
 /// $XDG_RUNTIME_DIR/queqiao (the sign-in session's own folder), else ~/.local/state/queqiao/run. None when it is not
 /// private: owned by someone else, or others may write in it (another user's program could then stand in for Queqiao).

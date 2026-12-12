@@ -219,14 +219,10 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
   person in Nanjing chose the Hong Kong relay for a PC in Hong Kong and nothing changed, the path staying through the
   agent's relay in Beijing): the restart offer comes after a "restart-relay" naming the viewer's relay, or "auto" when
   it went back to the automatic choice, and the agent gathers again with that relay first before it answers.
-- **Which relay (2026-11-26, measured again 2026-12-01).** Each program measures its round trip to every relay (STUN,
-  over TCP for a relay that wants it) at login, again 30 s later and every 10 minutes with the server's current list
-  (`GetRelays`, `features::RELAY_LIST`), and tells the server (`RelayRtts`). The server ranks the relays for a session
-  by both ends' round trips together and their load; a relay one end did not measure counts as 300 ms, except when that
-  end has measured nothing yet, when the other end's round trip counts twice. The first session after a login waits
-  for that program's first measurement (at most 2.5 s). Measured once at login before, a program that logged in while
-  relays were rejoining kept gaps for hours, and the ranking took the relays it had not measured for far away (two PCs
-  in Beijing were given Hong Kong). The server's log has one line per session's relays with both ends' round trips.
+- **Which relay.** Both devices measure connection quality in the background. The relay menu shows
+  recent round-trip times. New measurements guide future connections without interrupting a live session.
+- **Windows session startup.** The session window opens as soon as the user connects. When restoring
+  a saved virtual display fails, the session falls back to the ordinary desktop.
 - **Relay: TURN.** `queqiao-server` includes a TURN server (our own, see "As built in M4" above); both sides get relay candidates from it, so ICE
   falls back to the relay automatically when direct UDP fails. Later: TURN over TLS for networks that block UDP.
 - **TURN over TCP, and relays that prefer it (2026-12-01).** One relay's provider sent its UDP to mainland China by a
@@ -245,16 +241,12 @@ Queqiao builds on WebRTC's standard pieces, in Rust:
     (`TurnAccess::tcp`, `NamedRelay::tcp`) and gives it only to sessions whose two programs reach relays over TCP
     (`RelayRtts::tcp`, `GetIceServers::tcp`). When one end chose it, the other end, asking within a minute, gets it
     first too.
-  - Such a relay relays only between its own allocations (anything else: 403). Both ends of a session use it over TCP
-    and ICE can only pair relay with relay there, so none of its traffic leaves it as UDP. Direct paths are offered and
-    preferred as always.
+  - Such a relay forwards only between its own allocations. Either endpoint can reach its allocation over UDP or TCP.
+    Direct paths retain their ICE preference when enabled.
   - During a session the agent follows the viewer to such a relay ("restart-relay", above), also when the viewer did
     not choose it, since the relay relays only between its own allocations.
-  - Client: a relay marked TCP is reached through a shim (`turn_tcp.rs`). Two threads hold the TCP connection, which
-    leaves from the session socket's address, and a UDP socket on this machine connected to the session socket. The
-    TURN client sends to the shim's address as it would to the relay, so gathering and the network thread are
-    unchanged. The relay's round trips are measured over TCP (connect, then Binding requests on the connection). The
-    session's path reads "relayed through <relay> over TCP (<name>) to ...".
+  - A session can use different transports for upload and download. The session figures report
+    each direction separately, for example `↑TCP ↓UDP`.
   - Compatibility: every new field is optional (serde defaults). Older programs never get such a relay; older relays
     and account servers read the new messages as before.
   - `scripts/run_turn_tcp_linux.sh` runs it end to end: a relay that prefers TCP and one over UDP; a pair that can,
@@ -486,7 +478,7 @@ Open, in this order, all before any release:
 boundary, installing and updating, a session in both directions) found about 35 weaknesses; they are fixed in order
 of severity. The user's decisions: the account's own devices still connect without a prompt, but every
 PC shows when a device joins the account or a device's key changes; Help stays the only way in from another account
-(help ID and code, or an invitation, and the person's Allow each time); someone helping can never operate UAC prompts
+(help ID and a temporary code, with local approval by default, or approval without a code); someone helping can never operate UAC prompts
 or the Ctrl+Alt+Del screen, and cannot copy files out.
 
 - **Test builds and shipping builds.** The options the tests need (`--connect` / `--listen` without any account,

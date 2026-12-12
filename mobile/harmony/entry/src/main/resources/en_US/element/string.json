@@ -142,7 +142,7 @@
     },
     {
       "name": "help_hint",
-      "value": "Type the help ID and code their Queqiao shows. Without a code, they are asked."
+      "value": "Paste an invitation into either field to fill in both, then tap Connect."
     },
     {
       "name": "help_id",

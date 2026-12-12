@@ -138,13 +138,12 @@ unsafe extern "C-unwind" fn taken(
     let event_ref = unsafe { event.as_ref() };
     let keycode =
         CGEvent::integer_value_field(Some(event_ref), CGEventField::KeyboardEventKeycode) as u16;
-    match kind {
-        CGEventType::KeyDown => shared.key(keycode, true),
-        CGEventType::KeyUp => shared.key(keycode, false),
-        CGEventType::FlagsChanged => {
-            shared.modifiers_changed(keycode, CGEvent::flags(Some(event_ref)).0)
-        }
+    let down = match kind {
+        CGEventType::KeyDown => Some(true),
+        CGEventType::KeyUp => Some(false),
+        CGEventType::FlagsChanged => None,
         _ => return event.as_ptr(),
-    }
+    };
+    shared.key_event(keycode, CGEvent::flags(Some(event_ref)).0, down);
     std::ptr::null_mut()
 }

@@ -429,11 +429,38 @@ pub(crate) fn connect_from(
     address: SocketAddr,
     timeout: Duration,
 ) -> std::io::Result<TcpStream> {
+    connect_stream(source, address, timeout, false)
+}
+
+pub(crate) fn connect_stream(
+    source: IpAddr,
+    address: SocketAddr,
+    timeout: Duration,
+    tune: bool,
+) -> std::io::Result<TcpStream> {
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(address),
         socket2::Type::STREAM,
         Some(socket2::Protocol::TCP),
     )?;
+    if tune {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawSocket;
+            use windows::Win32::Networking::WinSock::{IPPROTO_TCP, SOCKET, setsockopt};
+            // Windows selects BBR2 before connect; an unsupported option leaves the default.
+            unsafe {
+                let _ = setsockopt(
+                    SOCKET(socket.as_raw_socket() as usize),
+                    IPPROTO_TCP.0,
+                    12,
+                    Some(&6u32.to_ne_bytes()),
+                );
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        queqiao_core::relay_path::try_bbr(&socket);
+    }
     keep_on_network(&socket, source)?;
     socket.bind(&SocketAddr::new(source, 0).into())?;
     socket.connect_timeout(&address.into(), timeout)?;

@@ -7,6 +7,21 @@ pub(crate) const PNG: &str = "public.png";
 pub(crate) const TIFF: &str = "public.tiff";
 pub(crate) const TEXT: &str = "public.utf8-plain-text";
 
+/// A clipboard write is a duplicate only while the pasteboard is still at the revision we wrote.
+/// A fresh user copy (including a private item or an image) invalidates it even between watcher polls.
+#[derive(Default)]
+pub(crate) struct WrittenText {
+    pub(crate) last: Option<(isize, String)>,
+}
+
+impl WrittenText {
+    pub(crate) fn is_current(&self, count: isize, text: &str) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|(written, value)| *written == count && value == text)
+    }
+}
+
 /// The markers of content not to be shared or kept (nspasteboard.org): what a password manager copies, and what a
 /// program puts there for a moment only. Such content stays on this Mac, as Windows' clipboard-history exclusion and
 /// KDE's password hint are honoured on the other systems.
@@ -47,6 +62,28 @@ pub(crate) fn kinds<S: AsRef<str>>(types: &[S]) -> Vec<Kind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_copy_replaces_local_text_on_either_mac() {
+        let mut previous = [WrittenText::default(), WrittenText::default()];
+        let mut revision = [0, 0];
+        let mut contents = ["", ""];
+        // A user copies A, the other user copies B, then either may copy A again.
+        for (user, text) in [(0, "A"), (1, "B"), (0, "A"), (1, "B"), (0, "A"), (1, "A")] {
+            let peer = 1 - user;
+            revision[user] += 1;
+            contents[user] = text;
+            if !previous[peer].is_current(revision[peer], text) {
+                revision[peer] += 1;
+                contents[peer] = text;
+                previous[peer].last = Some((revision[peer], text.into()));
+            }
+            assert_eq!(contents, [text, text]);
+            assert!(previous[peer].is_current(revision[peer], text));
+            // Even before its watcher polls, a new local copy invalidates the remembered revision.
+            assert!(!previous[peer].is_current(revision[peer] + 1, text));
+        }
+    }
 
     #[test]
     fn files_before_pictures_before_text() {

@@ -26,6 +26,10 @@
 
 ---
 
+**0.3.4 更新**
+
+修复 Windows 双屏环境下副屏点击位置不正确的问题。Android 和 iOS 改进了外接键盘、鼠标和手柄支持。使用「帮助别人」时，可以将整条邀请粘贴到帮助 ID 或验证码输入框。
+
 ## 目录
 
 - [主要功能](#主要功能)
@@ -141,7 +145,7 @@ Queqiao 默认选择两端都支持的视频格式，也可在会话控制中心
 
 Windows 上，AV1 解码统一使用 Media Foundation。各桌面平台都可以用 OpenH264 在 CPU 上编解码 H.264。
 
-移动主控端计划支持 Android（MediaCodec 解码）和 iOS/iPadOS（VideoToolbox 解码）。
+Android 和 iOS/iPadOS 主控端分别使用系统的 MediaCodec 和 VideoToolbox 解码。
 
 #### 色彩
 

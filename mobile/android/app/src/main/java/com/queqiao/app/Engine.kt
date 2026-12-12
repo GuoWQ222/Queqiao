@@ -355,10 +355,14 @@ class Engine private constructor(context: Context) {
      * back to the device list (the user, 2026-12-02: Connect "has no effect and gets stuck" after a phone was idle).
      */
     private var connectPending = false
+    private var attempt = 0L
+    private var activeAttempt = 0L
 
+    @Synchronized
     fun connect(device: Device, takeOver: Boolean = false, directOnce: Boolean = false, filesOnly: Boolean = false) {
         this.filesOnly = filesOnly
         connectPending = true
+        activeAttempt = ++attempt
         _transfers.value = emptyList()
         _listing.value = null
         _pcNotice.value = null
@@ -371,20 +375,23 @@ class Engine private constructor(context: Context) {
         _pointerVisible.value = true
         _decoderLimit.value = 0
         _screen.value = Screen.Session(device)
+        // Let the core negotiate while Android starts the foreground service.
+        val request = JSONObject().put("device", device.id).put("take_over", takeOver)
+            .put("direct_once", directOnce).put("attempt", activeAttempt)
+        if (!command(JSONObject().put("connect", request))) {
+            connectPending = false
+            _session.value = SessionState(stage = "failed", message = app.getString(R.string.connect_not_started))
+            return
+        }
         // Kept until the session ends here: a run cut off before (swiped away) leaves it for the next ([leftSession]).
         prefs.edit().putString(LIVE_SESSION, device.id).apply()
         SessionService.start(app, device.name)
-        command(
-            JSONObject().put(
-                "connect",
-                JSONObject().put("device", device.id).put("take_over", takeOver).put("direct_once", directOnce),
-            ),
-        )
     }
 
     /** Ends another device's session with [device] (the being-controlled banner's Disconnect). */
     fun endControl(device: Device) = command(JSONObject().put("end_control", device.id))
 
+    @Synchronized
     fun disconnect() {
         command(JSONObject().put("disconnect", JSONObject()))
         prefs.edit().remove(LIVE_SESSION).apply()
@@ -715,6 +722,52 @@ class Engine private constructor(context: Context) {
         return if (named.isEmpty()) app.getString(R.string.mic_a_program) else named.joinToString(", ")
     }
 
+    // Serialized with connect/disconnect. A failed or ended previous attempt
+    // cannot stop the new service or take this screen back to the device list.
+    @Synchronized
+    private fun sessionEvent(s: JSONObject) {
+        if (s.has("attempt") && s.optLong("attempt") != activeAttempt) return
+        val state = _session.value
+        val stage = s.optString("state")
+        if (stage == "ended" && connectPending) return
+        if (stage == "connecting" || stage == "failed" || stage == "busy") connectPending = false
+        if (stage == "ended" || stage == "failed" || stage == "busy") {
+            SessionService.stop(app)
+            prefs.edit().remove(LIVE_SESSION).apply()
+        }
+        _session.value = when (stage) {
+            "path" -> state.copy(
+                relayed = s.optBoolean("relayed"),
+                path = s.optString("path"),
+                relay = s.optString("relay"),
+                relayZh = s.optString("relay_zh"),
+                transport = s.optString("transport"),
+                network = s.optString("network"),
+                pathMetered = if (s.has("metered") && !s.isNull("metered")) s.optBoolean("metered") else null,
+            )
+            "failed" -> state.copy(
+                stage = "failed",
+                message = s.optString("message"),
+                noRelay = s.optBoolean("no_relay"),
+            )
+            // Another device has the PC: the session screen asks whether to take control.
+            "busy" -> state.copy(
+                stage = "busy",
+                controller = s.optString("controller"),
+                mayTakeOver = s.optBoolean("may_take_over"),
+            )
+            "ended" -> {
+                FileTransferService.stop(app)
+                if (s.optBoolean("files_cut_off")) {
+                    _note.value = Note(app.getString(R.string.files_cut_off))
+                }
+                if (_screen.value is Screen.Session) _screen.value = Screen.Devices
+                state.copy(stage = "ended", message = s.optString("why"))
+            }
+            else -> state.copy(stage = s.optString("state"))
+        }
+    }
+
     private fun onEvent(event: JSONObject) {
         when {
             event.has("logged_in") -> {
@@ -748,48 +801,7 @@ class Engine private constructor(context: Context) {
                     _error.value = error.optString("message")
                 }
             }
-            event.has("session") -> {
-                val s = event.getJSONObject("session")
-                val state = _session.value
-                val stage = s.optString("state")
-                if (stage == "ended" && connectPending) return
-                if (stage == "connecting" || stage == "failed" || stage == "busy") connectPending = false
-                if (stage == "ended" || stage == "failed" || stage == "busy") {
-                    SessionService.stop(app)
-                    prefs.edit().remove(LIVE_SESSION).apply()
-                }
-                _session.value = when (stage) {
-                    "path" -> state.copy(
-                        relayed = s.optBoolean("relayed"),
-                        path = s.optString("path"),
-                        relay = s.optString("relay"),
-                        relayZh = s.optString("relay_zh"),
-                        transport = s.optString("transport"),
-                        network = s.optString("network"),
-                        pathMetered = if (s.has("metered") && !s.isNull("metered")) s.optBoolean("metered") else null,
-                    )
-                    "failed" -> state.copy(
-                        stage = "failed",
-                        message = s.optString("message"),
-                        noRelay = s.optBoolean("no_relay"),
-                    )
-                    // Another device has the PC: the session screen asks whether to take control.
-                    "busy" -> state.copy(
-                        stage = "busy",
-                        controller = s.optString("controller"),
-                        mayTakeOver = s.optBoolean("may_take_over"),
-                    )
-                    "ended" -> {
-                        FileTransferService.stop(app)
-                        if (s.optBoolean("files_cut_off")) {
-                            _note.value = Note(app.getString(R.string.files_cut_off))
-                        }
-                        if (_screen.value is Screen.Session) _screen.value = Screen.Devices
-                        state.copy(stage = "ended", message = s.optString("why"))
-                    }
-                    else -> state.copy(stage = s.optString("state"))
-                }
-            }
+            event.has("session") -> sessionEvent(event.getJSONObject("session"))
             event.has("password_needed") -> {
                 val asked = event.getJSONObject("password_needed")
                 val reason = asked.optString("reason")
@@ -960,8 +972,11 @@ class Engine private constructor(context: Context) {
                 val now = event.getJSONObject("relay_choice").optBoolean("now")
                 _note.value = Note(app.getString(if (now) R.string.relay_now else R.string.relay_next))
             }
-            event.has("help_granted") -> {
+            event.has("help_granted") -> synchronized(this) {
                 val g = event.getJSONObject("help_granted")
+                activeAttempt = 0L
+                connectPending = false
+                filesOnly = false
                 _helping.value = false
                 _session.value = SessionState()
                 _figures.value = Figures()

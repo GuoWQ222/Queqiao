@@ -64,6 +64,8 @@ for _ in $(seq 50); do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null && bre
 # 1. The standby joins with a full copy; a login is told of it.
 "$bin/queqiao-server" add-relay s1 --data "$data" 2> /dev/null \
     | "$bin/queqiao-server" relay-key --data "$out/s1" > "$out/s1_key.txt" 2>&1
+approved_pin=$("$bin/queqiao-server" init --data "$out/s1" --name 127.0.0.1 2>&1 | grep -o 'fingerprint: [0-9a-f]\{64\}' | head -1 | cut -d' ' -f2)
+"$bin/queqiao-server" approve-standby s1 "127.0.0.1:$standby_port" "$approved_pin" --data "$data" || finish "STANDBY_FAIL approval"
 "$bin/queqiao-server" relay --central "127.0.0.1:$port" --pin "$pin" --public-ip 127.0.0.1 --turn-port "$turn" \
     --relay-ports "$(( base + 10 ))-$(( base + 29 ))" --relay-private --standby --accounts-port "$standby_port" \
     --data "$out/s1" > "$out/s1.txt" 2>&1 < /dev/null &
@@ -80,8 +82,8 @@ list() {
 }
 list alice "$alice" list1
 check "$out/list1.txt" "RESULT PASS" "alice logs in to the account server"
-check "$XDG_CONFIG_HOME/queqiao/standbys_test.json" "127.0.0.1:$standby_port" "the login keeps the standby"
-check "$XDG_CONFIG_HOME/queqiao/standbys_test.json" "$standby_pin" "with the certificate it named"
+check "$XDG_CONFIG_HOME/queqiao/approved_standbys_test.json" "127.0.0.1:$standby_port" "the login keeps the approved standby"
+check "$XDG_CONFIG_HOME/queqiao/approved_standbys_test.json" "$standby_pin" "with the approved certificate"
 
 # 2. A user added afterwards reaches the copy.
 printf '%s\n' "$bob" | "$bin/queqiao-server" add-user bob --data "$data" > "$out/add_bob.txt" 2>&1

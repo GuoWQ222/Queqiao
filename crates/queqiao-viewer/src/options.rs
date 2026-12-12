@@ -11,6 +11,10 @@ pub(crate) enum Then {
     Files,
     /// A command line on that PC.
     Terminal,
+    PortMapping,
+    Restart,
+    ShutDown,
+    Watch,
 }
 
 #[derive(Default, Clone)]
@@ -112,7 +116,7 @@ pub(crate) struct Options {
     pub(crate) help_code: Option<String>,
     /// A help invitation link (queqiao://help/<help ID>/<code>): the help form, filled in from it.
     pub(crate) invite: Option<String>,
-    /// --help-connect: the help form, filled in from the link, connects at once (the main window's Help page).
+    /// --help-connect: Connect was already pressed on the main window's Help page.
     pub(crate) help_go: bool,
     /// Tests: take this device (name or id) out of the account, then leave.
     pub(crate) remove_device: Option<String>,
@@ -227,11 +231,16 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Option<Options> {
                 options.then = Some(match args.next()?.as_str() {
                     "files" => Then::Files,
                     "terminal" => Then::Terminal,
+                    "restart" => Then::Restart,
+                    "shut-down" => Then::ShutDown,
+                    "port-mapping" => Then::PortMapping,
+                    "watch" => Then::Watch,
                     _ => return None,
                 })
             }
             "--help-connect" => {
-                options.invite = Some(args.next()?);
+                let submitted = queqiao_core::invitation::parse(&args.next()?);
+                (options.help_id, options.help_code) = submitted.unzip();
                 options.help_go = true;
             }
             _ => {
@@ -404,6 +413,28 @@ mod option_tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn viewing_opens_the_selected_device() {
+        let parsed = parse(args(&["--open", "pc-7", "--then", "watch"]).into_iter()).unwrap();
+        assert!(parsed.opened);
+        assert_eq!(parsed.device.as_deref(),Some("pc-7"));
+        assert_eq!(parsed.then,Some(super::Then::Watch));
+    }
+
+    #[test]
+    fn main_window_submits_once_but_an_external_invitation_needs_a_click() {
+        let link = "queqiao://help/123456789/abcd-efgh";
+        let submitted = parse(args(&["--help-connect", link]).into_iter()).unwrap();
+        assert!(submitted.help_go && submitted.may_ask());
+        assert!(submitted.invite.is_none());
+        assert_eq!(submitted.help_id.as_deref(), Some("123456789"));
+        assert_eq!(submitted.help_code.as_deref(), Some("ABCDEFGH"));
+
+        let review = invitation_options(&args(&[link]));
+        assert!(!review.help_go && review.help_id.is_none());
+        assert_eq!(review.invite.as_deref(), Some(link));
     }
 
     #[test]

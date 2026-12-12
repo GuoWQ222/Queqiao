@@ -1,11 +1,62 @@
 //! The core for C (iOS's Swift calls it through include/queqiao_mobile.h; HarmonyOS's NAPI module, mobile/harmony's
-//! cpp/, through the same header). Strings are UTF-8, NUL-terminated; buffers are the caller's. Every function takes
-//! the handle `qq_start` gave and checks it for null.
+//! cpp/, through the same header). Strings are UTF-8, NUL-terminated; buffers are the caller's. Session functions take
+//! the handle `qq_start` gave and check it for null.
 
 use std::ffi::{CStr, c_char};
 use std::time::Duration;
 
 use crate::Core;
+
+/// Parse a pasted invitation without a running core. Returns the number of
+/// ASCII bytes written ("id/code"), or zero for ordinary text or a short buffer.
+///
+/// # Safety
+/// `text` is a NUL-terminated UTF-8 string. `out` holds `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qq_parse_invitation(
+    text: *const c_char,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    if text.is_null() || out.is_null() {
+        return 0;
+    }
+    let Ok(text) = unsafe { CStr::from_ptr(text) }.to_str() else {
+        return 0;
+    };
+    let Some(pair) = crate::parse_invitation(text) else {
+        return 0;
+    };
+    if pair.len() >= capacity {
+        return 0;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(pair.as_ptr(), out, pair.len());
+        *out.add(pair.len()) = 0;
+    }
+    pair.len()
+}
+
+#[cfg(test)]
+#[test]
+fn mobile_invitation_only_fills_a_complete_pair() {
+    use std::ffi::CString;
+
+    let mut buf = [0u8; 32];
+    for message in [
+        queqiao_core::invitation::text("123456789", "K7Q2M9XD"),
+        "转发：帮助 ID：123 456 789 验证码：k7q2-m9xd".to_string(),
+        "Please help! queqiao://help/123456789/k7q2m9xd".to_string(),
+    ] {
+        let text = CString::new(message).unwrap();
+        let len = unsafe { qq_parse_invitation(text.as_ptr(), buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(&buf[..=len], b"123456789/K7Q2M9XD\0");
+        assert_eq!(unsafe { qq_parse_invitation(text.as_ptr(), buf.as_mut_ptr(), len) }, 0);
+    }
+    for text in [c"123456789", c"K7Q2-M9XD", c"not an invitation"] {
+        assert_eq!(unsafe { qq_parse_invitation(text.as_ptr(), buf.as_mut_ptr(), buf.len()) }, 0);
+    }
+}
 
 /// Starts the core: `folder` for this device's files (the app's own), `device_name` as the device list shows it.
 /// Free with `qq_stop`.
@@ -123,6 +174,17 @@ pub unsafe extern "C" fn qq_next_frame(
         }
     }
     frame.data.len() as isize
+}
+
+/// Reports a completed inter-frame and whether older decode work was delayed.
+///
+/// # Safety
+/// `core` is live for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qq_video_decoded(core: *mut Core, micros: u32, delayed: u32) {
+    if let Some(core) = unsafe { core.as_ref() } {
+        core.video_decoded(micros, delayed != 0);
+    }
 }
 
 /// The next Opus packet of the PC's sound (48 kHz) into `out`: as `qq_next_frame`; `time_48khz` if not null.

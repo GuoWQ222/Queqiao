@@ -13,16 +13,23 @@ use std::time::Duration;
 
 use queqiao_account::{Account, AccountEvent, Role as AccountRole};
 use queqiao_core::account::{NamedRelay, PathReport};
+use queqiao_core::relay_monitor::RelayMonitor;
 use queqiao_transport::{Error, IceServers, Signaling};
 
 /// The messages of an ICE restart a viewer receives.
-const RESTART_KINDS: [&str; 2] = ["restart-request", "restart-answer"];
+const RESTART_KINDS: [&str; 4] = [
+    "restart-request",
+    "restart-answer",
+    "relay-candidate",
+    "direct-candidate",
+];
 
 /// What the session thread asks of the list's thread.
 enum Request {
     Send(String, String),
     /// The relays, the one named first (the session's relay choice).
     IceServers(Option<String>, Sender<Result<IceServers, String>>),
+    Picture(IpAddr, u32, bool),
     Report(PathReport),
 }
 
@@ -34,6 +41,7 @@ pub(crate) struct LinkedSignal {
     online: Arc<AtomicBool>,
     local_ip: Arc<Mutex<IpAddr>>,
     relays: Arc<Mutex<Vec<NamedRelay>>>,
+    monitor: Arc<Mutex<RelayMonitor>>,
 }
 
 /// The list thread's end of one session's link.
@@ -45,6 +53,7 @@ pub(crate) struct SessionLink {
     online: Arc<AtomicBool>,
     local_ip: Arc<Mutex<IpAddr>>,
     relays: Arc<Mutex<Vec<NamedRelay>>>,
+    monitor: Arc<Mutex<RelayMonitor>>,
 }
 
 /// A link for the session `session` with the agent `agent`: the list's end and the session's.
@@ -54,6 +63,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
     let online = Arc::new(AtomicBool::new(true));
     let local_ip = Arc::new(Mutex::new(local_ip));
     let relays = Arc::new(Mutex::new(Vec::new()));
+    let monitor = Arc::new(Mutex::new(RelayMonitor::default()));
     (
         SessionLink {
             agent: agent.to_string(),
@@ -63,6 +73,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
             online: online.clone(),
             local_ip: local_ip.clone(),
             relays: relays.clone(),
+            monitor: monitor.clone(),
         },
         LinkedSignal {
             requests: request_sender,
@@ -71,6 +82,7 @@ pub(crate) fn pair(agent: &str, session: &str, local_ip: IpAddr) -> (SessionLink
             online,
             local_ip,
             relays,
+            monitor,
         },
     )
 }
@@ -86,6 +98,11 @@ impl SessionLink {
     pub(crate) fn serve(&self, account: &mut Account) {
         let mut signal = account.session(&self.agent, AccountRole::Agent, &self.session);
         self.online.store(signal.online(), Ordering::Relaxed);
+        if let Some(source) = signal.relay_monitor()
+            && let Ok(mut monitor) = self.monitor.lock()
+        {
+            monitor.follow(&source);
+        }
         for kind in RESTART_KINDS {
             while let Some(body) = signal.take(kind) {
                 let _ = self.inbox.send((kind.to_string(), body));
@@ -102,6 +119,9 @@ impl SessionLink {
                             .ice_servers(prefer.as_deref())
                             .map_err(|error| error.to_string()),
                     );
+                }
+                Request::Picture(ip, kbps, bad) => {
+                    signal.report_relay_quality(ip, kbps, bad);
                 }
                 Request::Report(report) => signal.report_path(&report),
             }
@@ -186,8 +206,18 @@ impl Signaling for LinkedSignal {
         self.online.load(Ordering::Relaxed)
     }
 
+    fn report_relay_quality(&mut self, relay: IpAddr, kbps: u32, impaired: bool) -> bool {
+        self.requests
+            .send(Request::Picture(relay, kbps, impaired))
+            .is_ok()
+    }
+
     fn report_path(&mut self, report: &PathReport) {
         let _ = self.requests.send(Request::Report(report.clone()));
+    }
+
+    fn relay_monitor(&self) -> Option<RelayMonitor> {
+        self.monitor.lock().ok().map(|m| m.clone())
     }
 
     fn relays(&mut self) -> Vec<NamedRelay> {
@@ -196,4 +226,32 @@ impl Signaling for LinkedSignal {
             .map(|relays| relays.clone())
             .unwrap_or_default()
     }
+}
+
+#[test]
+fn linked_sessions_share_readings_but_not_their_live_paths() {
+    let account = RelayMonitor::default();
+    let (first, left) = pair("one", "first", IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let (second, right) = pair("two", "second", IpAddr::V4(Ipv4Addr::LOCALHOST));
+    left.relay_monitor().unwrap().set_path(Some(String::new()));
+    first.monitor.lock().unwrap().follow(&account);
+    second.monitor.lock().unwrap().follow(&account);
+    let left = left.relay_monitor().unwrap();
+    let right = right.relay_monitor().unwrap();
+    right.set_path(Some("beijing".into()));
+    account.publish(
+        &[NamedRelay {
+            name: "beijing".into(),
+            address: "a".into(),
+            tcp: false,
+        }],
+        &[],
+        &[("a".into(), 24)],
+    );
+    assert_eq!(left.cached().0, Some(String::new()));
+    assert_eq!(right.cached().0.as_deref(), Some("beijing"));
+    assert_eq!(left.snapshot().1[0].load, Some(24));
+    assert_eq!(account.requested(), (true, false));
+    right.refresh();
+    assert_eq!(account.requested(), (true, true));
 }

@@ -45,7 +45,7 @@ const BN_CLICKED: u16 = 0;
 const PW_RENDERFULLCONTENT: u32 = 2;
 
 /// Command ids. IDOK and IDCANCEL are what Enter and Esc send.
-const ID_OK: u16 = 1;
+pub(crate) const ID_OK: u16 = 1;
 pub(crate) const ID_CANCEL: u16 = 2;
 const ID_LIST: u16 = 100;
 const ID_LOGOUT: u16 = 101;
@@ -68,6 +68,10 @@ pub(crate) enum Kind {
     Dialog,
     /// A dialog that stays on top and comes to the front (a question the person must see).
     Prompt,
+    /// Owned, borderless dialog drawn by the session viewer.
+    ScreenNotice,
+    /// A branded, topmost consent dialog with a custom caption.
+    Consent,
     /// No caption, always on top, never takes the keyboard, at the top centre of the screen.
     Banner,
 }
@@ -87,6 +91,16 @@ impl Form {
 
     /// A window whose drawing area is `width` x `height` at 96 DPI.
     pub(crate) fn create(title: &str, width: i32, height: i32, kind: Kind) -> Result<Form> {
+        Form::create_owned(title, width, height, kind, None)
+    }
+
+    pub(crate) fn create_owned(
+        title: &str,
+        width: i32,
+        height: i32,
+        kind: Kind,
+        owner: Option<HWND>,
+    ) -> Result<Form> {
         let instance = unsafe { GetModuleHandleW(None) }?;
         REGISTER.call_once(|| unsafe {
             let class = WNDCLASSEXW {
@@ -111,6 +125,11 @@ impl Form {
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                 WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
             ),
+            Kind::Consent => (
+                WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU,
+                WS_EX_CONTROLPARENT | WS_EX_TOPMOST,
+            ),
+            Kind::ScreenNotice => (WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU, WS_EX_CONTROLPARENT),
             Kind::Banner => (
                 WS_POPUP | WS_BORDER,
                 WS_EX_CONTROLPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -127,13 +146,13 @@ impl Form {
                 CW_USEDEFAULT,
                 width,
                 height,
-                None,
+                owner,
                 None,
                 Some(instance.into()),
                 None,
             )
         }?;
-        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let dpi = unsafe { GetDpiForWindow(owner.unwrap_or(hwnd)) }.max(96);
         let scale = f64::from(dpi) / 96.0;
         let mut frame = RECT {
             left: 0,
@@ -149,7 +168,7 @@ impl Form {
         };
         let _ = unsafe {
             GetMonitorInfoW(
-                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                MonitorFromWindow(owner.unwrap_or(hwnd), MONITOR_DEFAULTTONEAREST),
                 &mut monitor,
             )
         };
@@ -291,6 +310,16 @@ impl Form {
         unsafe { MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT) };
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            // A consent dialog must never accept a stray Return key, even
+            // after tabbing through the controls.
+            if self.kind == Kind::Consent
+                && message.message == WM_KEYDOWN
+                && matches!(message.wParam.0, 13 | 27)
+                && (message.hwnd == self.hwnd
+                    || unsafe { IsChild(self.hwnd, message.hwnd).as_bool() })
+            {
+                return Some(ID_CANCEL);
+            }
             // Tab, Enter and Esc for this form; everything else as usual.
             if unsafe { IsDialogMessageW(self.hwnd, &message) }.as_bool() {
                 continue;
@@ -619,6 +648,57 @@ impl PickList {
 /// What a closed PickList reports.
 pub const PICK_CLOSED: u16 = CLOSED;
 
+/// A single-line EDIT keeps only the first line of a paste. Read the entire
+/// invitation before that happens, leaving ordinary pastes to the control.
+pub(crate) fn enable_invitation_paste(id_field: HWND, code_field: HWND) -> Result<()> {
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+
+    // Both edits belong to the same form. Use the ID edit as the subclass
+    // identifier and the code edit as its data, whichever edit gets the paste.
+    for field in [id_field, code_field] {
+        unsafe {
+            SetWindowSubclass(
+                field,
+                Some(help_edit_proc),
+                id_field.0 as usize,
+                code_field.0 as usize,
+            )
+            .ok()?;
+        }
+    }
+    Ok(())
+}
+
+extern "system" fn help_edit_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id_field: usize,
+    code_field: usize,
+) -> LRESULT {
+    use windows::Win32::UI::Shell::DefSubclassProc;
+
+    if message == WM_PASTE
+        && let Some(text) = queqiao_input::clipboard_text(Some(hwnd))
+        && let Some((help_id, code)) = queqiao_core::invitation::parse(&text)
+    {
+        fill_help_fields(
+            HWND(id_field as *mut c_void),
+            HWND(code_field as *mut c_void),
+            &help_id,
+            &code,
+        );
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+pub(crate) fn fill_help_fields(id_field: HWND, code_field: HWND, help_id: &str, code: &str) {
+    set_text(id_field, help_id);
+    set_text(code_field, &queqiao_core::invitation::halved_code(code));
+}
+
 /// Asks for the help ID and code of someone to help (another account's device).
 pub struct HelpForm {
     form: Form,
@@ -627,11 +707,34 @@ pub struct HelpForm {
     status: HWND,
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "replaces the Windows clipboard"]
+fn paste_invitation_into_either_help_field_in_the_dialog() {
+    let chat = Form::create("Chat", 300, 200, Kind::Dialog).unwrap();
+    let mut dialog = HelpForm::new().unwrap();
+    let message = queqiao_core::invitation::text("123456789", "ABCD2345");
+    assert!(copy_text(chat.hwnd, &message));
+    for field in [dialog.help_id, dialog.code] {
+        dialog.fill("987654321", "OLDVALUE");
+        unsafe { SendMessageW(field, WM_PASTE, None, None) };
+        assert!(dialog.next(0).is_none());
+        assert_eq!(text_of(dialog.help_id), "123456789");
+        assert_eq!(text_of(dialog.code), "ABCD-2345");
+        dialog.press_connect();
+        assert!(matches!(
+            dialog.next(50),
+            Some(HelpAction::Submit { help_id, code })
+                if help_id == "123456789" && code == "ABCD2345"
+        ));
+    }
+}
+
 impl HelpForm {
     pub fn new() -> Result<HelpForm> {
         let form = Form::new(tr("Queqiao - help someone"), 380, 260)?;
         form.text(
-            tr("Ask the person you help for the help ID and code that Queqiao shows them (tray menu: Let someone help me...)."),
+            tr("Paste their invitation into either field. Check the ID and code, then select Connect."),
             [20, 14, 340, 44],
         )?;
         form.label(tr("Help ID"), [20, 64, 340, 18])?;
@@ -641,6 +744,7 @@ impl HelpForm {
             [20, 118, 340, 18],
         )?;
         let code = form.edit("", false, [20, 138, 340, 24])?;
+        enable_invitation_paste(help_id, code)?;
         let status = form.text("", [20, 170, 340, 36])?;
         form.button(tr("Connect"), ID_OK, true, [260, 214, 100, 30])?;
         form.show();
@@ -666,8 +770,7 @@ impl HelpForm {
 
     /// Fills the form (from an invitation), leaving Connect to the person.
     pub fn fill(&self, help_id: &str, code: &str) {
-        set_text(self.help_id, &queqiao_core::invitation::spaced_id(help_id));
-        set_text(self.code, &queqiao_core::invitation::halved_code(code));
+        fill_help_fields(self.help_id, self.code, help_id, code);
     }
 
     /// Presses Connect as a click would (tests).
@@ -939,6 +1042,26 @@ fn save_picture(hwnd: HWND, path: &Path, from_screen: bool) -> std::io::Result<(
             );
         } else {
             let _ = PrintWindow(hwnd, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT));
+            // On a private test desktop PrintWindow can succeed with an empty
+            // bitmap. Ask the dialog and its children to paint directly instead.
+            #[cfg(test)]
+            if !IsWindowVisible(hwnd).as_bool() {
+                use windows::Win32::Graphics::Gdi::{
+                    CreateRectRgn, GetWindowRgn, RGN_ERROR, SelectClipRgn,
+                };
+                crate::overlay::fill(memory, 0, 0, width, height, 0xFFFFFF);
+                let shape = CreateRectRgn(0, 0, width, height);
+                if GetWindowRgn(hwnd, shape) != RGN_ERROR {
+                    let _ = SelectClipRgn(memory, Some(shape));
+                }
+                let _ = DeleteObject(shape.into());
+                SendMessageW(
+                    hwnd,
+                    WM_PRINT,
+                    Some(WPARAM(memory.0 as usize)),
+                    Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN) as isize)),
+                );
+            }
         }
         SelectObject(memory, old);
         let mut info = BITMAPINFO {

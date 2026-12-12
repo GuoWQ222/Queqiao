@@ -21,9 +21,9 @@ pub struct MoveGate {
     on: bool,
     sent_at: Option<Instant>,
     /// The latest absolute position not sent yet.
-    waiting: Option<(u16, u16)>,
+    waiting: Option<Message>,
     /// Relative moves added up and not sent yet.
-    carry: (i32, i32),
+    carry: (i16, i16),
     /// Moves left out, a later one sent in their place (the report).
     pub left_out: u32,
 }
@@ -45,19 +45,42 @@ impl MoveGate {
             return vec![message];
         }
         match message {
-            Message::Input(InputEvent::MouseMove { x, y }) => {
-                if self.waiting.replace((x, y)).is_some() {
+            Message::Input(InputEvent::MouseMove { .. })
+            | Message::TrackInput {
+                event: InputEvent::MouseMove { .. },
+                ..
+            } => {
+                // A pending relative move must precede this absolute position.
+                if self.carry != (0, 0) {
+                    let sent = self.flush(now);
+                    self.waiting = Some(message);
+                    return sent;
+                }
+                if self.waiting.replace(message).is_some() {
                     self.left_out += 1;
                 }
                 self.due(now)
             }
             Message::Input(InputEvent::MouseDelta { dx, dy }) => {
-                if self.carry != (0, 0) {
-                    self.left_out += 1;
+                // Flush at a mode change or before adding a delta that would not
+                // fit in one event. No part of a drag may outlive its release.
+                if self.waiting.is_none()
+                    && let Some(sum) = self
+                        .carry
+                        .0
+                        .checked_add(dx)
+                        .zip(self.carry.1.checked_add(dy))
+                {
+                    if self.carry != (0, 0) {
+                        self.left_out += 1;
+                    }
+                    self.carry = sum;
+                    self.due(now)
+                } else {
+                    let sent = self.flush(now);
+                    self.carry = (dx, dy);
+                    sent
                 }
-                self.carry.0 += i32::from(dx);
-                self.carry.1 += i32::from(dy);
-                self.due(now)
             }
             other => {
                 let mut out = self.flush(now);
@@ -82,18 +105,10 @@ impl MoveGate {
     fn flush(&mut self, now: Instant) -> Vec<Message> {
         let mut out = Vec::new();
         if self.carry != (0, 0) {
-            // At most what one move holds; the rest goes with the next.
-            let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-            let (dx, dy) = (clamp(self.carry.0), clamp(self.carry.1));
-            self.carry.0 -= dx;
-            self.carry.1 -= dy;
-            out.push(Message::Input(InputEvent::MouseDelta {
-                dx: dx as i16,
-                dy: dy as i16,
-            }));
-        }
-        if let Some((x, y)) = self.waiting.take() {
-            out.push(Message::Input(InputEvent::MouseMove { x, y }));
+            let (dx, dy) = std::mem::take(&mut self.carry);
+            out.push(Message::Input(InputEvent::MouseDelta { dx, dy }));
+        } else if let Some(motion) = self.waiting.take() {
+            out.push(motion);
         }
         if !out.is_empty() {
             self.sent_at = Some(now);
@@ -157,6 +172,76 @@ mod tests {
             })
             .sum();
         assert!((240..=260).contains(&sent), "{sent}");
+    }
+
+    #[test]
+    fn cross_screen_drag_flushes_the_latest_destination_before_release() {
+        let start = Instant::now();
+        let mut gate = gate();
+        let track_move = Message::TrackInput {
+            track: 2,
+            event: InputEvent::MouseMove { x: 10, y: 12 },
+        };
+        let release = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down: false,
+        };
+        for (origin, destination, up) in [
+            (at(1), track_move.clone(), Message::Input(release)),
+            (
+                track_move,
+                at(2),
+                Message::TrackInput {
+                    track: 2,
+                    event: release,
+                },
+            ),
+        ] {
+            assert!(gate.send(origin, start + MOVE_GAP).len() <= 1);
+            assert!(gate.send(destination.clone(), start + MOVE_GAP).is_empty());
+            assert_eq!(gate.send(up.clone(), start + MOVE_GAP), [destination, up]);
+        }
+    }
+
+    #[test]
+    fn mixed_motion_precedes_release_in_arrival_order() {
+        let start = Instant::now();
+        let relative = Message::Input(InputEvent::MouseDelta { dx: 3, dy: -2 });
+        let up = Message::Input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down: false,
+        });
+        for pair in [[at(2), relative.clone()], [relative, at(2)]] {
+            let mut gate = gate();
+            assert_eq!(gate.send(at(1), start), [at(1)]);
+            let mut sent = Vec::new();
+            for message in &pair {
+                sent.extend(gate.send(message.clone(), start));
+            }
+            sent.extend(gate.send(up.clone(), start));
+            assert_eq!(sent, [pair[0].clone(), pair[1].clone(), up.clone()]);
+            assert!(gate.due(start + MOVE_GAP).is_empty());
+        }
+    }
+
+    #[test]
+    fn large_motion_finishes_before_release() {
+        let now = Instant::now();
+        let mut gate = gate();
+        let by = Message::Input(InputEvent::MouseDelta {
+            dx: 30_000,
+            dy: -30_000,
+        });
+        let up = Message::Input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            down: false,
+        });
+        gate.send(at(1), now);
+        let mut sent = gate.send(by.clone(), now);
+        sent.extend(gate.send(by.clone(), now));
+        sent.extend(gate.send(up.clone(), now));
+        assert_eq!(sent, [by.clone(), by, up]);
+        assert!(gate.due(now + MOVE_GAP).is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod forms;
 mod gl;
 mod overlay;
 mod present;
+pub use present::{PresentGeometry, PresenterTarget};
 mod status_icon;
 mod title_bar;
 mod window;

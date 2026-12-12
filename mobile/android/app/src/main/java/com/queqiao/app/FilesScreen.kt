@@ -383,6 +383,13 @@ private fun JobRow(engine: Engine, job: TransferJob) {
     }
 }
 
+/** The destination runs the space check. A download fails here, an upload on the PC. */
+internal fun storageFailureText(job: TransferJob): Int? = when {
+    !job.storageFull -> null
+    job.sending -> R.string.files_no_space_pc
+    else -> R.string.files_no_space_here
+}
+
 /** A job's line: its progress while it goes, else how it ended. */
 fun jobLine(context: Context, job: TransferJob): String {
     val sizes = if (job.bytes > 0) {
@@ -394,7 +401,10 @@ fun jobLine(context: Context, job: TransferJob): String {
     return when (job.state) {
         "done" -> listOf(context.getString(R.string.files_done), PhoneStorage.sizeText(job.bytes), files)
             .filter { it.isNotEmpty() }.joinToString(" · ")
-        "failed" -> context.getString(R.string.files_failed, job.reason)
+        "failed" -> {
+            val reason = storageFailureText(job)?.let { context.getString(it) } ?: job.reason
+            context.getString(R.string.files_failed, reason)
+        }
         "cancelled" -> context.getString(R.string.files_cancelled)
         "paused" -> listOf(context.getString(R.string.files_paused), sizes, files).filter { it.isNotEmpty() }.joinToString(" · ")
         "waiting" -> context.getString(R.string.files_waiting)

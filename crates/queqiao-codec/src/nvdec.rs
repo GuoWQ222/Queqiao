@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UNORM,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM,
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -237,7 +237,7 @@ fn check(result: sys::CUresult, what: &str) -> Result<()> {
 /// instead of 31.1-32.7 whichever GPU made the 4:2:0.
 const SHADER: &str = r#"
 Texture2D<float> planes : register(t0);
-cbuffer Info : register(b0) { uint height; uint chroma444; uint ten_bit; uint unused; };
+cbuffer Info : register(b0) { uint height; uint chroma444; uint ten_bit; uint hdr; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -273,6 +273,8 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     float l = (y * scale - 16.0 * step) / (219.0 * step);
     float cb = (u * scale - 128.0 * step) / (224.0 * step);
     float cr = (v * scale - 128.0 * step) / (224.0 * step);
+    if (hdr != 0)
+        return float4(saturate(l + 1.4746*cr), saturate(l - .164553*cb - .571353*cr), saturate(l + 1.8814*cb), 1);
     return float4(saturate(l + 1.5748 * cr), saturate(l - 0.1873 * cb - 0.4681 * cr), saturate(l + 1.8556 * cb), 1);
 }
 "#;
@@ -316,13 +318,22 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sequence {
+    coded: (u32, u32),
+    area: (i32, i32, i32, i32),
+    chroma: sys::cudaVideoChromaFormat_enum,
+    depth: u32,
+    surfaces: u32,
+    hdr: bool,
+}
+
 /// What the parser's callbacks share with the decoder (they run inside `cuvidParseVideoData`).
 struct Shared {
     api: *const Api,
     codec: Codec,
     decoder: sys::CUvideodecoder,
-    /// The stream as the decoder was made for it: (width, height, chroma 4:4:4, bit depth over 8, surfaces).
-    shape: Option<(u32, u32, bool, u32, u32)>,
+    shape: Option<Sequence>,
     /// Pictures to show, in order (NVDEC's surface indices).
     shown: VecDeque<i32>,
     error: Option<String>,
@@ -338,23 +349,44 @@ unsafe extern "C" fn on_sequence(user: *mut c_void, format: *mut sys::CUVIDEOFOR
     let chroma444 = format.chroma_format == sys::cudaVideoChromaFormat_444;
     let depth = u32::from(format.bit_depth_luma_minus8);
     let surfaces = u32::from(format.min_num_decode_surfaces).max(4) + 2;
-    let shape = (width, height, chroma444, depth, surfaces);
+    let shape = Sequence {
+        coded: (format.coded_width, format.coded_height),
+        area: (area.left, area.top, area.right, area.bottom),
+        chroma: format.chroma_format,
+        hdr: depth == 2
+            && format.video_signal_description.color_primaries == 9
+            && format.video_signal_description.transfer_characteristics == 16
+            && format.video_signal_description.matrix_coefficients == 9,
+        depth,
+        surfaces,
+    };
     if shared.shape == Some(shape) && !shared.decoder.is_null() {
         return surfaces as i32;
     }
     if !shared.decoder.is_null() {
         unsafe { (api.destroy_decoder)(shared.decoder) };
         shared.decoder = null_mut();
+        shared.shown.clear();
     }
     let mut create: sys::CUVIDDECODECREATEINFO = unsafe { zeroed() };
     create.CodecType = format.codec;
     create.ChromaFormat = format.chroma_format;
-    create.OutputFormat = match (chroma444, depth > 0) {
-        (false, false) => sys::cudaVideoSurfaceFormat_NV12,
-        (false, true) => sys::cudaVideoSurfaceFormat_P016,
-        (true, false) => sys::cudaVideoSurfaceFormat_YUV444,
-        (true, true) => sys::cudaVideoSurfaceFormat_YUV444_16Bit,
-    };
+    create.OutputFormat = output_format(chroma444, depth > 0);
+    let mut caps = decoder_caps(format.codec, format.chroma_format, depth);
+    let result = unsafe { (api.caps)(&mut caps) };
+    if result != sys::CUDA_SUCCESS
+        || !supports_output(&caps, create.OutputFormat)
+        || !fits_dimensions(&caps, format.coded_width, format.coded_height)
+    {
+        shared.error = Some(format!(
+            "NVDEC refused {}x{} {}-bit (capability query {result}, supported {}, output mask {:#x}, dimensions {}x{} to {}x{}, maximum {} macroblocks)",
+            format.coded_width,
+            format.coded_height,
+            8 + depth, caps.bIsSupported, caps.nOutputFormatMask, caps.nMinWidth, caps.nMinHeight,
+            caps.nMaxWidth, caps.nMaxHeight, caps.nMaxMBCount
+        ));
+        return 0;
+    }
     create.bitDepthMinus8 = depth;
     create.DeinterlaceMode = sys::cudaVideoDeinterlaceMode_Weave;
     create.ulWidth = format.coded_width;
@@ -411,7 +443,7 @@ unsafe extern "C" fn on_display(user: *mut c_void, info: *mut sys::CUVIDPARSERDI
 
 /// The textures of one stream shape: NVDEC's planes (one channel, the copy target) and the BGRA ring.
 struct Surfaces {
-    shape: (u32, u32, bool, u32),
+    shape: (u32, u32, bool, u32, bool),
     planes: ID3D11Texture2D,
     planes_view: ID3D11ShaderResourceView,
     resource: sys::CUgraphicsResource,
@@ -529,14 +561,18 @@ impl NvdecDecoder {
     /// What the stream turned out to be ("H.265 4:4:4 10-bit"), once its headers were read.
     pub(crate) fn stream(&self) -> String {
         match self.shared.shape {
-            Some((_, _, chroma444, depth, _)) => format!(
+            Some(shape) => format!(
                 "{} {}{}",
                 match self.shared.codec {
                     Codec::H264 => "H.264",
                     Codec::H265 => "H.265",
                 },
-                if chroma444 { "4:4:4" } else { "4:2:0" },
-                if depth > 0 { " 10-bit" } else { "" }
+                if shape.chroma == sys::cudaVideoChromaFormat_444 {
+                    "4:4:4"
+                } else {
+                    "4:2:0"
+                },
+                if shape.depth > 0 { " 10-bit" } else { "" }
             ),
             None => String::new(),
         }
@@ -567,13 +603,11 @@ impl NvdecDecoder {
         packet.payload_size = data.len() as _;
         packet.payload = data.as_ptr();
         packet.timestamp = time;
-        check(
-            unsafe { (self.api.parse)(self.parser, &mut packet) },
-            "parse",
-        )?;
+        let parsed = unsafe { (self.api.parse)(self.parser, &mut packet) };
         if let Some(error) = self.shared.error.take() {
             return Err(Error::new(E_FAIL, error));
         }
+        check(parsed, "parse")?;
         while let Some(index) = self.shared.shown.pop_front() {
             out.push(self.show(index, time)?);
         }
@@ -582,11 +616,15 @@ impl NvdecDecoder {
 
     /// NVDEC's surface `index` into the next BGRA ring texture.
     fn show(&mut self, index: i32, time: i64) -> Result<DecodedFrame> {
-        let (width, height, chroma444, depth, _) = self
+        let sequence = self
             .shared
             .shape
             .ok_or_else(|| Error::new(E_FAIL, "NVDEC: a picture before the sequence"))?;
-        self.prepare((width, height, chroma444, depth))?;
+        let (left, top, right, bottom) = sequence.area;
+        let (width, height) = ((right - left).max(0) as u32, (bottom - top).max(0) as u32);
+        let chroma444 = sequence.chroma == sys::cudaVideoChromaFormat_444;
+        let depth = sequence.depth;
+        self.prepare((width, height, chroma444, depth, sequence.hdr))?;
         let mut frame: u64 = 0;
         let mut pitch: u32 = 0;
         let mut process: sys::CUVIDPROCPARAMS = unsafe { zeroed() };
@@ -610,14 +648,14 @@ impl NvdecDecoder {
     }
 
     /// The textures for this shape (made again when it changes).
-    fn prepare(&mut self, shape: (u32, u32, bool, u32)) -> Result<()> {
+    fn prepare(&mut self, shape: (u32, u32, bool, u32, bool)) -> Result<()> {
         if self.surfaces.as_ref().is_some_and(|s| s.shape == shape) {
             return Ok(());
         }
         if let Some(old) = self.surfaces.take() {
             unsafe { (self.api.unregister)(old.resource) };
         }
-        let (width, height, chroma444, depth) = shape;
+        let (width, height, chroma444, depth, hdr) = shape;
         let rows = if chroma444 {
             height * 3
         } else {
@@ -668,7 +706,11 @@ impl NvdecDecoder {
         let mut ring = Vec::new();
         for _ in 0..RING {
             let bgra = texture(
-                DXGI_FORMAT_B8G8R8A8_UNORM,
+                if hdr {
+                    DXGI_FORMAT_R10G10B10A2_UNORM
+                } else {
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                },
                 height,
                 (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             )?;
@@ -765,7 +807,7 @@ impl NvdecDecoder {
             .ok_or_else(|| Error::new(E_FAIL, "NVDEC: no textures"))?;
         let (texture, target) = surfaces.ring[surfaces.next].clone();
         surfaces.next = (surfaces.next + 1) % surfaces.ring.len();
-        let info: [u32; 4] = [height, u32::from(chroma444), u32::from(ten_bit), 0];
+        let info: [u32; 4] = [height, u32::from(chroma444), u32::from(ten_bit), u32::from(surfaces.shape.4)];
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -803,6 +845,38 @@ impl NvdecDecoder {
     }
 }
 
+fn output_format(chroma444: bool, ten_bit: bool) -> sys::cudaVideoSurfaceFormat_enum {
+    match (chroma444, ten_bit) {
+        (false, false) => sys::cudaVideoSurfaceFormat_NV12,
+        (false, true) => sys::cudaVideoSurfaceFormat_P016,
+        (true, false) => sys::cudaVideoSurfaceFormat_YUV444,
+        (true, true) => sys::cudaVideoSurfaceFormat_YUV444_16Bit,
+    }
+}
+
+fn decoder_caps(
+    codec: sys::cudaVideoCodec_enum,
+    chroma: sys::cudaVideoChromaFormat_enum,
+    depth: u32,
+) -> sys::CUVIDDECODECAPS {
+    let mut caps: sys::CUVIDDECODECAPS = unsafe { zeroed() };
+    caps.eCodecType = codec;
+    caps.eChromaFormat = chroma;
+    caps.nBitDepthMinus8 = depth;
+    caps
+}
+
+fn supports_output(caps: &sys::CUVIDDECODECAPS, output: sys::cudaVideoSurfaceFormat_enum) -> bool {
+    caps.bIsSupported != 0 && caps.nOutputFormatMask & (1u16 << output) != 0
+}
+
+fn fits_dimensions(caps: &sys::CUVIDDECODECAPS, width: u32, height: u32) -> bool {
+    (u32::from(caps.nMinWidth)..=caps.nMaxWidth).contains(&width)
+        && (u32::from(caps.nMinHeight)..=caps.nMaxHeight).contains(&height)
+        && u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16))
+            <= u64::from(caps.nMaxMBCount)
+}
+
 /// What H.265 NVIDIA's decoder takes on this GPU (`protocol::hevc` bits; 0 without NVIDIA graphics).
 pub(crate) fn hevc_caps(device: &ID3D11Device) -> u8 {
     let Ok(api) = Api::load() else {
@@ -825,15 +899,19 @@ pub(crate) fn hevc_caps(device: &ID3D11Device) -> u8 {
         )?;
         let mut caps = 0;
         for (chroma444, ten_bit) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut query: sys::CUVIDDECODECAPS = unsafe { zeroed() };
-            query.eCodecType = sys::cudaVideoCodec_HEVC;
-            query.eChromaFormat = if chroma444 {
+            let chroma = if chroma444 {
                 sys::cudaVideoChromaFormat_444
             } else {
                 sys::cudaVideoChromaFormat_420
             };
-            query.nBitDepthMinus8 = if ten_bit { 2 } else { 0 };
-            if unsafe { (api.caps)(&mut query) } == sys::CUDA_SUCCESS && query.bIsSupported != 0 {
+            let mut query = decoder_caps(
+                sys::cudaVideoCodec_HEVC,
+                chroma,
+                if ten_bit { 2 } else { 0 },
+            );
+            if unsafe { (api.caps)(&mut query) } == sys::CUDA_SUCCESS
+                && supports_output(&query, output_format(chroma444, ten_bit))
+            {
                 caps |= queqiao_core::protocol::hevc::bit(chroma444, ten_bit);
             }
         }
@@ -872,3 +950,29 @@ impl Drop for NvdecDecoder {
 
 // The raw pointers are only used from the thread that owns the decoder.
 unsafe impl Send for NvdecDecoder {}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn profile_needs_its_output_surface_and_the_stream_must_fit() {
+        let mut caps = decoder_caps(sys::cudaVideoCodec_HEVC, sys::cudaVideoChromaFormat_420, 0);
+        caps.bIsSupported = 1;
+        caps.nOutputFormatMask = 1 << sys::cudaVideoSurfaceFormat_NV12;
+        assert!(supports_output(&caps, output_format(false, false)));
+        assert!(!supports_output(&caps, output_format(false, true)));
+        caps.bIsSupported = 0;
+        assert!(!supports_output(&caps, output_format(false, false)));
+
+        caps.nMinWidth = 48;
+        caps.nMinHeight = 16;
+        caps.nMaxWidth = 4096;
+        caps.nMaxHeight = 2160;
+        caps.nMaxMBCount = 240 * 135;
+        assert!(fits_dimensions(&caps, 3840, 2160));
+        assert!(!fits_dimensions(&caps, 3841, 2160));
+        assert!(!fits_dimensions(&caps, 1920, 2161));
+        assert!(!fits_dimensions(&caps, 47, 16));
+    }
+}

@@ -170,16 +170,26 @@ VideoDecoder::VideoDecoder(QqCore *core, OHNativeWindow *window, EventSink sink)
     : core_(core), window_(window), sink_(std::move(sink))
 {
     lastOutputAt_ = NowMs();
+    renderer_ = std::thread([this] { RenderLoop(); });
     feeder_ = std::thread([this] { FeedLoop(); });
+}
+
+void VideoDecoder::Stop()
+{
+    {
+        // Synchronize with the renderer entering its condition-variable wait.
+        std::lock_guard<std::mutex> guard(lock_);
+        running_ = false;
+    }
+    inputReady_.notify_all();
+    outputReady_.notify_all();
 }
 
 VideoDecoder::~VideoDecoder()
 {
-    running_ = false;
-    inputReady_.notify_all();
-    if (feeder_.joinable()) {
-        feeder_.join();
-    }
+    Stop();
+    feeder_.join();
+    renderer_.join();
     Release();
 }
 
@@ -219,6 +229,39 @@ void VideoDecoder::FeedLoop()
             AskKeyframe();
         }
         CheckStall();
+    }
+}
+
+void VideoDecoder::RenderLoop()
+{
+    while (running_) {
+        {
+            std::unique_lock<std::mutex> guard(lock_);
+            outputReady_.wait(guard, [&] { return !running_ || !outputs_.empty(); });
+        }
+        std::lock_guard<std::mutex> operation(rendering_);
+        std::deque<uint32_t> ready;
+        OH_AVCodec *codec = nullptr;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            if (!running_) {
+                return;
+            }
+            codec = active_;
+            ready.swap(outputs_);
+        }
+        if (codec == nullptr || ready.empty()) {
+            continue;
+        }
+        while (ready.size() > 1) {
+            OH_VideoDecoder_FreeOutputBuffer(codec, ready.front());
+            ready.pop_front();
+        }
+        if (OH_VideoDecoder_RenderOutputBuffer(codec, ready.front()) == AV_ERR_OK) {
+            shown_++;
+        } else {
+            OH_VideoDecoder_FreeOutputBuffer(codec, ready.front());
+        }
     }
 }
 
@@ -358,15 +401,16 @@ OH_AVCodec *VideoDecoder::Open(const std::string &name, uint32_t codec, const St
         }
         ok = OH_VideoDecoder_Start(made) == AV_ERR_OK;
         if (!ok) {
-            std::lock_guard<std::mutex> guard(lock_);
-            active_ = nullptr;
-            inputs_.clear();
+            Release();
+            made = nullptr;
         }
     }
     if (!ok) {
         QLOGW("decoder %{public}s did not start (low latency %{public}d)", name.c_str(), lowLatency ? 1 : 0);
-        OH_VideoDecoder_Stop(made);
-        OH_VideoDecoder_Destroy(made);
+        if (made != nullptr) {
+            OH_VideoDecoder_Stop(made);
+            OH_VideoDecoder_Destroy(made);
+        }
         return nullptr;
     }
     return made;
@@ -380,6 +424,12 @@ void VideoDecoder::Release()
         old = active_;
         active_ = nullptr;
         inputs_.clear();
+        outputs_.clear();
+    }
+    {
+        // Take the gate after removing this decoder from the shared state.
+        // Existing native calls finish, and no new output call can acquire it.
+        std::lock_guard<std::mutex> operation(rendering_);
     }
     inputReady_.notify_all();
     if (old != nullptr) {
@@ -549,7 +599,7 @@ void VideoDecoder::OnStreamChanged(OH_AVCodec *codec, OH_AVFormat *format)
         OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &width);
         OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &height);
     }
-    if (width > 0 && height > 0) {
+    if (running_ && width > 0 && height > 0) {
         sink_("{\"video_size\":{\"width\":" + std::to_string(width) + ",\"height\":" + std::to_string(height) + "}}");
     }
 }
@@ -578,11 +628,9 @@ void VideoDecoder::OnNewOutput(OH_AVCodec *codec, uint32_t index, OH_AVBuffer *b
         if (buffer != nullptr && OH_AVBuffer_GetBufferAttr(buffer, &attr) == AV_ERR_OK) {
             pts = attr.pts;
         }
-        // Shown as soon as it is decoded: the picture is never held back.
-        if (OH_VideoDecoder_RenderOutputBuffer(codec, index) != AV_ERR_OK) {
-            OH_VideoDecoder_FreeOutputBuffer(codec, index);
-        }
+        outputs_.push_back(index);
     }
+    outputReady_.notify_one();
     if (pts >= 0) {
         std::lock_guard<std::mutex> times(timesLock_);
         auto found = queuedAt_.find(pts);
@@ -594,7 +642,6 @@ void VideoDecoder::OnNewOutput(OH_AVCodec *codec, uint32_t index, OH_AVBuffer *b
             decodeMs_ = before == 0.0 ? ms : before + (ms - before) / 16;
         }
     }
-    shown_++;
     fedSinceOutput_ = 0;
     lastOutputAt_ = NowMs();
 }

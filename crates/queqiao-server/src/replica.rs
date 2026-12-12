@@ -398,6 +398,86 @@ mod tests {
     }
 
     #[test]
+    fn standby_access_and_fallbacks_follow_the_current_administrative_grant() {
+        let (dir_a, primary) = temp("approval_source");
+        let (dir_b, mut standby) = temp("approval_copy");
+        let name = "standby1";
+        let address = "127.0.0.1:47101";
+        let pin = "ab".repeat(32);
+        let key = primary.add_relay(name).unwrap();
+        primary
+            .db
+            .execute(
+                "UPDATE relays SET accounts=?1, pin=?2 WHERE name=?3",
+                rusqlite::params![address, pin, name],
+            )
+            .unwrap();
+        assert!(
+            primary
+                .standby_grant(name, &key, address, &pin)
+                .unwrap()
+                .is_none()
+        );
+        assert!(primary.standbys().unwrap().is_empty());
+        assert!(primary.approve_standby("missing", address, &pin).is_err());
+        assert!(primary.approve_standby(name, "0.0.0.0:0", &pin).is_err());
+        assert!(primary.approve_standby(name, address, "short").is_err());
+        primary.approve_standby(name, address, &pin).unwrap();
+        let grant = primary
+            .standby_grant(name, &key, address, &pin)
+            .unwrap()
+            .unwrap();
+        assert!(
+            primary
+                .standby_grant(name, &[0u8; 32], address, &pin)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            primary
+                .standby_grant(name, &key, "127.0.0.1:1234", &pin)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            primary
+                .standby_grant(name, &key, address, &"cd".repeat(32))
+                .unwrap()
+                .is_none()
+        );
+        catch_up(&primary, &mut standby);
+        assert!(standby.standby_grant_current(name, &grant).unwrap());
+        assert_eq!(
+            standby.standbys().unwrap(),
+            vec![(address.into(), pin.clone())]
+        );
+        primary.revoke_standby(name).unwrap();
+        assert!(!primary.standby_grant_current(name, &grant).unwrap());
+        primary.approve_standby(name, address, &pin).unwrap();
+        assert!(!primary.standby_grant_current(name, &grant).unwrap());
+        let next = primary
+            .standby_grant(name, &key, address, &pin)
+            .unwrap()
+            .unwrap();
+        let new_key = primary.add_relay(name).unwrap();
+        assert!(!primary.standby_grant_current(name, &next).unwrap());
+        assert!(
+            primary
+                .standby_grant(name, &new_key, address, &pin)
+                .unwrap()
+                .is_none()
+        );
+        catch_up(&primary, &mut standby);
+        assert!(standby.standbys().unwrap().is_empty());
+        primary.approve_standby(name, address, &pin).unwrap();
+        primary.remove_relay(name).unwrap();
+        assert!(primary.standbys().unwrap().is_empty());
+        drop((primary, standby));
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
     fn a_standby_gets_a_full_copy_then_every_change_and_ends_up_the_same() {
         let (dir_a, primary) = temp("primary");
         let (dir_b, mut standby) = temp("standby");

@@ -1,15 +1,8 @@
-//! Networks with several lines to the internet (the user, 2026-12-04, after a report: a PC's router put each new socket
-//! on one of its lines at random, China Unicom, China Mobile or a third, each socket keeping its line and address toward
-//! every server; the sessions whose main socket fell on the Mobile line never found a direct path to one viewer, those
-//! on Unicom always did within a second). Besides the main socket, a session on such a network opens a few more on the
-//! same address (`PROBES`), learns each one's public address from the STUN servers as for an uplink, and keeps one
-//! socket for each other line it found (`MAX_LINES` at most): each is offered with its candidates and its NAT, so ICE
-//! and punching try every line and the path goes over whichever works.
-//!
-//! A line is told apart by the /16 of its public address (a carrier's NAT pool spans a few /24s of one /16; another
-//! carrier's addresses are elsewhere). Whether a network has several lines is kept per address of this PC: one that
-//! showed a single line is not probed again for `SINGLE_FOR`; one that showed several is probed at every gathering.
+//! Extra sockets for networks with several public mappings. Select using every
+//! address observed on each socket. Two exits can be in the same /16, and the
+//! last STUN response need not represent the route to the peer.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -17,8 +10,6 @@ use std::time::{Duration, Instant};
 /// Sockets opened to find the other lines: with lines taken at random (4, 3 and 1 of 8 sockets in the report), four
 /// find a second line almost always.
 pub(crate) const PROBES: usize = 4;
-/// Other lines kept at most besides the main socket's.
-pub(crate) const MAX_LINES: usize = 2;
 /// A network that showed one line is probed again after this long.
 const SINGLE_FOR: Duration = Duration::from_secs(30 * 60);
 
@@ -42,30 +33,34 @@ pub(crate) fn learned(local: Ipv4Addr, several: bool) {
     }
 }
 
-/// The line a public address is on: its /16 (IPv4 only).
-pub(crate) fn line(public: SocketAddr) -> Option<[u8; 2]> {
-    match public.ip() {
-        IpAddr::V4(ip) => {
-            let [a, b, _, _] = ip.octets();
-            Some([a, b])
-        }
-        IpAddr::V6(_) => None,
-    }
-}
-
-/// Of the probes' public addresses (in order, `None` where no server answered), the indexes of those to keep: each on a
-/// line not seen yet (the main socket's is `main`), `MAX_LINES` at most.
-pub(crate) fn keep(main: SocketAddr, probes: &[Option<SocketAddr>]) -> Vec<usize> {
-    let mut seen: Vec<[u8; 2]> = line(main).into_iter().collect();
+/// Prefer sockets contributing the most unseen IPs. On a multi-exit NAT keep
+/// alternate port mappings too, even if the same addresses appeared before.
+/// Do not multiply candidate pairs for ordinary single-address home NATs.
+pub(crate) fn keep(main: &[SocketAddr], probes: &[Vec<SocketAddr>]) -> Vec<usize> {
+    let mut endpoints: HashSet<_> = main.iter().copied().collect();
+    let mut seen: HashSet<IpAddr> = main.iter().map(SocketAddr::ip).collect();
     let mut kept = Vec::new();
-    for (index, public) in probes.iter().enumerate() {
-        let Some(line) = public.and_then(line) else {
-            continue;
+    loop {
+        let best = probes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, group)| {
+                let new: HashSet<_> = group
+                    .iter()
+                    .filter(|a| !seen.contains(&a.ip()))
+                    .map(SocketAddr::ip)
+                    .collect();
+                let adds_port = group.iter().any(|a| !endpoints.contains(a));
+                (adds_port && (!new.is_empty() || seen.len() > 1))
+                    .then_some((new.len(), std::cmp::Reverse(i)))
+            })
+            .max();
+        let Some((_, std::cmp::Reverse(i))) = best else {
+            break;
         };
-        if kept.len() < MAX_LINES && !seen.contains(&line) {
-            seen.push(line);
-            kept.push(index);
-        }
+        seen.extend(probes[i].iter().map(SocketAddr::ip));
+        endpoints.extend(probes[i].iter().copied());
+        kept.push(i);
     }
     kept
 }
@@ -74,28 +69,19 @@ pub(crate) fn keep(main: SocketAddr, probes: &[Option<SocketAddr>]) -> Vec<usize
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> Option<SocketAddr> {
-        Some(text.parse().unwrap())
-    }
-
     #[test]
-    fn one_socket_for_each_other_line() {
-        let main: SocketAddr = "203.0.113.7:4000".parse().unwrap();
-        // The report's pattern: lines at random, several sockets on each.
+    fn complete_sets_not_last_prefix() {
+        let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+        let main = [at("203.0.113.7:4000")];
         let probes = [
-            at("203.0.114.9:4001"),
-            at("198.51.100.4:4002"),
-            None,
-            at("198.51.7.4:4003"),
-            at("192.0.2.1:4004"),
+            vec![at("203.0.113.7:4001")],
+            vec![at("203.0.113.9:4002"), at("203.0.113.7:4002")],
+            vec![],
+            vec![at("192.0.2.1:4003"), at("198.51.100.1:4003")],
         ];
-        // 203.0.114.9 is the main socket's /16; 198.51.100.4 a second line; 198.51.7.4 the same; 192.0.2.1 a third.
-        assert_eq!(keep(main, &probes), vec![1, 4]);
-        // One line only: none kept.
-        assert_eq!(
-            keep(main, &[at("203.0.1.1:1"), at("203.0.2.2:2")]),
-            Vec::<usize>::new()
-        );
+        assert_eq!(keep(&main, &probes), vec![3, 1, 0]);
+        assert!(keep(&main, &probes[..1]).is_empty());
+        assert_eq!(keep(&[], &probes[..1]), vec![0]);
     }
 
     #[test]

@@ -118,11 +118,17 @@ class Renderer(private val texture: SurfaceTexture, private val onBroken: () -> 
         runAndWait(WAIT_MS) { draw() }
     }
 
-    fun stop() {
-        if (stopped) return
+    fun stop(afterTeardown: () -> Unit) {
         stopped = true
-        runAndWait(WAIT_MS) { tearDown() }
-        thread.quitSafely()
+        val posted = handler.post {
+            try {
+                tearDown()
+            } finally {
+                thread.quitSafely()
+                afterTeardown()
+            }
+        }
+        if (!posted) afterTeardown()
     }
 
     private fun requestDraw() {

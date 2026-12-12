@@ -94,11 +94,11 @@ try {
         if (-not $ok) { $failed += $page }
     }
     # The Settings page's test: its controls answer clicks where they are drawn; a click on a switch reached the
-    # agent; choosing English drew the windows in it (unless QUEQIAO_LANG holds Chinese, which wins).
+    # agent; a saved English choice wins even when this test process starts with QUEQIAO_LANG=zh.
     $text = if (Test-Path -LiteralPath $report) { @(Get-Content -LiteralPath $report -Encoding UTF8) } else { @() }
     $text | Where-Object { $_ -match '^settings test|set: ask before' }
     $wanted = @('^settings test: \d+ controls answer clicks where they are drawn: yes$', '^settings test: clicked the switch of asking before each session twice: true$', '^the person at this PC set: ask before each session: true$', '^the person at this PC set: ask before each session: false$')
-    if ($Lang -ne 'zh') { $wanted += "^settings test: display language \w+ -> English after choosing English, the main window's title: Queqiao$" }
+    $wanted += "^settings test: display language \w+ -> English after choosing English, the main window's title: Queqiao$"
     foreach ($pattern in $wanted) {
         if (-not ($text | Where-Object { $_ -match $pattern })) { $failed += "settings ($pattern)" }
     }

@@ -128,14 +128,18 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
         (None, None) => unreachable!("direct() checked it"),
     }
     .map_err(|e| e.to_string())?;
-    signal.hello("viewer").map_err(|e| e.to_string())?;
+    let hello = signal.hello("viewer").map_err(|e| e.to_string())?;
     let agent = signal.peer_address().map_err(|e| e.to_string())?;
     session(
         options,
         &device,
         &context,
         &mut signal,
-        &agent.to_string(),
+        RemoteDesktop {
+            name: &agent.to_string(),
+            opening: None,
+            mac_keyboard: hello.mac_keyboard,
+        },
         Addresses::All,
         lines,
     )
@@ -221,7 +225,7 @@ pub(crate) fn create_device_on(
     }
 }
 
-fn adapter_name(device: &ID3D11Device) -> String {
+pub(crate) fn adapter_name(device: &ID3D11Device) -> String {
     device
         .cast::<IDXGIDevice>()
         .and_then(|d| unsafe { d.GetAdapter() })

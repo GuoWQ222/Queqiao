@@ -876,8 +876,31 @@ impl Outbox {
 
 /// Files coming at once, at most (each holds an open part file).
 const MAX_INCOMING: usize = 16;
-/// Disk space a received file must leave free.
-const DISK_RESERVE: u64 = 1 << 30;
+/// Android only accepts files the user explicitly fetched. Leave room for the
+/// system without applying the desktop's 1 GiB floor to small tablet downloads.
+const ANDROID_RESERVE: u64 = 64 << 20;
+const DISK_RESERVE: u64 = if cfg!(target_os = "android") {
+    ANDROID_RESERVE
+} else {
+    1 << 30
+};
+
+/// Sent to the sender too. Do not disclose the receiving device's available space.
+pub const INSUFFICIENT_SPACE: &str = "not enough storage space on the receiving device";
+
+fn storage_error(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => INSUFFICIENT_SPACE.into(),
+        _ => error.to_string(),
+    }
+}
+
+fn fits_on_disk(free: u64, reserve: u64, arriving: u64, size: u64) -> bool {
+    free.checked_sub(reserve)
+        .and_then(|left| left.checked_sub(arriving))
+        .is_some_and(|left| size <= left)
+}
+
 /// Notes kept about files announced by the other side (Batch, From, Into) at most.
 const MAX_NOTES: usize = 10_000;
 
@@ -968,7 +991,18 @@ fn free_space(folder: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(name.as_ptr(), &mut stats) } != 0 {
         return None;
     }
-    Some(stats.f_bavail as u64 * stats.f_frsize as u64)
+    available_bytes(stats.f_bavail as u64, stats.f_frsize as u64, stats.f_bsize as u64)
+}
+
+// Some storage providers leave the fragment size unset. A missing unit
+// differs from zero available blocks, which must still refuse the transfer.
+#[cfg(any(unix, test))]
+fn available_bytes(blocks: u64, fragment: u64, block: u64) -> Option<u64> {
+    let unit = if fragment == 0 { block } else { fragment };
+    if unit == 0 && blocks != 0 {
+        return None;
+    }
+    blocks.checked_mul(unit)
 }
 
 struct Incoming {
@@ -1055,9 +1089,11 @@ impl Inbox {
                 };
                 let fits = offset == incoming.received
                     && incoming.received + data.len() as u64 <= incoming.size;
-                let written = fits && incoming.file.write_all(&data).is_ok();
-                if !written {
-                    return self.fail(id, "a chunk did not fit the file (or could not be written)");
+                if !fits {
+                    return self.fail(id, "a chunk did not fit the file");
+                }
+                if let Err(error) = incoming.file.write_all(&data) {
+                    return self.fail(id, &storage_error(error));
                 }
                 incoming.hasher.update(&data);
                 incoming.received += data.len() as u64;
@@ -1101,16 +1137,14 @@ impl Inbox {
                     }
                     Err(error) => {
                         let _ = std::fs::remove_file(&incoming.part);
+                        let reason = storage_error(error);
                         self.outcomes.push(Outcome::Failed {
                             id,
                             sending: false,
                             name: incoming.name,
-                            reason: error.to_string(),
+                            reason: reason.clone(),
                         });
-                        vec![FileMessage::Abort {
-                            id,
-                            reason: format!("saving failed: {error}"),
-                        }]
+                        vec![FileMessage::Abort { id, reason }]
                     }
                 }
             }
@@ -1193,7 +1227,7 @@ impl Inbox {
         }
         let base = base?;
         if base == self.folder {
-            std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&base).map_err(storage_error)?;
         } else if !base.is_dir() {
             return Err(format!("{}: the folder is not there", base.display()));
         }
@@ -1203,11 +1237,11 @@ impl Inbox {
             .files
             .values()
             .map(|file| file.size.saturating_sub(file.received))
-            .sum();
+            .fold(0, u64::saturating_add);
         if let Some(free) = free_space(&base)
-            && size.saturating_add(arriving).saturating_add(DISK_RESERVE) > free
+            && !fits_on_disk(free, DISK_RESERVE, arriving, size)
         {
-            return Err("there is not enough free disk space on that PC".into());
+            return Err(INSUFFICIENT_SPACE.into());
         }
         // A name may be a path inside a sent folder: each part made safe, never leaving the folder.
         let target = base.join(safe_relative_path(name));
@@ -1215,13 +1249,13 @@ impl Inbox {
             return Err("a name that leaves the folder".into());
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(storage_error)?;
         }
         let part = unique(&target.with_file_name(format!(
             "{}.queqiao-part",
             target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
         )));
-        let file = File::create(&part).map_err(|e| e.to_string())?;
+        let file = File::create(&part).map_err(storage_error)?;
         self.files.insert(
             id,
             Incoming {
@@ -1413,6 +1447,8 @@ impl Job {
 
 struct JobEntry {
     job: Job,
+    /// An automatic clipboard upload, as opposed to an explicit transfer.
+    clipboard: bool,
     /// Its files (this side's numbers when sending, the other side's when receiving).
     ids: HashSet<u32>,
     failed: u32,
@@ -1455,6 +1491,7 @@ pub struct Transfers {
     arrival_course: Course,
     open: bool,
     last_batch: u32,
+    share_clipboard: bool,
     /// Reads folders and finds files on a thread of its own (made when first needed).
     lister: Option<Lister>,
     work: HashMap<u32, Purpose>,
@@ -1500,6 +1537,7 @@ impl Transfers {
             arrival_course: Course::default(),
             open: false,
             last_batch: 0,
+            share_clipboard: true,
             lister: None,
             work: HashMap::new(),
             next_work: 0,
@@ -1563,6 +1601,7 @@ impl Transfers {
         self.next_job += 1;
         let id = self.next_job;
         self.jobs.push(JobEntry {
+            clipboard: false,
             job: Job {
                 id,
                 name,
@@ -1627,8 +1666,37 @@ impl Transfers {
         Ok(job)
     }
 
+    /// Stop automatic copies immediately while leaving explicit transfers alone. A batch
+    /// announcement may precede its offer across a mode switch. Zero marks a declined copy.
+    pub fn share_clipboard(&mut self, on: bool) {
+        self.share_clipboard = on;
+        if on {
+            return;
+        }
+        let sending: Vec<_> = self.jobs.iter()
+            .filter(|entry| entry.clipboard && !entry.cancelled
+                && !(entry.known && entry.job.files_done >= entry.job.files))
+            .map(|entry| entry.job.id)
+            .collect();
+        for job in sending {
+            self.cancel_job(job);
+        }
+        let incoming: Vec<_> = self.inbox.batches.keys().copied().collect();
+        for id in incoming {
+            if self.inbox.files.contains_key(&id) {
+                self.pending.extend(self.inbox.cancel(id));
+                self.inbox.batches.remove(&id);
+            } else {
+                self.inbox.batches.insert(id, 0);
+            }
+        }
+    }
+
     /// Sends `paths` as one clipboard copy: once they arrived, the other side's clipboard holds them.
     pub fn send_clipboard(&mut self, paths: &[PathBuf]) -> Result<(), String> {
+        if !self.share_clipboard {
+            return Err("Clipboard sharing is off".into());
+        }
         self.last_batch = self.last_batch.wrapping_add(1).max(1);
         let batch = self.last_batch;
         for path in paths {
@@ -1643,6 +1711,9 @@ impl Transfers {
             |n| n.to_string_lossy().into_owned(),
         );
         let job = self.new_job(name, true, path.display().to_string(), folder.to_string());
+        if batch != 0 && let Some(entry) = self.job_mut(job) {
+            entry.clipboard = true;
+        }
         self.ask_files(path, Purpose::Send(job, folder.to_string(), batch));
         job
     }
@@ -1718,6 +1789,14 @@ impl Transfers {
             return Vec::new();
         };
         match message {
+            FileMessage::Batch {id, ..} if !self.share_clipboard => {
+                self.inbox.handle(FileMessage::Batch {id, batch: 0});
+                Vec::new()
+            }
+            FileMessage::Offer {id, ..} if self.inbox.batches.get(&id) == Some(&0) => {
+                self.inbox.batches.remove(&id);
+                vec![FileMessage::Reject {id, reason: "Clipboard sharing is off".into()}.encode()]
+            }
             FileMessage::List { id, path } => self.serve_list(id, path),
             FileMessage::Fetch { id, path } => self.serve_fetch(id, path),
             FileMessage::Change { id, change } => self.serve_change(id, change),
@@ -2581,6 +2660,36 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn disabling_clipboard_cancels_only_automatic_copies_across_mode_switches() {
+        let dir = temp("viewing");
+        let path = dir.join("example.txt");
+        std::fs::write(&path, b"example").unwrap();
+        let mut t = Transfers::new(dir.clone(), true);
+        t.send_clipboard(std::slice::from_ref(&path)).unwrap();
+        t.send(&path).unwrap();
+        let batch = |id| FileMessage::Batch {id, batch: 1}.encode();
+        let offer = |id| FileMessage::Offer {id, name:format!("copy{id}.txt"),size:3}.encode();
+        t.on_message(&batch(1));
+        t.on_message(&offer(1));
+        assert!(t.inbox.files.contains_key(&1));
+        t.on_message(&batch(2));
+        t.share_clipboard(false);
+        assert!(!t.inbox.files.contains_key(&1));
+        assert!(t.jobs[0].cancelled && !t.jobs[1].cancelled);
+        assert!(t.send_clipboard(&[path]).is_err());
+        t.on_message(&batch(3));
+        assert_eq!(t.on_message(&offer(4)), [FileMessage::Accept{id:4}.encode()]);
+        t.share_clipboard(true);
+        for id in [2,3] {
+            assert!(matches!(FileMessage::decode(&t.on_message(&offer(id))[0]), Some(FileMessage::Reject{..})));
+        }
+        t.on_message(&batch(5));
+        assert_eq!(t.on_message(&offer(5)), [FileMessage::Accept{id:5}.encode()]);
+        drop(t);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Runs messages between an outbox and an inbox until both are idle; `tamper` may change chunks.
     fn exchange(outbox: &mut Outbox, inbox: &mut Inbox, mut tamper: impl FnMut(&mut FileMessage)) {
         for _ in 0..10_000 {
@@ -2828,6 +2937,38 @@ mod robustness {
                 assert_eq!(FileMessage::decode(&message.encode()), Some(message));
             }
         }
+    }
+
+    #[test]
+    fn android_small_downloads_leave_room_for_other_transfers_and_the_system() {
+        let image = 256 << 10;
+        let free = 512 << 20;
+        assert!(!fits_on_disk(free, 1 << 30, 0, image));
+        assert!(fits_on_disk(free, ANDROID_RESERVE, 0, image));
+        let pending = free - ANDROID_RESERVE - image;
+        assert!(fits_on_disk(free, ANDROID_RESERVE, pending, image));
+        assert!(!fits_on_disk(free, ANDROID_RESERVE, pending + 1, image));
+        assert!(!fits_on_disk(0, ANDROID_RESERVE, 0, 0));
+        assert!(!fits_on_disk(free, ANDROID_RESERVE, 0, u64::MAX));
+        assert!(!fits_on_disk(u64::MAX, ANDROID_RESERVE, u64::MAX, 1));
+        if cfg!(target_os = "android") {
+            assert_eq!(DISK_RESERVE, ANDROID_RESERVE);
+        } else {
+            assert_eq!(DISK_RESERVE, 1 << 30);
+        }
+    }
+
+    #[test]
+    fn storage_units_and_real_write_failures_are_distinguished() {
+        assert_eq!(available_bytes(1234, 1024, 4096), Some(1234 * 1024));
+        assert_eq!(available_bytes(1234, 0, 4096), Some(1234 * 4096));
+        assert_eq!(available_bytes(0, 0, 4096), Some(0));
+        assert_eq!(available_bytes(42, 0, 0), None);
+        assert_eq!(available_bytes(u64::MAX, 4096, 4096), None);
+        use std::io::ErrorKind::{PermissionDenied, QuotaExceeded, StorageFull};
+        assert_eq!(storage_error(StorageFull.into()), INSUFFICIENT_SPACE);
+        assert_eq!(storage_error(QuotaExceeded.into()), INSUFFICIENT_SPACE);
+        assert_ne!(storage_error(PermissionDenied.into()), INSUFFICIENT_SPACE);
     }
 
     #[test]

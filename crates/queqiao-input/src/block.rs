@@ -4,6 +4,7 @@
 //! Ctrl+Alt+Del cannot be hooked: it brings up Windows' own screen, which ends the privacy screen (the agent sees the
 //! desktop change) and with it this block. The hooks go when the block is dropped (and with the process).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
@@ -11,13 +12,103 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    CallNextHookEx, CreateCursor, DestroyCursor, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM,
+    OCR_NO, OCR_NORMAL, OCR_SIZEALL, OCR_SIZENESW, OCR_SIZENS, OCR_SIZENWSE, OCR_SIZEWE, OCR_UP,
+    OCR_WAIT, PostThreadMessageW, SPI_SETCURSORS, SPIF_SENDCHANGE, SYSTEM_CURSOR_ID,
+    SetSystemCursor, SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_QUIT,
 };
 
 /// Events swallowed by the hooks of this process (the hook procedures have no other way to count).
 static SWALLOWED: AtomicU64 = AtomicU64::new(0);
+/// The cursor is system-wide, while a privacy screen is per session. Keep the shared cursor hidden until every local
+/// input block in this process has ended.
+static CURSOR_BLOCKS: Mutex<usize> = Mutex::new(0);
+
+const SYSTEM_CURSORS: [SYSTEM_CURSOR_ID; 14] = [
+    OCR_NORMAL,
+    OCR_IBEAM,
+    OCR_WAIT,
+    OCR_CROSS,
+    OCR_UP,
+    OCR_SIZENWSE,
+    OCR_SIZENESW,
+    OCR_SIZEWE,
+    OCR_SIZENS,
+    OCR_SIZEALL,
+    OCR_NO,
+    OCR_HAND,
+    OCR_HELP,
+    OCR_APPSTARTING,
+];
+
+struct HiddenSystemCursors;
+
+impl HiddenSystemCursors {
+    fn acquire() -> Result<HiddenSystemCursors, String> {
+        let mut blocks = CURSOR_BLOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *blocks == 0 {
+            hide_system_cursors()?;
+        }
+        *blocks += 1;
+        Ok(HiddenSystemCursors)
+    }
+}
+
+impl Drop for HiddenSystemCursors {
+    fn drop(&mut self) {
+        let mut blocks = CURSOR_BLOCKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *blocks == 0 {
+            return;
+        }
+        *blocks -= 1;
+        if *blocks == 0
+            && let Err(error) = restore_system_cursors()
+        {
+            eprintln!("privacy: could not restore the Windows system cursors: {error}");
+        }
+    }
+}
+
+fn hide_system_cursors() -> Result<(), String> {
+    let result = (|| {
+        let and_mask = [0x80u8, 0];
+        let xor_mask = [0u8; 2];
+        for id in SYSTEM_CURSORS {
+            let cursor = unsafe {
+                CreateCursor(
+                    None,
+                    0,
+                    0,
+                    1,
+                    1,
+                    and_mask.as_ptr().cast(),
+                    xor_mask.as_ptr().cast(),
+                )
+            }
+            .map_err(|error| error.to_string())?;
+            if let Err(error) = unsafe { SetSystemCursor(cursor, id) } {
+                let _ = unsafe { DestroyCursor(cursor) };
+                return Err(error.to_string());
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = restore_system_cursors();
+    }
+    result
+}
+
+fn restore_system_cursors() -> Result<(), String> {
+    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE) }
+        .map_err(|error| error.to_string())
+}
 
 /// Whether a low-level event stays (true) or is swallowed: only injected ones stay.
 pub fn keeps(injected: bool) -> bool {
@@ -28,6 +119,7 @@ pub struct LocalInputBlock {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
     start: u64,
+    cursors: Option<HiddenSystemCursors>,
 }
 
 impl LocalInputBlock {
@@ -70,16 +162,29 @@ impl LocalInputBlock {
         let thread_id = ready
             .recv()
             .map_err(|_| "the input block's thread ended".to_string())??;
+        let cursors = match HiddenSystemCursors::acquire() {
+            Ok(cursors) => Some(cursors),
+            Err(error) => {
+                eprintln!("privacy: could not hide the Windows system cursor: {error}");
+                None
+            }
+        };
         Ok(LocalInputBlock {
             thread_id,
             thread: Some(thread),
             start: SWALLOWED.load(Ordering::Relaxed),
+            cursors,
         })
     }
 
     /// Local events swallowed since this block started.
     pub fn swallowed(&self) -> u64 {
         SWALLOWED.load(Ordering::Relaxed) - self.start
+    }
+
+    /// Whether this privacy block also hid the desktop's system cursors.
+    pub fn cursor_suppressed(&self) -> bool {
+        self.cursors.is_some()
     }
 }
 

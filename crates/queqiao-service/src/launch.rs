@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
     CREATE_RESTRICTED_TOKEN_FLAGS, CreateRestrictedToken, DuplicateTokenEx, GetTokenInformation,
@@ -240,31 +240,6 @@ pub fn user_token(session: u32) -> Result<Owned, String> {
     unsafe { WTSQueryUserToken(session, &mut token) }
         .map_err(|e| format!("no one is signed in to session {session} ({e})"))?;
     Ok(Owned(token))
-}
-
-/// The token's user, as a SID string (S-1-5-21-...).
-pub fn user_sid(token: &Owned) -> Result<String, String> {
-    let mut size = 0u32;
-    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut size) };
-    // u64s: TOKEN_USER holds pointers.
-    let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(1)];
-    unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenUser,
-            Some(buffer.as_mut_ptr().cast()),
-            (buffer.len() * 8) as u32,
-            &mut size,
-        )
-    }
-    .map_err(|e| format!("GetTokenInformation(TokenUser): {e}"))?;
-    let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
-    let mut text = PWSTR::null();
-    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) }
-        .map_err(|e| format!("ConvertSidToStringSidW: {e}"))?;
-    let sid = unsafe { text.to_string() }.map_err(|e| e.to_string());
-    unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
-    sid
 }
 
 /// The token's user as "DOMAIN\user" (what LogonUserW takes).

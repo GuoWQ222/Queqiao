@@ -6,6 +6,9 @@
 /** Starts the core once per process: `folder` for this device's files, `deviceName` as the device list shows it. */
 export const start: (folder: string, deviceName: string, onEvent: (json: string) => void) => boolean;
 
+/** A complete invitation as "id/code", or an empty string for ordinary text. */
+export const parseInvitation: (text: string) => string;
+
 /** A command as JSON (see Core::command in the core); false when it is not understood. */
 export const command: (json: string) => boolean;
 

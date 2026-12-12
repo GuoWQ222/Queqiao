@@ -51,8 +51,6 @@ pub(crate) struct Options {
     pub(crate) help_code: Option<String>,
     /// Write the help ID into this file once the server gave it (tests).
     pub(crate) help_id_file: Option<PathBuf>,
-    /// A fixed help code for this run (tests; people set it in the tray).
-    pub(crate) fixed_help_code: Option<String>,
     /// The Wake-on-LAN set-up check into the report, then end.
     pub(crate) wol_check: bool,
     /// A throwaway device with this name instead of this PC's own (tests with two accounts on one PC).
@@ -147,7 +145,6 @@ pub(crate) fn test_switch(
         "--privacy-test" => options.privacy_test = true,
         "--help-code" => options.help_code = Some(normalize_code(&args.next()?)),
         "--help-id-file" => options.help_id_file = Some(PathBuf::from(args.next()?)),
-        "--fixed-help-code" => options.fixed_help_code = Some(normalize_code(&args.next()?)),
         "--wol-check" => options.wol_check = true,
         "--test-device" => options.test_device = Some(args.next()?),
         "--lock-after-session" => options.lock_after_session = true,

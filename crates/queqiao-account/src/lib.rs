@@ -6,7 +6,7 @@
 
 mod config;
 /// Sealed for the person running this (Windows: DPAPI; Linux and macOS: their own key, kept in the keyring or the
-/// keychain, and ChaCha20-Poly1305): for secrets in settings (a fixed help code).
+/// keychain, and ChaCha20-Poly1305): for secrets in settings.
 pub fn protect_secret(data: &[u8]) -> Result<Vec<u8>, String> {
     config::protect(data).map_err(|e| e.to_string())
 }
@@ -181,11 +181,13 @@ pub enum AccountEvent {
     PasswordChanged(String),
     /// The answer to `GetIceServers`.
     IceServers {
+        check_id: Option<u64>,
         stun: Option<String>,
         turn: Option<TurnAccess>,
         backups: Vec<TurnAccess>,
         punch: Option<PunchSettings>,
         carrier_stun: Vec<String>,
+        supplementary_stun: Vec<SocketAddr>,
     },
     /// Agent: help requests are open under this help ID.
     HelpOpen(String),
@@ -224,6 +226,7 @@ pub enum AccountEvent {
 pub struct Account {
     commands: Sender<ClientMessage>,
     events: Receiver<AccountEvent>,
+    setup_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pending: VecDeque<AccountEvent>,
     local_ip: IpAddr,
     /// How the server connection was made (each network card tried), for the reports.
@@ -234,9 +237,8 @@ pub struct Account {
     thread: Option<JoinHandle<()>>,
     key: DeviceKey,
     known: KnownDevices,
-    /// Devices of other accounts joined by a help code (their keys came with the server's answer), with the
-    /// account they belong to.
-    helpers: Vec<(Device, String)>,
+    /// Server-confirmed invitations, including a helper also listed under My devices.
+    helpers: Vec<HelpGrant>,
     /// The connection to the server ended (seen by `still_trusted`).
     closed: bool,
     role: Role,
@@ -264,8 +266,7 @@ pub struct Account {
     /// The relay servers the account offers, by name (the viewer's choice of relay server): the server's list at login,
     /// and those its sessions were given since (all a server before the list names).
     relays: Vec<NamedRelay>,
-    /// The first relay measurement since the login, until the first session waited for it (`ice_servers`).
-    first_rtts: Option<relay_rtt::First>,
+    monitor: queqiao_core::relay_monitor::RelayMonitor,
     /// Told each device list that comes during a session (`on_devices_during_session`).
     devices_hook: Option<DevicesHook>,
 }
@@ -352,6 +353,26 @@ enum Credentials<'a> {
 }
 
 impl Account {
+    /// A viewer with an already visible window can abandon a pending handshake.
+    /// Other account users retain their usual blocking waits.
+    pub fn cancel_setup_on(&mut self, flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.setup_cancel = Some(flag);
+    }
+
+    pub fn setup_cancelled(&self) -> bool {
+        self.setup_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn setup_wait(&self, left: Duration) -> Duration {
+        if self.setup_cancel.is_some() {
+            left.min(Duration::from_millis(100))
+        } else {
+            left
+        }
+    }
+
     /// Connects to `login.server`, checking the pinned certificate, and logs in: with the password when
     /// one is given (the new refresh token is put into `login`), otherwise with the saved refresh token.
     /// The device's key comes with `device`; the keys of other devices are pinned in `known_devices.json`
@@ -539,9 +560,11 @@ impl Account {
                 if let Some(token) = refresh_token {
                     login.refresh_token = Some(token);
                 }
-                // The account server's own word on its standbys (a standby's welcome changes nothing kept).
-                if keeps_standbys && !via_standby {
-                    let _ = standbys::save(&login.server, &login.pin, &named);
+                // Only the configured primary can grant this trust. Its legacy Welcome clears earlier grants.
+                if keeps_standbys
+                    && let Some(approved) = standbys::from_welcome(via_standby, &features, &named)
+                {
+                    standbys::save(&login.server, &login.pin, approved)?;
                 }
                 (
                     user,
@@ -565,32 +588,38 @@ impl Account {
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
         // The relays measured again in the background, on a server that lists them on request.
-        let remeasure = features
+        let monitor = queqiao_core::relay_monitor::RelayMonitor::default();
+        let lists = features
             .iter()
-            .any(|f| f == queqiao_core::account::features::RELAY_LIST)
-            .then_some(tls::Remeasure { local_ip });
+            .any(|f| f == queqiao_core::account::features::RELAY_LIST);
+        let probes = (lists
+            || features
+                .iter()
+                .any(|f| f == queqiao_core::account::features::RELAYS))
+        .then(|| {
+            relay_rtt::Probes::new(
+                local_ip,
+                &login.server,
+                &login.pin,
+                monitor.clone(),
+                relays,
+                named_relays.clone(),
+                lists,
+            )
+        });
         let thread = std::thread::Builder::new()
             .name("queqiao-account".into())
             .spawn(move || {
-                let reason = tls::run(socket, command_receiver, &event_sender, remeasure);
+                let reason = tls::run(socket, command_receiver, &event_sender, probes);
                 let _ = event_sender.send(AccountEvent::Closed(reason));
             })?;
         // How this network's router opens ports (UPnP, NAT-PMP, PCP), found in the background: a session then waits only
         // for its own port.
         queqiao_transport::prepare_port_mapping(local_ip);
-        // How far each relay is, for the server to choose the nearest for each session (in the background; the first
-        // session waits for it, `ice_servers`). Those the server wants reached over TCP are measured so.
-        let first_rtts = (features
-            .iter()
-            .any(|f| f == queqiao_core::account::features::RELAYS)
-            && !relays.is_empty())
-        .then(|| {
-            let tcp = relay_rtt::tcp_addresses(&named_relays);
-            relay_rtt::spawn(local_ip, relays, tcp, command_sender.clone())
-        });
         Ok(Account {
             commands: command_sender,
             events: event_receiver,
+            setup_cancel: None,
             pending: VecDeque::new(),
             devices_hook: None,
             local_ip,
@@ -618,7 +647,7 @@ impl Account {
             report_credits: 0,
             network: NetworkWatch::new(),
             relays: Vec::new(),
-            first_rtts,
+            monitor,
         }
         .with_relays(named_relays))
     }
@@ -645,9 +674,9 @@ impl Account {
             match self
                 .relays
                 .iter_mut()
-                .find(|known| known.name == relay.name)
+                .find(|known| queqiao_core::account::same_relay_name(&known.name, &relay.name))
             {
-                Some(known) => known.address = relay.address,
+                Some(known) => *known = relay,
                 None => self.relays.push(relay),
             }
         }
@@ -659,7 +688,7 @@ impl Account {
     fn relay_to_ask_for(&self, wanted: &str) -> String {
         self.relays
             .iter()
-            .find(|relay| relay.name.eq_ignore_ascii_case(wanted))
+            .find(|relay| queqiao_core::account::same_relay_name(&relay.name, wanted))
             .and_then(|relay| relay.address.parse::<SocketAddr>().ok())
             .map_or_else(|| wanted.to_string(), |address| address.ip().to_string())
     }
@@ -705,7 +734,7 @@ impl Account {
         let helper = self
             .helpers
             .iter()
-            .map(|(device, _)| device)
+            .map(|grant| &grant.device)
             .find(|d| d.id == from);
         let Some(device) = self.devices.iter().find(|d| d.id == from).or(helper) else {
             return Err(Error(format!(
@@ -918,7 +947,7 @@ impl Account {
                     .is_some_and(|lost| lost.elapsed() < RECONNECT_GRACE));
         connection
             && (self.devices.iter().any(|d| d.id == device)
-                || self.helpers.iter().any(|(d, _)| d.id == device))
+                || self.helpers.iter().any(|g| g.device.id == device))
     }
 
     /// Whether the connection to the server is up now (during a session it may be lost and made again).
@@ -1144,20 +1173,51 @@ impl Account {
         event
     }
 
-    fn add_helper(&mut self, device: &Device, user: &str) {
-        self.helpers.retain(|(known, _)| known.id != device.id);
-        self.helpers.push((device.clone(), user.to_string()));
+    /// Invitation updates received by `still_trusted` while the agent's session holds the account.
+    pub fn take_help_update(&mut self) -> Option<AccountEvent> {
+        let at = self.pending.iter().position(|event| {
+            matches!(
+                event,
+                AccountEvent::HelpOpen(_)
+                    | AccountEvent::HelpClosed(_)
+                    | AccountEvent::HelpRequested { .. }
+            )
+        })?;
+        let event = self.pending.remove(at)?;
+        if let AccountEvent::HelpRequested { device, user } = &event {
+            self.add_helper(device, user);
+        }
+        Some(event)
     }
 
-    /// The account of `device` when a help code joined it (another account), or None for the account's own.
+    fn add_helper(&mut self, device: &Device, user: &str) {
+        self.helpers.retain(|grant| grant.device.id != device.id);
+        self.helpers.push(HelpGrant {
+            device: device.clone(),
+            user: user.to_string(),
+            received: Instant::now(),
+            pending: true,
+        });
+    }
+
+    /// The account named by the server in its help grant.
     pub fn helper_account(&self, device: &str) -> Option<&str> {
-        if self.devices.iter().any(|d| d.id == device) {
-            return None;
-        }
         self.helpers
             .iter()
-            .find(|(known, _)| known.id == device)
-            .map(|(_, user)| user.as_str())
+            .find(|grant| grant.device.id == device)
+            .map(|grant| grant.user.as_str())
+    }
+
+    /// Called only after the viewer's hello signature has been checked. A help
+    /// marker expresses intent. Only the server's grant can authorize it.
+    pub fn take_session_helper(
+        &mut self,
+        device: &str,
+        body: &str,
+    ) -> Result<Option<String>, Error> {
+        let own = self.devices.iter().any(|d| d.id == device);
+        let grant = self.helpers.iter_mut().find(|g| g.device.id == device);
+        session_helper(grant, own, body)
     }
 
     /// Agent: takes help requests with `code` (answered by `AccountEvent::HelpOpen` with the help ID).
@@ -1186,8 +1246,7 @@ impl Account {
         self.send(ClientMessage::HelpAnswer { request, allow });
     }
 
-    /// Viewer: asks to help the device with `help_id`; returns it (a device of another account) when the code
-    /// is right.
+    /// Viewer: asks to help the device with `help_id`, even if it belongs to this account.
     pub fn request_help(&mut self, help_id: &str, code: &str) -> Result<Device, Error> {
         self.send(ClientMessage::RequestHelp {
             help_id: help_id.to_string(),
@@ -1227,6 +1286,42 @@ impl Account {
     }
 }
 
+struct HelpGrant {
+    device: Device,
+    user: String,
+    received: Instant,
+    pending: bool,
+}
+
+// Matches the server's help grant lifetime. Existing sessions keep their
+// pinned keys, but a new help session needs a current server grant.
+const HELP_GRANT_LIFETIME: Duration = Duration::from_secs(300);
+
+fn session_helper(
+    grant: Option<&mut HelpGrant>,
+    own: bool,
+    body: &str,
+) -> Result<Option<String>, Error> {
+    let help = body
+        .split_ascii_whitespace()
+        .skip(3)
+        .any(|word| word == "help");
+    // Older viewers do not mark the hello. The next signed hello from the
+    // granted device is the help request, even when it belongs to this account.
+    // Consume the hint once so later clicks on My devices keep their own policy.
+    if own && !help && !grant.as_ref().is_some_and(|g| g.pending) {
+        return Ok(None);
+    }
+    let Some(grant) = grant else {
+        return Err(Error("no current help invitation on that PC".into()));
+    };
+    grant.pending = false;
+    if grant.received.elapsed() >= HELP_GRANT_LIFETIME {
+        return Err(Error("the help invitation on that PC has expired".into()));
+    }
+    Ok(Some(grant.user.clone()))
+}
+
 impl Drop for Account {
     fn drop(&mut self) {
         // Dropping the command channel ends the connection thread.
@@ -1252,12 +1347,6 @@ pub struct SessionSignal<'a> {
 }
 
 impl Signaling for SessionSignal<'_> {
-    fn before_hello(&mut self) {
-        if let Some(first) = self.account.first_rtts.take() {
-            first.wait(relay_rtt::FIRST_WAIT);
-        }
-    }
-
     fn peer_trusted(&mut self) -> bool {
         self.account.still_trusted(&self.device)
     }
@@ -1280,6 +1369,17 @@ impl Signaling for SessionSignal<'_> {
             AccountEvent::EndControl(_) => true,
             _ => false,
         })?;
+        // Process any preceding help grant first, even when the grant and
+        // hello were received together while another session was active.
+        if let AccountEvent::Signal { from, .. } = &self.account.pending[at]
+            && self.account.pending.iter().take(at).any(|event| {
+                matches!(
+                    event, AccountEvent::HelpRequested { device, .. } if device.id == *from
+                )
+            })
+        {
+            return None;
+        }
         match self.account.pending.remove(at)? {
             AccountEvent::EndControl(by) => Some(Interruption::Ended { by }),
             AccountEvent::Signal {
@@ -1294,7 +1394,16 @@ impl Signaling for SessionSignal<'_> {
                 self.account
                     .check_signal(&from, from_role, &session, &kind, &body, &signature)
                     .ok()?;
-                let helper = self.account.helper_account(&from).map(str::to_string);
+                let helper = match self.account.take_session_helper(&from, &body) {
+                    Ok(helper) => helper,
+                    Err(error) => {
+                        let _ = self
+                            .account
+                            .session(&from, from_role, &session)
+                            .send("error", &error.0);
+                        return None;
+                    }
+                };
                 Some(Interruption::Request(SessionRequest {
                     from,
                     from_name,
@@ -1387,6 +1496,10 @@ impl Signaling for SessionSignal<'_> {
         self.account.relays()
     }
 
+    fn relay_monitor(&self) -> Option<queqiao_core::relay_monitor::RelayMonitor> {
+        Some(self.account.monitor.clone())
+    }
+
     fn send(&mut self, kind: &str, body: &str) -> Result<(), Error> {
         let signature = self
             .account
@@ -1410,7 +1523,10 @@ impl Signaling for SessionSignal<'_> {
             if left.is_zero() {
                 break Err(Error(format!("no {kind} from the other side within 30 s")));
             }
-            match self.account.next_event(left) {
+            if self.account.setup_cancelled() {
+                break Err(Error("viewer window closed".into()));
+            }
+            match self.account.next_event(self.account.setup_wait(left)) {
                 Some(AccountEvent::Signal {
                     from,
                     from_role,
@@ -1457,11 +1573,42 @@ impl Signaling for SessionSignal<'_> {
     /// several relays is told the other device, so both ends get the same one, the nearest to both, and the relay
     /// `prefer` (the viewer's choice, or the test switch relay:<name or IP>) to put first.
     fn ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
-        // The first session after a login: this end's round trips first, so that the server ranks with them (waited for
-        // before the hello already, `before_hello`, unless this program asks without one).
-        if let Some(first) = self.account.first_rtts.take() {
-            first.wait(relay_rtt::FIRST_WAIT);
+        self.fetch_ice_servers(prefer)
+    }
+
+    fn report_relay_quality(&mut self, relay: IpAddr, kbps: u32, constrained: bool) -> bool {
+        if !self
+            .account
+            .supports(queqiao_core::account::features::RELAY_QUALITY)
+        {
+            return false;
         }
+        self.account.send(ClientMessage::RelayQuality {
+            peer: self.device.clone(),
+            relay,
+            kbps,
+            constrained,
+        });
+        true
+    }
+}
+
+impl SessionSignal<'_> {
+    /// Keep help distinct from ordinary account control, including a reconnect.
+    /// Older agents ignore the extra word; the whole hello is signed as usual.
+    pub fn hello_for_help(&mut self) -> Result<queqiao_transport::Hello, Error> {
+        let body = format!("{} help", queqiao_transport::hello_body("viewer"));
+        self.send("hello", &body)?;
+        queqiao_transport::check_hello(&self.expect("hello")?, "viewer")
+    }
+
+    /// The current account connection, including a replacement after a network change.
+    pub fn account_mut(&mut self) -> &mut Account {
+        self.account
+    }
+
+    fn fetch_ice_servers(&mut self, prefer: Option<&str>) -> Result<IceServers, Error> {
+        // Measurements run independently of both the handshake and the ICE request.
         let relays = self
             .account
             .supports(queqiao_core::account::features::RELAYS);
@@ -1471,6 +1618,8 @@ impl Signaling for SessionSignal<'_> {
             .map(|wanted| self.account.relay_to_ask_for(wanted));
         self.account.send(ClientMessage::GetIceServers {
             peer,
+            verify_backup: false,
+            recheck: None,
             prefer,
             tcp: relay_rtt::over_tcp(),
         });
@@ -1483,58 +1632,27 @@ impl Signaling for SessionSignal<'_> {
                     "the server did not send its STUN and TURN servers".into(),
                 ));
             }
-            match self.account.next_event(left) {
+            if self.account.setup_cancelled() {
+                break Err(Error("viewer window closed".into()));
+            }
+            match self.account.next_event(self.account.setup_wait(left)) {
                 Some(AccountEvent::IceServers {
+                    check_id: None,
                     stun,
                     turn,
                     backups,
                     punch,
                     carrier_stun,
+                    supplementary_stun,
                 }) => {
-                    // A report may go for each session the server asked one of (`report_path`).
-                    let punch = punch.unwrap_or_default();
-                    if punch.reports {
-                        self.account.report_credits = (self.account.report_credits + 1).min(4);
-                    }
-                    let server = |access: TurnAccess| -> Result<TurnServer, Error> {
-                        Ok(TurnServer {
-                            address: resolve(&access.address)?,
-                            username: access.username,
-                            password: access.password,
-                            name: access.name,
-                            tcp: access.tcp && relay_rtt::over_tcp(),
-                        })
-                    };
-                    // The relays' names, for the viewer's choice of relay server (a server before its list names only
-                    // these).
-                    self.account
-                        .learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
-                            name: access.name.clone(),
-                            address: access.address.clone(),
-                            tcp: access.tcp,
-                        }));
-                    let turn = match turn {
-                        Some(access) => Some(server(access)?),
-                        None => None,
-                    };
-                    // A backup whose name does not resolve is left out, not the session.
-                    let backups = backups.into_iter().filter_map(|a| server(a).ok()).collect();
-                    let stun = match stun {
-                        Some(address) => Some(resolve(&address)?),
-                        None => None,
-                    };
-                    // One whose name does not resolve is left out, as a backup relay is.
-                    let carrier_stun = carrier_stun
-                        .iter()
-                        .filter_map(|address| resolve(address).ok())
-                        .collect();
-                    break Ok(IceServers {
+                    break self.account.decode_ice_servers(
                         stun,
                         turn,
                         backups,
                         punch,
                         carrier_stun,
-                    });
+                        supplementary_stun,
+                    );
                 }
                 Some(AccountEvent::Closed(reason)) => break Err(Error(reason)),
                 Some(event) => other.push(event),
@@ -1545,6 +1663,63 @@ impl Signaling for SessionSignal<'_> {
             self.account.pending.push_front(event);
         }
         result
+    }
+}
+
+impl Account {
+    fn decode_ice_servers(
+        &mut self,
+        stun: Option<String>,
+        turn: Option<TurnAccess>,
+        backups: Vec<TurnAccess>,
+        punch: Option<PunchSettings>,
+        carrier_stun: Vec<String>,
+        supplementary_stun: Vec<SocketAddr>,
+    ) -> Result<IceServers, Error> {
+        // A report may go for each session the server asked one of (`report_path`).
+        let punch = punch.unwrap_or_default();
+        if punch.reports {
+            self.report_credits = (self.report_credits + 1).min(4);
+        }
+        let server = |access: TurnAccess| -> Result<TurnServer, Error> {
+            Ok(TurnServer {
+                address: resolve(&access.address)?,
+                username: access.username,
+                password: access.password,
+                name: access.name,
+                tcp: access.tcp && relay_rtt::over_tcp(),
+            })
+        };
+        // The relays' names, for the viewer's choice of relay server (a server before its list names only
+        // these).
+        self.learn_relays(turn.iter().chain(&backups).map(|access| NamedRelay {
+            name: access.name.clone(),
+            address: access.address.clone(),
+            tcp: access.tcp,
+        }));
+        let turn = match turn {
+            Some(access) => Some(server(access)?),
+            None => None,
+        };
+        // A backup whose name does not resolve is left out, not the session.
+        let backups = backups.into_iter().filter_map(|a| server(a).ok()).collect();
+        let stun = match stun {
+            Some(address) => Some(resolve(&address)?),
+            None => None,
+        };
+        // One whose name does not resolve is left out, as a backup relay is.
+        let carrier_stun = carrier_stun
+            .iter()
+            .filter_map(|address| resolve(address).ok())
+            .collect();
+        Ok(IceServers {
+            stun,
+            turn,
+            backups,
+            punch,
+            carrier_stun,
+            supplementary_stun,
+        })
     }
 }
 
@@ -1583,6 +1758,77 @@ fn resolve(address: &str) -> Result<SocketAddr, Error> {
         .into_iter()
         .find(SocketAddr::is_ipv4)
         .ok_or_else(|| Error(format!("no IPv4 address for {address}")))
+}
+
+#[cfg(test)]
+mod session_helper_tests {
+    use super::*;
+
+    fn invitation() -> HelpGrant {
+        HelpGrant {
+            device: Device {
+                id: "pc".into(),
+                name: "Helper PC".into(),
+                online: true,
+                controllable: false,
+                public_key: "key".into(),
+                controlled_by: String::new(),
+                platform: "windows".into(),
+            },
+            user: "owner".into(),
+            received: Instant::now(),
+            pending: true,
+        }
+    }
+
+    #[test]
+    fn same_account_help_does_not_become_device_control() {
+        let ordinary = queqiao_transport::hello_body("viewer");
+        let help = format!("{ordinary} help");
+        assert_eq!(session_helper(None, true, &ordinary).unwrap(), None);
+        assert!(session_helper(None, true, &help).is_err());
+        let mut grant = invitation();
+        // New viewers mark both the first session and a reconnect.
+        for _ in 0..2 {
+            assert_eq!(
+                session_helper(Some(&mut grant), true, &help)
+                    .unwrap()
+                    .as_deref(),
+                Some("owner")
+            );
+        }
+        assert_eq!(
+            session_helper(Some(&mut grant), true, &ordinary).unwrap(),
+            None
+        );
+        grant.received -= HELP_GRANT_LIFETIME;
+        assert!(session_helper(Some(&mut grant), true, &help).is_err());
+    }
+
+    #[test]
+    fn legacy_viewer_uses_the_grant_once_then_returns_to_the_device_list() {
+        let hello = queqiao_transport::hello_body("viewer");
+        let mut grant = invitation();
+        assert_eq!(
+            session_helper(Some(&mut grant), true, &hello)
+                .unwrap()
+                .as_deref(),
+            Some("owner")
+        );
+        assert_eq!(
+            session_helper(Some(&mut grant), true, &hello).unwrap(),
+            None
+        );
+        assert_eq!(
+            session_helper(Some(&mut grant), false, &hello)
+                .unwrap()
+                .as_deref(),
+            Some("owner")
+        );
+        assert!(session_helper(None, false, &hello).is_err());
+        grant.received -= HELP_GRANT_LIFETIME;
+        assert!(session_helper(Some(&mut grant), false, &hello).is_err());
+    }
 }
 
 #[cfg(test)]

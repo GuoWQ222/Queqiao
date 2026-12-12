@@ -109,6 +109,12 @@ pub struct SessionChoices {
     pub chroma444: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ten_bit: Option<bool>,
+    /// Prefer native HDR when the current source and viewing displays support it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr: Option<bool>,
+    /// Use desktop composition for full-screen output on Windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatible_fullscreen: Option<bool>,
     /// The picture's short side at most this (0: the screen's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<u16>,
@@ -171,10 +177,7 @@ pub struct SessionChoices {
     /// The drawing pen's colour, 0xRRGGBB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pen: Option<u32>,
-    /// Where the person dragged Queqiao's bar in the session window: ten-thousandths of its room across and down (5000,
-    /// 0: centred at the very top). None: where it starts, the top centre.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bar: Option<(u16, u16)>,
+
 }
 
 /// How long a change to the picture's choices brings pictures before it is kept for later sessions ([`PictureTrial`]).
@@ -187,6 +190,7 @@ struct PictureChoices {
     codec: Option<String>,
     chroma444: Option<bool>,
     ten_bit: Option<bool>,
+    hdr: Option<bool>,
     resolution: Option<u16>,
     display: Option<String>,
     screen: Option<u8>,
@@ -198,6 +202,7 @@ impl PictureChoices {
             codec: choices.codec.clone(),
             chroma444: choices.chroma444,
             ten_bit: choices.ten_bit,
+            hdr: choices.hdr,
             resolution: choices.resolution,
             display: choices.display.clone(),
             screen: choices.screen,
@@ -208,6 +213,7 @@ impl PictureChoices {
         choices.codec = self.codec.clone();
         choices.chroma444 = self.chroma444;
         choices.ten_bit = self.ten_bit;
+        choices.hdr = self.hdr;
         choices.resolution = self.resolution;
         choices.display = self.display.clone();
         choices.screen = self.screen;
@@ -329,6 +335,8 @@ impl SessionChoices {
             codec: self.codec.clone().or_else(|| under.codec.clone()),
             chroma444: self.chroma444.or(under.chroma444),
             ten_bit: self.ten_bit.or(under.ten_bit),
+            hdr: self.hdr.or(under.hdr),
+            compatible_fullscreen: self.compatible_fullscreen.or(under.compatible_fullscreen),
             resolution: self.resolution.or(under.resolution),
             sound: self.sound.or(under.sound),
             volume: self.volume.or(under.volume),
@@ -349,7 +357,6 @@ impl SessionChoices {
             screen: self.screen.or(under.screen),
             display: self.display.clone().or_else(|| under.display.clone()),
             pen: self.pen.or(under.pen),
-            bar: self.bar.or(under.bar),
         }
     }
 
@@ -379,6 +386,8 @@ impl SessionChoices {
             codec: pick(&kept.codec, &start.codec, &now.codec),
             chroma444: pick(&kept.chroma444, &start.chroma444, &now.chroma444),
             ten_bit: pick(&kept.ten_bit, &start.ten_bit, &now.ten_bit),
+            hdr: pick(&kept.hdr, &start.hdr, &now.hdr),
+            compatible_fullscreen: pick(&kept.compatible_fullscreen, &start.compatible_fullscreen, &now.compatible_fullscreen),
             resolution: pick(&kept.resolution, &start.resolution, &now.resolution),
             sound: pick(&kept.sound, &start.sound, &now.sound),
             volume: pick(&kept.volume, &start.volume, &now.volume),
@@ -415,7 +424,6 @@ impl SessionChoices {
             screen: pick(&kept.screen, &start.screen, &now.screen),
             display: pick(&kept.display, &start.display, &now.display),
             pen: pick(&kept.pen, &start.pen, &now.pen),
-            bar: pick(&kept.bar, &start.bar, &now.bar),
         }
     }
 

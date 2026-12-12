@@ -100,7 +100,8 @@ pub fn display(id: CGDirectDisplayID) -> Option<Display> {
     } else {
         1.0
     };
-    // Built-in panels report no refresh rate (0); 60 is what they run at unless they say otherwise.
+    // A variable-refresh built-in panel can report zero. Keep that unknown
+    // so the stream can follow the compositor on ProMotion displays.
     let refresh = CGDisplayMode::refresh_rate(mode);
     let (mut width, mut height) = (
         (bounds.size.width * scale).round() as u32,
@@ -121,7 +122,7 @@ pub fn display(id: CGDirectDisplayID) -> Option<Display> {
         points_width: bounds.size.width,
         points_height: bounds.size.height,
         scale,
-        refresh_hz: if refresh > 0.0 { refresh } else { 60.0 },
+        refresh_hz: refresh,
         rotation,
         primary: CGDisplayIsMain(id),
         builtin: CGDisplayIsBuiltin(id),

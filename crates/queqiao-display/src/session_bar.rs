@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use queqiao_core::text::tr;
 
-use crate::model::{BAR_END, BarButton, ButtonLook, Figures, bar_place};
+use crate::model::{BAR_END, BarButton, ButtonLook, CARD_SIZE, Figures, bar_place};
 
 // Colours (0x00RRGGBB), as on Windows.
 pub(crate) const INK: u32 = 0x0014_1A3B;
@@ -192,14 +192,15 @@ impl Canvas {
         self.text(text, right - width, middle, size, colour);
     }
 
-    /// What a switch's look adds over its icon in the 16-pixel square at (x, y): a stroke through it when off, a dot
-    /// at its top right when in use (as Windows' bar draws them).
-    pub(crate) fn look(&mut self, look: ButtonLook, x: i32, y: i32, colour: u32) {
+    /// Strike through the muted microphone, or mark a button in use with a dot.
+    fn look(&mut self, button: &BarButton, x: i32, y: i32, colour: u32, backing: u32) {
         let (x, y) = (x as f32, y as f32);
-        match look {
-            ButtonLook::Off => self.line((x + 1.5, y + 1.5), (x + 14.5, y + 14.5), 1.6, colour),
-            ButtonLook::InUse => self.line((x + 14.0, y + 2.0), (x + 14.1, y + 2.0), 4.4, colour),
-            ButtonLook::Plain | ButtonLook::On => {}
+        if button.microphone_off() {
+            let (from, to) = ((x + 1.5, y + 1.5), (x + 14.5, y + 14.5));
+            self.line(from, to, 3.7, backing);
+            self.line(from, to, 1.7, colour);
+        } else if button.look == ButtonLook::InUse {
+            self.line((x + 14.0, y + 2.0), (x + 14.1, y + 2.0), 4.4, colour);
         }
     }
 
@@ -208,6 +209,24 @@ impl Canvas {
         let (x, y) = (x as f32, y as f32);
         let p = |a: f32, b: f32| (x + a, y + b);
         match glyph {
+            "\u{E71F}" | "\u{E8A3}" => {
+                for i in 0..16 {
+                    let point=|i:i32| {let a=i as f32*std::f32::consts::TAU/16.0;p(6.5+5.0*a.cos(),6.5+5.0*a.sin())};
+                    self.line(point(i),point(i+1),1.4,colour);
+                }
+                self.line(p(10.3,10.3),p(15.0,15.0),1.8,colour);
+                self.line(p(4.0,6.5),p(9.0,6.5),1.2,colour);
+                if glyph=="\u{E8A3}" {self.line(p(6.5,4.0),p(6.5,9.0),1.2,colour);}
+            }
+            "\u{E70F}" => {
+                for (a,b) in [(p(2.,14.),p(3.,10.)),(p(3.,10.),p(11.,2.)),(p(11.,2.),p(14.,5.)),(p(14.,5.),p(6.,13.)),(p(6.,13.),p(2.,14.))] {self.line(a,b,1.5,colour);}
+            }
+            "\u{ECE9}" => {
+                for segment in crate::model::PAN_HAND.windows(2) {
+                    let point = |(a,b): (i32,i32)| p(a as f32+0.5, b as f32+0.5);
+                    self.line(point(segment[0]),point(segment[1]),1.15,colour);
+                }
+            }
             // Microphone: a capsule in a cradle on a stand.
             "\u{E720}" => {
                 self.line(p(8.0, 3.5), p(8.0, 7.5), 5.0, colour);
@@ -236,6 +255,19 @@ impl Canvas {
                 ] {
                     self.line(corner, (corner.0 + h, corner.1), 1.6, colour);
                     self.line(corner, (corner.0, corner.1 + v), 1.6, colour);
+                }
+            }
+            // Super Screen: a display on a stand.
+            "\u{E7F4}" => {
+                for (from, to) in [
+                    (p(1.0, 2.0), p(15.0, 2.0)),
+                    (p(1.0, 11.0), p(15.0, 11.0)),
+                    (p(1.0, 2.0), p(1.0, 11.0)),
+                    (p(15.0, 2.0), p(15.0, 11.0)),
+                    (p(8.0, 11.0), p(8.0, 14.0)),
+                    (p(5.0, 14.0), p(11.0, 14.0)),
+                ] {
+                    self.line(from, to, 1.4, colour);
                 }
             }
             // Ctrl+Alt+Del: a keyboard.
@@ -346,8 +378,7 @@ impl Canvas {
     }
 }
 
-/// The card's size, and its close button (x, y, width, height) in it.
-const CARD_SIZE: (i32, i32) = (214, 216);
+/// The card's close button (x, y, width, height).
 const CLOSE: (i32, i32, i32, i32) = (CARD_SIZE.0 - 30, 4, 24, 24);
 
 /// Whether (x, y) in the card is on its close button.
@@ -366,6 +397,7 @@ pub(crate) enum Which {
     Bar,
     Card,
     Tip,
+    Center,
 }
 
 const BAR: usize = 0;
@@ -378,6 +410,7 @@ impl Which {
             Which::Bar => BAR,
             Which::Card => CARD,
             Which::Tip => TIP,
+            Which::Center => 3,
         }
     }
 }
@@ -402,11 +435,12 @@ pub(crate) trait Pieces {
 
 /// The overlays' state: what shows where, the pointer, the bar out or tucked, the card and its drag, the figures.
 pub(crate) struct Bar {
+    watch_tools: Option<bool>,
     name: String,
     buttons: Vec<BarButton>,
     /// Each piece shows, and where (x, y, width, height in the session window).
-    shown: [bool; 3],
-    place: [(i32, i32, i32, i32); 3],
+    shown: [bool; 4],
+    place: [(i32, i32, i32, i32); 4],
     /// The session window's size.
     area: (i32, i32),
     /// The pointer in the session window (None: outside it).
@@ -467,10 +501,11 @@ impl Bar {
         let name_width = text_width(name, NAME_SIZE);
         let button_widths = button_widths(&buttons);
         Bar {
+            watch_tools: None,
             name: name.to_string(),
             buttons,
-            shown: [false; 3],
-            place: [(0, 0, 0, 0); 3],
+            shown: [false; 4],
+            place: [(0, 0, 0, 0); 4],
             area,
             pointer: None,
             bar_out: true,
@@ -521,7 +556,7 @@ impl Bar {
     /// inside the window, and the press clicks nothing (a user's report, 2026-12-07: it covered text).
     pub(crate) fn bar_motion(&mut self, pieces: &mut dyn Pieces, x: i32, y: i32, root: (i32, i32)) {
         self.pointer = Some((self.place[BAR].0 + x, self.place[BAR].1 + y));
-        if let Some((start, origin)) = self.bar_drag {
+        if let Some((start, origin)) = self.bar_drag.filter(|_|self.watch_tools.is_none()) {
             // On the screen: the bar moving under the pointer does not change it.
             let (dx, dy) = (root.0 - start.0, root.1 - start.1);
             if !self.bar_dragging && (dx.abs() > DRAG_DISTANCE || dy.abs() > DRAG_DISTANCE) {
@@ -531,11 +566,9 @@ impl Bar {
                 self.hide(pieces, Which::Tip);
             }
             if self.bar_dragging {
-                let area = (0, 0, self.area.0, self.area.1);
-                let size = (self.place[BAR].2, self.place[BAR].3);
-                let left = (origin.0 + dx).min(area.2 - size.0).max(0);
-                let top = (origin.1 + dy).min(area.3 - size.1).max(0);
-                self.bar_offset = Some(bar_place::of((left, top), area, size));
+                let layout = self.layout();
+                self.bar_offset = Some(layout.dragged((origin.0+dx,origin.1+dy)));
+                let (left,top) = if self.bar_out {layout.origin(self.bar_offset,BAR_TOP)} else {layout.tab_origin(self.bar_offset,TAB_TOP)};
                 pieces.move_to(Which::Bar, left, top);
                 self.place[BAR].0 = left;
                 self.place[BAR].1 = top;
@@ -557,13 +590,13 @@ impl Bar {
     }
 
     /// The pointer pressed on the bar at (x, y) in it, `root` on the screen: a click when let go there without moving,
-    /// else a drag of the bar (only the bar out: the tab brings it out first).
+    /// else a drag of the tab or expanded bar.
     pub(crate) fn bar_press(&mut self, x: i32, y: i32, root: (i32, i32)) {
         self.pressed = self.place_at(x, y);
         self.bar_dragging = false;
-        self.bar_drag = self
-            .bar_out
-            .then_some((root, (self.place[BAR].0, self.place[BAR].1)));
+        let origin = (self.place[BAR].0,self.place[BAR].1);
+        let origin = if self.bar_out {origin} else {self.layout().expanded_at_tab(origin)};
+        self.bar_drag = Some((root, origin));
         if !self.bar_out {
             self.last_near = Instant::now();
         }
@@ -666,7 +699,7 @@ impl Bar {
         self.pointer = Some((left + TAB_SIZE.0 / 2, top + TAB_SIZE.1 / 2));
     }
 
-    /// Where the person dragged the bar ([`bar_place`]), to keep for the next session; None: the top centre.
+    /// The tab's position within this session. A new session starts at the top centre.
     pub(crate) fn bar_place(&self) -> Option<(u16, u16)> {
         self.bar_offset
     }
@@ -689,34 +722,22 @@ impl Bar {
         let clicked = self.pressed.is_some();
         self.bar_release(pieces, x + dx, y + dy);
         self.tick(pieces);
-        let (left, top, width, height) = self.place[BAR];
-        !clicked
-            && left >= 0
-            && top >= 0
-            && left + width <= self.area.0
-            && top + height <= self.area.1
+        let layout = self.layout();
+        let (left,top) = self.tab_origin();
+        !clicked && left >= 0 && top >= 0 && left+layout.tab.0 <= self.area.0 && top+layout.tab.1 <= self.area.1
     }
 
-    /// The bar's top left when out ([`bar_place::origin`]).
+    fn layout(&self) -> bar_place::Layout {
+        bar_place::Layout::new((0,0,self.area.0,self.area.1),(self.width_at(self.level),36),TAB_SIZE)
+    }
+
     fn bar_origin(&self, size: (i32, i32)) -> (i32, i32) {
-        bar_place::origin(
-            self.bar_offset,
-            (0, 0, self.area.0, self.area.1),
-            size,
-            BAR_TOP,
-        )
+        if self.watch_tools.is_some(){return (((self.area.0-size.0)/2).max(0),(self.area.1-size.1-12).max(0))}
+        self.layout().origin(self.bar_offset, BAR_TOP)
     }
 
-    /// The tucked bar's tab: where the bar's top centre is.
     fn tab_origin(&self) -> (i32, i32) {
-        let size = (self.width_at(self.level), 36);
-        let (left, top) = self.bar_origin(size);
-        bar_place::tab(
-            (left, top, size.0),
-            TAB_SIZE,
-            (0, 0, self.area.0, self.area.1),
-            BAR_TOP - TAB_TOP,
-        )
+        self.layout().tab_origin(self.bar_offset,TAB_TOP)
     }
 
     /// Tests: keeps the bar out whatever the pointer does (for a picture of it).
@@ -785,13 +806,26 @@ impl Bar {
         ))
     }
 
-    /// Follows the pointer and the session window's size, brings the bar out or tucks it away. Called often (the
-    /// session's loop); it only draws what changed.
+    /// The viewing toolbar is fixed at the bottom and the independent center remains accessible.
+    pub(crate) fn set_viewing(&mut self, toolbar:Option<bool>, buttons:Vec<BarButton>) {
+        self.watch_tools=toolbar;
+        self.bar_drag = None;
+        self.bar_dragging = false;
+        self.last_near = Instant::now();
+        self.button_widths=button_widths(&buttons);
+        self.buttons=buttons;
+        self.drawn=None;
+        self.hover=None;
+        self.pressed=None;
+        self.places.clear();
+    }
+
     pub(crate) fn tick(&mut self, pieces: &mut dyn Pieces) {
         let room = self.area.0 - 24;
         self.level = (0..2)
             .find(|&level| self.width_at(level) <= room)
             .unwrap_or(2);
+        if self.watch_tools.is_some() {self.level=2;}
         let (bar_width, bar_height) = (self.width_at(self.level), 36);
         let (bar_left, bar_top) = self.bar_origin((bar_width, bar_height));
         if let Some((x, y)) = self.pointer {
@@ -809,7 +843,7 @@ impl Bar {
                 self.last_near = Instant::now();
             }
         }
-        self.bar_out = self.keep_out || self.last_near.elapsed() < BAR_STAYS || self.bar_dragging;
+        self.bar_out = self.watch_tools.is_some() || self.keep_out || self.last_near.elapsed() < BAR_STAYS || self.bar_dragging;
         // A drag moves the bar's piece itself; drawn again at its place once it ends.
         let offset = if self.bar_dragging {
             self.drawn.map_or(self.bar_offset, |drawn| drawn.4)
@@ -846,9 +880,18 @@ impl Bar {
     }
 
     fn draw_bar(&mut self, pieces: &mut dyn Pieces) {
+        if let Some(on)=self.watch_tools {
+            let width=text_width(tr("Control center"), 13.0)+42;
+            let mut center=Canvas::new(width,30,INK);
+            center.icon("\u{E713}",8,7,GOLD);
+            center.text(tr("Control center"),30,15,13.0,TEXT);
+            self.show(pieces,Which::Center,(self.area.0-width-8).max(0),5,center,8);
+            if !on {self.hide(pieces,Which::Bar);self.hide(pieces,Which::Tip);return;}
+        } else {self.hide(pieces,Which::Center);}
+
         if !self.bar_out {
             // The tab: a small gold-edged pill where the bar's top centre is (the top centre until it is dragged).
-            let (width, height) = TAB_SIZE;
+            let (width, height) = self.layout().tab;
             let mut tab = Canvas::new(width, height, INK);
             tab.fill(16, height / 2 - 1, width - 32, 2, GOLD);
             self.places.clear();
@@ -891,30 +934,32 @@ impl Bar {
             let place = (x, 4, *button_width, height - 8);
             let end = button.id == BAR_END;
             let hovered = self.hover == Some(index);
-            if end || hovered {
+            let selected = self.watch_tools.is_some() && button.look == ButtonLook::On;
+            if self.watch_tools.is_some() && matches!(index, 2 | 4 | 5) {
+                bar.fill(x, height/2-7, 1, 14, DIVIDER);
+            }
+            if selected || end || hovered {
                 let colour = match (end, hovered) {
                     (true, true) => END_HOVER,
                     (true, false) => END_RED,
+                    _ if selected => GOLD,
                     _ => HOVER,
                 };
-                bar.fill_round(place.0, place.1, place.2, place.3, 14, colour);
+                let inset = if self.watch_tools.is_some() {4} else {0};
+                bar.fill_round(place.0+inset, place.1, place.2-2*inset, place.3, 14, colour);
             }
             let colour = if end { 0x00FF_FFFF } else { TEXT };
-            let glyph_colour = match button.look {
-                _ if end => colour,
-                ButtonLook::Off => MUTED,
-                ButtonLook::InUse => GOOD,
-                ButtonLook::Plain | ButtonLook::On => GOLD,
-            };
+            let glyph_colour = if selected { INK } else if end { colour } else { button.glyph_colour(GOLD) };
             bar.icon(button.glyph, x + 12, height / 2 - 8, glyph_colour);
-            bar.look(button.look, x + 12, height / 2 - 8, glyph_colour);
+            let backing = if hovered { HOVER } else { INK };
+            bar.look(button, x + 12, height / 2 - 8, glyph_colour, backing);
             if self.level == 0 && !button.label.is_empty() {
                 bar.text(
                     &button.label,
                     x + 12 + 16 + 6,
                     height / 2,
                     LABEL_SIZE,
-                    colour,
+                    if button.look == ButtonLook::Plain { colour } else { glyph_colour },
                 );
             }
             places.push((place, button.id));
@@ -1014,18 +1059,8 @@ impl Bar {
             None => (MUTED, "- ms".to_string()),
         };
         card.fill_round(pad, 14, 8, 8, 4, dot);
-        let path = if figures.relayed {
-            tr("Relayed")
-        } else {
-            tr("Direct")
-        };
-        // With how the packets travel: "Relayed · TCP", "Direct · UDP".
-        let path = if figures.transport.is_empty() {
-            path.to_string()
-        } else {
-            format!("{path} · {}", figures.transport)
-        };
-        card.text(&path, pad + 14, 18, NAME_SIZE, TEXT);
+        let path = figures.path_label();
+        card.text(path, pad + 14, 18, NAME_SIZE, TEXT);
         card.text_right(&delay, width - pad - 24, 18, NAME_SIZE, dot);
         let elapsed = figures.elapsed.as_secs();
         let dash = |value: &str| {
@@ -1036,6 +1071,7 @@ impl Bar {
             }
         };
         let rows = [
+            (tr("Protocol"), figures.protocol_label().to_owned()),
             (tr("Frame rate"), format!("{:.0} fps", figures.fps)),
             (tr("Data"), dash(&figures.rate)),
             (tr("Encoding"), dash(&figures.encoding)),
@@ -1066,7 +1102,7 @@ impl Bar {
             card.text_right(value, width - pad, middle, LABEL_SIZE, TEXT);
         }
         // The delay's recent course, as bars (taller is slower).
-        let (graph_top, graph_height) = (180, 24);
+        let (graph_top, graph_height) = (height - 36, 24);
         let delays: Vec<f64> = figures
             .delays
             .iter()
@@ -1167,6 +1203,26 @@ mod tests {
     }
 
     #[test]
+    fn viewing_tools_can_hide_independently_of_the_center() {
+        let (mut bar, mut pieces) = (bar(), Recorded::default());
+        let buttons = bar.buttons.clone();
+        bar.set_viewing(Some(true), buttons.clone());
+        bar.tick(&mut pieces);
+        let (shown, (x, y, w, h)) = bar.piece(Which::Bar);
+        assert!(shown && x == (1600-w)/2 && y+h == 900-12);
+        let (shown, (cx, cy, cw, _)) = bar.piece(Which::Center);
+        assert!(shown && cx+cw == 1600-8 && cy == 5);
+        bar.set_viewing(Some(false), buttons.clone());
+        bar.tick(&mut pieces);
+        assert!(!bar.piece(Which::Bar).0 && bar.piece(Which::Center).0);
+        assert!(bar.places.is_empty());
+        bar.set_viewing(None, buttons);
+        bar.tick(&mut pieces);
+        assert!(!bar.piece(Which::Center).0 && bar.piece(Which::Bar).0);
+        assert_eq!(bar.piece(Which::Bar).1.1, 8);
+    }
+
+    #[test]
     fn the_bar_shows_centred_and_its_buttons_send() {
         let (mut bar, mut pieces) = (bar(), Recorded::default());
         bar.tick(&mut pieces);
@@ -1228,7 +1284,8 @@ mod tests {
         let drawn = |look: ButtonLook| {
             let mut canvas = Canvas::new(20, 20, INK);
             canvas.icon("\u{E720}", 2, 2, GOLD);
-            canvas.look(look, 2, 2, GOLD);
+            let button = BarButton { glyph: "\u{E720}", look, ..Default::default() };
+            canvas.look(&button, 2, 2, GOLD, INK);
             canvas.pixels
         };
         let plain = drawn(ButtonLook::On);
@@ -1237,7 +1294,11 @@ mod tests {
             Canvas::new(20, 20, INK).pixels,
             "no microphone drawn"
         );
-        assert_ne!(drawn(ButtonLook::Off), plain);
+        let muted = drawn(ButtonLook::Off);
+        for i in 3..=16 {
+            assert_eq!(muted[i * 20 + i], GOLD, "missing slash at {i}");
+        }
+        assert_ne!(muted[3 * 20 + 3], plain[3 * 20 + 3]);
         assert_ne!(drawn(ButtonLook::InUse), plain);
         assert_eq!(drawn(ButtonLook::Plain), plain);
     }
@@ -1258,12 +1319,11 @@ mod tests {
         assert!(pieces.sent.borrow().is_empty(), "a drag is no click");
         bar.tick(&mut pieces);
         assert_eq!(bar.piece(Which::Bar).1, (x - 300, y + 400, width, height));
-        let place = bar.bar_place().expect("kept");
         // Far out at the bottom right: at the window's edges, never past them.
         assert!(bar.drag_bar_for_test(&mut pieces, 9000, 9000));
         assert_eq!(
             bar.piece(Which::Bar).1,
-            (1600 - width, 900 - height, width, height)
+            (1600 - TAB_SIZE.0 - (width-TAB_SIZE.0)/2, 900-TAB_SIZE.1-(height-TAB_SIZE.1)/2, width, height)
         );
         // Tucked, the tab is where the bar's top centre is, and only there brings it out.
         if let Some(at) = Instant::now().checked_sub(BAR_STAYS * 2) {
@@ -1276,19 +1336,23 @@ mod tests {
         assert_eq!(
             (tab_x, tab_y, tab_width),
             (
-                1600 - width + (width - TAB_SIZE.0) / 2,
-                900 - height - 4,
+                1600 - TAB_SIZE.0,
+                900 - TAB_SIZE.1,
                 TAB_SIZE.0
             )
         );
+        bar.bar_press(2, 2, (tab_x + 2, tab_y + 2));
+        bar.bar_motion(&mut pieces, 2, 2, (-9000, -9000));
+        assert_eq!(pieces.moved.last(), Some(&(Which::Bar, 0, 0)));
+        bar.bar_release(&mut pieces, 2, 2);
+        assert!(pieces.sent.borrow().is_empty());
         bar.point_at_top_for_test();
         bar.tick(&mut pieces);
         assert!(bar.bar_out());
-        // The next session puts it back where it was left; a smaller window keeps it in the same part, inside.
+        // A new session starts at its default top centre.
         let mut next = Bar::new("that PC", bar.buttons.clone(), (1600, 900));
-        next.set_bar_place(Some(place));
         next.tick(&mut pieces);
-        assert_eq!(next.piece(Which::Bar).1, (x - 300, y + 400, width, height));
+        assert_eq!(next.piece(Which::Bar).1, (x, y, width, height));
         next.resized(800, 600);
         next.tick(&mut pieces);
         let (_, (x2, y2, width2, height2)) = next.piece(Which::Bar);

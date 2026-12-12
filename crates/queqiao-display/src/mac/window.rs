@@ -43,12 +43,11 @@ use objc2_app_kit::{
 use objc2_core_foundation::CGPoint;
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL};
 use queqiao_core::viewer_settings::MacKeyboard;
-use queqiao_input::scancode::scancode_from_mac_keycode;
 
 use super::cursor::{RemoteCursor, ns_cursor};
 use super::main_loop::{on_main, on_main_sync, session_window};
 use super::{Hwnd, Rect, Result};
-use crate::mac_keys::{KeyMapper, Pinch, Wheel, modifier_change};
+use crate::mac_keys::{KeyMapper, Pinch, Wheel};
 use crate::model::WindowEvent;
 use crate::panel::PanelItem;
 use crate::view::{
@@ -73,6 +72,8 @@ struct State {
     /// The drawing area changed size since the session last asked (it shows its last picture again).
     repaint: bool,
     keys: KeyMapper,
+    keyboard: MacKeyboard,
+    remote_mac: bool,
     wheel: Wheel,
     /// A trackpad's pinch going on, sent as Ctrl and the wheel.
     pinch: Pinch,
@@ -316,25 +317,15 @@ impl Shared {
         self.lock().events.push(event);
     }
 
-    /// A key by macOS's key code went down or up (from the window, or the event tap).
-    pub(super) fn key(&self, keycode: u16, down: bool) {
-        let Some(key) = scancode_from_mac_keycode(keycode) else {
-            return;
-        };
+    /// A keyboard event from AppKit or the tap. Flags-changed events carry the new modifier state.
+    pub(super) fn key_event(&self, code: u16, flags: u64, down: Option<bool>) {
         let mut state = self.lock();
-        for ((scancode, extended), down) in state.keys.key(key, down) {
+        for ((scancode, extended), down) in state.keys.event(code, flags, down) {
             state.events.push(WindowEvent::Key {
                 scancode,
                 extended,
                 down,
             });
-        }
-    }
-
-    /// A modifier key went down or up (`flags`: the event's modifier flags, device bits included).
-    pub(super) fn modifiers_changed(&self, keycode: u16, flags: u64) {
-        for (code, down) in modifier_change(keycode, flags) {
-            self.key(code, down);
         }
     }
 
@@ -436,19 +427,19 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            self.ivars().shared.key(event.keyCode(), true);
+            self.ivars().shared.key_event(event.keyCode(), event.modifierFlags().0 as u64, Some(true));
         }
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            self.ivars().shared.key(event.keyCode(), false);
+            self.ivars().shared.key_event(event.keyCode(), event.modifierFlags().0 as u64, Some(false));
         }
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
             self.ivars()
                 .shared
-                .modifiers_changed(event.keyCode(), event.modifierFlags().0 as u64);
+                .key_event(event.keyCode(), event.modifierFlags().0 as u64, None);
         }
 
         /// Command's shortcuts (Cmd+W, Cmd+Q...) come here before the menu: they go to the other PC as keys.
@@ -464,7 +455,7 @@ define_class!(
                     })
             });
             if ours {
-                self.ivars().shared.key(event.keyCode(), true);
+                self.ivars().shared.key_event(event.keyCode(), event.modifierFlags().0 as u64, Some(true));
             }
             ours
         }
@@ -600,7 +591,19 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
-            self.ivars().shared.lock().focused = true;
+            // Settings live in the agent's preferences window, in a separate process. Re-read them when the
+            // person comes back, before AppKit delivers the first shortcut of the resumed session.
+            let keyboard = MacKeyboard::load();
+            {
+                let mut state = self.ivars().shared.lock();
+                state.focused = true;
+                if state.keyboard.system_shortcuts != keyboard.system_shortcuts {
+                    state.send_shortcuts = keyboard.system_shortcuts;
+                }
+                state.keyboard = keyboard;
+                let remote_mac = state.remote_mac;
+                state.keys.configure(keyboard, remote_mac);
+            }
             if self.ivars().shared.lock().game_mouse {
                 self.hold_pointer(true);
             }
@@ -891,6 +894,7 @@ impl SessionView {
 pub(super) struct Native {
     window: Retained<NSWindow>,
     view: Retained<SessionView>,
+    counted_in_dock: Cell<bool>,
 }
 
 /// A session window as the others reach it: its state and its window and view.
@@ -920,9 +924,7 @@ pub struct Window {
     game_mouse: bool,
     /// The session's choice of sending the system's shortcuts, whether it chose before (its first call is its
     /// default, which the keyboard option decides), and the option.
-    send_shortcuts: bool,
     shortcuts_chosen: bool,
-    keyboard: MacKeyboard,
     /// Hot keys registered: the session's id, ours, Carbon's reference.
     hotkeys: RefCell<Vec<(i32, u32, usize)>>,
     /// The session menu's items (id, text, checked), the control center's items and check marks, the center while
@@ -934,11 +936,9 @@ pub struct Window {
 }
 
 impl Window {
-    /// As [`Window::new`], hidden at once (until [`Window::set_visible`]): a session for files or a command line only.
+    /// Creates a session window off screen until the person explicitly opens its desktop.
     pub fn new_hidden(title: &str, width: i32, height: i32) -> Result<Self> {
-        let window = Self::new(title, width, height)?;
-        window.set_visible(false);
-        Ok(window)
+        Self::create(title, width, height, false)
     }
 
     /// As [`Window::new`], zoomed to the screen's free area at once.
@@ -956,6 +956,10 @@ impl Window {
     /// A window whose drawing area is `width` x `height` points (the size a person sees on any screen, as X11's
     /// pixels at 100 %); its size in pixels is `client_size`.
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
+        Self::create(title, width, height, true)
+    }
+
+    fn create(title: &str, width: i32, height: i32, visible: bool) -> Result<Self> {
         let keyboard = MacKeyboard::load();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -963,11 +967,13 @@ impl Window {
                 size: (width.max(64) as u32, height.max(64) as u32),
                 scale: 1.0,
                 focused: false,
-                visible: true,
+                visible,
                 closed: false,
                 full_screen: false,
                 repaint: false,
                 keys: KeyMapper::new(keyboard),
+                keyboard,
+                remote_mac: false,
                 wheel: Wheel::default(),
                 pinch: Pinch::default(),
                 delta_rest: (0.0, 0.0),
@@ -1041,11 +1047,17 @@ impl Window {
             window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
             window.makeFirstResponder(Some(&view));
             window.center();
-            window.makeKeyAndOrderFront(None);
-            view.measure();
-            session_window(mtm, true);
-            let number = window.windowNumber().max(0) as usize;
-            (MainThreadBound::new(Native { window, view }, mtm), number)
+            let native = Native {
+                window,
+                view,
+                counted_in_dock: Cell::new(false),
+            };
+            if visible {
+                native.show(mtm);
+            }
+            native.view.measure();
+            let number = native.window.windowNumber().max(0) as usize;
+            (MainThreadBound::new(native, mtm), number)
         })?;
         let native = Arc::new(native);
         if let Ok(mut windows) = WINDOWS.lock() {
@@ -1059,9 +1071,7 @@ impl Window {
             number,
             opacity: Cell::new(100),
             game_mouse: false,
-            send_shortcuts: false,
             shortcuts_chosen: false,
-            keyboard,
             hotkeys: RefCell::new(Vec::new()),
             menu: RefCell::new(Vec::new()),
             panel: RefCell::new(Vec::new()),
@@ -1100,6 +1110,10 @@ impl Window {
     /// The control center's items (the bar's "Control center" opens it); its check marks follow `check_menu_item`.
     pub fn set_panel(&self, items: Vec<PanelItem>) {
         *self.panel.borrow_mut() = items;
+    }
+
+    pub fn panel_offers(&self, id: u16) -> bool {
+        self.panel.borrow().iter().any(|item| item.contains_enabled_action(id))
     }
 
     /// Changes the control center's items.
@@ -1310,11 +1324,13 @@ impl Window {
             state.repaint |= visible && !state.visible;
             state.visible = visible;
         }
-        self.with_window(move |window, _| {
+        let native = self.native.clone();
+        let _ = on_main(move |mtm| {
+            let native = native.get(mtm);
             if visible {
-                window.makeKeyAndOrderFront(None);
+                native.show(mtm);
             } else {
-                window.orderOut(None);
+                native.window.orderOut(None);
             }
         });
         super::event_tap::follow_later(&self.shared);
@@ -1389,15 +1405,25 @@ impl Window {
     /// tap: only with the keyboard option on (Settings > Keyboard; it needs Accessibility), which the session's first
     /// call follows; its menu item then turns it on and off for the session.
     pub fn set_send_shortcuts(&mut self, on: bool) {
-        self.send_shortcuts = on && (self.shortcuts_chosen || self.keyboard.system_shortcuts);
+        {
+            let mut state = self.shared.lock();
+            state.send_shortcuts = on && (self.shortcuts_chosen || state.keyboard.system_shortcuts);
+        }
         self.shortcuts_chosen = true;
-        self.shared.lock().send_shortcuts = self.send_shortcuts;
         super::event_tap::follow_later(&self.shared);
+    }
+
+    /// A Mac target already understands Command. Explicitly mapping Command to Ctrl still takes precedence.
+    pub fn set_remote_keyboard(&mut self, mac: bool) {
+        let mut state = self.shared.lock();
+        state.remote_mac = mac;
+        let keyboard = state.keyboard;
+        state.keys.configure(keyboard, mac);
     }
 
     /// Whether the system's shortcuts go to that PC (the event tap can take them: Accessibility allowed).
     pub fn is_sending_shortcuts(&self) -> bool {
-        self.send_shortcuts && super::event_tap::possible()
+        self.shared.lock().send_shortcuts && super::event_tap::possible()
     }
 
     pub fn is_game_mouse(&self) -> bool {
@@ -1639,12 +1665,21 @@ impl Drop for Window {
             native.window.setDelegate(None);
             native.window.orderOut(None);
             native.window.close();
-            session_window(mtm, false);
+            if native.counted_in_dock.get() {
+                session_window(mtm, false);
+            }
         });
     }
 }
 
 impl Native {
+    fn show(&self, mtm: MainThreadMarker) {
+        self.window.makeKeyAndOrderFront(None);
+        if !self.counted_in_dock.replace(true) {
+            session_window(mtm, true);
+        }
+    }
+
     pub(super) fn view(&self) -> &SessionView {
         &self.view
     }

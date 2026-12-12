@@ -1,14 +1,15 @@
-//! ICE candidates for a session, gathered before the offer or answer is made (not trickled): the host
+//! ICE candidates gathered before the offer or answer: the host
 //! address, the public address the STUN/TURN server sees (server-reflexive), and a relayed address on the
 //! TURN server. All on the session's one UDP socket, so ICE checks leave from the address the candidates
-//! describe. Gathering stops after 1.5 s at most; whatever did not answer by then is left out.
+//! describe. Direct candidates wait at most 1.5 s. Relay-only sessions give each successive
+//! node an allocation budget. Additional relay candidates can be signaled during the session.
 //!
 //! `QUEQIAO_FORCE=network:relay`, or the viewer's "Always through a relay server" (the user, 2026-11-29), offers the
 //! relayed address only, so the session must go through TURN.
 //!
 //! With several relays (the server lists backups), the first is asked; when it refuses, or has not answered after
-//! RELAY_FALLBACK, the next one is asked too, and the first in the server's order that gives an address is used (any
-//! other that does is given back).
+//! its allocation budget, the next one is asked. UDP and TCP start together on each node. ICE can
+//! check both addresses; an outstanding allocation can finish while the session is connecting.
 //!
 //! What the socket's NAT does (`punch::classify`) comes from the public addresses that up to three servers at different
 //! addresses see: the relay asked for an allocation, and a STUN Binding to each of the next relays (`nat_servers`), all
@@ -22,8 +23,7 @@
 //! China Telecom and China Mobile, the relays saw only its Telecom address, and a phone on Mobile went through a relay
 //! where another product went direct over the Mobile line). Each such address is offered as a server-reflexive
 //! candidate of its own. Their requests leave first, before the relay's and the NAT's, so that the order the NAT
-//! numbers those in (which the punching predicts from) stays as it was, and they are no part of what the NAT is taken
-//! to do.
+//! numbers those in stays as it was. They can reveal a pool, but do not contribute to port step prediction.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -66,13 +66,12 @@ pub(crate) fn nat_servers(servers: &IceServers) -> Vec<SocketAddr> {
     }
     out
 }
-/// How long a relay may take to give an address before the next one is asked as well: a relay answers within one
-/// round trip (under 300 ms from anywhere it is offered), and this leaves the next one most of the gathering time.
-const RELAY_FALLBACK: Duration = Duration::from_millis(600);
+/// Each node has time for the TCP handshake and authenticated Allocate round trips.
+const RELAY_FALLBACK: Duration = GATHER_LIMIT;
 
 pub(crate) struct Gathered {
     pub candidates: Vec<Candidate>,
-    pub turn: Option<TurnClient>,
+    pub turns: Vec<TurnClient>,
     /// One line per candidate (and per failure), for the programs' reports.
     pub notes: Vec<String>,
     /// What the socket's NAT does (none without an answer, or when only the relay is offered).
@@ -89,7 +88,7 @@ pub(crate) fn gather(
     map_port: bool,
 ) -> Result<Gathered, Error> {
     let started = Instant::now();
-    let deadline = started + GATHER_LIMIT;
+    let mut deadline = started + GATHER_LIMIT;
     let mut notes = Vec::new();
     let asking = match host {
         SocketAddr::V4(host) if map_port && !relay_only => portmap::ask(host),
@@ -100,8 +99,13 @@ pub(crate) fn gather(
     // The relays in the server's order; each asked when the one before refused or was slow (RELAY_FALLBACK).
     let mut queue: VecDeque<_> = servers.turn.iter().chain(&servers.backups).collect();
     let mut turns: Vec<(TurnClient, Instant)> = Vec::new();
+    let mut current_start = 0;
     if let Some(first) = queue.pop_front() {
-        turns.push((TurnClient::start(first, owner, started), started));
+        turns.extend(
+            TurnClient::race(first, owner, started)
+                .into_iter()
+                .map(|c| (c, started)),
+        );
     }
     // A plain STUN binding only without TURN over UDP (an allocation over UDP reports the public address too; one over
     // TCP the TCP connection's).
@@ -148,22 +152,27 @@ pub(crate) fn gather(
     let mut buffer = vec![0u8; 2048];
     loop {
         let now = Instant::now();
-        // The latest relay asked refused, or is slow: the next one too.
-        if let Some((latest, asked)) = turns.last()
-            && latest.relayed.is_none()
-            && (latest.failure.is_some() || now >= *asked + RELAY_FALLBACK)
+        if !turns.is_empty()
+            && turns.iter().all(|(c, _)| c.relayed.is_none())
+            && (turns[current_start..]
+                .iter()
+                .all(|(c, _)| c.failure.is_some())
+                || now >= deadline)
             && let Some(next) = queue.pop_front()
         {
             notes.push(format!(
-                "relay {} {}: asking {} too",
-                latest.remote,
-                latest.failure.clone().unwrap_or_else(|| format!(
-                    "gave no address in {} ms",
-                    RELAY_FALLBACK.as_millis()
-                )),
-                next.address
+                "no allocation yet on {} over UDP or TCP: trying {}",
+                turns[current_start].0.remote, next.address
             ));
-            turns.push((TurnClient::start(next, owner, now), now));
+            current_start = turns.len();
+            turns.extend(
+                TurnClient::race(next, owner, now)
+                    .into_iter()
+                    .map(|c| (c, now)),
+            );
+            if relay_only {
+                deadline = now + RELAY_FALLBACK;
+            }
         }
         for (client, _) in &mut turns {
             client.poll(now);
@@ -196,13 +205,8 @@ pub(crate) fn gather(
         if (turn_done && binding_done && probes_done) || now >= deadline {
             break;
         }
-        let fallback = turns
-            .last()
-            .filter(|(latest, _)| latest.relayed.is_none() && !queue.is_empty())
-            .map(|(_, asked)| *asked + RELAY_FALLBACK);
         let next = [
             Some(deadline),
-            fallback,
             binding.as_ref().map(|binding| binding.next_send),
             rest_done_at.map(|at| at + NAT_GRACE),
         ]
@@ -271,7 +275,7 @@ pub(crate) fn gather(
     let nat = if relay_only || !host.is_ipv4() {
         None
     } else {
-        punch::classify(host, &in_order)
+        classify_with_carriers(host, &in_order, &carriers)
     };
     if let Some(info) = &nat {
         notes.push(format!(
@@ -283,26 +287,8 @@ pub(crate) fn gather(
         ));
     }
 
-    // The first relay in the server's order that gave an address; any other that did gets it back now.
-    let chosen = turns
-        .iter()
-        .position(|(client, _)| client.relayed.is_some());
-    let mut turn = None;
-    let mut failed = None;
-    for (index, (mut client, _)) in turns.into_iter().enumerate() {
-        if Some(index) == chosen {
-            turn = Some(client);
-        } else if client.relayed.is_some() {
-            client.close(Instant::now());
-            for datagram in client.take_outbox() {
-                let _ = socket.send_to(&datagram, client.server);
-            }
-        } else if failed.is_none() {
-            // The first relay's reason, for the report when none gave an address.
-            failed = Some(client);
-        }
-    }
-    let turn = turn.or(failed);
+    let udp_mapped = turns.iter().find_map(|(client, _)| client.mapped);
+    let turns: Vec<_> = turns.into_iter().map(|(client, _)| client).collect();
     let mut candidates = Vec::new();
     if !relay_only {
         candidates.push(Candidate::host(host, "udp").map_err(err)?);
@@ -310,12 +296,10 @@ pub(crate) fn gather(
         let mapped = binding
             .as_ref()
             .and_then(|binding| binding.mapped)
-            .or(turn.as_ref().and_then(|client| client.mapped));
+            .or(udp_mapped);
         if let Some(mapped) = mapped
-            && mapped != host
-            && mapped.is_ipv4() == host.is_ipv4()
+            && offer_observed(&mut candidates, host, mapped)?
         {
-            candidates.push(Candidate::server_reflexive(mapped, host, "udp").map_err(err)?);
             notes.push(format!("candidate server-reflexive {mapped}"));
         }
         if binding
@@ -326,14 +310,7 @@ pub(crate) fn gather(
         }
         for carrier in &carriers {
             match carrier.mapped {
-                Some(mapped)
-                    if mapped != host
-                        && mapped.is_ipv4()
-                        && !candidates
-                            .iter()
-                            .any(|candidate| candidate.addr() == mapped) =>
-                {
-                    candidates.push(Candidate::server_reflexive(mapped, host, "udp").map_err(err)?);
+                Some(mapped) if offer_observed(&mut candidates, host, mapped)? => {
                     notes.push(format!(
                         "candidate server-reflexive {mapped} (carrier STUN server {})",
                         carrier.server
@@ -347,6 +324,15 @@ pub(crate) fn gather(
                     "no answer from carrier STUN server {}",
                     carrier.server
                 )),
+            }
+        }
+        // A NAT probe to a backup can see an additional mapping on this same
+        // socket. Let the peer check that exact endpoint as well.
+        for &mapped in &in_order {
+            if offer_observed(&mut candidates, host, mapped)? {
+                notes.push(format!(
+                    "candidate server-reflexive {mapped} (NAT probe from {host})"
+                ));
             }
         }
     }
@@ -375,50 +361,62 @@ pub(crate) fn gather(
         }
         None => None,
     };
-    let turn = match turn {
-        Some(client) => match client.relayed {
-            Some(relayed) => {
-                candidates.push(Candidate::relayed(relayed, host, "udp").map_err(err)?);
-                notes.push(format!(
-                    "candidate relayed {relayed} (TURN server {}{})",
-                    client.remote,
-                    if client.over_tcp() { " over TCP" } else { "" }
-                ));
-                Some(client)
-            }
-            None => {
-                let reason = client.failure.clone().unwrap_or_else(|| {
+    for client in &turns {
+        if let Some(relayed) = client.relayed {
+            candidates.push(Candidate::relayed(relayed, host, "udp").map_err(err)?);
+            notes.push(format!(
+                "candidate relayed {relayed} (TURN server {}{})",
+                client.remote,
+                if client.over_tcp() { " over TCP" } else { "" }
+            ));
+        }
+    }
+    if turns.iter().all(|c| c.relayed.is_none()) {
+        let reason = turns
+            .iter()
+            .find_map(|c| c.failure.clone())
+            .unwrap_or_else(|| {
+                if turns.is_empty() {
+                    "the account server gave none".into()
+                } else {
                     format!(
                         "no answer from the TURN server at {} in time",
-                        client.remote
+                        turns[0].remote
                     )
-                });
-                notes.push(format!("no relay: {reason}"));
-                if relay_only {
-                    return Err(Error(format!(
-                        "{}: only a relay may (always through a relay server, or QUEQIAO_FORCE=network:relay), but {reason}",
-                        crate::NO_RELAY
-                    )));
                 }
-                None
-            }
-        },
-        None if relay_only => {
+            });
+        notes.push(format!("no relay: {reason}"));
+        if relay_only {
             return Err(Error(format!(
-                "{}: only a relay may (always through a relay server, or QUEQIAO_FORCE=network:relay), but the account server gave none",
+                "{}: only a relay may (always through a relay server, or QUEQIAO_FORCE=network:relay), but {reason}",
                 crate::NO_RELAY
             )));
         }
-        None => None,
-    };
+    }
     notes.push(format!("gathered in {} ms", started.elapsed().as_millis()));
     Ok(Gathered {
         candidates,
-        turn,
+        turns,
         notes,
         nat,
         mapping,
     })
+}
+
+/// Add a verified UDP mapping once for this socket, including distinct ports on the same IP.
+fn offer_observed(
+    candidates: &mut Vec<Candidate>,
+    host: SocketAddr,
+    mapped: SocketAddr,
+) -> Result<bool, Error> {
+    if mapped == host
+        || mapped.is_ipv4() != host.is_ipv4()
+        || candidates.iter().any(|c| c.addr() == mapped)
+    {
+        return Ok(false);
+    }
+    candidates.push(Candidate::server_reflexive(mapped, host, "udp").map_err(err)?);
+    Ok(true)
 }
 
 /// A port mapping on the router (at a public address, `portmap`), offered there unless another candidate is there
@@ -477,13 +475,14 @@ impl ExtraDeadline {
     }
 }
 
-/// The host candidate of another uplink's socket, and its server-reflexive one if the first of `stun` answers there in
+/// The host candidate of another uplink's socket and the distinct mappings observed there in
 /// time (the relay stays on the session's main socket); what its NAT does from all of `stun` (`nat_servers`, asked at
 /// once). Runs alongside `gather`.
 pub(crate) fn gather_extra(
     socket: &UdpSocket,
     host: SocketAddr,
     stun: &[SocketAddr],
+    carriers: &[SocketAddr],
     deadline: &ExtraDeadline,
 ) -> (Vec<Candidate>, Vec<String>, Option<NatInfo>) {
     let mut candidates = Vec::new();
@@ -498,13 +497,27 @@ pub(crate) fn gather_extra(
             return (candidates, notes, None);
         }
     }
-    // A server on this PC's loopback cannot be reached from another card's address; nor one of the other family (an
-    // IPv6 socket has no NAT to learn about, and the servers are IPv4).
+    // Keep ordinary NAT samples separate from per-carrier observations.
+    // A server on loopback is only reachable from a loopback socket.
     let mut bindings: Vec<Binding> = stun
         .iter()
-        .filter(|server| !server.ip().is_loopback() && server.is_ipv4() == host.is_ipv4())
+        .filter(|server| {
+            server.ip().is_loopback() == host.ip().is_loopback()
+                && server.is_ipv4() == host.is_ipv4()
+        })
         .map(|server| Binding::new(*server))
         .collect();
+    let ordinary = bindings.len();
+    if host.is_ipv4() {
+        for &server in carriers {
+            if server.is_ipv4()
+                && server.ip().is_loopback() == host.ip().is_loopback()
+                && !bindings.iter().any(|b| b.server == server)
+            {
+                bindings.push(Binding::new(server));
+            }
+        }
+    }
     if bindings.is_empty() {
         return (candidates, notes, None);
     }
@@ -522,7 +535,9 @@ pub(crate) fn gather_extra(
         if now >= until || given_up || others_late {
             break;
         }
-        for binding in &mut bindings {
+        // Keep the normal samples consecutive, as on the primary socket.
+        let (regular, carrier) = bindings.split_at_mut(ordinary);
+        for binding in carrier.iter_mut().chain(regular) {
             binding.send_if_due(socket, now);
         }
         // Short waits, so a deadline brought forward is seen soon.
@@ -558,22 +573,33 @@ pub(crate) fn gather_extra(
             Err(_) => break,
         }
     }
-    match bindings[0].mapped {
-        Some(mapped) if mapped != host && mapped.is_ipv4() == host.is_ipv4() => {
-            if let Ok(candidate) = Candidate::server_reflexive(mapped, host, "udp") {
-                candidates.push(candidate);
-                notes.push(format!("candidate server-reflexive {mapped} (from {host})"));
-            }
-        }
-        Some(_) => {}
-        None => notes.push(format!("no answer from the STUN server on {host}")),
-    }
     // In the order the first packet to each server left (all in the first pass, in this order).
-    let in_order: Vec<SocketAddr> = bindings
+    for carrier in &bindings[ordinary..] {
+        notes.push(format!(
+            "carrier STUN from {host} via {}: {}",
+            carrier.server,
+            carrier
+                .mapped
+                .map_or_else(|| "no answer".into(), |m| m.to_string())
+        ));
+    }
+    let in_order: Vec<SocketAddr> = bindings[..ordinary]
         .iter()
         .filter_map(|binding| binding.mapped)
         .collect();
-    let nat = punch::classify(host, &in_order);
+    if bindings.iter().all(|b| b.mapped.is_none()) {
+        notes.push(format!("no answer from the STUN servers on {host}"));
+    }
+    for mapped in bindings.iter().filter_map(|b| b.mapped) {
+        match offer_observed(&mut candidates, host, mapped) {
+            Ok(true) => notes.push(format!("candidate server-reflexive {mapped} (from {host})")),
+            Ok(false) => {}
+            Err(why) => notes.push(format!(
+                "no server-reflexive candidate for {mapped} on {host}: {why}"
+            )),
+        }
+    }
+    let nat = classify_with_carriers(host, &in_order, &bindings[ordinary..]);
     if let Some(info) = &nat {
         notes.push(format!(
             "NAT of {host}: {} ({} answer{}{})",
@@ -584,6 +610,26 @@ pub(crate) fn gather_extra(
         ));
     }
     (candidates, notes, nat)
+}
+
+// Carrier probes do not form part of an allocator's sequential samples. They
+// can, however, reveal additional public IPs, with or without a stable port.
+fn classify_with_carriers(
+    host: SocketAddr,
+    regular: &[SocketAddr],
+    carriers: &[Binding],
+) -> Option<NatInfo> {
+    let all: Vec<_> = carriers
+        .iter()
+        .filter_map(|b| b.mapped)
+        .chain(regular.iter().copied())
+        .collect();
+    let combined = punch::classify(host, &all);
+    if regular.is_empty() || combined.as_ref().is_some_and(|n| !n.others.is_empty()) {
+        combined
+    } else {
+        punch::classify(host, regular)
+    }
 }
 
 /// What the STUN servers saw, for the NAT's note: the ports, or the whole addresses where they differ (a NAT with a
@@ -659,6 +705,123 @@ impl Binding {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turn::TurnServer;
+
+    #[test]
+    fn extra_socket_preserves_all_carrier_samples_even_in_the_same_prefix() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = sock.local_addr().unwrap();
+        let mut servers = vec![];
+        let mut workers = vec![];
+        for last in 1..=3 {
+            let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            servers.push(server.local_addr().unwrap());
+            workers.push(std::thread::spawn(move || {
+                let mut buf = [0; 1500];
+                let (n, from) = server.recv_from(&mut buf).unwrap();
+                assert_eq!(from, local);
+                let addr = SocketAddr::from(([198, 51, 100, last], from.port()));
+                let msg = Message::decode(&buf[..n])
+                    .unwrap()
+                    .reply(Class::Success)
+                    .with_address(attr::XOR_MAPPED_ADDRESS, addr);
+                server.send_to(&msg.encode(None, true), from).unwrap();
+                addr
+            }));
+        }
+        let (cs, notes, nat) = gather_extra(
+            &sock,
+            local,
+            &servers[..1],
+            &servers[1..],
+            &ExtraDeadline::new(Instant::now()),
+        );
+        assert_eq!(nat.unwrap().nat, punch::Nat::Pool);
+        assert_eq!(cs.len(), 4, "{notes:?}");
+        for worker in workers {
+            let addr = worker.join().unwrap();
+            assert!(cs.iter().any(|c| c.addr() == addr && c.local() == local));
+        }
+    }
+
+    #[test]
+    fn gather_offers_the_extra_mapping_seen_by_a_nat_probe() {
+        // A single UDP socket is seen on different public IPs at the same port.
+        // The next relay's STUN answer used to appear only in the NAT description.
+        let respond = |ip: &str, mapped: SocketAddr| {
+            let server = UdpSocket::bind((ip, 0)).unwrap();
+            let address = server.local_addr().unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let worker = std::thread::spawn(move || {
+                let mut packet = [0; 1500];
+                let (n, client) = server.recv_from(&mut packet).unwrap();
+                let req = Message::decode(&packet[..n]).unwrap();
+                let mut reply = req
+                    .reply(Class::Success)
+                    .with_address(attr::XOR_MAPPED_ADDRESS, mapped);
+                if req.method == method::ALLOCATE {
+                    reply = reply.with_address(
+                        attr::XOR_RELAYED_ADDRESS,
+                        "192.0.2.99:47000".parse().unwrap(),
+                    );
+                }
+                server.send_to(&reply.encode(None, true), client).unwrap();
+            });
+            (address, worker)
+        };
+        let first = "198.51.100.1:5000".parse().unwrap();
+        let second = "198.51.100.2:5000".parse().unwrap();
+        let (primary, a) = respond("127.0.0.1", first);
+        let (backup, b) = respond("127.0.0.2", second);
+        let (carrier, c) = respond("127.0.0.1", first);
+        let turn = |address| TurnServer {
+            address,
+            name: String::new(),
+            username: String::new(),
+            password: String::new(),
+            tcp: false,
+        };
+        let servers = IceServers {
+            turn: Some(turn(primary)),
+            backups: vec![turn(backup)],
+            carrier_stun: vec![carrier],
+            ..Default::default()
+        };
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let result = gather(
+            &socket,
+            socket.local_addr().unwrap(),
+            &servers,
+            false,
+            false,
+        )
+        .unwrap();
+        for handle in [a, b, c] {
+            handle.join().unwrap();
+        }
+        for mapped in [first, second] {
+            assert_eq!(
+                result
+                    .candidates
+                    .iter()
+                    .filter(|c| c.addr() == mapped)
+                    .count(),
+                1,
+                "{:?}",
+                result.notes
+            );
         }
     }
 }

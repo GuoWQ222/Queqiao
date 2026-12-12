@@ -1,7 +1,7 @@
 //! Screen capture, one API on each system (docs/LINUX.md): [`Duplicator`] gives the screen's updates as [`Frame`]s,
 //! the pointer's shape and visibility, and pictures in memory ([`BgraImage`]).
-//! - Windows (`win.rs`): DXGI Desktop Duplication; frames stay on the GPU as D3D11 textures on the duplicator's
-//!   device. Needs a Direct3D 11 GPU and a process in the interactive session; per-monitor DPI aware.
+//! - Windows (`win.rs`): DXGI Desktop Duplication into D3D11 textures, with live GDI capture and
+//!   optional WARP for unsupported virtual adapters. Interactive session, per-monitor DPI aware.
 //! - Linux under X11 (`x11.rs`): MIT-SHM into memory shared with the X server, DAMAGE for changes, XFixes for the
 //!   pointer, RandR for the monitors. In a Wayland session (`portal.rs`): the ScreenCast portal's PipeWire stream
 //!   (`pipewire.rs`, libpipewire loaded at run time): pictures in memory, or DMA-BUFs that stay on the GPU where

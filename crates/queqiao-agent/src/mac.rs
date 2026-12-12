@@ -32,6 +32,7 @@ use crate::{autostart, lock_gate, ui, wol_check};
 /// The exit code that has launchd start the agent again at once (its LaunchAgent keeps it alive unless it ends with
 /// 0): a Screen Recording grant takes effect only in a process started after it.
 const EXIT_RESTART: i32 = 5;
+const PERMISSION_REOPEN_WATCH: &str = "--permission-reopen-watch";
 
 /// This process's account name (from the user database, not the environment).
 pub(crate) fn own_account() -> Option<String> {
@@ -190,12 +191,62 @@ pub(crate) fn restart_for_permission(lines: &mut Vec<String>) -> bool {
     true
 }
 
+fn permission_enabled_after_restart(kind: &str) -> bool {
+    match kind {
+        "screen" => permissions::screen_recording() != permissions::ScreenAccess::Missing,
+        "input" => permissions::input_monitoring_after_restart(),
+        _ => false,
+    }
+}
+
+/// Restores the main window if macOS stopped Queqiao for a permission change but did not reopen it.
+fn watch_permission_reopen(kind: &str, parent_pid: u32) {
+    match autostart::wait_for_agent_transition(parent_pid, Duration::from_secs(15 * 60)) {
+        Some(autostart::AgentTransition::Replaced) => show_main_window_after_restart(),
+        Some(autostart::AgentTransition::Stopped) if permission_enabled_after_restart(kind) => {
+            show_main_window_after_restart();
+        }
+        Some(autostart::AgentTransition::Stopped) | None => {}
+    }
+}
+
+/// Opens the app and retries until its local show-window endpoint is ready.
+fn show_main_window_after_restart() {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut next_open = Instant::now();
+    let mut open_attempts = 0;
+    while Instant::now() < until {
+        if queqiao_display::show_running_main() {
+            return;
+        }
+        if open_attempts < 3 && Instant::now() >= next_open {
+            let _ = Command::new("/usr/bin/open")
+                .args(["-b", "com.queqiao.mac"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            open_attempts += 1;
+            next_open = Instant::now() + Duration::from_secs(2);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    eprintln!("Queqiao: could not reopen the main window after a permission restart");
+}
+
 pub(crate) fn main() {
     // A copy started to hold one of Super Screen's virtual screens (queqiao_vdisplay's helper): it never gets past
     // this line, and does nothing else of the agent's.
     queqiao_vdisplay::run_helper_if_asked();
-    // A fresh copy asked what this program may do (permissions.rs): it answers and ends, before anything else.
+    // Permission reopen watchers finish without starting another copy of Queqiao.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 3 && args[0] == PERMISSION_REOPEN_WATCH {
+        if let Ok(parent_pid) = args[2].parse() {
+            watch_permission_reopen(&args[1], parent_pid);
+        }
+        std::process::exit(0);
+    }
+    // A fresh copy asked what this program may do (permissions.rs): it answers and ends, before anything else.
     if args == [permissions::PROBE_OPTION] {
         println!("{}", permissions::answer_probe());
         std::process::exit(0);
@@ -280,6 +331,20 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     if options.service_channel.is_some() || options.desktop_channel.is_some() {
         return Err("not on macOS: --service-channel, --desktop-channel (the agent connects to the Queqiao service itself)".into());
     }
+    // The LaunchAgent must claim this before it opens permission prompts. The installer also opens Queqiao by bundle
+    // id, and that launch must join the LaunchAgent process rather than win the lock while the prompt is on screen.
+    if !options.logon
+        && options.server.is_none()
+        && options.connect.is_none()
+        && options.listen.is_none()
+        && let Err(error) = autostart::claim_single_instance()
+    {
+        if !autostart::launched_by_launchd() && queqiao_display::show_running_main() {
+            lines.push("Queqiao runs already here: its main window is shown".into());
+            return Ok(true);
+        }
+        return Err(error);
+    }
     let mut links = Links::default();
     match ServiceLink::connect_service() {
         Ok(service) => {
@@ -321,19 +386,6 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
     } else {
         None
     };
-    // Started without options (at sign-in, or by hand): one agent per user; opened again, it shows the running one.
-    if !options.logon
-        && options.server.is_none()
-        && options.connect.is_none()
-        && options.listen.is_none()
-        && let Err(error) = autostart::claim_single_instance()
-    {
-        if !autostart::launched_by_launchd() && queqiao_display::show_running_main() {
-            lines.push("Queqiao runs already here: its main window is shown".into());
-            return Ok(true);
-        }
-        return Err(error);
-    }
     let end = options
         .seconds
         .map(|s| Instant::now() + Duration::from_secs(s));
@@ -479,7 +531,7 @@ fn run(options: &Options, lines: &mut Vec<String>) -> Result<bool, String> {
             codec_first: hello.codec,
             shapes_again: hello.shapes,
             controller: viewer.to_string(),
-            server: None,
+            help: None,
         },
         &mut links,
         &mut deferred,

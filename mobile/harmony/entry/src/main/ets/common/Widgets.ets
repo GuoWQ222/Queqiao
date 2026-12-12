@@ -104,6 +104,7 @@ export struct Field {
   @Prop submitLabel: number = EnterKeyType.Next;
   onEdit: (value: string) => void = () => {
   };
+  consumePaste: (value: string) => boolean = () => false;
   onSubmit: () => void = () => {
   };
 
@@ -118,6 +119,11 @@ export struct Field {
         .backgroundColor(this.dark ? Q.NightChip : Q.Card)
         .fontColor(this.dark ? Q.NightText : Q.Text)
         .border({ width: 1, color: this.dark ? Q.NightChip : Q.Border })
+        .onPaste((value: string, event: PasteEvent) => {
+          if (this.consumePaste(value)) {
+            event.preventDefault?.();
+          }
+        })
         .onChange((value: string) => this.onEdit(value))
         .onSubmit(() => this.onSubmit())
     }

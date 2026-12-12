@@ -48,6 +48,7 @@ pub(crate) struct MfEncoder {
     codec: ICodecAPI,
     _manager: IMFDXGIDeviceManager,
     pub(crate) name: String,
+    pub(crate) video_codec: crate::VideoCodec,
     pub(crate) refused: Vec<&'static str>,
     input_requests: u32,
     frame_duration: i64,
@@ -186,6 +187,7 @@ impl MfEncoder {
             events,
             codec,
             _manager: manager,
+            video_codec: config.codec,
             name,
             refused,
             input_requests: 0,
@@ -310,7 +312,14 @@ impl MfEncoder {
         match result {
             Ok(()) => {}
             Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                let new_type = unsafe { self.transform.GetOutputAvailableType(0, 0) }?;
+                let mut index = 0;
+                let new_type = loop {
+                    let candidate = unsafe { self.transform.GetOutputAvailableType(0, index) }?;
+                    if unsafe { candidate.GetGUID(&MF_MT_SUBTYPE) }? == *subtype(self.video_codec) {
+                        break candidate;
+                    }
+                    index += 1;
+                };
                 unsafe { self.transform.SetOutputType(0, &new_type, 0) }?;
                 self.read_output_info()?;
                 return Ok(None);

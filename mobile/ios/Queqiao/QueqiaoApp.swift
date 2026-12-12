@@ -86,6 +86,7 @@ struct LoginView: View {
     @State private var user = ""
     @State private var password = ""
     @State private var repeatPassword = ""
+    @FocusState private var focusedField: String?
     /// The sign-up page (else the login page).
     @State private var signUp = false
     private let showServer = LoginView.builtInServer.isEmpty || LoginView.builtInPin.isEmpty
@@ -100,12 +101,14 @@ struct LoginView: View {
                     field("User name", text: $user, id: "user")
                     // The keyboard's Go key sends the form (the button may sit under the keyboard).
                     SecureField("Password", text: $password)
+                        .focused($focusedField, equals: "password")
                         .textFieldStyle(.roundedBorder)
                         .submitLabel(.go)
                         .onSubmit(submit)
                         .accessibilityIdentifier("password")
                     if signUp {
                         SecureField("Repeat the password", text: $repeatPassword)
+                            .focused($focusedField, equals: "repeat")
                             .textFieldStyle(.roundedBorder)
                             .submitLabel(.go)
                             .onSubmit(submit)
@@ -162,6 +165,7 @@ struct LoginView: View {
 
     private func submit() {
         guard ready else { return }
+        focusedField = nil
         if signUp {
             engine.signUp(server: server, pin: pin, user: user, password: password, repeatPassword: repeatPassword)
         } else {
@@ -179,6 +183,7 @@ struct LoginView: View {
     private func field(_ title: LocalizedStringKey, text: Binding<String>, id: String,
                        keyboard: UIKeyboardType = .default) -> some View {
         TextField(title, text: text)
+            .focused($focusedField, equals: id)
             .textFieldStyle(.roundedBorder)
             .keyboardType(keyboard)
             .textInputAutocapitalization(.never)
@@ -334,16 +339,32 @@ struct HelpCard: View {
     @State private var id = ""
     @State private var code = ""
 
+    private func helpField(_ field: Binding<String>) -> Binding<String> {
+        Binding(get: { field.wrappedValue }, set: { value in
+            var pair = [UInt8](repeating: 0, count: 32)
+            let length = pair.withUnsafeMutableBufferPointer {
+                qq_parse_invitation(value, $0.baseAddress, $0.count)
+            }
+            let parts = String(decoding: pair.prefix(length), as: UTF8.self).split(separator: "/")
+            if parts.count == 2 {
+                id = String(parts[0])
+                code = String(parts[1])
+            } else {
+                field.wrappedValue = value
+            }
+        })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Help someone").font(.system(size: 17, weight: .bold)).foregroundColor(Q.text)
-            Text("Type the help ID and code their Queqiao shows. Without a code, they are asked.")
+            Text("Paste an invitation into either field to fill in both, then tap Connect.")
                 .font(.system(size: 13)).foregroundColor(Q.secondary)
-            TextField("Help ID", text: $id)
+            TextField("Help ID", text: helpField($id))
                 .textFieldStyle(.roundedBorder)
                 .keyboardType(.numberPad)
                 .accessibilityIdentifier("help_id")
-            TextField("Help code", text: $code)
+            TextField("Help code", text: helpField($code))
                 .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.characters)
                 .disableAutocorrection(true)

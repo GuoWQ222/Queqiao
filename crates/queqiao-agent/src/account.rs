@@ -130,19 +130,10 @@ pub(crate) fn run_account(
     let mut ended_at: Option<(Instant, String)> = None;
     // This PC's network cards, so another device of the account can wake it later.
     let macs = wake::macs();
-    // Help for someone of another account: the code while help requests are open (a fixed one keeps them open), and
-    // whether the help window shows it (only when the person asked, or a test gave a code).
-    let mut fixed_code: Option<String> = options
-        .fixed_help_code
-        .clone()
-        .or_else(|| settings.fixed_help_code());
-    let mut help_code: Option<String> = options.help_code.clone().or_else(|| fixed_code.clone());
-    let mut help_window = options.help_code.is_some();
-    // After five wrong codes the server closes help: a fixed code opens it again after a while (guessing stays slow).
-    let mut fixed_reopen_at: Option<Instant> = None;
-    // A helper the person allowed when it asked without a code (its next session request needs no prompt).
-    // Only for HELPER_ALLOWED_FOR: an allowed ask does not stay open (the security review of 2026-11-22).
-    let mut helper_allowed: Option<(String, Instant)> = None;
+    let mut help = HelpOffer {
+        code: options.help_code.clone(),
+        helper_allowed: None,
+    };
     let mut trust_new_key = options.trust_new_key.as_deref();
     if let Some(online) = account.as_mut() {
         went_online(
@@ -153,7 +144,7 @@ pub(crate) fn run_account(
             keeps_login,
             trust_new_key.take(),
             &macs,
-            help_code.as_deref(),
+            help.code.as_deref(),
             lines,
         )?;
         offer_logon = keeps_login;
@@ -258,14 +249,23 @@ pub(crate) fn run_account(
                         "the person at this PC set: this account's devices may control it: {on}"
                     ));
                 }
-                PresenceEvent::SetAutostart(on) => match autostart::set(on) {
-                    Ok(()) => lines.push(format!(
-                        "the person at this PC set: start with Windows: {on}"
-                    )),
-                    Err(error) => {
-                        lines.push(format!("start with Windows could not be set: {error}"))
+                PresenceEvent::SetAutostart(on) => {
+                    #[cfg(not(target_os = "macos"))]
+                    let saved = match links.service.as_mut() {
+                        Some(service) => autostart::set(false).and_then(|()| service.set_autostart(on)),
+                        None => autostart::set(on),
+                    };
+                    #[cfg(target_os = "macos")]
+                    let saved = autostart::set(on);
+                    match saved {
+                        Ok(()) => lines.push(format!("start at sign-in set to {on}")),
+                        Err(error) => {
+                            ui.set_autostart(autostart::enabled());
+                            ui.notice(Notice::plain(&trf("Could not save the startup setting: {error}", &[("error", &error)])));
+                            lines.push(format!("could not save the startup setting: {error}"));
+                        }
                     }
-                },
+                }
                 PresenceEvent::SetLockAfter(on) => {
                     settings.lock_after_session = on;
                     let _ = settings.save();
@@ -334,75 +334,9 @@ pub(crate) fn run_account(
                         "the person at this PC set: ask before each session: {on}"
                     ));
                 }
-                wanted @ (PresenceEvent::OpenHelp | PresenceEvent::HelpNewCode) => match account.as_mut() {
-                    // The window shows the fixed code when there is one; New code: a one-time code instead.
-                    Some(online) => {
-                        let code = match (&fixed_code, matches!(wanted, PresenceEvent::OpenHelp)) {
-                            (Some(fixed), true) => fixed.clone(),
-                            _ => new_help_code(),
-                        };
-                        online.open_help(&code);
-                        help_code = Some(code);
-                        help_window = true;
-                    }
-                    None => {
-                        lines.push("help: not online".into());
-                        // Logged out: where to log in (the main window's own link since the tray left it, 2026-12-05: a
-                        // person told to log in "from the tray icon" did not find it); else the network.
-                        let text = if state == AccountState::LoggedOut {
-                            "This PC is not logged in, so nobody can be let in to help. Log in first: Log in at the bottom left of this window."
-                        } else {
-                            "This PC cannot reach the server now, so nobody can be let in to help. Check the network: it keeps trying."
-                        };
-                        // Not on this thread: it keeps trying to go online meanwhile.
-                        std::thread::spawn(move || {
-                            queqiao_display::show_error(
-                                queqiao_core::text::tr("Queqiao"),
-                                queqiao_core::text::tr(text),
-                            )
-                        });
-                    }
-                },
-                PresenceEvent::HelpClose => {
-                    help_window = false;
-                    match (account.as_mut(), &fixed_code) {
-                        // Back to the fixed code, without the window.
-                        (Some(online), Some(fixed)) => {
-                            online.open_help(fixed);
-                            help_code = Some(fixed.clone());
-                            lines.push("help: the window closed; open again with the fixed code".into());
-                        }
-                        (online, _) => {
-                            if let Some(online) = online {
-                                online.close_help();
-                            }
-                            help_code = None;
-                            lines.push("help: closed by the person at this PC".into());
-                        }
-                    }
-                }
-                PresenceEvent::SetFixedHelpCode(code) => {
-                    match settings.set_fixed_help_code(code.as_deref()) {
-                        Ok(()) => lines.push(format!(
-                            "the person at this PC {} a fixed help code",
-                            if code.is_some() { "set" } else { "removed" }
-                        )),
-                        Err(error) => lines.push(format!("the fixed help code was not kept: {error}")),
-                    }
-                    fixed_code = code;
-                    ui.set_fixed_code(fixed_code.is_some());
-                    if !help_window && let Some(online) = account.as_mut() {
-                        match &fixed_code {
-                            Some(fixed) => {
-                                online.open_help(fixed);
-                                help_code = Some(fixed.clone());
-                            }
-                            None => {
-                                online.close_help();
-                                help_code = None;
-                            }
-                        }
-                    }
+                button @ (PresenceEvent::OpenHelp | PresenceEvent::HelpNewCode |
+                    PresenceEvent::HelpClose | PresenceEvent::NewHelpId) => {
+                    help.button(button, account.as_ref(), state, ui, lines);
                 }
                 PresenceEvent::LogIn if account.is_none() && tolerant => {
                     if let Some((mut new, tried, renewed)) =
@@ -412,7 +346,7 @@ pub(crate) fn run_account(
                         if let Some(renewed) = renewed {
                             identity = renewed;
                         }
-                        went_online(ui, &mut new, &login, &identity, keeps_login, trust_new_key.take(), &macs, help_code.as_deref(), lines)?;
+                        went_online(ui, &mut new, &login, &identity, keeps_login, trust_new_key.take(), &macs, help.code.as_deref(), lines)?;
                         lines.push("logged in from the tray".into());
                         account = Some(new);
                         // An attempt with the old login still running is let go (its connection closes when it ends).
@@ -485,6 +419,10 @@ pub(crate) fn run_account(
                 | PresenceEvent::TakeOver(_)
                 | PresenceEvent::SendFiles(_)
                 | PresenceEvent::OpenCommandLine(_)
+                | PresenceEvent::Watch(_)
+                | PresenceEvent::OpenPortMapping(_)
+                | PresenceEvent::RestartDevice(_)
+                | PresenceEvent::ShutDownDevice(_)
                 | PresenceEvent::HelpSomeone { .. }) => {
                     open_viewer_for(&event, lines);
                 }
@@ -634,13 +572,6 @@ pub(crate) fn run_account(
                     queqiao_files::history::clear();
                     ui.set_transfers(Vec::new());
                 }
-                PresenceEvent::NewHelpId => match account.as_ref() {
-                    Some(online) => {
-                        online.refresh_help_id();
-                        lines.push("help: a new help ID asked for".into());
-                    }
-                    None => lines.push("help: a new help ID needs the server".into()),
-                },
                 PresenceEvent::SetHelpMode(mode) => {
                     settings.set_help_mode(mode);
                     let _ = settings.save();
@@ -859,7 +790,7 @@ pub(crate) fn run_account(
                             keeps_login,
                             trust_new_key.take(),
                             &macs,
-                            help_code.as_deref(),
+                            help.code.as_deref(),
                             lines,
                         )?;
                         lines.push("reconnected".into());
@@ -913,14 +844,6 @@ pub(crate) fn run_account(
         {
             updater.server_unreachable(&error.0);
         }
-        if fixed_reopen_at.is_some_and(|at| Instant::now() >= at)
-            && let Some(fixed) = &fixed_code
-        {
-            fixed_reopen_at = None;
-            online.open_help(fixed);
-            help_code = Some(fixed.clone());
-            lines.push("help: open again with the fixed code".into());
-        }
         if offer_logon && let Some(service) = links.service.as_mut() {
             offer_logon = false;
             let allowed = settings.allow_account_control && !settings.ask_before_session;
@@ -955,8 +878,24 @@ pub(crate) fn run_account(
                     lines.push(format!("refused a session request: {error}"));
                     continue;
                 }
-                // A device of another account, joined by this PC's help code.
-                let helper = online.helper_account(&from).map(str::to_string);
+                // The invitation route determines consent and permissions. The
+                // same viewer may also be listed among this account's devices.
+                let helper = match online.take_session_helper(&from, &body) {
+                    Ok(helper) => helper,
+                    Err(error) => {
+                        let _ = online
+                            .session(&from, AccountRole::Viewer, &id)
+                            .send("error", &error.0);
+                        lines.push(format!("refused help session: {error}"));
+                        continue;
+                    }
+                };
+                if helper.is_some() && help.code.is_none() {
+                    let _ = online
+                        .session(&from, AccountRole::Viewer, &id)
+                        .send("error", "that PC stopped taking help requests");
+                    continue;
+                }
                 let shown_name = match &helper {
                     Some(user) => trf(
                         "{viewer} (account {user}) is helping on this PC",
@@ -964,8 +903,6 @@ pub(crate) fn run_account(
                     ),
                     None => from_name.clone(),
                 };
-                // The main window's Rename during the session goes through this (the session holds the account).
-                let server = (online.messenger(), online.device_id.clone());
                 let mut signal = online.session(&from, AccountRole::Viewer, &id);
                 let hello = match check_hello(&body, "agent") {
                     Ok(hello) => hello,
@@ -1009,29 +946,19 @@ pub(crate) fn run_account(
                         continue;
                     }
                 }
-                // Someone of another account is asked about, unless this PC lets the help code alone in (help mode
-                // "code") or the person allowed their request a moment ago.
-                let asked_already = helper.is_some()
-                    && helper_allowed
-                        .as_ref()
-                        .is_some_and(|(id, at)| *id == from && at.elapsed() < HELPER_ALLOWED_FOR);
-                let ask_helper = helper.is_some()
-                    && help_mode(options, &settings) != queqiao_display::HelpMode::CodeOnly;
-                if asked_already {
-                    helper_allowed = None;
-                } else if ask_helper || options.ask || settings.ask_before_session {
-                    let question = match &helper {
-                        Some(user) => trf(
-                            "{viewer} (account {user}) wants to control this PC to help you.",
-                            &[
-                                ("viewer", &clean_name(&from_name)),
-                                ("user", &clean_name(user)),
-                            ],
-                        ),
-                        None => trf(
-                            "{viewer}, a device of your account, wants to control this PC.",
-                            &[("viewer", &clean_name(&from_name))],
-                        ),
+                let ask = options.ask || settings.ask_before_session;
+                let needs_confirmation = if helper.is_some() {
+                    let mode = help_mode(options, &settings);
+                    let approved = help.take_approval(&from);
+                    mode.requires_confirmation(ask)
+                        && !(mode == queqiao_display::HelpMode::AskOnly && approved)
+                } else {
+                    ask
+                };
+                if needs_confirmation {
+                    let question = queqiao_display::ConsentRequest {
+                        device: clean_name(&from_name),
+                        account: helper.as_deref().map(clean_name),
                     };
                     match ask_consent(ui, &question, options.answer) {
                         Ok(true) => {
@@ -1052,14 +979,24 @@ pub(crate) fn run_account(
                         }
                     }
                 }
-                signal
-                    .send("hello", &hello_body("agent"))
-                    .map_err(|e| e.to_string())?;
+                // Only a confirmed, own-account desktop session may replace the display.
+                let reply = hello_body("agent");
+                #[cfg(windows)]
+                let startup_screen = hello
+                    .startup_screen
+                    .filter(|_| helper.is_none() && !options.logon);
+                #[cfg(windows)]
+                let reply = match startup_screen {
+                    Some(screen) => format!("{reply} {}", screen.word()),
+                    None => reply,
+                };
+                signal.send("hello", &reply).map_err(|e| e.to_string())?;
                 sessions += 1;
                 lines.push(format!("session {sessions}: viewer {from_name} ({from})"));
                 if let Some(user) = &helper {
                     lines.push(format!(
-                        "helper session: {from_name} of account {user}; file transfer, command lines, the privacy screen and restarting are off"
+                        "helper session: {from_name} of account {user}; file transfer: {}; command lines, the privacy screen and restarting are off",
+                        if settings.receive_files && settings.help_files { "on" } else { "off" }
                     ));
                     // The helper holds the mouse: this PC's settings are locked until the session ends.
                     ui.lock_settings(true);
@@ -1083,11 +1020,13 @@ pub(crate) fn run_account(
                         fec: hello.fec,
                         codec_first: hello.codec,
                         shapes_again: hello.shapes,
+                        #[cfg(windows)]
+                        startup_screen,
                         controller: match &helper {
                             Some(user) => format!("{from_name} ({user})"),
                             None => from_name.clone(),
                         },
-                        server: Some(server),
+                        help: Some(&mut help),
                     },
                     links,
                     &mut deferred,
@@ -1215,15 +1154,7 @@ pub(crate) fn run_account(
                 lines.push(format!("notification: {name} has a new key"));
                 ui.notice(Notice::account(tr("A device's key changed"), &text));
             }
-            Some(AccountEvent::HelpOpen(help_id)) => {
-                lines.push(format!("help: open, help ID {help_id}"));
-                if let Some(path) = &options.help_id_file {
-                    let _ = std::fs::write(path, &help_id);
-                }
-                if help_window && let Some(code) = &help_code {
-                    ui.show_help(Some((&help_id, code)));
-                }
-            }
+            Some(AccountEvent::HelpOpen(id)) => help.opened(&id, ui, options, lines),
             Some(AccountEvent::WakeRequest { name, macs }) => match wake::send(&macs) {
                 Ok(sent) => lines.push(format!("wake: sent {sent} wake-up packets for {name}")),
                 Err(error) => lines.push(format!("wake: could not wake {name}: {error}")),
@@ -1237,17 +1168,14 @@ pub(crate) fn run_account(
                 // code (help mode "ask"), and the person decides.
                 let takes_asks =
                     help_mode(options, &settings) == queqiao_display::HelpMode::AskOnly;
-                let allowed = help_code.is_some() && takes_asks && {
-                    let question = trf(
-                        "{viewer} (account {user}) asks to help you on this PC. Allow it?",
-                        &[
-                            ("viewer", &clean_name(&device.name)),
-                            ("user", &clean_name(&user)),
-                        ],
-                    );
+                let allowed = help.code.is_some() && takes_asks && {
+                    let question = queqiao_display::ConsentRequest {
+                        device: clean_name(&device.name),
+                        account: Some(clean_name(&user)),
+                    };
                     matches!(ask_consent(ui, &question, options.answer), Ok(true))
                 };
-                if help_code.is_some() && !takes_asks {
+                if help.code.is_some() && !takes_asks {
                     lines.push("help: this PC takes help requests with the help code only".into());
                 }
                 online.answer_help(request, allowed);
@@ -1259,40 +1187,12 @@ pub(crate) fn run_account(
                 if allowed {
                     lines.push(format!("the person at this PC allowed {}", device.name));
                     // Its session request that follows (soon) is not asked about again.
-                    helper_allowed = Some((device.id.clone(), Instant::now()));
+                    help.helper_allowed = Some((device.id.clone(), Instant::now()));
                 }
             }
-            Some(AccountEvent::HelpClosed(reason)) => {
-                lines.push(format!("help: closed: {reason}"));
-                help_code = None;
-                helper_allowed = None;
-                help_window = false;
-                ui.show_help(None);
-                if fixed_code.is_some() {
-                    fixed_reopen_at = Some(Instant::now() + FIXED_CODE_PAUSE);
-                    lines.push(format!(
-                        "help: the fixed code takes requests again in {} minutes",
-                        FIXED_CODE_PAUSE.as_secs() / 60
-                    ));
-                }
-            }
+            Some(AccountEvent::HelpClosed(reason)) => help.closed(&reason, ui, lines),
             Some(AccountEvent::HelpRequested { device, user }) => {
-                lines.push(format!(
-                    "help: {} of account {user} was let in (code given or ask allowed)",
-                    device.name
-                ));
-                // The code is used up: the fixed one again, or a new one while the window is open.
-                if help_code.is_some() {
-                    let code = match &fixed_code {
-                        Some(fixed) if !help_window => fixed.clone(),
-                        _ => new_help_code(),
-                    };
-                    online.open_help(&code);
-                    if fixed_code.as_ref() == Some(&code) {
-                        lines.push("help: open again with the fixed code".into());
-                    }
-                    help_code = Some(code);
-                }
+                help.used(online, &device.name, &user, lines);
             }
             Some(AccountEvent::Devices(devices)) => {
                 ui.set_devices(main_devices(&devices, &online.device_id));
@@ -1313,6 +1213,106 @@ pub(crate) fn run_account(
     }
     lines.push(format!("{sessions} sessions"));
     Ok(passed && options.sessions.is_none_or(|n| sessions >= n))
+}
+
+/// The same invitation and outstanding local consent are used before, during and after a session.
+pub(crate) struct HelpOffer {
+    code: Option<String>,
+    helper_allowed: Option<(String, Instant)>,
+}
+
+impl HelpOffer {
+    // Only a matching request without a code can already have the person's
+    // approval. Consume it once, even if the mode has changed meanwhile.
+    fn take_approval(&mut self, from: &str) -> bool {
+        self.helper_allowed
+            .take_if(|(id, _)| id == from)
+            .is_some_and(|(_, at)| at.elapsed() < HELPER_ALLOWED_FOR)
+    }
+
+    pub(crate) fn button(
+        &mut self,
+        event: PresenceEvent,
+        online: Option<&Account>,
+        state: AccountState,
+        ui: &ui::Ui,
+        lines: &mut Vec<String>,
+    ) {
+        match event {
+            PresenceEvent::HelpClose => {
+                self.code = None;
+                self.helper_allowed = None;
+                ui.show_help(None);
+                if let Some(online) = online {
+                    online.close_help();
+                }
+                lines.push("help: closed by the person at this PC".into());
+            }
+            PresenceEvent::OpenHelp | PresenceEvent::HelpNewCode | PresenceEvent::NewHelpId => {
+                let Some(online) = online else {
+                    lines.push("help: not online".into());
+                    help_offline(state);
+                    return;
+                };
+                if event == PresenceEvent::NewHelpId {
+                    online.refresh_help_id();
+                    lines.push("help: a new help ID asked for".into());
+                    return;
+                }
+                let code = new_help_code();
+                online.open_help(&code);
+                self.code = Some(code);
+            }
+            _ => unreachable!("expected an invitation button"),
+        }
+    }
+
+    fn opened(&self, id: &str, ui: &ui::Ui, options: &Options, lines: &mut Vec<String>) {
+        lines.push(format!("help: open, help ID {id}"));
+        if let Some(path) = &options.help_id_file {
+            let _ = std::fs::write(path, id);
+        }
+        if let Some(code) = &self.code {
+            ui.show_help(Some((id, code)));
+        }
+    }
+
+    fn closed(&mut self, reason: &str, ui: &ui::Ui, lines: &mut Vec<String>) {
+        lines.push(format!("help: closed: {reason}"));
+        self.code = None;
+        self.helper_allowed = None;
+        ui.show_help(None);
+    }
+
+    fn used(&mut self, online: &Account, device: &str, user: &str, lines: &mut Vec<String>) {
+        lines.push(format!(
+            "help: {device} of account {user} matched an invitation (session approval checked separately)"
+        ));
+        if self.code.is_some() {
+            let code = new_help_code();
+            online.open_help(&code);
+            self.code = Some(code);
+        }
+    }
+
+    pub(crate) fn during_session(
+        &mut self,
+        online: &mut Account,
+        ui: &ui::Ui,
+        options: &Options,
+        lines: &mut Vec<String>,
+    ) {
+        while let Some(event) = online.take_help_update() {
+            match event {
+                AccountEvent::HelpOpen(id) => self.opened(&id, ui, options, lines),
+                AccountEvent::HelpClosed(reason) => self.closed(&reason, ui, lines),
+                AccountEvent::HelpRequested { device, user } => {
+                    self.used(online, &device.name, &user, lines)
+                }
+                _ => unreachable!("only invitation updates are taken"),
+            }
+        }
+    }
 }
 
 /// The account server's reason for refusing a password change, in the person's language where known.
@@ -1367,6 +1367,15 @@ fn update_view(progress: &crate::update_progress::Progress) -> queqiao_display::
         speed: progress.speed(),
         error: String::new(),
     }
+}
+
+fn help_offline(state: AccountState) {
+    let text = if state == AccountState::LoggedOut {
+        "This PC is not logged in, so nobody can be let in to help. Log in first: Log in at the bottom left of this window."
+    } else {
+        "This PC cannot reach the server now, so nobody can be let in to help. Check the network: it keeps trying."
+    };
+    notify(true, tr(text).to_string());
 }
 
 /// A message for the person at this PC, on a thread of its own (the agent goes on meanwhile).
@@ -1591,7 +1600,11 @@ fn tray_log_in(
 }
 
 /// Asks the person at the PC whether `viewer` may control it; false when denied or unanswered.
-fn ask_consent(ui: &ui::Ui, question: &str, answer: Option<bool>) -> Result<bool, String> {
+fn ask_consent(
+    ui: &ui::Ui,
+    question: &queqiao_display::ConsentRequest,
+    answer: Option<bool>,
+) -> Result<bool, String> {
     ui.ask(question, CONSENT_SECONDS)?;
     if let Some(answer) = answer {
         std::thread::sleep(Duration::from_secs(1));
@@ -1638,9 +1651,6 @@ fn lock_after(
 }
 
 /// A help code: 8 of 32 letters and digits without look-alikes (no 0, O, 1 or I), 40 bits.
-/// How long help stays closed after five wrong codes before a fixed code takes requests again.
-const FIXED_CODE_PAUSE: Duration = Duration::from_secs(15 * 60);
-
 fn new_help_code() -> String {
     const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let random = queqiao_account::new_session_id();
@@ -1687,6 +1697,12 @@ pub(crate) fn open_viewer_for(event: &PresenceEvent, lines: &mut Vec<String>) ->
         }
         PresenceEvent::OpenCommandLine(device) => {
             platform::open_viewer(&["--open", device, "--then", "terminal"], lines)
+        }
+        PresenceEvent::Watch(device) => platform::open_viewer(&["--open", device, "--then", "watch"], lines),
+        PresenceEvent::RestartDevice(device) => platform::open_viewer(&["--open", device, "--then", "restart"], lines),
+        PresenceEvent::ShutDownDevice(device) => platform::open_viewer(&["--open", device, "--then", "shut-down"], lines),
+        PresenceEvent::OpenPortMapping(device) => {
+            platform::open_viewer(&["--open", device, "--then", "port-mapping"], lines)
         }
         PresenceEvent::HelpSomeone { help_id, code } => {
             let link = queqiao_core::invitation::link(help_id, code);
@@ -1801,7 +1817,7 @@ fn log_out_viewer(identity: &DeviceIdentity) {
     let _ = saved.save(AccountRole::Viewer);
 }
 
-/// How someone of another account may start helping: the setting, or for tests --help-mode.
+/// The remote assistance policy, overridden only by the test switch --help-mode.
 fn help_mode(options: &Options, settings: &ui::Settings) -> queqiao_display::HelpMode {
     options.help_mode.unwrap_or_else(|| settings.help_mode())
 }
@@ -1812,6 +1828,19 @@ const HELPER_ALLOWED_FOR: Duration = Duration::from_secs(60);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_is_for_one_request_from_one_device_only() {
+        let mut help = HelpOffer {
+            code: None,
+            helper_allowed: Some(("A".into(), Instant::now())),
+        };
+        assert!(!help.take_approval("B"));
+        assert!(help.take_approval("A"));
+        assert!(!help.take_approval("A"));
+        help.helper_allowed = Some(("A".into(), Instant::now() - HELPER_ALLOWED_FOR));
+        assert!(!help.take_approval("A"));
+    }
 
     #[test]
     fn the_main_window_lists_no_phones() {

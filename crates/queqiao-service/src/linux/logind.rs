@@ -126,6 +126,31 @@ impl Logind {
         })
     }
 
+    /// Desktop applications started in a systemd user unit can have no login session of their own.
+    /// An identified session (including an SSH session) must be the one at the screen.
+    pub fn may_start(&self, peer: queqiao_local::socket::Peer, session: &Session) -> bool {
+        if !session.is_desktop() || peer.uid != session.uid || peer.pid <= 0 {
+            return false;
+        }
+        let result = self.connection.call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "GetSessionByPID",
+            &(peer.pid as u32,),
+        );
+        match result {
+            Ok(reply) => reply
+                .body()
+                .deserialize::<zbus::zvariant::OwnedObjectPath>()
+                .is_ok_and(|path| path.as_str() == session.path),
+            Err(zbus::Error::MethodError(name, _, _)) => {
+                name.as_str() == "org.freedesktop.login1.NoSessionForPID"
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Whether the session is locked (LockedHint, which the desktop's screen locker sets).
     pub fn locked(&self, path: &str) -> Result<bool, String> {
         let session = self.properties(path, "org.freedesktop.login1.Session")?;

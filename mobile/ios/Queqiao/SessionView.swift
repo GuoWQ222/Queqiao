@@ -5,6 +5,7 @@ import SwiftUI
 struct RemoteScreen: UIViewRepresentable {
     let mode: RemoteScreenView.Mode
     let keyboard: Bool
+    let hardwareInput: Bool
     let tabletTouch: Bool
     let virtualMouse: Bool
     let gameMouse: Bool
@@ -21,7 +22,7 @@ struct RemoteScreen: UIViewRepresentable {
 
     func updateUIView(_ view: RemoteScreenView, context: Context) {
         if view.mode != mode { view.mode = mode }
-        if view.keyboardShown != keyboard { view.keyboardShown = keyboard }
+        view.configureInput(active: hardwareInput, keyboardPanel: keyboard)
         if view.tabletTouch != tabletTouch { view.tabletTouch = tabletTouch }
         if view.virtualMouse != virtualMouse { view.virtualMouse = virtualMouse }
         view.gameMouse = gameMouse
@@ -33,6 +34,32 @@ struct RemoteScreen: UIViewRepresentable {
     static func dismantleUIView(_ view: RemoteScreenView, coordinator: ()) {
         view.stop()
     }
+}
+
+/// The first draw submits a black background and the connection controls.
+/// Schedule the rest of the session in the next main-queue turn, with no timer.
+private struct OpeningBackground: UIViewRepresentable {
+    let ready: () -> Void
+
+    final class Background: UIView {
+        var onDraw: (() -> Void)?
+        override func draw(_ rect: CGRect) {
+            UIColor.black.setFill()
+            UIRectFill(rect)
+            if let onDraw {
+                self.onDraw = nil
+                DispatchQueue.main.async(execute: onDraw)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Background {
+        let view = Background()
+        view.onDraw = ready
+        return view
+    }
+
+    func updateUIView(_ view: Background, context: Context) {}
 }
 
 /// The session's choices kept on this phone (the Android app's SessionChoices): the picture's and the zoom for each PC
@@ -148,6 +175,7 @@ struct SessionView: View {
     @EnvironmentObject var engine: Engine
     let device: Device
     @State private var screenView: RemoteScreenView?
+    @State private var preparePlayback = false
     /// The control center is open, and the page it shows.
     @State private var tools = false
     @State private var page = ToolsPage.main
@@ -169,6 +197,7 @@ struct SessionView: View {
     @AppStorage("gameMouse") private var gameMouse = true
     @AppStorage("sensitivity") private var sensitivity = 1.0
     @StateObject private var controllers = Controllers()
+    @State private var smallWindowActive = false
     /// The highest bitrate in kbit/s (0: the quality's), kept for this PC.
     @State private var maxBitrate = 0
     /// Super Screen asked to turn on: the question first (the PC's monitors go dark).
@@ -196,8 +225,8 @@ struct SessionView: View {
     /// The phone's microphone to this PC, and whether that PC makes it its default one (kept for this PC).
     @State private var microphoneOn = false
     @State private var microphoneDefault = true
-    /// A microphone button on the rail, to turn it on and off at once (kept for the phone; off).
-    @AppStorage("microphoneOnRail") private var microphoneOnRail = false
+    /// A microphone button on the rail, to turn it on and off at once (shown by default).
+    @AppStorage("microphoneOnRail") private var microphoneOnRail = true
     @State private var clipboardNote: LocalizedStringKey?
     @State private var toolsHeight: CGFloat = 0
     /// The whole screen's size, keyboard or not.
@@ -385,7 +414,7 @@ struct SessionView: View {
         let short = Int(min(pixels.width, pixels.height)) & ~1
         let width = min(max(long, 640), 7680)
         let height = min(max(short, 480), 4320)
-        engine.superScreen(width: width, height: height, refresh: fps,
+        engine.superScreen(width: width, height: height, refresh: SessionView.frameRates.last ?? 60,
                            scale: kept.superScale ?? SessionView.superScaleFor(height))
     }
 
@@ -393,21 +422,15 @@ struct SessionView: View {
     private func superScale(_ scale: Int) {
         KeptChoices(pc: device.id).superScale(scale)
         let now = engine.superScreen
-        if now.on { engine.superScreen(width: now.width, height: now.height, refresh: fps, scale: scale) }
+        if now.on { engine.superScreen(width: now.width, height: now.height, refresh: SessionView.frameRates.last ?? 60, scale: scale) }
     }
 
-    /// The frame rate or quality chosen: kept, to the PC, and a Super Screen that is on refreshes at the new rate.
+    /// A pacing change keeps the current virtual display and its contents.
     private func setPicture(fps newFps: Int? = nil, quality newQuality: String? = nil) {
-        let fpsChanged = newFps != nil && newFps != fps
         if let newFps { fps = newFps }
         if let newQuality { quality = newQuality }
         engine.picture(fps: fps, quality: quality)
         keepChoices()
-        let now = engine.superScreen
-        if fpsChanged && now.on {
-            engine.superScreen(width: now.width, height: now.height, refresh: fps,
-                               scale: KeptChoices(pc: device.id).superScale ?? SessionView.superScaleFor(now.height))
-        }
     }
 
     /// UI tests start the app with this argument: the gesture guide never shows.
@@ -435,6 +458,12 @@ struct SessionView: View {
     /// The phone on its side (or a wide window): the rail stands at the right edge, else it lies along the bottom.
     private var wide: Bool { screenSize.width > screenSize.height }
 
+    private var hardwareInput: Bool {
+        scenePhase == .active && engine.session.stage == "picture" && !engine.viewOnly
+            && !tools && !guideShown && !filesShown && !engine.session.passwordNeeded && !askingSuper
+            && !smallWindowActive
+    }
+
     var body: some View {
         if engine.filesOnly {
             // For files only: the files screen is the session, and leaving it ends it.
@@ -447,7 +476,19 @@ struct SessionView: View {
                     }
                 }
         } else {
-            pictureSession
+            ZStack {
+                if preparePlayback || engine.session.stage == "picture" || engine.session.passwordNeeded {
+                    pictureSession
+                } else {
+                    // Commit the lightweight connection screen before AVAudioEngine,
+                    // the decoder, layouts and controllers are created.
+                    OpeningBackground { preparePlayback = true }.ignoresSafeArea()
+                }
+                if engine.session.stage != "picture" {
+                    stageView
+                }
+            }
+            .statusBarHidden(true)
         }
     }
 
@@ -461,19 +502,20 @@ struct SessionView: View {
             }
             .ignoresSafeArea()
             .onPreferenceChange(ScreenSize.self) { screenSize = $0 }
-            RemoteScreen(mode: mode, keyboard: phoneKeyboard, tabletTouch: tabletTouch,
+            RemoteScreen(mode: mode, keyboard: phoneKeyboard, hardwareInput: hardwareInput, tabletTouch: tabletTouch,
                          virtualMouse: mode == .touch && virtualMouseChoice, gameMouse: gameMouse,
                          sensitivity: CGFloat(sensitivity), coveredBottom: coveredBottom,
                          smallWindowAuto: smallWindowAuto && engine.session.stage == "picture") { [device] view in
                 // Zoomed or moved by the fingers: kept for the next session with this PC.
                 view.onZoomed = { zoom, at in KeptChoices(pc: device.id).zoomed(zoom, at) }
                 view.onSmallWindow = { shown in smallWindowChanged(shown) }
+                view.onSmallWindowFailure = {
+                    engine.say(NSLocalizedString("Could not start Picture in Picture. Try again.", comment: ""))
+                }
                 DispatchQueue.main.async { screenView = view }
             }
             .ignoresSafeArea()
-            if engine.session.stage != "picture" {
-                stageView
-            }
+            .allowsHitTesting(engine.session.stage == "picture")
             if figuresOverlay && engine.session.stage == "picture" {
                 figuresLabel
             }
@@ -482,7 +524,11 @@ struct SessionView: View {
             if keyboardPanel {
                 keyboardLayer
             }
-            controls
+            if engine.session.stage == "picture" {
+                controls
+                    .allowsHitTesting(!smallWindowActive)
+                    .accessibilityHidden(smallWindowActive)
+            }
             if guideShown {
                 GestureGuide {
                     guideSeen = true
@@ -490,8 +536,10 @@ struct SessionView: View {
                 }
                 .transition(.opacity)
             }
+            if smallWindowActive && engine.session.stage == "picture" {
+                smallWindowPlaceholder
+            }
         }
-        .statusBarHidden(true)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             audio = AudioPlayer()
@@ -594,13 +642,41 @@ struct SessionView: View {
     /// The small window opened or closed: closed with the app away, the picture pauses as for any time away; opened
     /// with it away (after the pause), the pictures come again.
     private func smallWindowChanged(_ shown: Bool) {
+        smallWindowActive = shown
+        if shown {
+            controllers.release(gone: false)
+            presses.releaseAll()
+            keyboardPanel = false
+            tools = false
+        }
         guard UIApplication.shared.applicationState == .background,
               engine.session.stage == "picture" || engine.session.stage == "connected" else { return }
         engine.pause(!shown, sound: !muted)
     }
 
+    // The display layer stays mounted for AVKit. Cover its inactive placeholder
+    // and prevent pointer input while the live picture is in the floating window.
+    private var smallWindowPlaceholder: some View {
+        ZStack {
+            Q.night.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "pip.fill").font(.system(size: 34)).foregroundColor(Q.gold)
+                Text(device.name).font(.title2.bold()).foregroundColor(Q.nightText).lineLimit(1)
+                Text("Picture in Picture is on. Go to the Home Screen to keep watching.")
+                    .foregroundColor(Q.nightMuted).multilineTextAlignment(.center)
+                GoldButton(title: "Return to full screen") { screenView?.restoreFullScreen() }
+                    .frame(width: 210).accessibilityIdentifier("pip_restore")
+            }.padding(24)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+    }
+
     /// The Small window tile: the picture into a small window now (it shows over other apps once this one is left).
     private func smallWindowNow() {
+        guard engine.session.stage == "picture", !engine.session.passwordNeeded else {
+            engine.say(NSLocalizedString("The small window cannot open now: it needs the PC's picture first.", comment: ""))
+            return
+        }
         guard RemoteScreenView.smallWindowSupported else {
             engine.say(NSLocalizedString("This phone has no small window (picture in picture).", comment: ""))
             return
@@ -638,6 +714,11 @@ struct SessionView: View {
                     .accessibilityIdentifier("direct_once")
                 }
                 GoldButton(title: "Back") { engine.disconnect() }.frame(width: 200)
+            } else {
+                Button("Cancel") { engine.disconnect() }
+                    .foregroundColor(Q.gold)
+                    .frame(minWidth: 120, minHeight: 44)
+                    .accessibilityIdentifier("cancel_connect")
             }
         }
         .padding(24)
@@ -920,21 +1001,21 @@ struct SessionView: View {
     /// dimmed while view only (they would send keys).
     @ViewBuilder private var railItems: some View {
         let input = !engine.viewOnly
-        QRailButton(title: "Controls", image: Image("Magpie"), symbol: false, on: tools, width: 64,
+        QRailButton(title: "Controls", image: Image("Magpie"), symbol: false, on: tools, width: wide ? 64 : nil,
                     id: "rail_controls") { setTools(!tools) }
         Spacer(minLength: 0)
         QRailButton(title: "Keyboard", image: Image(systemName: "keyboard"), symbol: true, on: keyboardPanel,
-                    width: 64, id: "rail_keyboard") { toggleKeyboard() }
+                    width: wide ? 64 : nil, id: "rail_keyboard") { toggleKeyboard() }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
         Spacer(minLength: 0)
         QRailButton(title: "Desktop", image: Image(systemName: "desktopcomputer"), symbol: true, on: false,
-                    width: 64, id: "rail_desktop") { screenView?.combo([Keys.win, Keys.d]) }
+                    width: wide ? 64 : nil, id: "rail_desktop") { screenView?.combo([Keys.win, Keys.d]) }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
         Spacer(minLength: 0)
         QRailButton(title: "Windows", image: Image(systemName: "square.grid.2x2"), symbol: true, on: false,
-                    width: 64, id: "rail_windows") { screenView?.combo([Keys.win, Keys.tab]) }
+                    width: wide ? 64 : nil, id: "rail_windows") { screenView?.combo([Keys.win, Keys.tab]) }
             .disabled(!input)
             .opacity(input ? 1 : 0.4)
         Spacer(minLength: 0)
@@ -942,7 +1023,7 @@ struct SessionView: View {
         // while the phone records (a program there uses it).
         if microphoneOnRail {
             QRailButton(title: "Mic", image: Image(systemName: microphoneOn ? "mic.fill" : "mic.slash"), symbol: true,
-                        on: microphoneOn, width: 64, id: "rail_microphone") { setMicrophone(!microphoneOn) }
+                        on: microphoneOn, width: wide ? 64 : nil, id: "rail_microphone") { setMicrophone(!microphoneOn) }
                 .overlay(alignment: .top) {
                     if microphoneOn && engine.microphoneState.record {
                         Circle().fill(Q.online).frame(width: 7, height: 7).offset(x: 12, y: 6)
@@ -1388,7 +1469,7 @@ struct SessionView: View {
                 ForEach(Array(controllers.attached.enumerated()), id: \.offset) { i, controller in
                     if i > 0 { QRowDivider() }
                     QValueRow(title: LocalizedStringKey(controller.vendorName ?? "Controller"),
-                              value: controllerNote(controller, kinds), id: "controller_\(i + 1)")
+                              value: controllerNote(controller), id: "controller_\(i + 1)")
                 }
             }
             .background(Q.nightChip)
@@ -1397,11 +1478,15 @@ struct SessionView: View {
             Text(kinds.gamepads > 0
                  ? String(format: NSLocalizedString("That PC plays this phone's controllers, each as a virtual Xbox controller (at most %lld).", comment: ""), kinds.gamepads)
                  : kinds.told
-                 ? NSLocalizedString("That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam's controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.", comment: "")
+                 ? NSLocalizedString("That PC reported no game controller support. On Windows, reinstall the full Queqiao installer to install or repair ViGEmBus, then reconnect. On Linux, check access to /dev/uinput. On macOS 13 or later, update Queqiao on the Mac, install OpenJoystickDriver 0.7.1 or later in Applications, open it and finish setup with virtual gamepad output enabled, then reconnect.", comment: "")
                  : NSLocalizedString("That PC's Queqiao does not play controllers yet: update Queqiao on that PC.", comment: ""))
                 .font(.system(size: 13))
                 .foregroundColor(Q.nightMuted)
                 .fixedSize(horizontal: false, vertical: true)
+            if kinds.told && kinds.gamepads == 0, let releases = URL(string: "https://gitlab.com/xte/openjoystickdriver/OpenJoystickDriver/-/releases") {
+                Link("Get OpenJoystickDriver for Mac", destination: releases)
+                    .font(.system(size: 13))
+            }
             Text("Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC's controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.")
                 .font(.system(size: 13))
                 .foregroundColor(Q.nightMuted)
@@ -1413,7 +1498,7 @@ struct SessionView: View {
             }
             .background(Q.nightChip)
             .cornerRadius(12)
-            Text("A controller, keyboard or mouse attached to this phone (Bluetooth, USB, a tablet's keyboard cover) works on the PC during the session.")
+            Text("Some shortcuts, including Command-Tab on iPad, switch apps locally. Tap Windows on the toolbar to send Win+Tab to the PC. The PC keyboard panel also has Esc.")
                 .font(.system(size: 12))
                 .foregroundColor(Q.nightMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1448,10 +1533,12 @@ struct SessionView: View {
     }
 
     /// Which of the PC's controllers `controller` is, or how to make it one.
-    private func controllerNote(_ controller: GCController, _ kinds: InputKinds) -> String {
-        guard kinds.gamepads > 0 else { return "" }
-        if let n = controllers.assigned[ObjectIdentifier(controller)] {
-            return String(format: NSLocalizedString("Controller %lld on the PC", comment: ""), n + 1)
+    private func controllerNote(_ controller: GCController) -> String {
+        if !engine.viewOnly, let n = controllers.assigned[ObjectIdentifier(controller)] {
+            return String(format: NSLocalizedString("Sending as controller %lld", comment: ""), n + 1)
+        }
+        if controllers.received.contains(ObjectIdentifier(controller)) {
+            return NSLocalizedString("Input detected", comment: "")
         }
         return NSLocalizedString("Press a button to use it", comment: "")
     }

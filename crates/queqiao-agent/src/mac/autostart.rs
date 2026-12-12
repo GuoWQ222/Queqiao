@@ -5,7 +5,9 @@
 //! Without the package (a build run by hand) the choice is a LaunchAgent of the person's own in
 //! `~/Library/LaunchAgents`, naming this program.
 
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// launchd's name for the agent (the LaunchAgent's Label); launchd tells its jobs their label in XPC_SERVICE_NAME.
 pub const AGENT_LABEL: &str = "com.queqiao.agent";
@@ -125,7 +127,7 @@ pub fn turned_off_for_this_start() -> bool {
 pub fn claim_single_instance() -> Result<(), String> {
     let folder = queqiao_core::platform::runtime_folder()
         .ok_or("no private folder for the single-instance lock (the user's temporary folder)")?;
-    let file = std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
@@ -133,11 +135,52 @@ pub fn claim_single_instance() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     match file.try_lock() {
         Ok(()) => {
+            file.set_len(0).map_err(|error| error.to_string())?;
+            writeln!(file, "{}", std::process::id()).map_err(|error| error.to_string())?;
             std::mem::forget(file);
             Ok(())
         }
         Err(std::fs::TryLockError::WouldBlock) => Err(ALREADY_RUNNING.into()),
         Err(std::fs::TryLockError::Error(error)) => Err(error.to_string()),
+    }
+}
+
+/// Whether the agent that opened a permission pane stopped or was replaced by a new instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentTransition {
+    Stopped,
+    Replaced,
+}
+
+/// Waits until the process that opened a permission pane releases its single-instance lock or another process takes it.
+pub fn wait_for_agent_transition(expected_pid: u32, timeout: Duration) -> Option<AgentTransition> {
+    let folder = queqiao_core::platform::runtime_folder()?;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(folder.join("agent.lock"))
+        .ok()?;
+    let until = Instant::now() + timeout;
+    loop {
+        let mut contents = String::new();
+        if file.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = file.read_to_string(&mut contents);
+        }
+        let owner = contents.trim().parse::<u32>().ok();
+        match file.try_lock() {
+            Ok(()) => return Some(AgentTransition::Stopped),
+            Err(std::fs::TryLockError::WouldBlock)
+                if owner.is_some_and(|pid| pid != expected_pid) =>
+            {
+                return Some(AgentTransition::Replaced);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

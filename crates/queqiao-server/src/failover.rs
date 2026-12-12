@@ -18,8 +18,8 @@
 //! held for SETTLE, longer than the STALE for which the server it left may still count it (relays.rs): so no relay
 //! counts at two servers at once. A standby's majority for PROMOTE_HOLD then means the account server had none all
 //! that time, so it was fenced LEASE after that began, long before. A relay promises a term to one standby, so two
-//! standbys never both get a majority of promises. A server that hears from a relay of a term served after its own
-//! (another took over) serves no more (`superseded`): the operator makes it a standby of the new one.
+//! standbys never both get a majority of promises. An authenticated voter reporting a later term cannot link here.
+//! Only a majority of configured witnesses can confirm that another server took over and supersede this one.
 //!
 //! Relays reach the servers with their own TLS server name (RELAY_SNI): a server that does not serve accepts only it,
 //! so programs fail at once and move on, while relays still link (`Gate`).
@@ -27,10 +27,11 @@
 //! Off (`queqiao-server failover off`, the default) the account server serves always and a standby never takes over
 //! by itself, as before.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -113,8 +114,10 @@ struct Inner {
     hold_since: Option<u64>,
     /// A standby: the highest term a relay knew was served (above its own: its copy is from an old account server).
     newest: i64,
-    /// The promises for a term, by relay.
-    promises: (i64, HashSet<String>),
+    /// Recent authenticated reports, one per voter. A rotated or removed key invalidates its report.
+    witnesses: HashMap<String, ([u8; 32], i64, Instant)>,
+    /// Each promise is bound to the key authenticated on its relay connection.
+    promises: (i64, HashMap<String, [u8; 32]>),
 }
 
 /// A server's side of failover: the account server's (`serve`) or a standby's.
@@ -154,7 +157,8 @@ impl Failover {
                 state,
                 hold_since: None,
                 newest: 0,
-                promises: (0, HashSet::new()),
+                witnesses: HashMap::new(),
+                promises: (0, HashMap::new()),
             }),
         }))
     }
@@ -206,23 +210,43 @@ impl Failover {
         }
     }
 
-    /// A relay knew `term` was served. Above this server's own: the account server is superseded, a standby's copy
-    /// is from an old account server. Whether the relay may link (not when it knows of a later term).
-    pub fn heard(&self, term: i64) -> bool {
+    /// Count a term attested in an authenticated handshake against the current voting membership.
+    /// `None` keys are configured but unavailable voters: they still count toward the quorum size.
+    pub fn witnessed(
+        &self,
+        name: &str,
+        key: [u8; 32],
+        term: i64,
+        voters: &HashMap<String, Option<[u8; 32]>>,
+    ) {
         let Ok(mut inner) = self.inner.lock() else {
-            return false;
+            return;
         };
-        if term <= inner.state.term {
-            return true;
+        if term <= inner.state.term || voters.get(name) != Some(&Some(key)) {
+            return;
         }
+        inner.witnesses.retain(|voter, (previous_key, _, seen)| {
+            voters.get(voter) == Some(&Some(*previous_key))
+                && seen.elapsed().as_secs() <= PROMOTE_HOLD_S
+        });
+        inner
+            .witnesses
+            .insert(name.to_owned(), (key, term, Instant::now()));
+        let needed = majority(voters.len());
+        if inner.witnesses.len() < needed {
+            return;
+        }
+        // A witness for term N also confirms that a server in a term below N is out of date.
+        let mut terms: Vec<_> = inner.witnesses.values().map(|(_, term, _)| *term).collect();
+        terms.sort_unstable_by(|a, b| b.cmp(a));
+        let confirmed = terms[needed - 1];
         if self.standby {
-            inner.newest = inner.newest.max(term);
-        } else if term > inner.state.superseded {
-            inner.state.superseded = term;
+            inner.newest = inner.newest.max(confirmed);
+        } else if confirmed > inner.state.superseded {
+            inner.state.superseded = confirmed;
             self.serving.store(false, Ordering::SeqCst);
             let _ = self.save(&mut inner);
         }
-        false
     }
 
     /// Whether this server no longer serves for good (another took over since).
@@ -239,6 +263,9 @@ impl Failover {
         };
         let now = inputs.now;
         let on = inputs.enabled && inputs.voters > 0;
+        if !on {
+            inner.witnesses.clear();
+        }
         let majority = on && inputs.linked >= majority(inputs.voters);
         if self.standby {
             if inner.state.promoted
@@ -256,8 +283,10 @@ impl Failover {
             }
             // Another try only after holding again.
             inner.hold_since = None;
-            let term = inner.state.term.max(inner.newest) + 1;
-            inner.promises = (term, HashSet::new());
+            let Some(term) = inner.state.term.max(inner.newest).checked_add(1) else {
+                return Tick::Same;
+            };
+            inner.promises = (term, HashMap::new());
             return Tick::Ask { term };
         }
         let was = self.serving();
@@ -297,33 +326,57 @@ impl Failover {
     }
 
     /// Relay `name` promised `term`.
-    pub fn promised(&self, name: &str, term: i64) {
+    pub fn promised(&self, name: &str, key: [u8; 32], term: i64) {
         if let Ok(mut inner) = self.inner.lock()
+            && term > 0
             && inner.promises.0 == term
         {
-            inner.promises.1.insert(name.to_string());
+            inner.promises.1.insert(name.to_string(), key);
         }
     }
 
-    /// The voters among those that promised `term`.
-    pub fn promises(&self, term: i64, voters: &HashSet<String>) -> usize {
-        self.inner.lock().map_or(0, |inner| {
-            if inner.promises.0 == term {
-                inner.promises.1.intersection(voters).count()
-            } else {
-                0
-            }
-        })
+    /// A changed or disabled electorate needs a new election after the hold period.
+    pub fn cancel_election(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.promises = (0, HashMap::new());
+        }
     }
 
-    /// A standby took over in `term`: kept before it says so to anyone.
-    pub fn take_over(&self, term: i64, now: u64) -> Result<(), String> {
+    /// Check the current keys and term while committing promotion. The caller holds the database settings stable.
+    pub fn take_over(
+        &self,
+        term: i64,
+        now: u64,
+        voters: &HashMap<String, Option<[u8; 32]>>,
+    ) -> Result<Option<usize>, String> {
         let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        inner.state.term = term;
-        inner.state.promoted = true;
-        inner.state.last_majority = now;
-        inner.state.superseded = 0;
-        self.save(&mut inner)
+        if !self.standby
+            || inner.state.promoted
+            || inner.promises.0 != term
+            || inner.state.term.checked_add(1) != Some(term)
+            || inner.newest >= term
+        {
+            return Ok(None);
+        }
+        let count = inner
+            .promises
+            .1
+            .iter()
+            .filter(|(name, key)| voters.get(name.as_str()) == Some(&Some(**key)))
+            .count();
+        if count < majority(voters.len()) {
+            return Ok(None);
+        }
+        let state = State {
+            term,
+            promoted: true,
+            last_majority: now,
+            superseded: 0,
+        };
+        write_json(&self.path, &state)?;
+        inner.saved = state.clone();
+        inner.state = state;
+        Ok(Some(count))
     }
 
     /// A standby's full copy from an account server in `term` is in.
@@ -547,13 +600,13 @@ mod tests {
             standby.tick(inputs(1000 + PROMOTE_HOLD_S, 4)),
             Tick::Ask { term: 1 }
         );
-        // A relay knew of term 3: its copy is older, so it waits for a new one.
-        assert!(!standby.heard(3));
+        let voters = HashMap::from([("witness".to_owned(), Some([1; 32]))]);
+        standby.witnessed("witness", [1; 32], 3, &voters);
         for now in 2000..2000 + 2 * PROMOTE_HOLD_S {
             assert_eq!(standby.tick(inputs(now, 7)), Tick::Same);
         }
         standby.copied(3);
-        assert!(standby.heard(3));
+        assert_eq!(standby.term(), 3);
         for now in 3000..3000 + PROMOTE_HOLD_S {
             assert_eq!(standby.tick(inputs(now, 7)), Tick::Same);
         }
@@ -579,14 +632,17 @@ mod tests {
         for now in 1000..=1000 + PROMOTE_HOLD_S {
             standby.tick(inputs(now, 4));
         }
-        let voters: HashSet<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
-        standby.promised("a", 1);
-        standby.promised("b", 1);
-        standby.promised("b", 1);
-        standby.promised("c", 2);
-        standby.promised("not-a-voter", 1);
-        assert_eq!(standby.promises(1, &voters), 2);
-        standby.take_over(1, 1200).unwrap();
+        let voters: HashMap<_, _> = ["a", "b", "c", "d", "e"]
+            .map(|n| (n.to_string(), Some([1; 32])))
+            .into();
+        standby.promised("a", [1; 32], 1);
+        standby.promised("b", [1; 32], 1);
+        standby.promised("b", [1; 32], 1);
+        standby.promised("c", [1; 32], 2);
+        standby.promised("not-a-voter", [1; 32], 1);
+        assert_eq!(standby.take_over(1, 1200, &voters).unwrap(), None);
+        standby.promised("c", [1; 32], 1);
+        assert_eq!(standby.take_over(1, 1200, &voters).unwrap(), Some(3));
         let again = Failover::open(&dir, false, true, 1210).unwrap();
         assert!(again.serving());
         assert_eq!(
@@ -601,12 +657,24 @@ mod tests {
     }
 
     #[test]
-    fn hearing_of_a_later_term_supersedes_the_account_server_for_good() {
+    fn distinct_current_witnesses_confirm_a_later_term_across_restart() {
         let dir = folder("superseded");
         let primary = Failover::open(&dir, false, false, 1000).unwrap();
-        assert!(primary.heard(0));
-        assert!(!primary.heard(2));
+        let mut voters = HashMap::from([
+            ("east".to_owned(), Some([1; 32])),
+            ("west".to_owned(), Some([2; 32])),
+            ("south".to_owned(), None),
+        ]);
+        primary.witnessed("east", [1; 32], 7, &voters);
+        primary.witnessed("east", [1; 32], 7, &voters);
+        primary.witnessed("other", [3; 32], 7, &voters);
+        assert!(primary.serving() && !primary.superseded());
+        voters.insert("east".to_owned(), Some([4; 32]));
+        primary.witnessed("west", [2; 32], 2, &voters);
+        assert!(primary.serving() && !primary.superseded());
+        primary.witnessed("east", [4; 32], 7, &voters);
         assert!(!primary.serving() && primary.superseded());
+        assert_eq!(primary.state().superseded, 2);
         let off = Inputs {
             enabled: false,
             ..inputs(1001, 7)

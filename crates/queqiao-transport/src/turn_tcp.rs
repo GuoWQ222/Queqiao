@@ -15,16 +15,24 @@
 //! - The two threads share each socket (`&TcpStream` and `&UdpSocket` read and write): nothing is duplicated. Windows
 //!   duplicates a socket through its process, which the agent the service starts (its token made strict) may not do:
 //!   its TCP connection "could not be shared", and a switch to such a relay froze the session (2026-12-01).
-//! - Up over UDP: when the relay's Allocate answer carries a token (`attr::UP_TOKEN`), the shim sends a Binding with
+//! - With a negotiated PATH_PROBE, authenticated allocation control stays on TCP. Media can go over UDP in
+//!   either direction after independent measurements (`directions`).
+//! - Legacy UDP upload: when the relay's Allocate answer carries just a token (`attr::UP_TOKEN`), the shim sends a Binding with
 //!   it over UDP from a socket of its own, and while the relay answers (every UP_EVERY; UP_FRESH without an answer and
 //!   it stops) ChannelData, the session's own data, goes to the relay over UDP; requests and everything from the relay
 //!   stay on TCP. From Beijing to the Hong Kong relay, TCP took 223 ms (median) and up to 645 ms for a
 //!   picture of 12 Mbit/s, waiting for each lost packet (0.1 to 0.6 % were lost), where UDP took 41 ms (2026-12-01).
 
+mod directions;
+mod policy;
+mod secondary;
+use queqiao_core::relay_path::{TcpPath, bulk};
+use std::sync::atomic::{AtomicU8, AtomicU64};
+
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use queqiao_core::stun::{self, TcpFrames};
@@ -65,6 +73,19 @@ struct Shared {
     /// The relay's token for sending over UDP (from its Allocate answer), and whether data goes so now.
     up_token: Mutex<Option<[u8; 16]>>,
     up: AtomicBool,
+    down: AtomicBool,
+    directional_token: OnceLock<[u8; 16]>,
+    directional_udp: OnceLock<Arc<UdpSocket>>,
+    write_lock: Mutex<()>,
+    stream_key: OnceLock<[u8; 16]>,
+    secondary: Mutex<[Option<secondary::Secondary>; 3]>,
+    tcp_up: AtomicU8,
+    tcp_down: AtomicU8,
+    sent: AtomicU64,
+    received: AtomicU64,
+    up_trouble: AtomicBool,
+    down_trouble: AtomicBool,
+    blocked: AtomicBool,
 }
 
 impl Shared {
@@ -78,8 +99,30 @@ impl Shared {
         }
     }
 
+    fn write(&self, mut stream: &TcpStream, data: Vec<u8>) -> std::io::Result<()> {
+        let _lock = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stream.write_all(&stun::tcp_frame(data))
+    }
+
+    fn record_received(&self, data: &[u8]) {
+        if self.stream_key.get().is_some()
+            && let Some((_, payload)) = stun::parse_channel_data(data)
+            && bulk(payload)
+        {
+            self.received
+                .fetch_add(payload.len() as u64, Ordering::Relaxed);
+        }
+    }
+
     fn end(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        *self
+            .secondary
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         if let Some(stream) = self
             .stream
             .lock()
@@ -118,9 +161,39 @@ impl TcpShim {
         Ok(TcpShim { local, shared })
     }
 
-    /// Whether the session's data goes to the relay over UDP now (what comes from it stays on TCP).
+    /// Whether the session's data currently goes to the relay over UDP.
     pub fn sending_udp(&self) -> bool {
         self.shared.up.load(Ordering::Relaxed)
+    }
+
+    pub fn tcp_paths(&self) -> (TcpPath, TcpPath) {
+        let read = |v: &AtomicU8| TcpPath::decode(Some(&[v.load(Ordering::Relaxed)]));
+        (read(&self.shared.tcp_up), read(&self.shared.tcp_down))
+    }
+
+    pub fn enable_streams(&self, key: [u8; 16]) {
+        let _ = self.shared.stream_key.set(key);
+    }
+
+    pub fn media_trouble(&self, upload: bool) {
+        let trouble = if upload {
+            &self.shared.up_trouble
+        } else {
+            &self.shared.down_trouble
+        };
+        trouble.store(true, Ordering::Relaxed);
+    }
+
+    pub fn enable_directions(&self, token: [u8; 16]) {
+        let _ = self.shared.directional_token.set(token);
+    }
+
+    pub fn adaptive(&self) -> bool {
+        self.shared.directional_token.get().is_some()
+    }
+
+    pub fn receiving_udp(&self) -> bool {
+        self.shared.down.load(Ordering::Relaxed)
     }
 
     /// Why the connection could not be made or broke, once it did.
@@ -165,6 +238,8 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
     let socket = Arc::new(socket);
     let (reader, answers) = (stream.clone(), socket.clone());
     let reading = shared.clone();
+    let (receipts, receiver) = mpsc::sync_channel(16);
+    let mut receiver = Some(receiver);
     let reader_thread = std::thread::Builder::new()
         .name("queqiao-turn-tcp-in".into())
         .spawn(move || {
@@ -186,6 +261,14 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
                 loop {
                     match frames.next_frame() {
                         Ok(Some(frame)) => {
+                            if let Some(sample) = directions::receipt(&frame) {
+                                let _ = receipts.try_send((
+                                    sample,
+                                    Instant::now(),
+                                    reading.received.load(Ordering::Relaxed),
+                                ));
+                                continue;
+                            }
                             if let Some(token) = up_token(&frame) {
                                 *reading
                                     .up_token
@@ -193,6 +276,7 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
                                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                                     Some(token);
                             }
+                            reading.record_received(&frame);
                             let _ = answers.send(&frame);
                         }
                         Ok(None) => break,
@@ -212,6 +296,7 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
     }
     let mut buffer = vec![0u8; 65536];
     let mut up = Up::new(relay, source);
+    let mut sequence = 0u64;
     while !shared.stop.load(Ordering::Relaxed) {
         let received = socket.recv(&mut buffer);
         let now = Instant::now();
@@ -219,8 +304,10 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             .up_token
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        up.tick(token, now);
-        shared.up.store(up.ready(now), Ordering::Relaxed);
+        if shared.directional_token.get().is_none() {
+            up.tick(token, now);
+            shared.up.store(up.ready(now), Ordering::Relaxed);
+        }
         let length = match received {
             Ok(length) => length,
             Err(error)
@@ -235,12 +322,56 @@ fn run(relay: SocketAddr, source: IpAddr, socket: UdpSocket, shared: Arc<Shared>
             Err(_) => continue,
         };
         let datagram = &buffer[..length];
-        if up.ready(now) && stun::parse_channel_data(datagram).is_some() && up.send(datagram) {
+        // Most direct sessions also hold a relay in reserve. Start measuring only when
+        // this allocation carries session traffic, after ICE has validated its path.
+        if let Some(token) = shared.directional_token.get()
+            && stun::parse_channel_data(datagram)
+                .is_some_and(|(_, data)| data.first().is_some_and(|b| *b >= 20))
+            && let Some(receiver) = receiver.take()
+        {
+            directions::start(
+                relay,
+                *token,
+                stream.clone(),
+                socket.clone(),
+                shared.clone(),
+                receiver,
+            );
+        }
+        let bulk_len =
+            stun::parse_channel_data(datagram).and_then(|(_, p)| bulk(p).then_some(p.len()));
+        if let Some(len) = bulk_len {
+            shared.sent.fetch_add(len as u64, Ordering::Relaxed);
+            sequence = sequence.wrapping_add(1);
+        }
+        if shared.up.load(Ordering::Relaxed) && stun::parse_channel_data(datagram).is_some() {
+            let sent = match shared.directional_udp.get() {
+                Some(udp) => udp.send(datagram).is_ok(),
+                None => up.send(datagram),
+            };
+            if sent {
+                continue;
+            }
+        }
+        if bulk_len.is_some()
+            && let Some(index) = TcpPath::decode(Some(&[shared.tcp_up.load(Ordering::Relaxed)]))
+                .extra_index(sequence)
+            && shared
+                .secondary
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[index]
+                .as_ref()
+                .is_some_and(|s| s.send(datagram))
+        {
             continue;
         }
-        if let Err(error) = (&*stream).write_all(&stun::tcp_frame(datagram.to_vec())) {
+        let began = Instant::now();
+        if let Err(error) = shared.write(&stream, datagram.to_vec()) {
             shared.fail(format!("TCP connection to {relay}: {error}"));
             break;
+        }
+        if bulk_len.is_some() && began.elapsed() >= Duration::from_millis(20) {
+            shared.blocked.store(true, Ordering::Relaxed);
         }
     }
     shared.end();
@@ -253,6 +384,10 @@ fn up_token(frame: &[u8]) -> Option<[u8; 16]> {
     }
     let message = stun::Message::decode(frame)?;
     if message.class != stun::Class::Success || message.method != stun::method::ALLOCATE {
+        return None;
+    }
+    if message.get(stun::attr::PATH_PROBE).is_some() {
+        // Activated by TurnClient after checking this Allocate response's integrity.
         return None;
     }
     message.get(stun::attr::UP_TOKEN)?.try_into().ok()

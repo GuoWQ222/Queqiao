@@ -12,7 +12,8 @@ use crate::clip::{ClipContent, MAX_IMAGE, dib_ok};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, RemoveClipboardFormatListener, SetClipboardData,
+    GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard, RemoveClipboardFormatListener,
+    SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -184,6 +185,9 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         WM_CLIPBOARDUPDATE => {
+            if unsafe { GetClipboardOwner() }.ok() == Some(hwnd) {
+                return LRESULT(0);
+            }
             // What asks not to be shared (a password manager's copied password) stays here.
             if private_content(Some(hwnd)) {
                 return LRESULT(0);
@@ -194,11 +198,8 @@ extern "system" fn window_proc(
                 .or_else(|| read_text(Some(hwnd)).map(ClipContent::Text))
                 .or_else(|| read_image(Some(hwnd)).map(ClipContent::Image));
             if let Some(content) = content {
-                let print = content.fingerprint();
                 STATE.with_borrow(|state| {
-                    if let Some(state) = state
-                        && state.last_set != Some(print)
-                    {
+                    if let Some(state) = state {
                         let _ = state.changes.send(content);
                     }
                 });
@@ -213,6 +214,13 @@ extern "system" fn window_proc(
             });
             if let Some(content) = contents.into_iter().last() {
                 let print = content.fingerprint();
+                let already_ours = unsafe { GetClipboardOwner() }.ok() == Some(hwnd)
+                    && STATE.with_borrow(|state| {
+                        state.as_ref().is_some_and(|s| s.last_set == Some(print))
+                    });
+                if already_ours {
+                    return LRESULT(0);
+                }
                 let placed = match &content {
                     ClipContent::Text(text) => write_text(hwnd, text),
                     ClipContent::Image(bytes) => write_global(hwnd, u32::from(CF_DIB.0), bytes),

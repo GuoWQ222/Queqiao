@@ -142,7 +142,7 @@
     },
     {
       "name": "help_hint",
-      "value": "输入对方鹊桥上显示的帮助 ID 和帮助码。不填帮助码时，由对方决定。"
+      "value": "将对方发来的邀请粘贴到任一栏，即可自动填入帮助 ID 和验证码。核对后点“连接”。"
     },
     {
       "name": "help_id",
@@ -150,7 +150,7 @@
     },
     {
       "name": "help_code",
-      "value": "帮助码"
+      "value": "验证码"
     },
     {
       "name": "help_waiting",

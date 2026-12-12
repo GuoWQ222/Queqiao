@@ -1,17 +1,17 @@
 //! The relays an account server hands out (the user, 2026-11-26: spread the relayed traffic over the servers): its
 //! own TURN part ("main") and the relay servers that joined it (`queqiao-server relay`, with a key from `add-relay`).
 //!
-//! Each session gets the relay nearest to both of its ends that has room: what each device measured (`RelayRtts`)
-//! summed, a relay over half full counted further away, and a nearly full one only when all are; the next ones follow
-//! as backups. Both ends of one session get the same order (the second to ask gets what the first got), so their
-//! traffic goes through one relay. A relay that has not reported for a while is not handed out.
+//! Automatic assignment combines reachability and probe cost at both endpoints, available capacity,
+//! and recent picture and delivery reports for this sender/receiver pair. Both ends get the same
+//! startup order. Quality reports affect subsequent assignments, never a running session.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use queqiao_core::account::{NamedRelay, relay_list_order};
+use queqiao_core::account::{NamedRelay, Role, relay_list_order, relay_public_name};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::ToRelay;
@@ -50,6 +50,8 @@ struct Relay {
     reserved: Vec<Instant>,
     /// Its link (revocations go there); none for the account server's own relay.
     link: Option<(u64, UnboundedSender<String>)>,
+    /// This link supplied a verified, nonce-bound failover term.
+    term_witness: bool,
     /// Reached over TCP, and relaying only between its own allocations (`relay --prefer-tcp`): only for sessions
     /// whose two programs both can.
     tcp: bool,
@@ -70,6 +72,11 @@ impl Relay {
             .filter(|at| now.saturating_duration_since(**at) < RESERVE_FOR)
             .count() as f64;
         (self.rate_mbps + reserved * RESERVE_MBPS) / self.capacity_mbps
+    }
+
+    fn has_room(&self, load: f64, needed_kbps: u32) -> bool {
+        self.capacity_mbps <= 0.0
+            || (1.0 - load) * self.capacity_mbps * 1000.0 >= f64::from(needed_kbps)
     }
 
     fn available(&self, now: Instant) -> bool {
@@ -94,6 +101,8 @@ pub struct Assigned {
 pub struct Candidate {
     pub name: String,
     pub rtt_ms: f64,
+    pub missing_ends: u8,
+    pub impaired: bool,
     pub load: f64,
 }
 
@@ -136,6 +145,8 @@ pub fn rank(mut candidates: Vec<Candidate>, own_last: bool) -> Vec<String> {
         (a.load >= FULL)
             .cmp(&(b.load >= FULL))
             .then((own_last && a.name == MAIN).cmp(&(own_last && b.name == MAIN)))
+            .then(a.missing_ends.cmp(&b.missing_ends))
+            .then(a.impaired.cmp(&b.impaired))
             .then(score(a).total_cmp(&score(b)))
             .then((a.name != MAIN).cmp(&(b.name != MAIN)))
             .then(a.name.cmp(&b.name))
@@ -145,9 +156,133 @@ pub fn rank(mut candidates: Vec<Candidate>, own_last: bool) -> Vec<String> {
 
 /// The order given to a session (its two device ids, in order), and when.
 /// A pair's order: the relays' names, when it was made, and whether a viewer's choice put its relay first in it.
-type Choices = HashMap<(String, String), (Vec<String>, Instant, bool)>;
+type Pair = (String, String); // (video sender, video receiver)
+type Choices = HashMap<Pair, (Vec<String>, Instant, bool)>;
+
+const QUALITY_FOR: Duration = Duration::from_secs(20 * 60);
+
+#[derive(Default, Clone, Copy)]
+struct Quality {
+    healthy: Option<(Instant, u32)>,
+    constrained: Option<(Instant, u32)>,
+    picture_bad: Option<(Instant, u32)>,
+    picture_good: Option<(Instant, u32)>,
+}
+
+impl Quality {
+    fn fresh(sample: Option<(Instant, u32)>, now: Instant) -> Option<(Instant, u32)> {
+        sample.filter(|(at, _)| now.saturating_duration_since(*at) < QUALITY_FOR)
+    }
+
+    fn last_demand(&self) -> Option<(Instant, u32)> {
+        [
+            self.healthy,
+            self.constrained,
+            self.picture_good,
+            self.picture_bad,
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(at, _)| *at)
+    }
+
+    fn picture_failing(&self, now: Instant) -> bool {
+        self.picture_bad
+            .is_some_and(|(at, _)| now.saturating_duration_since(at) < Duration::from_secs(120))
+    }
+
+    fn startup_cost(&self, now: Instant) -> f64 {
+        let cost = self.penalty(now);
+        if cost == 0.0 && Self::fresh(self.picture_good, now).is_some() {
+            -12.0
+        } else {
+            cost
+        }
+    }
+
+    fn penalty(&self, now: Instant) -> f64 {
+        let latest = self
+            .constrained
+            .into_iter()
+            .chain(self.picture_bad)
+            .max_by_key(|(at, _)| *at);
+        Self::fresh(latest, now).map_or(0.0, |(at, _)| {
+            120.0
+                * (1.0
+                    - now.saturating_duration_since(at).as_secs_f64() / QUALITY_FOR.as_secs_f64())
+        })
+    }
+}
+
+#[derive(Default)]
+struct QualityHistory {
+    pairs: HashMap<Pair, HashMap<IpAddr, Quality>>,
+    last_cleanup: Option<Instant>,
+}
+
+impl QualityHistory {
+    fn record(
+        &mut self,
+        pair: Pair,
+        ip: IpAddr,
+        kbps: u32,
+        constrained: bool,
+        reporter: Role,
+        now: Instant,
+    ) {
+        if self
+            .last_cleanup
+            .is_none_or(|last| now - last >= Duration::from_secs(60))
+        {
+            self.pairs.retain(|_, relays| {
+                relays.retain(|_, q| {
+                    Quality::fresh(q.healthy, now).is_some()
+                        || Quality::fresh(q.constrained, now).is_some()
+                        || Quality::fresh(q.picture_bad, now).is_some()
+                        || Quality::fresh(q.picture_good, now).is_some()
+                });
+                !relays.is_empty()
+            });
+            self.last_cleanup = Some(now);
+        }
+        if self.pairs.len() >= 8192 && !self.pairs.contains_key(&pair) {
+            return;
+        }
+        let relays = self.pairs.entry(pair).or_default();
+        if relays.len() >= 32 && !relays.contains_key(&ip) {
+            return;
+        }
+        let entry = relays.entry(ip).or_default();
+        if reporter == Role::Viewer {
+            if constrained {
+                entry.picture_bad = Some((now, kbps));
+                entry.picture_good = None;
+            } else {
+                entry.picture_good = Some((now, kbps));
+                entry.picture_bad = None;
+            }
+            return;
+        }
+        if constrained {
+            // Keep the demand that failed before the encoder backed off.
+            let needed =
+                Quality::fresh(entry.constrained, now).map_or(kbps, |(_, old)| old.max(kbps));
+            entry.constrained = Some((now, needed));
+            entry.healthy = None;
+        } else {
+            entry.healthy = Some((now, kbps));
+            if entry
+                .constrained
+                .is_some_and(|(_, needed)| kbps >= needed.saturating_mul(9) / 10)
+            {
+                entry.constrained = None;
+            }
+        }
+    }
+}
 
 pub struct Relays {
+    quality: Mutex<QualityHistory>,
     local: Option<Arc<TurnConfig>>,
     /// The name the account server's own relay is shown by (`serve --relay-name`; empty: none shown).
     main_label: String,
@@ -184,6 +319,7 @@ impl Relays {
                     seen: Instant::now(),
                     reserved: Vec::new(),
                     link: None,
+                    term_witness: false,
                     tcp: config.prefer_tcp,
                     usage: None,
                     since: Instant::now(),
@@ -195,6 +331,7 @@ impl Relays {
             main_label: main_label.to_string(),
             relays: Mutex::new(relays),
             choices: Mutex::new(HashMap::new()),
+            quality: Mutex::default(),
             revoked: Mutex::new(HashMap::new()),
         })
     }
@@ -241,6 +378,10 @@ impl Relays {
         addresses
     }
 
+    fn public_label<'a>(&'a self, name: &'a str) -> &'a str {
+        relay_public_name(if name == MAIN { &self.main_label } else { name })
+    }
+
     /// The relays handed out now that have a name, by name (`Welcome`): the viewer offers them as its choice of relay
     /// server (the user, 2026-11-29). The account server's own goes by its `--relay-name`, and not without one.
     pub fn named(&self) -> Vec<NamedRelay> {
@@ -252,11 +393,7 @@ impl Relays {
             .iter()
             .filter(|(_, relay)| relay.available(now))
             .map(|(name, relay)| NamedRelay {
-                name: if name == MAIN {
-                    self.main_label.clone()
-                } else {
-                    name.clone()
-                },
+                name: self.public_label(name).to_owned(),
                 address: relay.address.clone(),
                 tcp: relay.tcp,
             })
@@ -266,11 +403,57 @@ impl Relays {
         named
     }
 
+    /// Report only measured traffic. Admission reservations are for ranking, not usage.
+    pub fn bandwidth_pct(&self) -> Vec<(String, u16)> {
+        let now = Instant::now();
+        let Ok(relays) = self.relays.lock() else {
+            return vec![];
+        };
+        relays
+            .values()
+            .filter(|r| {
+                r.available(now)
+                    && now.saturating_duration_since(r.seen) < Duration::from_secs(10)
+                    && r.capacity_mbps.is_finite()
+                    && r.capacity_mbps > 0.0
+                    && r.rate_mbps.is_finite()
+                    && r.rate_mbps >= 0.0
+            })
+            .map(|r| {
+                (
+                    r.address.clone(),
+                    (100.0 * r.rate_mbps / r.capacity_mbps).round().min(100.0) as u16,
+                )
+            })
+            .collect()
+    }
+
     /// Whether `address` is a relay's (what a device may report a round trip for).
     pub fn is_relay(&self, address: &str) -> bool {
         self.relays
             .lock()
             .is_ok_and(|relays| relays.values().any(|relay| relay.address == address))
+    }
+
+    pub fn record_quality(
+        &self,
+        agent: &str,
+        viewer: &str,
+        ip: IpAddr,
+        kbps: u32,
+        constrained: bool,
+        reporter: Role,
+    ) {
+        if let Ok(mut history) = self.quality.lock() {
+            history.record(
+                (agent.into(), viewer.into()),
+                ip,
+                kbps,
+                constrained,
+                reporter,
+                Instant::now(),
+            );
+        }
     }
 
     /// The relays for a session of `me` with `peer` (device ids), best first: `mine` and `theirs` are the round trips
@@ -282,11 +465,9 @@ impl Relays {
     /// the Hong Kong relay for a PC in Hong Kong, and the PC kept its relay in Beijing, through which the path stayed).
     /// A relay that wants TCP relays only between its own allocations, so both ends must be on it anyway.
     /// `own_last`: the account server's own relay after the others with room (`rank`).
-    #[allow(clippy::too_many_arguments)]
     pub fn assign(
         &self,
-        me: &str,
-        peer: Option<&str>,
+        pair: Option<(&str, &str)>,
         mine: &HashMap<String, u32>,
         theirs: Option<&HashMap<String, u32>>,
         prefer: Option<&str>,
@@ -295,23 +476,26 @@ impl Relays {
     ) -> Vec<Assigned> {
         // Back to the automatic choice (the viewer's, or its agent following it): the relay chosen before for the pair
         // is forgotten, and the relays ranked again; the other end, asking within CHOICE_FOR, gets that order.
+        let pair = pair.map(|(agent, viewer)| (agent.to_owned(), viewer.to_owned()));
         if prefer == Some(queqiao_core::account::AUTOMATIC_RELAY)
-            && let Some(peer) = peer
+            && let Some(pair) = pair.as_ref()
         {
-            self.forget_choice(me, peer);
+            self.forget_choice(pair);
         }
-        let mut assigned = self.ranked(me, peer, mine, theirs, tcp, own_last);
-        if let Some(ip) = prefer
+        let mut assigned = self.ranked(pair.as_ref(), mine, theirs, tcp, own_last);
+        if let Some(wanted) = prefer.filter(|name| !name.is_empty())
             && let Some(at) = assigned.iter().position(|relay| {
-                relay
-                    .address
-                    .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|address| address.ip().to_string() == ip)
+                // Previously saved choices may use the enrollment name from an older server.
+                relay.label == relay_public_name(wanted)
+                    || relay
+                        .address
+                        .parse::<std::net::SocketAddr>()
+                        .is_ok_and(|address| address.ip().to_string() == wanted)
             })
         {
             let wanted = assigned.remove(at);
-            if let Some(peer) = peer {
-                self.put_first_for_both(me, peer, &wanted.address);
+            if let Some(pair) = pair.as_ref() {
+                self.put_first_for_both(pair, &wanted.address);
             }
             assigned.insert(0, wanted);
         }
@@ -320,34 +504,24 @@ impl Relays {
     }
 
     /// The pair's order dropped when a viewer's choice made it (a relay put first): the next request ranks again.
-    fn forget_choice(&self, me: &str, peer: &str) {
-        let pair = if me <= peer {
-            (me.to_string(), peer.to_string())
-        } else {
-            (peer.to_string(), me.to_string())
-        };
+    fn forget_choice(&self, pair: &Pair) {
         if let Ok(mut choices) = self.choices.lock()
-            && choices.get(&pair).is_some_and(|(_, _, chosen)| *chosen)
+            && choices.get(pair).is_some_and(|(_, _, chosen)| *chosen)
         {
-            choices.remove(&pair);
+            choices.remove(pair);
         }
     }
 
     /// The pair's order (as the other end gets it within CHOICE_FOR) with the relay at `address` first.
-    fn put_first_for_both(&self, me: &str, peer: &str, address: &str) {
+    fn put_first_for_both(&self, pair: &Pair, address: &str) {
         let name = self.relays.lock().ok().and_then(|relays| {
             relays
                 .iter()
                 .find(|(_, relay)| relay.address == address)
                 .map(|(name, _)| name.clone())
         });
-        let pair = if me <= peer {
-            (me.to_string(), peer.to_string())
-        } else {
-            (peer.to_string(), me.to_string())
-        };
         if let (Some(name), Ok(mut choices)) = (name, self.choices.lock())
-            && let Some((order, _, chosen)) = choices.get_mut(&pair)
+            && let Some((order, _, chosen)) = choices.get_mut(pair)
         {
             order.retain(|other| *other != name);
             order.insert(0, name);
@@ -357,25 +531,20 @@ impl Relays {
 
     fn ranked(
         &self,
-        me: &str,
-        peer: Option<&str>,
+        pair: Option<&Pair>,
         mine: &HashMap<String, u32>,
         theirs: Option<&HashMap<String, u32>>,
         tcp: bool,
         own_last: bool,
     ) -> Vec<Assigned> {
         let now = Instant::now();
-        let pair = peer.map(|peer| {
-            if me <= peer {
-                (me.to_string(), peer.to_string())
-            } else {
-                (peer.to_string(), me.to_string())
-            }
-        });
+        let history = pair
+            .and_then(|pair| self.quality.lock().ok()?.pairs.get(pair).cloned())
+            .unwrap_or_default();
         let Ok(mut relays) = self.relays.lock() else {
             return Vec::new();
         };
-        let kept = pair.as_ref().and_then(|pair| {
+        let kept = pair.and_then(|pair| {
             let mut choices = self.choices.lock().ok()?;
             choices.retain(|_, (_, at, _)| now.saturating_duration_since(*at) < CHOICE_FOR);
             choices.get(pair).map(|(order, _, _)| order.clone())
@@ -383,13 +552,37 @@ impl Relays {
         let order = match kept {
             Some(order) => order,
             None => {
+                let recent_demand = history
+                    .values()
+                    .filter_map(Quality::last_demand)
+                    .filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_secs(120))
+                    .max_by_key(|(at, _)| *at)
+                    .map(|(_, kbps)| kbps);
                 let candidates = relays
                     .iter()
                     .filter(|(_, relay)| relay.available(now) && (tcp || !relay.tcp))
-                    .map(|(name, relay)| Candidate {
-                        name: name.clone(),
-                        rtt_ms: pair_rtt(mine, theirs, &relay.address),
-                        load: relay.load(now),
+                    .map(|(name, relay)| {
+                        let quality = relay
+                            .address
+                            .parse::<SocketAddr>()
+                            .ok()
+                            .and_then(|addr| history.get(&addr.ip()))
+                            .copied()
+                            .unwrap_or_default();
+                        let load = relay.load(now);
+                        Candidate {
+                            name: name.clone(),
+                            missing_ends: u8::from(
+                                !mine.is_empty() && !mine.contains_key(&relay.address),
+                            ) + u8::from(theirs.is_some_and(|rtts| {
+                                !rtts.is_empty() && !rtts.contains_key(&relay.address)
+                            })),
+                            impaired: quality.picture_failing(now)
+                                || recent_demand.is_some_and(|kbps| !relay.has_room(load, kbps)),
+                            rtt_ms: pair_rtt(mine, theirs, &relay.address)
+                                + quality.startup_cost(now),
+                            load,
+                        }
                     })
                     .collect();
                 let mut order = rank(candidates, own_last);
@@ -409,7 +602,7 @@ impl Relays {
                     first.reserved.push(now);
                 }
                 if let (Some(pair), Ok(mut choices)) = (pair, self.choices.lock()) {
-                    choices.insert(pair, (order.clone(), now, false));
+                    choices.insert(pair.clone(), (order.clone(), now, false));
                 }
                 order
             }
@@ -423,11 +616,7 @@ impl Relays {
                 Some(Assigned {
                     #[cfg(test)]
                     name: name.clone(),
-                    label: if name == MAIN {
-                        self.main_label.clone()
-                    } else {
-                        name.clone()
-                    },
+                    label: self.public_label(name).to_owned(),
                     address: relay.address.clone(),
                     key: relay.key,
                     tcp: relay.tcp,
@@ -438,20 +627,30 @@ impl Relays {
 
     /// A relay server proved it has `name`'s key: its link (`id`, revocations go to `sender`) replaces any earlier one.
     /// It is handed out once it reports where it is.
-    pub fn joined(&self, name: &str, key: [u8; 32], id: u64, sender: UnboundedSender<String>) {
+    pub fn joined(
+        &self,
+        name: &str,
+        key: [u8; 32],
+        id: u64,
+        sender: UnboundedSender<String>,
+        term_witness: bool,
+    ) {
         // What was revoked lately goes to it first.
         let now = unix_now();
-        if let Ok(mut revoked) = self.revoked.lock() {
-            revoked.retain(|_, at| *at + CREDENTIAL_SECONDS >= now);
-            for ((device, program), at) in revoked.iter() {
-                let message = ToRelay::Revoke {
-                    device: device.clone(),
-                    programs: vec![program.clone()],
-                    at: *at,
-                };
-                if let Ok(text) = serde_json::to_string(&message) {
-                    let _ = sender.send(text);
-                }
+        // Keep this lock until the new sender is installed, so a concurrent revocation
+        // either goes in the replay or reaches the installed sender.
+        let Ok(mut revoked) = self.revoked.lock() else {
+            return;
+        };
+        revoked.retain(|_, at| at.saturating_add(CREDENTIAL_SECONDS) >= now);
+        for ((device, program), at) in revoked.iter() {
+            let message = ToRelay::Revoke {
+                device: device.clone(),
+                programs: vec![program.clone()],
+                at: *at,
+            };
+            if let Ok(text) = serde_json::to_string(&message) {
+                let _ = sender.send(text);
             }
         }
         if let Ok(mut relays) = self.relays.lock() {
@@ -466,6 +665,7 @@ impl Relays {
                     seen: Instant::now(),
                     reserved: Vec::new(),
                     link: Some((id, sender)),
+                    term_witness,
                     tcp: false,
                     usage: None,
                     since: Instant::now(),
@@ -514,13 +714,19 @@ impl Relays {
 
     /// The relay credentials `programs` of `device` were given until now stop working on every relay.
     pub fn revoke(&self, device: &str, programs: &[&str]) {
-        let at = unix_now();
+        self.revoke_at(device, programs, unix_now());
+    }
+
+    pub fn revoke_at(&self, device: &str, programs: &[&str], at: u64) {
         if let Some(local) = &self.local {
             local.revoke_at(device, programs, at);
         }
         if let Ok(mut revoked) = self.revoked.lock() {
             for program in programs {
-                revoked.insert((device.to_string(), (*program).to_string()), at);
+                let cutoff = revoked
+                    .entry((device.to_string(), (*program).to_string()))
+                    .or_insert(at);
+                *cutoff = (*cutoff).max(at);
             }
         }
         let message = ToRelay::Revoke {
@@ -567,6 +773,7 @@ impl Relays {
                     .as_secs_f64()
                     .round(),
                 available: relay.available(now),
+                term_witness: relay.term_witness,
                 usage: if name == MAIN { own_usage } else { relay.usage },
             })
             .collect();
@@ -677,7 +884,7 @@ mod tests {
             .enumerate()
         {
             let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-            relays.joined(name, [index as u8; 32], index as u64, sender);
+            relays.joined(name, [index as u8; 32], index as u64, sender, true);
             relays.report(
                 name,
                 index as u64,
@@ -714,11 +921,17 @@ mod tests {
         ]
         .into();
         // A pair of which one cannot: never Hong Kong, however near.
-        let old = relays.assign("v1", Some("a1"), &rtts, Some(&rtts), None, false, false);
+        let old = relays.assign(
+            Some(("a1", "v1")),
+            &rtts,
+            Some(&rtts),
+            None,
+            false,
+            false,
+        );
         assert_eq!(names(&old), [("guangzhou".to_string(), false)]);
         let chosen = relays.assign(
-            "v1b",
-            Some("a1b"),
+            Some(("a1b", "v1b")),
             &rtts,
             Some(&rtts),
             Some("198.51.100.2"),
@@ -727,8 +940,15 @@ mod tests {
         );
         assert_eq!(names(&chosen), [("guangzhou".to_string(), false)]);
         // Both can: Hong Kong first for both, over TCP.
-        let first = relays.assign("v2", Some("a2"), &rtts, Some(&rtts), None, true, false);
-        let second = relays.assign("a2", Some("v2"), &rtts, None, None, true, false);
+        let first = relays.assign(
+            Some(("a2", "v2")),
+            &rtts,
+            Some(&rtts),
+            None,
+            true,
+            false,
+        );
+        let second = relays.assign(Some(("a2", "v2")), &rtts, None, None, true, false);
         assert_eq!(names(&first)[0], ("hong-kong-2".to_string(), true));
         assert_eq!(names(&first), names(&second));
         // Guangzhou nearer, but the viewer chose Hong Kong: the agent, asking after it, gets Hong Kong first too (it
@@ -739,28 +959,26 @@ mod tests {
         ]
         .into();
         let viewer = relays.assign(
-            "v3",
-            Some("a3"),
+            Some(("a3", "v3")),
             &near,
             Some(&near),
             Some("198.51.100.2"),
             true,
             false,
         );
-        let agent = relays.assign("a3", Some("v3"), &near, None, None, true, false);
+        let agent = relays.assign(Some(("a3", "v3")), &near, None, None, true, false);
         assert_eq!(names(&viewer)[0].0, "hong-kong-2");
         assert_eq!(names(&agent)[0].0, "hong-kong-2");
         // A relay that does not want TCP, chosen: first for the other end too (it follows the choice).
         let viewer = relays.assign(
-            "v4",
-            Some("a4"),
+            Some(("a4", "v4")),
             &rtts,
             Some(&rtts),
             Some("198.51.100.1"),
             true,
             false,
         );
-        let agent = relays.assign("a4", Some("v4"), &rtts, None, None, true, false);
+        let agent = relays.assign(Some(("a4", "v4")), &rtts, None, None, true, false);
         assert_eq!(names(&viewer)[0].0, "guangzhou");
         assert_eq!(names(&agent)[0].0, "guangzhou");
         assert!(
@@ -806,6 +1024,8 @@ mod tests {
         Candidate {
             name: name.into(),
             rtt_ms,
+            missing_ends: 0,
+            impaired: false,
             load,
         }
     }
@@ -877,7 +1097,7 @@ mod tests {
         let relays = Relays::new(None, 0.0, "");
         for (index, (name, address)) in names.iter().enumerate() {
             let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-            relays.joined(name, [index as u8; 32], index as u64, sender);
+            relays.joined(name, [index as u8; 32], index as u64, sender, true);
             relays.report(
                 name,
                 index as u64,
@@ -890,6 +1110,162 @@ mod tests {
             );
         }
         relays
+    }
+
+    #[test]
+    fn quality_is_directional_and_only_affects_new_assignments() {
+        let relays = relays_with(&[("near", "192.0.2.1:3478"), ("other", "192.0.2.2:3478")]);
+        let rtts = HashMap::from([("192.0.2.1:3478".into(), 10), ("192.0.2.2:3478".into(), 30)]);
+        let near = "192.0.2.1".parse().unwrap();
+        let pick = |agent, viewer, prefer| {
+            relays.assign(
+                Some((agent, viewer)),
+                &rtts,
+                Some(&rtts),
+                prefer,
+                false,
+                false,
+            )[0]
+            .name
+            .clone()
+        };
+        assert_eq!(pick("a", "v", None), "near");
+        relays.record_quality("a", "v", near, 12_000, true, Role::Agent);
+        assert_eq!(pick("a", "v", None), "near"); // same session, other endpoint
+        relays.choices.lock().unwrap().clear();
+        assert_eq!(pick("v", "a", None), "near");
+        assert_eq!(pick("a", "other-viewer", None), "near");
+        assert_eq!(pick("a", "v", None), "other");
+        assert_eq!(pick("a", "v", Some("192.0.2.1")), "near");
+        relays.record_quality("a", "v", near, 12_000, false, Role::Agent);
+        assert_eq!(
+            pick("a", "v", Some(queqiao_core::account::AUTOMATIC_RELAY)),
+            "near"
+        );
+    }
+
+    #[test]
+    fn a_relay_measured_at_both_ends_beats_an_unanswered_shortcut() {
+        let relays = relays_with(&[("known", "192.0.2.1:3478"), ("partial", "192.0.2.2:3478")]);
+        let a = HashMap::from([("192.0.2.1:3478".into(), 250), ("192.0.2.2:3478".into(), 1)]);
+        let b = HashMap::from([("192.0.2.1:3478".into(), 180)]);
+        assert_eq!(
+            relays.assign(None, &a, Some(&b), None, false, false)[0].name,
+            "known"
+        );
+    }
+
+    #[test]
+    fn repeated_picture_damage_outweighs_a_large_latency_advantage_at_startup() {
+        let relays = relays_with(&[("fast", "192.0.2.1:3478"), ("stable", "192.0.2.2:3478")]);
+        let rtts = HashMap::from([("192.0.2.1:3478".into(), 5), ("192.0.2.2:3478".into(), 120)]);
+        let ip = "192.0.2.1".parse().unwrap();
+        relays.record_quality("a", "v", ip, 8000, true, Role::Viewer);
+        assert_eq!(
+            relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                None,
+                true,
+                false
+            )[0]
+            .name,
+            "stable"
+        );
+        assert_eq!(
+            relays.assign(
+                Some(("v", "a")),
+                &rtts,
+                Some(&rtts),
+                None,
+                true,
+                false
+            )[0]
+            .name,
+            "fast"
+        );
+    }
+
+    #[test]
+    fn expired_quality_stops_affecting_new_sessions() {
+        let now = Instant::now();
+        let ip = "192.0.2.3".parse().unwrap();
+        let pair = ("a".into(), "v".into());
+        let mut history = QualityHistory::default();
+        history.record(pair.clone(), ip, 20_000, true, Role::Agent, now);
+        let reading = history.pairs[&pair][&ip];
+        assert!(reading.penalty(now) > reading.penalty(now + QUALITY_FOR / 2));
+        assert_eq!(reading.penalty(now + QUALITY_FOR), 0.0);
+        history.record(
+            ("b".into(), "v".into()),
+            ip,
+            10_000,
+            false,
+            Role::Agent,
+            now + QUALITY_FOR,
+        );
+        assert!(!history.pairs.contains_key(&pair));
+    }
+
+    #[test]
+    fn public_name_matches_the_menu_and_turn_and_preserves_a_saved_choice() {
+        let relays = relays_with(&[
+            ("beijing", "192.0.2.1:3478"),
+            ("heyuan", "192.0.2.2:3478"),
+            ("wulanchabu", "192.0.2.3:3478"),
+            ("beijing-4", "192.0.2.4:3478"),
+            ("guangzhou-2", "192.0.2.5:3478"),
+            ("wuhan-2", "192.0.2.6:3478"),
+            ("guangzhou-3", "192.0.2.7:3478"),
+            ("wuhan", "192.0.2.8:3478"),
+        ]);
+        let named = relays.named();
+        assert_eq!(
+            named.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            [
+                "beijing",
+                "北京4",
+                "广州2",
+                "广州3",
+                "wuhan",
+                "武汉2",
+                "河源",
+                "乌兰察布"
+            ]
+        );
+        let none = HashMap::new();
+        for (id, label) in [
+            ("beijing-4", "北京4"),
+            ("guangzhou-2", "广州2"),
+            ("guangzhou-3", "广州3"),
+            ("wuhan-2", "武汉2"),
+        ] {
+            for saved in [id, label] {
+                let assigned = relays.assign(None, &none, None, Some(saved), false, false);
+                assert_eq!(assigned[0].name, id);
+                assert_eq!(assigned[0].label, label);
+            }
+        }
+        for saved in ["heyuan", "河源", "192.0.2.2"] {
+            let assigned = relays.assign(
+                Some(("a", "v")),
+                &none,
+                None,
+                Some(saved),
+                false,
+                false,
+            );
+            assert_eq!(assigned[0].name, "heyuan");
+            assert_eq!(assigned[0].label, "河源");
+            assert_eq!(assigned[0].address, "192.0.2.2:3478");
+        }
+        for saved in ["Wulanchabu", "乌兰察布", "192.0.2.3"] {
+            let assigned = relays.assign(None, &none, None, Some(saved), false, false);
+            assert_eq!(assigned[0].name, "wulanchabu");
+            assert_eq!(assigned[0].label, "乌兰察布");
+            assert_eq!(assigned[0].address, "192.0.2.3:3478");
+        }
     }
 
     #[test]
@@ -910,8 +1286,7 @@ mod tests {
         .into();
         // North: 10 + 90; south: 50 + 20 - south for both.
         let first = relays.assign(
-            "viewer-pc",
-            Some("agent-pc"),
+            Some(("agent-pc", "viewer-pc")),
             &viewer,
             Some(&agent),
             None,
@@ -923,8 +1298,7 @@ mod tests {
         assert_eq!(first[0].key, [1; 32]);
         // The agent asks with only its own measurements (the viewer's are not given): the same order all the same.
         let second = relays.assign(
-            "agent-pc",
-            Some("viewer-pc"),
+            Some(("agent-pc", "viewer-pc")),
             &agent,
             None,
             None,
@@ -936,10 +1310,9 @@ mod tests {
         // A relay whose link ended is not handed out; nor one that has not said where it is.
         relays.left("south", 1);
         let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-        relays.joined("east", [7; 32], 9, sender);
+        relays.joined("east", [7; 32], 9, sender, true);
         let third = relays.assign(
-            "viewer-pc",
-            Some("agent-pc"),
+            Some(("agent-pc", "viewer-pc")),
             &viewer,
             Some(&agent),
             None,
@@ -976,7 +1349,7 @@ mod tests {
         let relays = Relays::new(Some(local), 100.0, "beijing");
         for (index, name) in ["chengdu", "guangzhou"].iter().enumerate() {
             let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-            relays.joined(name, [index as u8; 32], index as u64, sender);
+            relays.joined(name, [index as u8; 32], index as u64, sender, true);
             relays.report(
                 name,
                 index as u64,
@@ -1007,13 +1380,27 @@ mod tests {
         );
         let none = HashMap::new();
         // Nothing measured (programs from before): the account server's own first ("chengdu" sorts before "main").
-        let first = relays.assign("old-v0", Some("old-a0"), &none, None, None, false, false);
+        let first = relays.assign(
+            Some(("old-a0", "old-v0")),
+            &none,
+            None,
+            None,
+            false,
+            false,
+        );
         assert_eq!(
             (first[0].label.as_str(), first[1].label.as_str()),
             ("beijing", "chengdu")
         );
         assert_eq!(
-            names(relays.assign("old-v", Some("old-a"), &none, None, None, false, false))[0],
+            names(relays.assign(
+                Some(("old-a", "old-v")),
+                &none,
+                None,
+                None,
+                false,
+                false
+            ))[0],
             MAIN
         );
         // Even when it is busy: they use only the first relay given, and may not reach the others.
@@ -1025,7 +1412,14 @@ mod tests {
             .unwrap()
             .rate_mbps = 80.0;
         assert_eq!(
-            names(relays.assign("old-v2", Some("old-a2"), &none, None, None, false, false))[0],
+            names(relays.assign(
+                Some(("old-a2", "old-v2")),
+                &none,
+                None,
+                None,
+                false,
+                false
+            ))[0],
             MAIN
         );
         relays
@@ -1044,8 +1438,7 @@ mod tests {
         .into();
         assert_eq!(
             names(relays.assign(
-                "new-v",
-                Some("new-a"),
+                Some(("new-a", "new-v")),
                 &near,
                 Some(&near),
                 None,
@@ -1063,8 +1456,7 @@ mod tests {
         .into();
         assert_eq!(
             names(relays.assign(
-                "even-v",
-                Some("even-a"),
+                Some(("even-a", "even-v")),
                 &even,
                 Some(&even),
                 None,
@@ -1090,34 +1482,83 @@ mod tests {
         let auto = Some(queqiao_core::account::AUTOMATIC_RELAY);
         // Automatic: the nearest first, for both ends.
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                auto,
+                false,
+                false
+            ))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                None,
+                false,
+                false
+            ))[0],
             "near"
         );
         // The far one chosen: first for both ends.
         let far = Some("198.51.100.2");
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), far, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                far,
+                false,
+                false
+            ))[0],
             "far"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                None,
+                false,
+                false
+            ))[0],
             "far"
         );
         // Back to automatic: the nearest again, for the viewer and the agent following it, either asking first.
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), auto, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                auto,
+                false,
+                false
+            ))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("v", Some("a"), &rtts, Some(&rtts), auto, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                auto,
+                false,
+                false
+            ))[0],
             "near"
         );
         assert_eq!(
-            names(relays.assign("a", Some("v"), &rtts, Some(&rtts), None, false, false))[0],
+            names(relays.assign(
+                Some(("a", "v")),
+                &rtts,
+                Some(&rtts),
+                None,
+                false,
+                false
+            ))[0],
             "near"
         );
     }
@@ -1132,13 +1573,12 @@ mod tests {
         let names =
             |assigned: Vec<Assigned>| assigned.into_iter().map(|a| a.name).collect::<Vec<_>>();
         assert_eq!(
-            names(relays.assign("v", Some("a"), &none, None, None, false, false)),
+            names(relays.assign(Some(("a", "v")), &none, None, None, false, false)),
             ["north", "south"]
         );
         assert_eq!(
             names(relays.assign(
-                "v",
-                Some("a"),
+                Some(("a", "v")),
                 &none,
                 None,
                 Some("198.51.100.2"),
@@ -1149,14 +1589,13 @@ mod tests {
         );
         // The other end of that pair, within CHOICE_FOR: the chosen relay first too.
         assert_eq!(
-            names(relays.assign("a", Some("v"), &none, None, None, false, false)),
+            names(relays.assign(Some(("a", "v")), &none, None, None, false, false)),
             ["south", "north"]
         );
         // An address no relay has changes nothing.
         assert_eq!(
             names(relays.assign(
-                "v3",
-                Some("a3"),
+                Some(("a3", "v3")),
                 &none,
                 None,
                 Some("203.0.113.1"),
@@ -1173,13 +1612,12 @@ mod tests {
             ("d", "198.51.100.4:3478"),
         ]);
         assert_eq!(
-            names(four.assign("v", Some("a"), &none, None, None, false, false)),
+            names(four.assign(Some(("a", "v")), &none, None, None, false, false)),
             ["a", "b", "c"]
         );
         assert_eq!(
             names(four.assign(
-                "v",
-                Some("a"),
+                Some(("a", "v")),
                 &none,
                 None,
                 Some("198.51.100.4"),
@@ -1199,8 +1637,7 @@ mod tests {
         let mut firsts = Vec::new();
         for session in 0..10 {
             let assigned = relays.assign(
-                &format!("v{session}"),
-                Some(&format!("a{session}")),
+                Some((&format!("a{session}"), &format!("v{session}"))),
                 &none,
                 None,
                 None,
@@ -1218,12 +1655,53 @@ mod tests {
         let relays = Relays::new(None, 0.0, "");
         relays.revoke("dev1", &["agent", "viewer"]);
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        relays.joined("late", [3; 32], 1, sender);
+        relays.joined("late", [3; 32], 1, sender, true);
         let mut got = Vec::new();
         while let Ok(text) = receiver.try_recv() {
             got.push(text);
         }
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(got.iter().all(|text| text.contains("\"device\":\"dev1\"")));
+    }
+}
+
+#[cfg(test)]
+mod bandwidth_tests {
+    use super::*;
+    #[test]
+    fn percent_uses_measured_rate_only_and_expires() {
+        let relays = Relays::new(None, 0., "");
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        relays.joined("test", [0; 32], 1, tx, false);
+        for (cap, rate, want) in [
+            (100., 24.1, Some(24)),
+            (100., 0., Some(0)),
+            (100., 132., Some(100)),
+            (0., 4., None),
+        ] {
+            relays.report(
+                "test",
+                1,
+                "127.0.0.1:3478".into(),
+                cap,
+                rate,
+                5,
+                false,
+                None,
+            );
+            assert_eq!(relays.bandwidth_pct().first().map(|r| r.1), want);
+        }
+        relays.report(
+            "test",
+            1,
+            "127.0.0.1:3478".into(),
+            100.,
+            35.,
+            5,
+            false,
+            None,
+        );
+        relays.relays.lock().unwrap().get_mut("test").unwrap().seen -= Duration::from_secs(11);
+        assert!(relays.bandwidth_pct().is_empty());
     }
 }

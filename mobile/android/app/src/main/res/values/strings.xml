@@ -87,6 +87,7 @@
     <string name="remove">Remove</string>
     <string name="cancel">Cancel</string>
     <string name="back">Back</string>
+    <string name="connect_not_started">Could not start the connection. Try again.</string>
     <string name="session_connecting">Connecting to %1$s…</string>
     <string name="session_waiting">Connected, waiting for the picture…</string>
     <string name="session_failed">Could not connect: %1$s</string>
@@ -143,7 +144,7 @@
     <string name="wake_up">Wake up</string>
     <string name="wake_sent">Waking it up…</string>
     <string name="help_someone">Help someone</string>
-    <string name="help_hint">Type the help ID and code their Queqiao shows. Without a code, they are asked.</string>
+    <string name="help_hint">Paste an invitation into either field to fill in both, then tap Connect.</string>
     <string name="help_id">Help ID</string>
     <string name="help_code">Help code</string>
     <string name="help_waiting">Waiting for the answer…</string>
@@ -347,6 +348,8 @@
     <string name="files_waiting">Waiting</string>
     <string name="files_paused">Paused</string>
     <string name="files_done">Done</string>
+    <string name="files_no_space_here">Not enough storage on this device. Free up space and try again.</string>
+    <string name="files_no_space_pc">Not enough space on the PC. Free up space or choose another drive.</string>
     <string name="files_failed">Failed: %1$s</string>
     <string name="files_cancelled">Cancelled</string>
     <string name="files_pause">Pause</string>
@@ -386,7 +389,7 @@
     <string name="screen_failed">That screen (%1$d) cannot be shown: the one before (%2$d) is shown again.</string>
     <string name="size_failed">That picture size did not work on that PC: it is back to %1$d × %2$d.</string>
     <string name="keyboard_service">Queqiao keyboard</string>
-    <string name="keyboard_service_description">During a Queqiao session, sends every key of a keyboard attached to this phone to the PC, also those Android keeps for its own shortcuts (the Windows key alone, Alt+Tab, Win+letters, Ctrl+Space). It takes keys only while a session\'s picture is in front, and only a real keyboard\'s keys and a mouse\'s side buttons: volume and power keys work as always. It reads nothing on the screen and keeps nothing.</string>
+    <string name="keyboard_service_description">Sends physical keyboard keys and mouse side buttons to the PC only when the remote picture has focus, including shortcuts Android makes available. Volume and power keys work as usual. It reads no screen content and saves no keystrokes.</string>
     <string name="mouse_middle">Middle</string>
     <string name="tablet_touch">Tablet touch mode</string>
     <string name="caption_tablet_touch_switch">Your fingers go to that PC as touch, as on a touch screen: its programs get taps, pinches and swipes of their own. The picture is not zoomed on the phone meanwhile.</string>
@@ -403,17 +406,21 @@
     <string name="none_attached">None attached to this phone</string>
     <string name="section_attached">Attached to this phone</string>
     <string name="section_on_pc">On that PC</string>
-    <string name="controller_on_pc">Controller %1$d on the PC</string>
+    <string name="controller_on_pc">Sending as controller %1$d</string>
+    <string name="controller_input_seen">Input detected</string>
     <string name="controller_press">Press a button to use it</string>
     <string name="controllers_pc_yes">That PC plays this phone\'s controllers, each as a virtual Xbox controller (at most %1$d).</string>
-    <string name="controllers_pc_no">That PC does not play controllers from Queqiao. Queqiao plays them on Linux PCs where the signed-in account may make input devices (/dev/uinput, as Steam\'s controller rules allow). On Windows that needs a virtual controller driver, which Queqiao does not have yet; on macOS a system extension.</string>
+    <string name="controllers_pc_no">That PC reported no game controller support. On Windows, reinstall the full Queqiao installer to install or repair ViGEmBus, then reconnect. On Linux, check access to /dev/uinput. On macOS 13 or later, update Queqiao on the Mac, install OpenJoystickDriver 0.7.1 or later in Applications, open it and finish setup with virtual gamepad output enabled, then reconnect.</string>
     <string name="controllers_pc_older">That PC\'s Queqiao does not play controllers yet: update Queqiao on that PC.</string>
     <string name="controllers_how">Connect a controller to this phone by Bluetooth or USB and press a button: in the order they are first used, they become that PC\'s controllers 1 to 4. Buttons, triggers, sticks and the pad go by their place (the bottom face button is A). Rumble does not come back to the phone yet.</string>
+    <string name="keyboard_back_as_esc">Use external keyboard Back as Esc</string>
+    <string name="keyboard_back_as_esc_hint">Turn this on if Esc on your keyboard opens the controls. Back gestures and mouse side buttons stay the same.</string>
+    <string name="keyboard_service_pending">Queqiao keyboard is enabled and waiting for Android to connect.</string>
     <string name="keyboards_how">Keys go to the PC as keys, never to this phone\'s input method: the PC\'s own keyboard layout and input method make the characters (switch them on the PC as there: Win+Space on Windows, or Shift in a Chinese input method). Ctrl+Alt+Enter keeps the mouse inside the picture or lets it out.</string>
-    <string name="keyboards_android">Android keeps some shortcuts for itself before any app sees them: the Windows key alone, Alt+Tab, the Windows key with some letters or the arrows, Ctrl+Space and Win+Space. Other keys typed with the Windows key held still reach the PC (Win+E, Win+R, Win+Shift+S). To send those too, turn on Queqiao keyboard in the phone\'s accessibility settings.</string>
+    <string name="keyboards_android">To send shortcuts like Win+Tab and Alt+Tab to the PC, enable Queqiao keyboard in Accessibility settings. Android may keep some shortcuts. Tap Windows on the toolbar to send Win+Tab directly.</string>
     <!-- Instead of keyboards_android in a build without Queqiao keyboard (the Google Play build). -->
-    <string name="keyboards_android_without_service">Android keeps some shortcuts for itself before any app sees them: the Windows key alone, Alt+Tab, the Windows key with some letters or the arrows, Ctrl+Space and Win+Space. Other keys typed with the Windows key held still reach the PC (Win+E, Win+R, Win+Shift+S). The Shortcuts page sends the Windows key, Alt+Tab, Win+D and Win+Tab.</string>
-    <string name="keyboard_service_on">Queqiao keyboard is on: during a session every key of a keyboard goes to the PC.</string>
+    <string name="keyboards_android_without_service">Android keeps some shortcuts. Tap Windows on the toolbar to send Win+Tab, or use Shortcuts to send Win, Alt+Tab or Win+D.</string>
+    <string name="keyboard_service_on">Queqiao keyboard is connected. Return to the picture to use it.</string>
     <string name="keyboard_service_off">Queqiao keyboard is off.</string>
     <string name="keyboard_service_open">Open accessibility settings</string>
     <string name="keyboard_service_restricted">If Android greys it out (Android 13 and later, for an app installed outside an app store): open this app\'s info, then ⋮, Allow restricted settings, and try again. The power and volume keys stay the phone\'s either way.</string>

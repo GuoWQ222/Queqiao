@@ -65,6 +65,21 @@ impl<'a> DirectApi<'a> {
         self.rtc.ice.set_controlling(controlling);
     }
 
+    /// Set the bounded ICE checklist size before exchanging candidates.
+    pub fn set_ice_max_candidate_pairs(&mut self, max: usize) {
+        self.rtc.ice.set_max_candidate_pairs(max);
+    }
+
+    /// Set the interval between ICE connectivity checks for this agent.
+    pub fn set_ice_check_interval(&mut self, interval: std::time::Duration) {
+        self.rtc.ice.set_timing_advance(interval);
+    }
+
+    /// Sets the preference calculation used for subsequently added local ICE candidates.
+    pub fn set_ice_local_preference(&mut self, preference: impl crate::ice::LocalPreference) {
+        self.rtc.ice.set_local_preference(preference);
+    }
+
     /// Returns a reference to the local ICE credentials used by this peer connection.
     ///
     /// The ICE credentials consist of the username and password used by the ICE agent during

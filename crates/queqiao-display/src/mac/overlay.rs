@@ -102,7 +102,7 @@ define_class!(
         /// A hand over the bar's buttons, the arrow over the card.
         #[unsafe(method(cursorUpdate:))]
         fn cursor_update(&self, _event: &NSEvent) {
-            if self.ivars().which == Which::Bar {
+            if matches!(self.ivars().which, Which::Bar | Which::Center) {
                 NSCursor::pointingHandCursor().set();
             } else {
                 NSCursor::arrowCursor().set();
@@ -162,9 +162,9 @@ fn main_screen_height() -> f64 {
         .height
 }
 
-/// The three overlay windows (bar, card, tip), on the main thread.
+/// The bar, figures, tooltip and viewing control center on the main thread.
 struct Children {
-    windows: [Retained<NSWindow>; 3],
+    windows: [Retained<NSWindow>; 4],
 }
 
 fn index(which: Which) -> usize {
@@ -172,6 +172,7 @@ fn index(which: Which) -> usize {
         Which::Bar => 0,
         Which::Card => 1,
         Which::Tip => 2,
+        Which::Center => 3,
     }
 }
 
@@ -198,10 +199,10 @@ impl Pieces for MacPieces {
                 layer.setMasksToBounds(true);
             }
             if child.parentWindow().is_none() {
+                // AppKit shows the child with its parent. Ordering it front separately also reveals a hidden desktop.
                 // SAFETY: the child is kept (Children) until removed from the parent, on drop at the latest.
                 unsafe { parent.addChildWindow_ordered(child, NSWindowOrderingMode::Above) };
             }
-            child.orderFront(None);
         });
     }
 
@@ -318,7 +319,7 @@ impl SessionOverlay {
             };
             MainThreadBound::new(
                 Children {
-                    windows: [make(Which::Bar), make(Which::Card), make(Which::Tip)],
+                    windows: [make(Which::Bar), make(Which::Card), make(Which::Tip),make(Which::Center)],
                 },
                 mtm,
             )
@@ -429,7 +430,12 @@ impl SessionOverlay {
         self.bar.set_figures(&mut self.pieces, figures);
     }
 
-    /// The bar's button `id` with a new label and look (the microphone's), drawn again at once.
+    /// Show the viewing controls, or restore the normal bar with None.
+    pub fn set_viewing(&mut self, toolbar:Option<bool>, buttons:Vec<BarButton>) {
+        self.bar.set_viewing(toolbar,buttons);
+        self.tick();
+    }
+
     pub fn set_button(&mut self, id: u16, label: &str, look: ButtonLook) {
         if self.bar.set_button(id, label, look) {
             self.bar.tick(&mut self.pieces);
@@ -474,6 +480,10 @@ impl SessionOverlay {
                 }
                 Input::Leave(Which::Bar) => self.bar.bar_leave(),
                 Input::Press(Which::Bar, x, y, root) => self.bar.bar_press(x, y, root),
+                Input::Release(Which::Center,_,_) => {
+                    let (_, (x,y,w,h))=self.bar.piece(Which::Center);
+                    self.pieces.send_from(crate::BAR_MORE,(x+w,y+h));
+                }
                 Input::Release(Which::Bar, x, y) => self.bar.bar_release(&mut self.pieces, x, y),
                 Input::Press(Which::Card, x, y, root) => self.bar.card_press(x, y, root),
                 Input::Motion(Which::Card, x, y, root) => {

@@ -191,7 +191,8 @@ struct PromptState {
 }
 
 struct PromptView {
-    question: String,
+    question: crate::ConsentRequest,
+    logo: Option<egui::TextureHandle>,
     deadline: Instant,
     state: Arc<Mutex<PromptState>>,
 }
@@ -200,7 +201,8 @@ impl View for PromptView {
     fn builder(&self) -> egui::ViewportBuilder {
         egui::ViewportBuilder::default()
             .with_title(tr("Queqiao - allow remote control?"))
-            .with_inner_size([420.0, 170.0])
+            .with_inner_size([484.0, 304.0])
+            .with_decorations(false)
             .with_resizable(false)
             .with_always_on_top()
     }
@@ -215,23 +217,126 @@ impl View for PromptView {
         if ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
             answer = Some(false);
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.label(&self.question);
-            ui.add_space(8.0);
-            ui.label(trf(
-                "Denied automatically in {seconds} s unless you allow it.",
-                &[("seconds", &(left.as_secs() + 1).to_string())],
-            ));
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.button(tr("Allow")).clicked() {
-                    answer = Some(true);
+        use super::theme::{self, bold, regular, text_in};
+        use egui::{Align2, Color32, Rect, pos2, vec2};
+        let ink = Color32::from_rgb(22, 29, 60);
+        let blue = Color32::from_rgb(48, 71, 126);
+        let white = Color32::WHITE;
+        let area = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        if self.logo.is_none()
+            && let Some((w, h, rgba)) = super::icon::icon(64)
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            self.logo = Some(ctx.load_texture("consent-icon", image, Default::default()));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(white))
+            .show(ctx, |ui| {
+                let p = ui.painter().clone();
+                p.rect_filled(
+                    area(0., 0., 484., 304.),
+                    12.,
+                    Color32::from_rgb(102, 121, 157),
+                );
+                p.rect_filled(area(1., 1., 482., 302.), 11., white);
+                p.rect_filled(area(0., 0., 484., 44.), 0., ink);
+                if let Some(icon) = &self.logo {
+                    p.image(
+                        icon.id(),
+                        area(15., 8., 28., 28.),
+                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                        white,
+                    );
                 }
-                if ui.button(tr("Deny")).clicked() {
+                text_in(
+                    &p,
+                    area(51., 0., 376., 44.),
+                    Align2::LEFT_CENTER,
+                    self.question.title(),
+                    bold(16.),
+                    white,
+                );
+                let close = area(438., 1., 43., 42.);
+                text_in(&p, close, Align2::CENTER_CENTER, "×", regular(23.), white);
+                if theme::hit(ui, close, "close").clicked() {
                     answer = Some(false);
                 }
+                text_in(
+                    &p,
+                    area(22., 53., 442., 41.),
+                    Align2::LEFT_CENTER,
+                    tr("Allow control of this computer?"),
+                    bold(23.),
+                    ink,
+                );
+                p.rect_filled(
+                    area(22., 99., 440., 71.),
+                    8.,
+                    Color32::from_rgb(233, 239, 249),
+                );
+                theme::icon(&p, theme::Icon::Devices, area(37., 116., 36., 36.), blue);
+                p.rect_filled(
+                    area(84., 115., 1., 39.),
+                    0.,
+                    Color32::from_rgb(203, 212, 229),
+                );
+                text_in(
+                    &p,
+                    area(99., 107., 350., 31.),
+                    Align2::LEFT_CENTER,
+                    &self.question.device,
+                    bold(21.),
+                    ink,
+                );
+                text_in(
+                    &p,
+                    area(99., 138., 350., 24.),
+                    Align2::LEFT_CENTER,
+                    &self.question.identity(),
+                    regular(14.),
+                    ink,
+                );
+                text_in(
+                    &p,
+                    area(22., 176., 441., 29.),
+                    Align2::LEFT_CENTER,
+                    tr("They can see your screen and use your keyboard and mouse."),
+                    regular(14.),
+                    ink,
+                );
+                theme::icon(&p, theme::Icon::Clock, area(23., 211., 17., 17.), blue);
+                text_in(
+                    &p,
+                    area(48., 207., 410., 25.),
+                    Align2::LEFT_CENTER,
+                    &crate::consent::countdown(left),
+                    regular(14.),
+                    Color32::from_rgb(116, 83, 24),
+                );
+                for (x, allow, caption) in [(22., false, tr("Deny")), (249., true, tr("Allow"))] {
+                    let button = area(x, 245., 213., 41.);
+                    let response = theme::hit(ui, button, ("answer", allow));
+                    p.rect_filled(
+                        button,
+                        7.,
+                        if allow {
+                            Color32::from_rgb(228, 183, 91)
+                        } else {
+                            blue
+                        },
+                    );
+                    if !allow {
+                        p.rect_filled(button.shrink(1.5), 6., white);
+                    }
+                    if response.hovered() || response.has_focus() {
+                        p.rect_filled(button.shrink(2.), 5., Color32::from_black_alpha(18));
+                    }
+                    text_in(&p, button, Align2::CENTER_CENTER, caption, bold(17.), ink);
+                    if response.clicked() && answer.is_none() {
+                        answer = Some(allow && Instant::now() < self.deadline);
+                    }
+                }
             });
-        });
         ctx.request_repaint_after(Duration::from_millis(200));
         match answer {
             Some(allowed) => {
@@ -258,10 +363,11 @@ pub struct ConsentPrompt {
 }
 
 impl ConsentPrompt {
-    pub fn ask(question: &str, seconds: u32) -> Result<ConsentPrompt> {
+    pub fn ask(question: &crate::ConsentRequest, seconds: u32) -> Result<ConsentPrompt> {
         let state = Arc::new(Mutex::new(PromptState::default()));
         let view = PromptView {
-            question: question.to_string(),
+            question: question.clone(),
+            logo: None,
             deadline: Instant::now() + Duration::from_secs(u64::from(seconds)),
             state: state.clone(),
         };

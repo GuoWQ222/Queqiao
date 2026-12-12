@@ -151,7 +151,7 @@ const GLYPH_RECEIVED: &str = "\u{E896}";
 const GLYPH_SENT: &str = "\u{E898}";
 const GLYPH_FILES: &str = "\u{E8B7}";
 const GLYPH_TERMINAL: &str = "\u{E756}";
-const GLYPH_WAKE: &str = "\u{E7E8}";
+const GLYPH_WATCH: &str = "\u{E890}";
 const GLYPH_MORE: &str = "\u{E712}";
 const GLYPH_RECENT: &str = "\u{E823}";
 
@@ -174,6 +174,7 @@ const ID_ACCOUNT: u16 = 310;
 const ID_DEVICES: u16 = 311;
 const ID_CONNECT: u16 = 312;
 const ID_WAKE: u16 = 313;
+const ID_WATCH: u16 = 319;
 const ID_MORE: u16 = 314;
 const ID_FILES: u16 = 315;
 const ID_TERMINAL: u16 = 316;
@@ -221,13 +222,16 @@ pub(crate) enum MainAction {
     /// Connect, then open a command line on it.
     Terminal(String),
     Wake(String),
-    /// More... for that device: a menu (`more_menu`).
+    Watch(String),
+    /// More... for that device: the device tools popup.
     More(String),
     HelpSomeone {
         help_id: String,
         code: String,
     },
     CopyInvitation,
+    HelpNewCode,
+    HelpClose,
     /// A new help ID (the old one stops working).
     NewHelpId,
     OpenReceived,
@@ -272,11 +276,12 @@ enum WindowButton {
     Close,
 }
 
-/// How a control follows the window's size: moved right or down, made wider or taller by what the window gained.
+/// Horizontal movement and growth are fractions of the extra width. Vertical
+/// movement or growth uses the full extra height.
 #[derive(Clone, Copy, Default)]
 struct Grow {
-    right: bool,
-    wide: bool,
+    right: f32,
+    wide: f32,
     down: bool,
     tall: bool,
 }
@@ -318,7 +323,6 @@ pub(crate) struct MainWindow {
     help_code: HWND,
     help_buttons: Vec<HWND>,
     help_open_button: HWND,
-    fixed_button: HWND,
 }
 
 impl MainWindow {
@@ -491,13 +495,15 @@ impl MainWindow {
         )?;
 
         // Help: this PC's card (its buttons inside), then helping someone.
-        let help_open_button = place(
-            Page::Help,
-            button(
-                tr("Let someone help me..."),
-                crate::tray::MENU_HELP,
-                [LEFT + 20, 212, 200, 34],
-            )?,
+        let mut help_layout = Vec::new();
+        let mut help_control = |hwnd: HWND, area, right, wide| {
+            help_layout.push((hwnd, area, Grow { right, wide, ..Grow::default() }));
+            place(Page::Help, hwnd)
+        };
+        let open_area = [LEFT + 20, 208, 560, 34];
+        let help_open_button = help_control(
+            button(tr("Create invitation"), crate::tray::MENU_HELP, open_area)?,
+            open_area, 0.0, 1.0,
         );
         let mut help_buttons = Vec::new();
         for (index, (text, id)) in [
@@ -509,43 +515,18 @@ impl MainWindow {
         .into_iter()
         .enumerate()
         {
-            let x = LEFT + 20 + index as i32 * 146;
-            help_buttons.push(place(Page::Help, button(text, id, [x, 212, 134, 34])?));
+            let area = [LEFT + 20 + index as i32 * 143, 208, 131, 34];
+            help_buttons.push(help_control(button(text, id, area)?, area, index as f32 / 4.0, 0.25));
         }
-        let fixed_button = place(
-            Page::Help,
-            button(
-                tr("Fixed help code..."),
-                crate::tray::MENU_FIXED_CODE,
-                [LEFT + content() - 200, 212, 180, 34],
-            )?,
-        );
-        let edit_style = tab | ES_AUTOHSCROLL;
-        let help_id = place(
-            Page::Help,
-            make(
-                w!("EDIT"),
-                "",
-                edit_style,
-                WS_EX_CLIENTEDGE,
-                ID_HELP_ID,
-                [LEFT, 356, 220, 30],
-            )?,
-        );
-        let help_code = place(
-            Page::Help,
-            make(
-                w!("EDIT"),
-                "",
-                edit_style,
-                WS_EX_CLIENTEDGE,
-                ID_HELP_CODE,
-                [LEFT + 236, 356, 220, 30],
-            )?,
-        );
-        place(
-            Page::Help,
-            button(tr("Connect"), ID_HELP_GO, [LEFT + 472, 354, 128, 34])?,
+        let edit = |id, area| make(w!("EDIT"), "", tab | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, id, area);
+        let id_area = [LEFT + 20, 356, 202, 32];
+        let code_area = [LEFT + 234, 356, 203, 32];
+        let connect_area = [LEFT + 449, 355, 131, 34];
+        let help_id = help_control(edit(ID_HELP_ID, id_area)?, id_area, 0.0, 0.5);
+        let help_code = help_control(edit(ID_HELP_CODE, code_area)?, code_area, 0.5, 0.5);
+        help_control(
+            button(tr("Connect"), ID_HELP_GO, connect_area)?,
+            connect_area, 1.0, 0.0,
         );
 
         // Transfers.
@@ -591,13 +572,9 @@ impl MainWindow {
         );
         STATE.with_borrow_mut(|state| {
             if let Some(state) = state.as_mut() {
-                let (right, wide, down, tall) = (
+                let (wide, down, tall) = (
                     Grow {
-                        right: true,
-                        ..Grow::default()
-                    },
-                    Grow {
-                        wide: true,
+                        wide: 1.0,
                         ..Grow::default()
                     },
                     Grow {
@@ -611,12 +588,11 @@ impl MainWindow {
                 );
                 state.anchored = vec![
                     (devices, DEVICE_LIST, tall),
-                    (fixed_button, [LEFT + content() - 200, 212, 180, 34], right),
                     (
                         transfers,
                         [LEFT, 100, content(), 372],
                         Grow {
-                            wide: true,
+                            wide: 1.0,
                             tall: true,
                             ..Grow::default()
                         },
@@ -625,6 +601,7 @@ impl MainWindow {
                     (open_received, [LEFT, 492, 180, 34], down),
                     (clear_transfers, [LEFT + 192, 492, 140, 34], down),
                 ];
+                state.anchored.extend(help_layout);
             }
         });
 
@@ -640,8 +617,8 @@ impl MainWindow {
             help_code,
             help_buttons,
             help_open_button,
-            fixed_button,
         };
+        crate::forms::enable_invitation_paste(help_id, help_code)?;
         window.arrange();
         Ok(window)
     }
@@ -743,14 +720,6 @@ impl MainWindow {
     }
 
     pub(crate) fn set_settings(&mut self, shown: Shown) {
-        crate::forms::set_text(
-            self.fixed_button,
-            if shown.fixed_code {
-                tr("Remove the fixed help code")
-            } else {
-                tr("Fixed help code...")
-            },
-        );
         STATE.with_borrow_mut(|state| {
             if let Some(state) = state {
                 state.settings = shown;
@@ -959,23 +928,23 @@ impl MainWindow {
             ID_FILES => self.selected_device().map(MainAction::Files),
             ID_TERMINAL => self.selected_device().map(MainAction::Terminal),
             ID_WAKE => self.selected_device().map(MainAction::Wake),
+            ID_WATCH => self.selected_device().map(MainAction::Watch),
             ID_MORE => self.selected_device().map(MainAction::More),
             ID_HELP_GO => {
-                let help_id: String = crate::forms::text_of(self.help_id)
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect();
-                let code = crate::model::normalize_code(&crate::forms::text_of(self.help_code));
-                if help_id.is_empty() || code.is_empty() {
+                let typed_id = crate::forms::text_of(self.help_id);
+                let typed_code = crate::forms::text_of(self.help_code);
+                if typed_id.trim().is_empty() || typed_code.trim().is_empty() {
                     crate::forms::show_error(
                         tr("Queqiao"),
                         tr("Type the help ID and the code you were given."),
                     );
                     return None;
                 }
+                let help_id = typed_id.chars().filter(char::is_ascii_digit).collect();
+                let code = crate::model::normalize_code(&typed_code);
                 Some(MainAction::HelpSomeone { help_id, code })
             }
-            // An invitation pasted into either field fills both.
+            // Also accept a link entered as text without a paste message.
             ID_HELP_ID | ID_HELP_CODE => {
                 let typed = crate::forms::text_of(if command == ID_HELP_ID {
                     self.help_id
@@ -983,13 +952,14 @@ impl MainWindow {
                     self.help_code
                 });
                 if let Some((help_id, code)) = queqiao_core::invitation::parse(&typed) {
-                    crate::forms::set_text(self.help_id, &help_id);
-                    crate::forms::set_text(self.help_code, &code);
+                    crate::forms::fill_help_fields(self.help_id, self.help_code, &help_id, &code);
                 }
                 None
             }
             ID_HELP_COPY => Some(MainAction::CopyInvitation),
+            crate::presence::ID_NEW_CODE => Some(MainAction::HelpNewCode),
             ID_NEW_HELP_ID => Some(MainAction::NewHelpId),
+            crate::presence::ID_HELP_CLOSE => Some(MainAction::HelpClose),
             ID_OPEN_RECEIVED => Some(MainAction::OpenReceived),
             ID_CLEAR_TRANSFERS => Some(MainAction::ClearTransfers),
             other => Some(MainAction::Choose(other)),
@@ -1039,8 +1009,6 @@ impl MainWindow {
                 shown &= !help;
             } else if self.help_buttons.contains(&placed.hwnd) {
                 shown &= help;
-            } else if placed.hwnd == self.fixed_button {
-                shown &= !help;
             }
             let _ = unsafe { ShowWindow(placed.hwnd, if shown { SW_SHOW } else { SW_HIDE }) };
         }
@@ -2074,10 +2042,10 @@ fn action_cells(state: &State) -> [([i32; 4], u16, &'static str, &'static str, b
         ),
         (
             cell(2),
-            ID_WAKE,
-            GLYPH_WAKE,
-            tr("Wake up"),
-            other && !online,
+            ID_WATCH,
+            GLYPH_WATCH,
+            tr("Viewing mode"),
+            other && online,
         ),
         (cell(3), ID_MORE, GLYPH_MORE, tr("More"), other),
     ]
@@ -2260,7 +2228,7 @@ fn paint_contents(hwnd: HWND, dc: HDC, state: &State) {
             );
             text(
                 dc,
-                page.subtitle(),
+                page.subtitle(&state.settings),
                 rect(LEFT, 64, content(), 22, s),
                 state.fonts.small,
                 SECONDARY,
@@ -2765,6 +2733,7 @@ fn paint_page(dc: HDC, state: &State) {
                 CARD,
                 DIVIDER,
             );
+            let half = content() / 2;
             match &state.help {
                 Some((help_id, code)) => {
                     text(
@@ -2777,7 +2746,7 @@ fn paint_page(dc: HDC, state: &State) {
                     );
                     text(
                         dc,
-                        &queqiao_core::invitation::spaced_id(help_id),
+                        help_id,
                         rect(LEFT + 20, 156, 280, 44, s),
                         f.big,
                         TEXT_COLOR,
@@ -2786,7 +2755,7 @@ fn paint_page(dc: HDC, state: &State) {
                     text(
                         dc,
                         tr("Code"),
-                        rect(LEFT + 320, 138, 260, 18, s),
+                        rect(LEFT + half + 6, 138, 260, 18, s),
                         f.small,
                         SECONDARY,
                         LINE,
@@ -2794,7 +2763,7 @@ fn paint_page(dc: HDC, state: &State) {
                     text(
                         dc,
                         &queqiao_core::invitation::halved_code(code),
-                        rect(LEFT + 320, 156, 280, 44, s),
+                        rect(LEFT + half + 6, 156, 280, 44, s),
                         f.big,
                         ACCENT,
                         LINE,
@@ -2803,9 +2772,9 @@ fn paint_page(dc: HDC, state: &State) {
                 None => text(
                     dc,
                     tr(
-                        "Someone of another account can control this PC with its help ID and code, after you allow it each time. Command lines, files, restarting and the sign-in screen stay closed to them.",
+                        "Copy the invitation and send it to someone you trust. The code changes after use. Select Stop to close the invitation.",
                     ),
-                    rect(LEFT + 20, 140, content() - 40, 64, s),
+                    rect(LEFT + 20, 148, content() - 40, 56, s),
                     f.body,
                     SECONDARY,
                     DT_LEFT.0 | DT_WORDBREAK.0,
@@ -2819,10 +2788,17 @@ fn paint_page(dc: HDC, state: &State) {
                 TEXT_COLOR,
                 LINE,
             );
+            outlined(
+                dc,
+                &rect(LEFT, 320, content(), 120, s),
+                px(12, s),
+                CARD,
+                DIVIDER,
+            );
             text(
                 dc,
                 tr("Help ID"),
-                rect(LEFT, 334, 220, 18, s),
+                rect(LEFT + 20, 332, 200, 18, s),
                 f.small,
                 SECONDARY,
                 LINE,
@@ -2830,7 +2806,7 @@ fn paint_page(dc: HDC, state: &State) {
             text(
                 dc,
                 tr("Code"),
-                rect(LEFT + 236, 334, 220, 18, s),
+                rect(LEFT + half - 66, 332, 200, 18, s),
                 f.small,
                 SECONDARY,
                 LINE,
@@ -2838,9 +2814,9 @@ fn paint_page(dc: HDC, state: &State) {
             text(
                 dc,
                 tr(
-                    "Pasting an invitation into either field fills in both. The person there is asked before you see their screen.",
+                    "Paste their invitation into either field. Check the ID and code, then select Connect.",
                 ),
-                rect(LEFT, 396, content(), 40, s),
+                rect(LEFT + 20, 400, content() - 40, 36, s),
                 f.small,
                 SECONDARY,
                 DT_LEFT.0 | DT_WORDBREAK.0,
@@ -3105,9 +3081,9 @@ fn relayout(hwnd: HWND) {
         SIZE.set((width.max(WIDTH), height.max(HEIGHT)));
         let (dx, dy) = grown();
         for (control, [x, y, w, h], grow) in &state.anchored {
-            let x = x + if grow.right { dx } else { 0 };
+            let x = x + (grow.right * dx as f32).round() as i32;
             let y = y + if grow.down { dy } else { 0 };
-            let w = w + if grow.wide { dx } else { 0 };
+            let w = w + (grow.wide * dx as f32).round() as i32;
             let h = h + if grow.tall { dy } else { 0 };
             let _ = unsafe { MoveWindow(*control, px(x, s), px(y, s), px(w, s), px(h, s), true) };
         }
@@ -3372,13 +3348,28 @@ extern "system" fn main_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
             match command {
                 // A card's choice: its menu, then the option chosen.
                 Some(command) if (ID_CHOICE..ID_CHOICE + 32).contains(&command) => {
-                    let chosen = STATE.with_borrow(|state| {
+                    // TrackPopupMenu runs its own message loop. A hover or capture-change
+                    // message can mutate STATE before it returns. Only take owned data in.
+                    let choice = STATE.with_borrow(|state| {
                         let state = state.as_ref()?;
                         let (x, y) = scaled_point(lparam, state.scale);
                         let (_, place) = settings_hit(state, x, y)?;
-                        choose_from(hwnd, state, usize::from(command - ID_CHOICE), place)
+                        let index = usize::from(command - ID_CHOICE);
+                        let row = crate::settings::rows(state.tab, &state.settings)
+                            .into_iter()
+                            .nth(index)?;
+                        let Control::Choice { options, .. } = row.control else {
+                            return None;
+                        };
+                        let corner = POINT {
+                            x: px(place[0], state.scale),
+                            y: px(place[1] + place[3] + 2, state.scale),
+                        };
+                        Some((options, corner))
                     });
-                    if let Some(chosen) = chosen {
+                    if let Some((options, corner)) = choice
+                        && let Some(chosen) = choose_from(hwnd, &options, corner)
+                    {
                         push(chosen);
                     }
                 }
@@ -3873,7 +3864,7 @@ fn paint_card(dc: HDC, state: &State, card: &Card) {
                 Signal::Allowed => ONLINE,
                 Signal::Missing => CLOSE_RED,
                 Signal::Optional => 0x0008_66A8,
-                Signal::Unknown => SECONDARY,
+                Signal::Unknown | Signal::ManualCheck => SECONDARY,
             };
             text(
                 dc,
@@ -3928,11 +3919,7 @@ fn paint_card(dc: HDC, state: &State, card: &Card) {
 }
 
 /// The menu of a card's choice, under its box: the option chosen (its id), if any.
-fn choose_from(hwnd: HWND, state: &State, index: usize, place: [i32; 4]) -> Option<u16> {
-    let rows = crate::settings::rows(state.tab, &state.settings);
-    let Control::Choice { options, .. } = &rows.get(index)?.control else {
-        return None;
-    };
+fn choose_from(hwnd: HWND, options: &[(u16, String, bool)], mut corner: POINT) -> Option<u16> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for (id, label, chosen) in options {
@@ -3944,10 +3931,6 @@ fn choose_from(hwnd: HWND, state: &State, index: usize, place: [i32; 4]) -> Opti
             };
             let _ = AppendMenuW(menu, flags, usize::from(*id), PCWSTR(label.as_ptr()));
         }
-        let mut corner = POINT {
-            x: px(place[0], state.scale),
-            y: px(place[1] + place[3] + 2, state.scale),
-        };
         let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut corner);
         let chosen = TrackPopupMenu(
             menu,
@@ -3967,6 +3950,199 @@ fn choose_from(hwnd: HWND, state: &State, index: usize, place: [i32; 4]) -> Opti
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "opens the real Win32 settings dropdown in an isolated desktop"]
+    fn help_choice_accepts_reentrant_window_messages() {
+        use crate::tray::{MENU_HELP_ASK_ONLY, MENU_HELP_BOTH, MENU_HELP_CODE_ONLY};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_RETURN};
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+
+        // Drive only this window, once its own menu is actually waiting for input.
+        unsafe extern "system" fn select(
+            hwnd: HWND,
+            message: u32,
+            wp: WPARAM,
+            lp: LPARAM,
+            id: usize,
+            steps: usize,
+        ) -> LRESULT {
+            unsafe {
+                if message == WM_ENTERIDLE && wp.0 == MSGF_MENU as usize {
+                    let _ = RemoveWindowSubclass(hwnd, Some(select), id);
+                    SendMessageW(hwnd, crate::title_bar::WM_MOUSELEAVE, None, None);
+                    let press = |key: VIRTUAL_KEY| {
+                        let _ = PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(key.0.into()), LPARAM(1));
+                    };
+                    if steps < 3 {
+                        for _ in 0..=steps {
+                            press(VK_DOWN);
+                        }
+                        press(VK_RETURN);
+                    } else {
+                        press(VK_ESCAPE);
+                    }
+                    return LRESULT(0);
+                }
+                DefSubclassProc(hwnd, message, wp, lp)
+            }
+        }
+
+        let mut main = MainWindow::new().unwrap();
+        main.set_page(Page::Settings);
+        main.set_tab(Tab::Security);
+        main.show();
+        let (point, index) = STATE.with_borrow(|state| {
+            let state = state.as_ref().unwrap();
+            let row = crate::settings::rows(state.tab, &state.settings)
+                .iter()
+                .position(|row| {
+                    matches!(&row.control, Control::Choice { options, .. }
+                    if options.iter().any(|(id, _, _)| *id == MENU_HELP_BOTH))
+                })
+                .unwrap();
+            let place = cards(state)
+                .into_iter()
+                .flat_map(|card| card.hits)
+                .find(|(_, id)| *id == ID_CHOICE + row as u16)
+                .unwrap()
+                .0;
+            let x = px(place[0] + place[2] / 2, state.scale);
+            let y = px(place[1] + place[3] / 2, state.scale);
+            (LPARAM(((y << 16) | x) as isize), row)
+        });
+        crate::forms::pump(0);
+        for (steps, choice) in [
+            Some(MENU_HELP_BOTH),
+            Some(MENU_HELP_CODE_ONLY),
+            Some(MENU_HELP_ASK_ONLY),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let hwnd = main.hwnd;
+            // The nested menu loop must process a state-changing message before the selection.
+            STATE.with_borrow_mut(|state| state.as_mut().unwrap().tracking = true);
+            unsafe {
+                assert!(SetWindowSubclass(hwnd, Some(select), 1, steps).as_bool());
+                SendMessageW(hwnd, WM_LBUTTONUP, None, Some(point));
+                let _ = RemoveWindowSubclass(hwnd, Some(select), 1);
+            }
+            assert!(
+                STATE.with_borrow(|state| !state.as_ref().unwrap().tracking),
+                "row {index}"
+            );
+            let result = match main.take() {
+                Some(MainAction::Choose(command)) => Some(command),
+                None => None,
+                _ => panic!("unexpected menu action"),
+            };
+            assert_eq!(result, choice);
+            crate::forms::pump(0);
+        }
+    }
+
+    #[test]
+    #[ignore = "replaces the Windows clipboard"]
+    fn paste_invitation_into_either_help_field() {
+        use crate::forms::{Form, Kind, copy_text, set_text, text_of};
+
+        let mut main = MainWindow::new().unwrap();
+        main.set_page(Page::Help);
+        main.set_help(Some(("987654321".into(), "Z9Z9Z9Z9".into())));
+        // Another window owns the clipboard, as when copying a friend's chat message.
+        let chat = Form::create("Chat", 300, 200, Kind::Dialog).unwrap();
+        let invitation = queqiao_core::invitation::text("123456789", "K7Q2M9XD");
+        let forwarded = format!("请帮我看看\n{}\n谢谢", invitation.replace("\r\n", "\n"));
+        for field in [main.help_id, main.help_code] {
+            for text in [
+                invitation.as_str(),
+                &forwarded,
+                "帮助 ID：123 456 789\n验证码：K7Q2-M9XD",
+                "Help ID: 123 456 789\r\nCode: K7Q2-M9XD",
+                "queqiao://help/123456789/k7q2m9xd",
+            ] {
+                assert!(copy_text(chat.hwnd, text));
+                for (message, key) in [(WM_PASTE, 0), (WM_CHAR, 0x16)] {
+                    set_text(main.help_id, "987");
+                    set_text(main.help_code, "OLD");
+                    unsafe { SendMessageW(field, message, Some(WPARAM(key)), None) };
+                    assert!(main.take().is_none(), "pasting must not connect");
+                    assert_eq!(text_of(main.help_id), "123456789");
+                    assert_eq!(text_of(main.help_code), "K7Q2-M9XD");
+                    assert!(matches!(
+                        main.action_for(ID_HELP_GO),
+                        Some(MainAction::HelpSomeone { help_id, code })
+                            if help_id == "123456789" && code == "K7Q2M9XD"
+                    ));
+                }
+            }
+        }
+
+        for (field, text) in [(main.help_id, "234567890"), (main.help_code, "ABCD-1234")] {
+            set_text(field, "");
+            assert!(copy_text(chat.hwnd, text));
+            unsafe { SendMessageW(field, WM_PASTE, None, None) };
+            assert!(main.take().is_none());
+            assert_eq!(text_of(field), text);
+        }
+        assert_eq!(text_of(main.help_id), "234567890");
+    }
+
+    #[test]
+    #[ignore = "replaces the clipboard on an isolated Windows test desktop"]
+    fn paste_invitation_replace_then_click_connect() {
+        use crate::forms::{Form, Kind, copy_text, pump_for};
+
+        let mut main = MainWindow::new().unwrap();
+        main.show();
+        main.set_page(Page::Help);
+        let chat = Form::create("Chat", 300, 200, Kind::Dialog).unwrap();
+        let button = unsafe { GetDlgItem(Some(main.hwnd), i32::from(ID_HELP_GO)) }.unwrap();
+        for (field, id, code) in [
+            (main.help_id, "987654321", "GHJK4567"),
+            (main.help_id, "123456789", "K7Q2M9XD"),
+            (main.help_code, "234567890", "T2FG5H6R"),
+        ] {
+            assert!(copy_text(chat.hwnd, &queqiao_core::invitation::text(id, code)));
+            unsafe {
+                let _ = SetFocus(Some(field));
+                SendMessageW(field, WM_CHAR, Some(WPARAM(0x16)), None);
+            }
+            pump_for(0, Some(main.hwnd));
+            assert!(main.take().is_none(), "paste submitted an invitation");
+            unsafe {
+                SendMessageW(button, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(0x000a000a)));
+                SendMessageW(button, WM_LBUTTONUP, None, Some(LPARAM(0x000a000a)));
+            }
+            pump_for(0, Some(main.hwnd));
+            assert!(matches!(
+                main.take(),
+                Some(MainAction::HelpSomeone { help_id, code: given })
+                    if help_id == id && given == code
+            ));
+            pump_for(30, Some(main.hwnd));
+            assert!(main.take().is_none(), "single click submitted twice");
+        }
+    }
+
+    #[test]
+    fn help_buttons_do_not_fall_through_to_the_tray() {
+        let mut main = MainWindow::new().unwrap();
+        assert!(matches!(
+            main.action_for(crate::presence::ID_NEW_CODE),
+            Some(MainAction::HelpNewCode)
+        ));
+        assert!(matches!(
+            main.action_for(ID_NEW_HELP_ID),
+            Some(MainAction::NewHelpId)
+        ));
+        assert!(matches!(
+            main.action_for(crate::presence::ID_HELP_CLOSE),
+            Some(MainAction::HelpClose)
+        ));
+    }
+
     /// Every command of the window has an id of its own, apart from the tray menu's (the Settings page sends those):
     /// two sharing one do what comes first in `action_for` (2026-12-07: Disconnect chose a Settings tab).
     #[test]
@@ -3976,6 +4152,7 @@ mod tests {
             ID_DEVICES,
             ID_CONNECT,
             ID_WAKE,
+            ID_WATCH,
             ID_MORE,
             ID_FILES,
             ID_TERMINAL,

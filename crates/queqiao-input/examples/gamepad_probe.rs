@@ -9,10 +9,113 @@
 //! viewer runs `--gamepad-test`): every change of a slot printed, then whether queqiao_input::GAMEPAD_TEST's states
 //! each showed in order (controller 1's in one slot, controller 2's in another) and both slots were free again at the
 //! end. Last line: GAMEPAD_WATCH_PASS or GAMEPAD_WATCH_FAIL <why>.
+//! On macOS, creates a controller through the Mac host backend, reads its input and removal through
+//! Apple's GameController framework, and leaves controllers already connected to the Mac alone.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    println!("GAMEPAD_SKIP Windows only");
+    println!("GAMEPAD_SKIP requires Windows or macOS");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    if let Err(error) = mac_probe::run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+    println!("GAMEPAD_PASS");
+}
+
+#[cfg(target_os = "macos")]
+mod mac_probe {
+    use objc2::{msg_send, runtime::AnyClass};
+    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+    use queqiao_core::protocol::{GamepadState, MAX_GAMEPADS, gamepad};
+    use queqiao_input::{GameControllers, Gamepads};
+    use std::time::{Duration, Instant};
+
+    fn wait_for<T>(
+        reader: &mut GameControllers,
+        mut reading: impl FnMut(&GameControllers) -> Option<T>,
+        description: &str,
+    ) -> Result<T, String> {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            // SAFETY: this tool runs on the main thread and uses the framework's default mode.
+            CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.025, false);
+            reader.look();
+            if let Some(value) = reading(reader) {
+                return Ok(value);
+            }
+        }
+        Err(format!(
+            "GAMEPAD_FAIL GameController did not report {description}"
+        ))
+    }
+
+    pub fn run() -> Result<(), String> {
+        Gamepads::available().map_err(|why| format!("GAMEPAD_SKIP {why}"))?;
+        let mut reader =
+            GameControllers::load().ok_or("GAMEPAD_SKIP GameController unavailable")?;
+        let class = AnyClass::get(c"GCController").ok_or("GAMEPAD_SKIP no GCController")?;
+        // SAFETY: a documented class property on all macOS versions supported by the driver.
+        unsafe {
+            let _: () = msg_send![class, setShouldMonitorBackgroundEvents: true];
+        }
+        reader.look();
+        let free: Vec<_> = (0..MAX_GAMEPADS)
+            .filter(|&slot| reader.read(slot).is_none())
+            .collect();
+        if free.is_empty() {
+            return Err("GAMEPAD_SKIP all four controller slots are in use".into());
+        }
+        let mut output = Gamepads::new();
+        output.state(0, &GamepadState::default())?;
+        let slot = wait_for(
+            &mut reader,
+            |r| free.iter().copied().find(|&s| r.read(s).is_some()),
+            "connection",
+        )?;
+        let pressed = GamepadState {
+            buttons: gamepad::A | gamepad::DPAD_RIGHT,
+            left_y: i16::MAX,
+            right_x: i16::MIN,
+            right_trigger: u8::MAX,
+            ..Default::default()
+        };
+        output.state(0, &pressed)?;
+        wait_for(
+            &mut reader,
+            |r| {
+                let s = r.read(slot)?;
+                (s.buttons == pressed.buttons
+                    && s.left_y > 30000
+                    && s.right_x < -30000
+                    && s.right_trigger > 240)
+                    .then_some(())
+            },
+            "A, D-pad right, stick directions and right trigger",
+        )?;
+        output.state(0, &GamepadState::default())?;
+        wait_for(
+            &mut reader,
+            |r| {
+                let s = r.read(slot)?;
+                (s.buttons == 0
+                    && s.left_y.unsigned_abs() < 1024
+                    && s.right_x.unsigned_abs() < 1024
+                    && s.right_trigger < 8)
+                    .then_some(())
+            },
+            "release",
+        )?;
+        output.gone(0);
+        wait_for(
+            &mut reader,
+            |r| r.read(slot).is_none().then_some(()),
+            "disconnection",
+        )
+    }
 }
 
 #[cfg(windows)]

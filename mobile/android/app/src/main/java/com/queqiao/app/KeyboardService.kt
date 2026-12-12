@@ -8,11 +8,14 @@ import android.content.Intent
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * "Queqiao keyboard", an accessibility service the person may turn on (Settings, Accessibility): a keyboard attached
- * to the phone then sends every key to the PC, also those Android keeps for its own shortcuts before any app sees
- * them (the Windows key alone, Alt+Tab, Win+letters, Ctrl+Space, Meta+arrows).
+ * to the phone can then send shortcuts Android would otherwise handle before the app sees them.
+ * The system decides which events are available to the service.
  *
  * Android asks an accessibility service that filters keys before its own shortcuts. This one asks only while a
  * session's picture has the focus ([KeyboardFilter.enter]) and then takes only what that picture takes
@@ -55,14 +58,14 @@ class KeyboardService : AccessibilityService() {
 
     companion object {
         /** The service while Android has it running (turned on in the settings). Main thread only. */
-        var connected: KeyboardService? = null
+        var connected by mutableStateOf<KeyboardService?>(null)
             private set
 
         /** Turned on in the phone's accessibility settings (running or not yet). */
         fun turnedOn(context: Context): Boolean {
-            val name = ComponentName(context, KeyboardService::class.java).flattenToString()
+            val name = ComponentName(context, KeyboardService::class.java)
             val on = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-            return on?.split(':')?.any { it.equals(name, ignoreCase = true) } == true
+            return on?.split(':')?.any { ComponentName.unflattenFromString(it) == name } == true
         }
 
         /** The phone's accessibility settings, where the person turns it on or off. */

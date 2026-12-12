@@ -29,11 +29,8 @@ use queqiao_transport::TrackSender;
 #[cfg(windows)]
 use crate::platform::{describe, keep_frame};
 #[cfg(windows)]
-use crate::session::{adapted_bitrate, open_screen};
+use crate::session::{RateFit, open_screen, refresh_affordable};
 
-/// A still picture goes once more as a keyframe this long after the last change (sharp text after motion).
-#[cfg(windows)]
-const STILL_REFRESH: Duration = Duration::from_millis(1200);
 /// How long a screen that cannot be captured (another desktop) is tried again between tries.
 #[cfg(windows)]
 const RETRY: Duration = Duration::from_millis(1000);
@@ -344,8 +341,14 @@ fn run(
     let mut keyframe_asked = false;
     let mut changed = true;
     let mut due = Instant::now();
-    let mut last_change = Instant::now();
-    let mut refreshed = false;
+    let mut rate_fit = RateFit::new();
+    let mut motion = crate::hold::Motion::default();
+    let mut refresh = crate::hold::Refresh::default();
+    let mut refine = crate::hold::Refine::default();
+    let mut held = crate::narrow::Held::default();
+    let mut captured = 0u32;
+    let mut keyframe_bytes = 0;
+    let mut estimate = 0;
     let mut next_try = Instant::now();
     let mut next_bitrate = Instant::now();
     let mut size = (0, 0);
@@ -379,8 +382,12 @@ fn run(
             Ok(Control::Keyframe) => keyframe_asked = true,
             // Opened again with the picture's new choices (a keyframe first, at its new size or codec).
             Ok(Control::Restyle(new)) => {
-                if new != start {
+                if new.fps != start.fps {
+                    start.fps = new.fps;
                     interval = Duration::from_secs_f64(1.0 / f64::from(new.fps.max(1)));
+                    due = Instant::now();
+                }
+                if new != start {
                     start = new;
                     opened = None;
                     next_try = Instant::now();
@@ -411,7 +418,8 @@ fn run(
                 false,
                 start.limit,
                 start.codec,
-                start.format,
+                // Detached tracks have their own viewing windows. Only the primary track negotiates HDR.
+                EncodeFormat { hdr: false, ..start.format },
             ) {
                 Ok(screen_now) => {
                     if let Ok(mut place) = screen.lock() {
@@ -431,6 +439,11 @@ fn run(
                     opened = Some(screen_now);
                     force = true;
                     changed = true;
+                    rate_fit = RateFit::new();
+                    motion = Default::default();
+                    refresh = Default::default();
+                    refine = Default::default();
+                    keyframe_bytes = 0;
                     next_bitrate = Instant::now();
                 }
                 // Not yet (another desktop takes input): tried again. Never captured at all: it cannot be.
@@ -443,14 +456,21 @@ fn run(
         let Some(screen_now) = opened.as_mut() else {
             continue;
         };
+        #[cfg(target_os = "macos")]
+        {
+            let fps = start.fps.min(crate::session::screen_rate(screen_now.info.refresh_hz));
+            let _ = screen_now.duplicator.set_frame_rate(fps);
+            let _ = screen_now.encoder.set_frame_rate(fps);
+        }
         // The encoder follows the estimate: an even share of it, as the picture has.
         if Instant::now() >= next_bitrate {
             next_bitrate = Instant::now() + BITRATE_EVERY;
             let streams = shared.streams.load(Ordering::Relaxed).max(1);
-            let estimate = shared.estimate.load(Ordering::Relaxed) / (1 + streams as u64);
+            estimate = shared.estimate.load(Ordering::Relaxed) / (1 + streams as u64);
             let max = shared.max.load(Ordering::Relaxed);
             if estimate > 0 && max > 0 {
-                let target = adapted_bitrate(estimate, max);
+                rate_fit.update(Instant::now(), screen_now.encoder.config().fps);
+                let target = rate_fit.target(estimate, max);
                 if target != screen_now.encoder.bitrate() {
                     let _ = screen_now.encoder.set_bitrate(target);
                 }
@@ -462,8 +482,7 @@ fn run(
             Ok(Some(frame)) if frame.present_qpc != 0 => {
                 keep_frame(&screen_now.context, &mut screen_now.latest, &frame);
                 changed = true;
-                last_change = Instant::now();
-                refreshed = false;
+                captured += 1;
             }
             Ok(_) => {}
             Err(error) if queqiao_capture::needs_restart(&error) => {
@@ -480,11 +499,6 @@ fn run(
         {
             *kept = Some(shape);
         }
-        // Once still, the picture once more as a keyframe (sharp after motion).
-        if !changed && !refreshed && last_change.elapsed() >= STILL_REFRESH && frames > 0 {
-            refreshed = true;
-            force = true;
-        }
         if keyframe_asked
             && last_keyframe.is_none_or(|at| at.elapsed() >= crate::narrow::KEYFRAME_GAP)
         {
@@ -492,22 +506,55 @@ fn run(
             force = true;
         }
         let link_full = sender.video_backlog() > crate::narrow::SEND_BACKLOG_LIMIT;
-        if (changed || force) && Instant::now() >= due && !link_full {
+        let now = Instant::now();
+        if now < due {
+            continue;
+        }
+        if link_full {
+            if changed && held.held(now, captured, interval) {
+                rate_fit.frame(now);
+            }
+            continue;
+        }
+        let budget = rate_fit.effective(screen_now.encoder.bitrate());
+        if !changed && !force && refresh_affordable(keyframe_bytes, estimate) {
+            force = refresh.due(now, motion.still(now, budget));
+        }
+        // Re-encode the still texture at the frame cadence until its fine detail has arrived.
+        let refining = !changed && !force && refine.due(now);
+        if changed || force || refining {
             let encoded = screen_now
                 .encoder
                 .encode(&screen_now.latest, force)
                 .map_err(|error| format!("its encoder failed: {}", describe(error)))?;
+            let screen_changed = changed;
             force = false;
             changed = false;
             due = Instant::now() + interval;
             for frame in encoded {
+                let sent = Instant::now();
+                let frame_bytes = frame.data.len();
                 let time_90khz = (frame.time.max(0) as u64) * 9 / 1000;
                 frames += 1;
-                bytes += frame.data.len();
+                bytes += frame_bytes;
+                rate_fit.frame(sent);
                 keyframes += u32::from(frame.keyframe);
                 if frame.keyframe {
-                    last_keyframe = Some(Instant::now());
+                    last_keyframe = Some(sent);
+                    keyframe_bytes = frame_bytes;
                     keyframe_asked = false;
+                    refresh.keyframe();
+                } else if screen_changed {
+                    motion.record(sent, frame_bytes);
+                    if motion.moving(sent, budget) {
+                        refresh.changed(sent);
+                    }
+                }
+                if screen_changed || frame.keyframe {
+                    refine.changed(sent);
+                } else if refining {
+                    let fps = screen_now.encoder.config().fps.max(1);
+                    refine.sent(frame_bytes, f64::from(budget) / 8.0 / f64::from(fps));
                 }
                 sender.send_video(
                     track,

@@ -101,6 +101,17 @@ impl ServiceLink {
         self.writer.write(&message.encode())
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub fn set_autostart(&mut self, on: bool) -> Result<(), String> {
+        while self.replies.try_recv().is_ok() {}
+        self.writer.write(&ToService::SetAutostart(on).encode())?;
+        match self.replies.recv_timeout(Duration::from_secs(3)) {
+            Ok(FromService::Reply(reply)) if reply == "autostart saved" => Ok(()),
+            Ok(FromService::Reply(reply)) => Err(reply),
+            _ => Err("the Queqiao service did not confirm the startup setting".into()),
+        }
+    }
+
     /// The person's "keep working with the lid closed" for the service, which sets Windows' lid action (not
     /// answered: the service logs what it did).
     #[cfg(windows)]
@@ -245,7 +256,12 @@ pub struct DesktopLink {
 impl DesktopLink {
     #[cfg(not(target_os = "macos"))]
     fn open(argument: &str) -> Result<DesktopLink, String> {
-        let (mut reader, writer) = ends(argument, "--desktop-channel")?.split();
+        Ok(Self::over(ends(argument, "--desktop-channel")?))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn over(channel: queqiao_local::Ends) -> DesktopLink {
+        let (mut reader, writer) = channel.split();
         let (sender, events) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(message) = reader.read() {
@@ -257,7 +273,7 @@ impl DesktopLink {
                 }
             }
         });
-        Ok(DesktopLink {
+        DesktopLink {
             writer,
             events,
             desktop: String::new(),
@@ -266,7 +282,7 @@ impl DesktopLink {
             end_pressed: false,
             no_banner: None,
             screen: None,
-        })
+        }
     }
 
     fn send(&mut self, message: ToHelper) {
@@ -390,5 +406,53 @@ impl DesktopLink {
             }
         }
         names
+    }
+}
+
+#[cfg(all(test, windows))]
+mod first_picture_tests {
+    use super::*;
+    use crate::session::first_helper_picture;
+
+    fn helper() -> (DesktopLink, Writer) {
+        let (agent, helper) = queqiao_local::channel().unwrap();
+        (DesktopLink::over(agent), helper.split().1)
+    }
+
+    const DENIED: &str = "capture on Winlogon: access denied (0x80070005)";
+
+    #[test]
+    fn display_waking_after_the_old_deadline_supplies_its_first_frame() {
+        let (mut link, mut writer) = helper();
+        let send = std::thread::spawn(move || {
+            writer.write(&FromHelper::Failed(DENIED.into()).encode()).unwrap();
+            std::thread::sleep(Duration::from_millis(3300));
+            writer.write(&FromHelper::Frame { width: 1, height: 1, pixels: vec![1, 2, 3, 255] }.encode()).unwrap();
+        });
+        assert_eq!(first_helper_picture(&mut link).unwrap().pixels, [1, 2, 3, 255]);
+        send.join().unwrap();
+    }
+
+    #[test]
+    fn persistent_refusal_returns_the_helpers_diagnostic() {
+        let (mut link, mut writer) = helper();
+        writer.write(&FromHelper::Failed(DENIED.into()).encode()).unwrap();
+        let error = first_helper_picture(&mut link).err().unwrap();
+        assert!(error.contains("within 12 s") && error.contains(DENIED), "{error}");
+    }
+
+    #[test]
+    fn a_closed_helper_or_local_stop_ends_the_wait() {
+        let (mut link, writer) = helper();
+        drop(writer);
+        assert!(first_helper_picture(&mut link).err().unwrap().contains("disconnected"));
+        for (event, text) in [
+            (FromHelper::EndPressed, "ended by the person"),
+            (FromHelper::NoBanner("unavailable".into()), "banner could not be shown"),
+        ] {
+            let (mut link, mut writer) = helper();
+            writer.write(&event.encode()).unwrap();
+            assert!(first_helper_picture(&mut link).err().unwrap().contains(text));
+        }
     }
 }

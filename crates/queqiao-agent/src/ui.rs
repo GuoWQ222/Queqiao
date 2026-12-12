@@ -26,7 +26,11 @@ enum Command {
     /// The viewer's name.
     SessionStarted(String, Sender<Result<(), String>>),
     SessionEnded,
-    Ask(String, u32, Sender<Result<(), String>>),
+    Ask(
+        queqiao_display::ConsentRequest,
+        u32,
+        Sender<Result<(), String>>,
+    ),
     /// For tests: the same path as a click.
     PressConsent(bool),
     PressEnd,
@@ -47,8 +51,7 @@ enum Command {
     PrivacyExcluded(bool, Sender<Result<(), String>>),
     /// Online, offline (trying again) or not logged in.
     Account(AccountState),
-    /// A fixed help code is set or not.
-    FixedCode(bool),
+    Autostart(bool),
     /// The main window, on that page if given.
     ShowMain(Option<Page>),
     #[cfg(target_os = "macos")]
@@ -226,9 +229,13 @@ impl Ui {
 
     /// Asks the person whether `viewer` may control the PC; the answer comes as
     /// `PresenceEvent::Consent` (denied after `seconds`).
-    pub fn ask(&self, question: &str, seconds: u32) -> Result<(), String> {
+    pub fn ask(
+        &self,
+        question: &queqiao_display::ConsentRequest,
+        seconds: u32,
+    ) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
-        self.send(Command::Ask(question.to_string(), seconds, reply));
+        self.send(Command::Ask(question.clone(), seconds, reply));
         answer
             .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "the UI thread did not answer".to_string())?
@@ -265,8 +272,8 @@ impl Ui {
         self.send(Command::Account(state));
     }
 
-    pub fn set_fixed_code(&self, set: bool) {
-        self.send(Command::FixedCode(set));
+    pub fn set_autostart(&self, on: bool) {
+        self.send(Command::Autostart(on));
     }
 
     /// Opens the main window (on `page` if given).
@@ -417,7 +424,6 @@ fn run(
     presence.set_keep_awake(&settings.keep_awake);
     #[cfg(windows)]
     presence.set_lid_closed(crate::power::lid_present().then_some(settings.lid_closed));
-    presence.set_fixed_code(!settings.fixed_help_code.is_empty());
     presence.set_help_settings(settings.help_mode(), settings.help_files);
     let _ = ready.send(Ok(presence.tray_shown()));
     // (when, file name) of a picture to take once the window has drawn itself.
@@ -485,7 +491,7 @@ fn run(
                 Ok(Command::Ask(question, seconds, reply)) => {
                     let _ = reply.send(
                         presence
-                            .ask_consent(&question, seconds)
+                            .ask_control(&question, seconds)
                             .map_err(|e| e.message()),
                     );
                     picture = Some((Instant::now() + Duration::from_millis(400), "prompt.bmp"));
@@ -538,7 +544,7 @@ fn run(
                     presence.set_settings_locked(lock);
                 }
                 Ok(Command::Account(state)) => presence.set_account_state(state),
-                Ok(Command::FixedCode(set)) => presence.set_fixed_code(set),
+                Ok(Command::Autostart(on)) => presence.set_autostart(on),
                 Ok(Command::PasswordHash(hash)) => {
                     presence.set_password_check(password_check(hash))
                 }
@@ -611,10 +617,7 @@ pub struct Settings {
     pub settings_password: String,
     // `auto_update` (install updates by themselves) went on 2026-12-05: updates are always offered first. A file
     // that still has it is read all the same (serde passes over it).
-    /// A fixed help code (DPAPI-encrypted for this person, hex); empty: none. Whoever has this PC's help ID and the
-    /// code may ask to help; the person here is asked every time all the same.
-    #[serde(default)]
-    pub fixed_help_code: String,
+    // Ignore legacy fixed_help_code values. Opening help now always creates a temporary code.
     /// How someone of another account may start helping (three ways): "both" (the help code, then the person
     /// at this PC allows it), "code" (the help code alone), "ask" (no code, the person allows each request).
     #[serde(default = "help_mode_both")]
@@ -665,45 +668,6 @@ impl Settings {
         }
         .into();
     }
-
-    /// The fixed help code, decrypted (None: none, or it cannot be read).
-    pub fn fixed_help_code(&self) -> Option<String> {
-        let sealed = unhex(&self.fixed_help_code)?;
-        #[cfg(windows)]
-        let plain = queqiao_update::release::unprotect(&sealed).ok()?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let plain = queqiao_account::unprotect_secret(&sealed).ok()?;
-        String::from_utf8(plain)
-            .ok()
-            .filter(|code| !code.is_empty())
-    }
-
-    pub fn set_fixed_help_code(&mut self, code: Option<&str>) -> Result<(), String> {
-        self.fixed_help_code = match code {
-            #[cfg(windows)]
-            Some(code) => queqiao_update::release::protect(code.as_bytes())?
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Some(code) => queqiao_account::protect_secret(code.as_bytes())?
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-            None => String::new(),
-        };
-        self.save()
-    }
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.is_empty() || !text.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect()
 }
 
 impl Default for Settings {
@@ -718,7 +682,6 @@ impl Default for Settings {
             allow_terminal: true,
             lock_after_session: false,
             settings_password: String::new(),
-            fixed_help_code: String::new(),
             help_mode: help_mode_both(),
             help_files: false,
             lid_closed: true,
@@ -755,6 +718,17 @@ impl Settings {
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(folder.join("agent_settings.json"), text).map_err(|e| e.to_string())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_fixed_help_code_is_ignored_without_resetting_settings() {
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old["fixed_help_code"] = serde_json::json!("obsolete");
+    old["ask_before_session"] = serde_json::json!(true);
+    let settings: Settings = serde_json::from_value(old).unwrap();
+    assert!(settings.ask_before_session);
+    assert!(serde_json::to_value(settings).unwrap().get("fixed_help_code").is_none());
 }
 
 /// What a session's lines said (the picture's size and rate, the encoder, the path, the time each frame took), kept in

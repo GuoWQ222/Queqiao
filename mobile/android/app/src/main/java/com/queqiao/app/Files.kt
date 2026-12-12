@@ -39,6 +39,7 @@ data class TransferJob(
     /** Received: the file, or the folder it came in, on the phone. */
     val arrived: String?,
     val canPause: Boolean,
+    val storageFull: Boolean = false,
 ) {
     val finished: Boolean get() = state == "done" || state == "failed" || state == "cancelled"
 
@@ -63,6 +64,7 @@ data class TransferJob(
             reason = o.optString("reason"),
             arrived = if (o.isNull("arrived")) null else o.optString("arrived").ifEmpty { null },
             canPause = o.optBoolean("can_pause"),
+            storageFull = o.optBoolean("storage_full"),
         )
 
         fun listOf(array: JSONArray): List<TransferJob> = (0 until array.length()).map { of(array.getJSONObject(it)) }

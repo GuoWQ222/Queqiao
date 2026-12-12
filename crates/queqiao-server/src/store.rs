@@ -25,6 +25,32 @@ pub struct WakeInfo {
 
 pub struct Store {
     pub(crate) db: Connection,
+    pub membership_lock: std::path::PathBuf,
+}
+
+pub struct RemovedDevice {
+    pub seq: i64,
+    pub user_id: i64,
+    pub device: String,
+    pub at: u64,
+}
+
+/// Across processes, a CLI deletion waits for operations already authorized for the device to finish.
+pub fn membership_guard(path: &Path, exclusive: bool) -> Result<std::fs::File, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    if exclusive {
+        file.lock()
+    } else {
+        file.lock_shared()
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(file)
 }
 
 pub struct UserRow {
@@ -96,6 +122,10 @@ impl Store {
                 "custom_name",
                 "ALTER TABLE devices ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''",
             ),
+            (
+                "registration",
+                "ALTER TABLE devices ADD COLUMN registration TEXT NOT NULL DEFAULT ''",
+            ),
         ] {
             let present: bool = db
                 .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name = ?1")
@@ -127,22 +157,104 @@ impl Store {
                  PRIMARY KEY (day, local_nat, remote_nat, method, bucket));",
         )
         .map_err(|e| e.to_string())?;
-        let store = Store { db };
+        // Old accounts/pin columns were reported by the relay itself. Approval always starts empty.
+        for column in ["approved_accounts", "approved_pin", "standby_grant"] {
+            let present = db
+                .prepare("SELECT 1 FROM pragma_table_info('relays') WHERE name = ?1")
+                .and_then(|mut query| query.exists([column]))
+                .map_err(|e| e.to_string())?;
+            if !present {
+                db.execute_batch(&format!(
+                    "ALTER TABLE relays ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        // Legacy memberships keep the empty registration until removal. Every newly enrolled device gets
+        // a fresh value, so reusing its public device id cannot reinstate a socket from the old registration.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS membership_removals (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT, event TEXT NOT NULL UNIQUE,
+                 user_id INTEGER NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL);
+             CREATE TRIGGER IF NOT EXISTS membership_removed_event AFTER INSERT ON settings
+             WHEN NEW.name GLOB 'membership.revoke.*' BEGIN
+                 INSERT INTO membership_removals(event,user_id,device,at)
+                 VALUES(NEW.name,json_extract(NEW.value,'$[0]'),json_extract(NEW.value,'$[1]'),json_extract(NEW.value,'$[2]'))
+                 ON CONFLICT(event) DO NOTHING;
+             END;
+             INSERT INTO settings(name,value) SELECT 'account_id_high_water', CAST(COALESCE(MAX(id),0) AS TEXT)
+                 FROM users WHERE true ON CONFLICT(name) DO UPDATE SET value=excluded.value
+                 WHERE CAST(excluded.value AS INTEGER)>CAST(value AS INTEGER);
+             CREATE TRIGGER IF NOT EXISTS remember_account_id AFTER INSERT ON users BEGIN
+                 INSERT INTO settings(name,value) VALUES('account_id_high_water',CAST(NEW.id AS TEXT))
+                 ON CONFLICT(name) DO UPDATE SET value=excluded.value
+                 WHERE NEW.id>CAST(value AS INTEGER);
+             END;"
+        ).map_err(|e| e.to_string())?;
+        let store = Store {
+            db,
+            membership_lock: path.with_extension("membership.lock"),
+        };
         // The change log a standby copies the accounts from (replica.rs).
         store.install_change_log()?;
         Ok(store)
     }
 
-    /// A relay that keeps a standby copy of the accounts: where it would serve them and its certificate, for the
-    /// programs to fall back to (`Welcome`'s standbys). Unchanged values are not written again.
-    pub fn set_standby(&self, name: &str, accounts: &str, pin: &str) -> Result<(), String> {
-        self.db
+    /// Called by the administrator. A new grant invalidates streams using the previous approval.
+    pub fn approve_standby(&self, name: &str, accounts: &str, pin: &str) -> Result<(), String> {
+        let address = accounts
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| "expected IP:port")?;
+        if address.ip().is_unspecified() || address.port() == 0 {
+            return Err("expected a reachable standby IP and nonzero port".into());
+        }
+        if pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("expected a SHA-256 certificate fingerprint in hex".into());
+        }
+        let changed = self.db
             .execute(
-                "UPDATE relays SET accounts = ?2, pin = ?3 WHERE name = ?1 AND (accounts != ?2 OR pin != ?3)",
-                params![name, accounts, pin],
+                "UPDATE relays SET approved_accounts=?2, approved_pin=?3, standby_grant=lower(hex(randomblob(16))) WHERE name=?1",
+                params![name, address.to_string(), pin.to_ascii_lowercase()],
             )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no relay {name}"));
+        }
+        Ok(())
+    }
+
+    pub fn revoke_standby(&self, name: &str) -> Result<(), String> {
+        let changed = self.db.execute(
+            "UPDATE relays SET approved_accounts='', approved_pin='', standby_grant='' WHERE name=?1",
+            [name],
+        ).map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("no relay {name}"));
+        }
+        Ok(())
+    }
+
+    pub fn standby_grant(
+        &self,
+        name: &str,
+        key: &[u8; 32],
+        accounts: &str,
+        pin: &str,
+    ) -> Result<Option<String>, String> {
+        let Ok(address) = accounts.parse::<std::net::SocketAddr>() else {
+            return Ok(None);
+        };
+        self.db.query_row(
+            "SELECT standby_grant FROM relays WHERE name=?1 AND secret=?2 AND approved_accounts=?3 AND approved_pin=?4 AND standby_grant!=''",
+            params![name, hex(key), address.to_string(), pin.to_ascii_lowercase()], |row| row.get(0),
+        ).optional().map_err(|e| e.to_string())
+    }
+
+    pub fn standby_grant_current(&self, name: &str, grant: &str) -> Result<bool, String> {
+        self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relays WHERE name=?1 AND standby_grant=?2 AND standby_grant!='')",
+            params![name, grant], |row| row.get(0),
+        ).map_err(|e| e.to_string())
     }
 
     /// The standbys' account addresses and certificate fingerprints.
@@ -150,7 +262,7 @@ impl Store {
         let mut query = self
             .db
             .prepare(
-                "SELECT accounts, pin FROM relays WHERE accounts != '' AND pin != '' ORDER BY name",
+                "SELECT approved_accounts, approved_pin FROM relays WHERE standby_grant != '' ORDER BY name",
             )
             .map_err(|e| e.to_string())?;
         let rows = query
@@ -171,7 +283,8 @@ impl Store {
         self.db
             .execute(
                 "INSERT INTO relays (name, secret, created) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET secret = excluded.secret, created = excluded.created",
+                 ON CONFLICT(name) DO UPDATE SET secret = excluded.secret, created = excluded.created,
+                     approved_accounts='', approved_pin='', standby_grant='', accounts='', pin=''",
                 params![name, hex(&key), now()],
             )
             .map_err(|e| e.to_string())?;
@@ -244,13 +357,15 @@ impl Store {
     /// (`--voters`), or every relay of the server when none are.
     pub fn failover_settings(&self) -> Result<(bool, Vec<String>), String> {
         let on = self.setting("failover")?.as_deref() == Some("on");
-        let named: Vec<String> = self
+        let mut named: Vec<String> = self
             .setting("failover.voters")?
             .unwrap_or_default()
             .split(' ')
             .filter(|name| !name.is_empty())
             .map(str::to_string)
             .collect();
+        named.sort_unstable();
+        named.dedup();
         let voters = if named.is_empty() {
             self.relays()?.into_iter().map(|(name, _)| name).collect()
         } else {
@@ -398,7 +513,9 @@ impl Store {
         }
         self.db
             .execute(
-                "INSERT INTO users (name, password, created) VALUES (?1, ?2, ?3)",
+                "INSERT INTO users (id, name, password, created)
+                 SELECT MAX(COALESCE((SELECT MAX(id) FROM users),0),
+                            COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE name='account_id_high_water'),0))+1, ?1, ?2, ?3",
                 params![name, hash, now()],
             )
             .map_err(|e| e.to_string())?;
@@ -419,6 +536,7 @@ impl Store {
         let Some(id) = id else {
             return Ok(false);
         };
+        Self::record_removals(&transaction, id, None)?;
         for statement in [
             "DELETE FROM refresh_tokens WHERE user_id = ?1",
             "DELETE FROM devices WHERE user_id = ?1",
@@ -585,7 +703,8 @@ impl Store {
                 }
                 self.db
                     .execute(
-                        "INSERT INTO devices (id, user_id, name, created, last_seen, public_key) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                        "INSERT INTO devices (id, user_id, name, created, last_seen, public_key, registration)
+                         VALUES (?1, ?2, ?3, ?4, ?4, ?5, lower(hex(randomblob(16))))",
                         params![device_id, user_id, name, now(), public_key.to_ascii_lowercase()],
                     )
                     .map_err(|e| e.to_string())?;
@@ -708,8 +827,8 @@ impl Store {
 
     /// Removes a device of the user with its refresh tokens; false if the user has no such device.
     pub fn remove_device(&self, user_id: i64, device_id: &str) -> Result<bool, String> {
-        let owned: bool = self
-            .db
+        let transaction = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let owned: bool = transaction
             .query_row(
                 "SELECT 1 FROM devices WHERE id = ?1 AND user_id = ?2",
                 params![device_id, user_id],
@@ -721,16 +840,69 @@ impl Store {
         if !owned {
             return Ok(false);
         }
-        self.db
+        Self::record_removals(&transaction, user_id, Some(device_id))?;
+        transaction
             .execute(
                 "DELETE FROM refresh_tokens WHERE device_id = ?1",
                 params![device_id],
             )
             .map_err(|e| e.to_string())?;
-        self.db
+        transaction
             .execute("DELETE FROM devices WHERE id = ?1", params![device_id])
             .map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    // Replicate real withdrawals as immutable settings. A standby rebuilding a snapshot deletes and
+    // re-adds rows internally; those bookkeeping deletes must never revoke every device's TURN access.
+    fn record_removals(db: &Connection, user_id: i64, device: Option<&str>) -> Result<(), String> {
+        db.execute(
+            "INSERT INTO settings(name,value)
+             SELECT 'membership.revoke.'||lower(hex(randomblob(16))), json_array(user_id,id,unixepoch())
+             FROM devices WHERE user_id=?1 AND (?2 IS NULL OR id=?2)",
+            params![user_id,device],
+        ).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    pub fn registration(&self, user_id: i64, device: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT registration FROM devices WHERE user_id=?1 AND id=?2",
+                params![user_id, device],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn membership_removals(&self, after: i64) -> Result<Vec<RemovedDevice>, String> {
+        let mut query = self.db.prepare(
+            "SELECT seq,user_id,device,at FROM membership_removals WHERE seq>?1 ORDER BY seq LIMIT 256"
+        ).map_err(|e| e.to_string())?;
+        query
+            .query_map([after], |row| {
+                Ok(RemovedDevice {
+                    seq: row.get(0)?,
+                    user_id: row.get(1)?,
+                    device: row.get(2)?,
+                    at: row.get::<_, i64>(3)?.max(0) as u64,
+                })
+            })
+            .and_then(|rows| rows.collect())
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn prune_membership_removals(&self, through: i64) -> Result<(), String> {
+        let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM settings WHERE name IN (SELECT event FROM membership_removals WHERE seq<=?1 AND at<unixepoch()-?2)",
+            params![through,crate::turn::CREDENTIAL_SECONDS as i64]).map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM membership_removals WHERE seq<=?1 AND at < unixepoch()-?2",
+            params![through, crate::turn::CREDENTIAL_SECONDS as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Sets a new password after checking the old one, and revokes every refresh token of the account.
@@ -1101,6 +1273,50 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmed_removals_survive_restart_and_standby_snapshot_replay() {
+        let dir =
+            std::env::temp_dir().join(format!("queqiao-withdraw-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary_path = dir.join("primary.db");
+        let replica_path = dir.join("standby.db");
+        let _ = std::fs::remove_file(&primary_path);
+        let _ = std::fs::remove_file(&replica_path);
+        let primary = Store::open(&primary_path).unwrap();
+        primary.add_user("alice", "correct horse").unwrap();
+        let owner = primary.password_record("alice").unwrap().id;
+        for device in ["removed", "active"] {
+            primary
+                .register_device(owner, device, device, &"ab".repeat(32), true)
+                .unwrap();
+        }
+        assert!(primary.remove_device(owner, "removed").unwrap());
+        drop(primary);
+        let primary = Store::open(&primary_path).unwrap();
+        let durable = primary.membership_removals(0).unwrap();
+        assert_eq!(durable.len(), 1);
+        let crate::replica::Batch::Copy { upto, rows } = primary.next_for_standby(0).unwrap()
+        else {
+            panic!("expected snapshot")
+        };
+        let mut standby = Store::open(&replica_path).unwrap();
+        for _ in 0..2 {
+            standby.apply_changes(true, &rows, upto).unwrap();
+            let removals = standby.membership_removals(0).unwrap();
+            assert_eq!(removals.len(), 1);
+            assert_eq!(
+                (&removals[0].device, removals[0].at),
+                (&durable[0].device, durable[0].at)
+            );
+            assert_eq!(
+                standby.registration(owner, "active").unwrap(),
+                primary.registration(owner, "active").unwrap()
+            );
+        }
+        drop((primary, standby));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_renamed_device_keeps_the_accounts_name_through_its_logins() {
@@ -1631,6 +1847,7 @@ mod tests {
                 .db
                 .execute_batch(
                     "DROP TRIGGER IF EXISTS changes_devices_insert; DROP TRIGGER IF EXISTS changes_devices_update;
+                     ALTER TABLE devices DROP COLUMN registration;
                      ALTER TABLE devices DROP COLUMN platform;",
                 )
                 .unwrap();
@@ -1652,6 +1869,10 @@ mod tests {
             .unwrap()
             .unwrap();
         // Unknown until each logs in again: listed as before (a PC).
+        assert_eq!(
+            store.registration(user.id, "phone-1").unwrap().as_deref(),
+            Some("")
+        );
         // By id (both were made in the same second: the list's order between them is not fixed).
         let platforms = |store: &Store| -> Vec<(String, String)> {
             let mut rows: Vec<(String, String)> = store

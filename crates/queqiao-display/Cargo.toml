@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 queqiao-core.workspace = true
+queqiao-input.workspace = true
 # The update window's picture (update_art.rs): smooth paths, gradients and glows, drawn the same on every system
 # (Windows shows it with GDI, Linux and macOS with egui, each writing the words on it).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -59,7 +60,6 @@ windows = { workspace = true, features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 queqiao-capture.workspace = true
 queqiao-codec.workspace = true
-queqiao-input.workspace = true
 x11rb = { version = "0.13", features = ["shm", "randr", "render", "shape"] }
 # The session bar's text (egui's font, already built for the GUI).
 ab_glyph = "0.2"
@@ -78,7 +78,6 @@ png = "0.17"
 [target.'cfg(target_os = "macos")'.dependencies]
 queqiao-capture.workspace = true
 queqiao-codec.workspace = true
-queqiao-input.workspace = true
 ab_glyph = "0.2"
 epaint_default_fonts = "0.32"
 libc = "0.2"

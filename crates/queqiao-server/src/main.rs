@@ -71,7 +71,7 @@ mod store;
 mod stun_only;
 mod turn;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -92,6 +92,8 @@ fn main() {
         Some("remove-device") => remove_device(&args[1..]),
         Some("init") => init(&args[1..]),
         Some("add-relay") => add_relay(&args[1..]),
+        Some("approve-standby") => approve_standby(&args[1..]),
+        Some("revoke-standby") => revoke_standby(&args[1..]),
         Some("remove-relay") => remove_relay(&args[1..]),
         Some("relays") => list_relays(&args[1..]),
         Some("relay-key") => relay_key(&args[1..]),
@@ -120,6 +122,10 @@ fn main() {
             );
             println!("       queqiao-server remove-user <name> [--data <folder>]");
             println!("       queqiao-server remove-device <user> <device id> [--data <folder>]");
+            println!(
+                "       queqiao-server approve-standby <relay> <IP:port> <certificate SHA-256> [--data <folder>]"
+            );
+            println!("       queqiao-server revoke-standby <relay> [--data <folder>]");
             println!(
                 "       queqiao-server add-relay <name> | remove-relay <name> | relays   [--data <folder>]"
             );
@@ -206,12 +212,13 @@ fn add_user(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes a user out with their devices and logins (a running server forgets them at its next check of a login).
+/// Removes an account and records each device's revocation for the running hub.
 fn remove_user(args: &[String]) -> Result<(), String> {
     let Some(name) = args.first().filter(|name| !name.starts_with("--")) else {
         return Err("usage: queqiao-server remove-user <name> [--data <folder>]".into());
     };
     let mut store = Store::open(&data_folder(args)?.join("queqiao.db"))?;
+    let _guard = store::membership_guard(&store.membership_lock, true)?;
     if store.remove_user(name)? {
         println!("user {name} removed");
         Ok(())
@@ -229,6 +236,7 @@ fn remove_device(args: &[String]) -> Result<(), String> {
         return Err(usage.into());
     };
     let store = Store::open(&data_folder(args)?.join("queqiao.db"))?;
+    let _guard = store::membership_guard(&store.membership_lock, true)?;
     let record = store.password_record(user)?;
     if record.id < 0 {
         return Err(format!("no user {user}"));
@@ -391,6 +399,34 @@ fn add_relay(args: &[String]) -> Result<(), String> {
         "relay {name} may join; give the next line to `queqiao-server relay-key` on it, and to nobody else:"
     );
     println!("{name}:{}", store::hex(&key));
+    Ok(())
+}
+
+fn approve_standby(args: &[String]) -> Result<(), String> {
+    let usage = "usage: queqiao-server approve-standby <relay> <IP:port> <certificate SHA-256> [--data <folder>]";
+    let [name, address, pin, rest @ ..] = args else {
+        return Err(usage.into());
+    };
+    if !(rest.is_empty() || matches!(rest, [flag, _] if flag == "--data")) {
+        return Err(usage.into());
+    }
+    let store = Store::open(&data_folder(rest)?.join("queqiao.db"))?;
+    store.approve_standby(name, address, pin)?;
+    println!("standby {name} approved at {address}");
+    Ok(())
+}
+
+fn revoke_standby(args: &[String]) -> Result<(), String> {
+    let usage = "usage: queqiao-server revoke-standby <relay> [--data <folder>]";
+    let [name, rest @ ..] = args else {
+        return Err(usage.into());
+    };
+    if !(rest.is_empty() || matches!(rest, [flag, _] if flag == "--data")) {
+        return Err(usage.into());
+    }
+    let store = Store::open(&data_folder(rest)?.join("queqiao.db"))?;
+    store.revoke_standby(name)?;
+    println!("standby approval revoked for {name}");
     Ok(())
 }
 
@@ -563,9 +599,17 @@ fn relay(args: &[String]) -> Result<(), String> {
             terms,
         });
         if let Some((store, failover, accounts)) = candidate {
+            let candidate_side = side.clone();
             tokio::spawn(async move {
-                if let Err(error) =
-                    stand_by(store, failover, &accounts, &folder, &public_ip, &args).await
+                if let Err(error) = stand_by(
+                    store,
+                    failover,
+                    &accounts,
+                    &candidate_side,
+                    &public_ip,
+                    &args,
+                )
+                .await
                 {
                     eprintln!("standby: failover: {error}");
                 }
@@ -697,6 +741,9 @@ async fn drive_account_server(hub: Arc<hub::Hub>, failover: Arc<failover::Failov
     let mut was_serving = failover.serving();
     loop {
         every.tick().await;
+        if let Err(error) = hub.poll_removals() {
+            eprintln!("device revocations: {error}");
+        }
         let (enabled, voters) = hub.failover_settings();
         let linked = hub.linked_relays();
         let count = voters
@@ -821,16 +868,17 @@ async fn stand_by(
     store: Store,
     failover: Arc<failover::Failover>,
     accounts: &str,
-    folder: &Path,
+    side: &link::RelaySide,
     public_ip: &str,
     args: &[String],
 ) -> Result<(), String> {
+    let folder = side.folder.as_path();
     let port: u16 = accounts
         .rsplit_once(':')
         .and_then(|(_, port)| port.parse().ok())
         .ok_or("no accounts port")?;
     let listen = SocketAddr::from(([0, 0, 0, 0], port));
-    let (tls, _) =
+    let (tls, pin) =
         cert::load_or_create_with(folder, &[public_ip.to_string()], Some(failover.clone()))?;
     let hub = hub::Hub::new(
         store,
@@ -875,7 +923,7 @@ async fn stand_by(
             enabled,
             voters: voters.len(),
             linked: count,
-            has_copy: hub.has_copy(),
+            has_copy: hub.has_approved_copy(&side.name, &side.key, accounts, &pin),
         };
         let failover::Tick::Ask { term } = failover.tick(inputs) else {
             continue;
@@ -885,22 +933,21 @@ async fn stand_by(
             voters.len(),
             failover::PROMOTE_HOLD_S
         );
+        let election = hub.election(term)?;
         hub.tell_relays(&link::ToRelay::Promise { term });
-        let voter_set: HashSet<String> = voters.iter().cloned().collect();
-        let needed = failover::majority(voters.len());
-        let mut promised = 0;
+        let mut approved = None;
         for _ in 0..failover::PROMISES_WAIT_S {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            promised = failover.promises(term, &voter_set);
-            if promised >= needed {
+            approved =
+                hub.try_take_over(&election, &voters, &side.name, &side.key, accounts, &pin)?;
+            if approved.is_some() {
                 break;
             }
         }
-        if promised < needed {
-            eprintln!("failover: {promised} promises of the {needed} needed: not taking over");
+        let Some(promised) = approved else {
+            eprintln!("failover: no current, authorized majority for term {term}: not taking over");
             continue;
-        }
-        failover.take_over(term, failover::unix_now())?;
+        };
         eprintln!(
             "failover: TAKING OVER as the account server in term {term} ({promised} of {} voters promised it)",
             voters.len()
@@ -1090,8 +1137,7 @@ fn failover_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Failover goes on only while a majority of the voters is linked to the account server with a program that knows it
-/// (such relays send their figures: status.rs), as its last status (at most 3 minutes old) shows.
+/// Before enabling failover, check the latest status for a majority of authenticated term witnesses.
 fn failover_ready(folder: &Path, voters: &[String]) -> Result<(), String> {
     let path = folder.join("status.json");
     let snapshot: status::Snapshot = std::fs::read_to_string(&path)
@@ -1113,15 +1159,13 @@ fn failover_ready(folder: &Path, voters: &[String]) -> Result<(), String> {
     let ready: Vec<&str> = snapshot
         .relays
         .iter()
-        .filter(|relay| {
-            voters.contains(&relay.name) && relay.usage.is_some() && relay.seen_s < 10.0
-        })
+        .filter(|relay| voters.contains(&relay.name) && relay.term_witness && relay.seen_s < 10.0)
         .map(|relay| relay.name.as_str())
         .collect();
     let needed = failover::majority(voters.len());
     if ready.len() < needed {
         return Err(format!(
-            "only {} of the {} voters are linked with a program that knows failover ({}); {needed} needed (--force: on anyway)",
+            "only {} of the {} voters supplied authenticated failover terms ({}); {needed} needed (--force: on anyway)",
             ready.len(),
             voters.len(),
             ready.join(", ")

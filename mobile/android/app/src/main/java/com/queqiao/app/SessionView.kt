@@ -66,6 +66,33 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             controllers.viewOnly = value
         }
 
+    var keyboardBackAsEsc = false
+
+    // The picture may join an already focused window. In that case Android does not send a
+    // window-focus change, so also refresh on attachment, view focus and local overlay changes.
+    var keyboardActive = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) letGo()
+            if (value && isAttachedToWindow) requestFocus()
+            syncKeyboard()
+        }
+
+    private fun syncKeyboard() {
+        if (keyboardActive && isAttachedToWindow && hasWindowFocus() && isFocused) {
+            KeyboardFilter.enter(this)
+        } else {
+            KeyboardFilter.leave(this)
+        }
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (!gainFocus) letGo()
+        syncKeyboard()
+    }
+
     /** Game controllers attached to the phone, played on that PC where it takes them ([Controllers.limit]). */
     val controllers = Controllers(engine)
 
@@ -281,7 +308,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                renderer?.dropWindow()
+                (renderer ?: stoppingRenderer)?.dropWindow()
             }
         })
     }
@@ -293,7 +320,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         startPicture()
         controllers.start(context)
         // A keyboard's keys come to the focused view: this one from the start, not only after a first touch.
-        post { if (!hasFocus()) requestFocus() }
+        post {
+            if (keyboardActive && isAttachedToWindow && !hasFocus()) requestFocus()
+            syncKeyboard()
+        }
         // A mouse's, a touchpad's and a controller's events as they come, not gathered once a frame (Android 11+).
         if (android.os.Build.VERSION.SDK_INT >= 30) {
             requestUnbufferedDispatch(
@@ -313,8 +343,10 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         super.onDetachedFromWindow()
     }
 
+    private var stoppingRenderer: Renderer? = null
+
     private fun startPicture() {
-        if (decoder != null) return
+        if (decoder != null || stoppingRenderer != null) return
         var made: VideoDecoder? = null
         val newDecoder = VideoDecoder(engine.handle) { w, h ->
             post {
@@ -350,10 +382,29 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
     }
 
     private fun stopPicture() {
-        renderer?.stop()
+        val drawing = renderer
+        val oldDecoder = decoder
         renderer = null
-        decoder?.stop()
         decoder = null
+        oldDecoder?.stopFeeding()
+        val closeDecoder: () -> Unit = {
+            if (oldDecoder != null) {
+                kotlin.concurrent.thread(name = "queqiao-video-close", isDaemon = true) { oldDecoder.close() }
+            }
+        }
+        if (drawing == null) {
+            closeDecoder()
+            return
+        }
+        stoppingRenderer = drawing
+        drawing.stop {
+            closeDecoder()
+            // EGL must release the Surface before another renderer attaches to it.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                stoppingRenderer = null
+                if (isAttachedToWindow) startPicture()
+            }
+        }
     }
 
     /** GL failed: the decoder and the renderer made again, a few times at most. */
@@ -1096,7 +1147,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus) {
             updateCapture()
-            KeyboardFilter.enter(this)
+            syncKeyboard()
         } else {
             // Android took the focus (a shortcut it keeps, the notification shade, another app): nothing stays held.
             letGo()
@@ -1244,6 +1295,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
      */
     fun hardwareKey(event: KeyEvent): Boolean {
         if (controllers.key(event)) return true
+        if (!keyboardActive || !hasWindowFocus() || !isFocused) return false
         val code = event.keyCode
         if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_FORWARD) &&
             event.isFromSource(InputDevice.SOURCE_MOUSE)
@@ -1260,7 +1312,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
             }
             return true
         }
-        val (scancode, extended) = Keys.forPhysical(code) ?: return false
+        val (scancode, extended) = Keys.forPhysical(code, event.scanCode, keyboardBackAsEsc) ?: return false
         if (softKeyboard && down) {
             showKeyboard(false)
             onKeyboardTyped()
@@ -1289,7 +1341,7 @@ class SessionView(context: Context, private val engine: Engine) : FrameLayout(co
 
     /** The phone's own keyboard's keys (Enter, Backspace, arrows) as keys; anything else it sends as typed text. */
     private fun handleKey(event: KeyEvent): Boolean {
-        if (physical(event)) return false
+        if (!keyboardActive || physical(event)) return false
         val down = event.action == KeyEvent.ACTION_DOWN
         val code = Keys.forKeyCode(event.keyCode)
         if (code != null) {

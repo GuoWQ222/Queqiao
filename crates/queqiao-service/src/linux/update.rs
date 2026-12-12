@@ -195,7 +195,7 @@ fn keeps_running(version: &str, agent_expected: bool) -> bool {
     if status_value(&text, "version").as_deref() != Some(version) {
         return false;
     }
-    if !agent_expected {
+    if !agent_expected || status_value(&text, "autostart_disabled_uid").is_some() {
         return true;
     }
     let alive = status_value(&text, "agent_pid")

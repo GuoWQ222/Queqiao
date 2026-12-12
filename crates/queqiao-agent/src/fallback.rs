@@ -173,6 +173,7 @@ mod tests {
                 codec: Codec::H265,
                 chroma444,
                 ten_bit,
+                hdr: false,
             },
             limit: None,
             software: false,

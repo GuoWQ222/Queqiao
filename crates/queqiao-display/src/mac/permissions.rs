@@ -12,6 +12,7 @@
 
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_foundation::{NSBundle, NSString, NSURL};
+use std::process::{Command, Stdio};
 
 use std::sync::Mutex;
 
@@ -28,7 +29,7 @@ pub(crate) fn states() -> Vec<Option<bool>> {
         .collect()
 }
 
-/// Whether `kind` is allowed now (None: not known, as Full Disk Access where the test file is missing).
+/// Whether `kind` is allowed now. macOS has no public query for Full Disk Access, so that state stays unknown.
 pub(crate) fn state(kind: PermissionKind) -> Option<bool> {
     match kind {
         PermissionKind::ScreenRecording => {
@@ -59,16 +60,9 @@ pub(crate) fn state(kind: PermissionKind) -> Option<bool> {
                 _ => None,
             }
         }
-        // No call says it: the person's TCC database is readable only with it.
-        PermissionKind::FullDiskAccess => {
-            let home = std::env::var_os("HOME")?;
-            let database = std::path::Path::new(&home)
-                .join("Library/Application Support/com.apple.TCC/TCC.db");
-            if !database.exists() {
-                return None;
-            }
-            Some(std::fs::File::open(database).is_ok())
-        }
+        // macOS exposes no supported API for this permission. Whether the TCC database exists or can be opened does
+        // not tell us whether Queqiao has Full Disk Access.
+        PermissionKind::FullDiskAccess => None,
     }
 }
 
@@ -81,6 +75,7 @@ fn settings_url(pane: &str) -> String {
 /// the list), then System Settings at the permission's list.
 pub(crate) fn open(kind: PermissionKind) {
     if state(kind) != Some(true) {
+        start_reopen_watch(kind);
         ask(kind);
     }
     if let Some(permission) = PERMISSIONS.iter().find(|p| p.kind == kind) {
@@ -122,6 +117,40 @@ pub(crate) fn walk_on() {
     if let Some(kind) = next {
         open(kind);
     }
+}
+
+/// Starts a small helper before opening a permission pane that may ask macOS to quit and reopen Queqiao. The helper
+/// only opens Queqiao again if this process exits and the permission is active, so an ordinary close stays closed.
+fn start_reopen_watch(kind: PermissionKind) {
+    let permission = match kind {
+        PermissionKind::ScreenRecording => "screen",
+        PermissionKind::InputMonitoring => "input",
+        _ => return,
+    };
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let in_app_bundle = program
+        .file_name()
+        .is_some_and(|name| name == "queqiao-agent")
+        && program.parent().and_then(std::path::Path::file_name)
+            == Some(std::ffi::OsStr::new("MacOS"))
+        && program
+            .parent()
+            .and_then(std::path::Path::parent)
+            .and_then(std::path::Path::file_name)
+            == Some(std::ffi::OsStr::new("Contents"));
+    if !in_app_bundle {
+        return;
+    }
+    let _ = Command::new(program)
+        .arg("--permission-reopen-watch")
+        .arg(permission)
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 /// Asks macOS for `kind` (its dialog shows once; later it only answers).
@@ -173,6 +202,7 @@ pub(crate) fn ask_for_shortcuts() {
         ask_accessibility();
     }
     if state(PermissionKind::InputMonitoring) != Some(true) {
+        start_reopen_watch(PermissionKind::InputMonitoring);
         ask(PermissionKind::InputMonitoring);
     }
 }

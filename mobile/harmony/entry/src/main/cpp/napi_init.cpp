@@ -140,6 +140,20 @@ napi_value Start(napi_env env, napi_callback_info info)
     return Bool(env, true);
 }
 
+// parseInvitation(text: string): "id/code", or an empty string for ordinary text.
+napi_value ParseInvitation(napi_env env, napi_callback_info info)
+{
+    size_t count = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &count, args, nullptr, nullptr);
+    if (count < 1) {
+        return String(env, "");
+    }
+    uint8_t pair[32];
+    const size_t length = qq_parse_invitation(StringArg(env, args[0]).c_str(), pair, sizeof(pair));
+    return String(env, std::string(reinterpret_cast<const char *>(pair), length));
+}
+
 // command(json: string): boolean
 napi_value Command(napi_env env, napi_callback_info info)
 {
@@ -161,10 +175,19 @@ napi_value Decoders(napi_env env, napi_callback_info)
 
 void StopPictureLocked()
 {
-    g_video.reset();
-    if (g_window != nullptr) {
-        OH_NativeWindow_DestroyNativeWindow(g_window);
-        g_window = nullptr;
+    auto video = std::move(g_video);
+    auto *window = g_window;
+    g_window = nullptr;
+    if (video) {
+        video->Stop();
+        std::thread([video = std::move(video), window]() mutable {
+            video.reset();
+            if (window != nullptr) {
+                OH_NativeWindow_DestroyNativeWindow(window);
+            }
+        }).detach();
+    } else if (window != nullptr) {
+        OH_NativeWindow_DestroyNativeWindow(window);
     }
 }
 
@@ -263,6 +286,7 @@ napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor methods[] = {
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"parseInvitation", nullptr, ParseInvitation, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"command", nullptr, Command, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"decoders", nullptr, Decoders, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"pictureStart", nullptr, PictureStart, nullptr, nullptr, nullptr, napi_default, nullptr},

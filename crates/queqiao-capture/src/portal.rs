@@ -120,7 +120,7 @@ impl PortalDuplicator {
                 output: format!("{}{pointer_failed}", portal.describe()),
                 width: shown.size.0,
                 height: shown.size.1,
-                refresh_hz: shown.refresh.map_or(60.0, f64::from),
+                refresh_hz: shown.refresh.map_or(0.0, f64::from),
                 rotation: 0,
                 method: "ScreenCast portal + PipeWire",
                 left: shown.position.0,
@@ -147,6 +147,9 @@ impl PortalDuplicator {
             })?;
         duplicator.info.width = size.0;
         duplicator.info.height = size.1;
+        if shown.refresh.is_none() {
+            duplicator.info.refresh_hz = duplicator.stream.frame_rate().unwrap_or(0.0);
+        }
         // Pictures as DMA-BUFs where the desktop agreed (its format names a layout): the encoder opens CUDA on that
         // GPU (the capture's Device).
         match (duplicator.stream.modifier(), gpu) {

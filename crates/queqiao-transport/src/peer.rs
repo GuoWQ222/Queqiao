@@ -13,7 +13,7 @@
 //! What str0m sends from the relayed address goes through the TURN client, and what the TURN server
 //! forwards is handed to str0m as received on the relayed address.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Control messages waiting for the channel at most (a few seconds of input and commands).
 const MAX_CONTROL_PENDING: usize = 4096;
@@ -21,7 +21,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,54 @@ use str0m::channel::ChannelId;
 use str0m::media::{Direction, Frequency, KeyframeRequestKind, MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
+
+// Five IPv4 sockets plus uplinks and TURN allocations can exceed the library's
+// 100-pair default on multi-exit networks. Keep a bounded checklist including
+// the lowest priority relay pair during late candidate insertion.
+const ICE_PAIR_LIMIT: usize = 512;
+
+fn configure_checklist(rtc: &mut Rtc, candidates: &[Candidate]) {
+    let mut api = rtc.direct_api();
+    api.set_ice_max_candidate_pairs(ICE_PAIR_LIMIT);
+    // A dual-stack host or alternate NAT sockets multiply the checklist.
+    // Keep checks paced, with an early turn for both families and TURN.
+    let multiple = candidates
+        .iter()
+        .filter(|c| c.kind() == str0m::CandidateKind::Host)
+        .nth(1)
+        .is_some();
+    api.set_ice_check_interval(Duration::from_millis(if multiple { 20 } else { 50 }));
+}
+
+const VIDEO_QUEUE_COUNT: usize = MAX_SCREEN_STREAMS as usize + 1;
+
+#[derive(Default)]
+struct VideoBacklog {
+    waiting: AtomicUsize,
+    limit: AtomicUsize,
+    dropped: AtomicUsize,
+}
+
+impl VideoBacklog {
+    // The network thread is the sole producer. The consumer can only lower the pending count.
+    fn admit(&self) -> bool {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if limit != 0 && self.waiting.load(Ordering::Relaxed) >= limit {
+            self.dropped.fetch_add(1, Ordering::Release);
+            return false;
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+}
+
+fn video_queue(event: &PeerEvent) -> Option<usize> {
+    match event {
+        PeerEvent::Video { .. } => Some(0),
+        PeerEvent::TrackVideo { track, .. } => Some(usize::from(*track)),
+        _ => None,
+    }
+}
 
 use crate::fec;
 use crate::flow::{self, Flow};
@@ -87,6 +135,144 @@ pub enum Role {
     Viewer,
 }
 
+/// A single TWCC sampling window uses these cumulative counters from the same network thread.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliverySample {
+    pub at: Instant,
+    pub acknowledged: u64,
+    pub offered_video: u64,
+    pub loss: Option<f32>,
+    /// Fresh primary-video RTCP receiver report, independent of the TWCC history.
+    pub receiver_loss: Option<f32>,
+    /// None for direct paths, or when the two TURN allocations belong to different relays.
+    pub relay: Option<IpAddr>,
+}
+
+impl DeliverySample {
+    /// The higher reported loss fraction, or zero when neither source reported a loss.
+    pub fn loss_fraction(&self) -> f32 {
+        self.loss
+            .unwrap_or_default()
+            .max(self.receiver_loss.unwrap_or_default())
+    }
+}
+
+/// Primary video as delivered by the network thread, before any decoder or renderer queue.
+#[derive(Default)]
+struct PictureQuality {
+    at: Option<Instant>,
+    frames: u32,
+    bytes: u64,
+    damaged: bool,
+    consecutive: u8,
+    last_bad: bool,
+    useful_rate: u32,
+    rate_sum: u64,
+}
+
+impl PictureQuality {
+    fn frame(&mut self, bytes: usize, damaged: bool) {
+        self.frames += 1;
+        self.bytes += bytes as u64;
+        self.damaged |= damaged;
+    }
+
+    fn sample(&mut self, now: Instant, stalled: bool) -> Option<(u32, bool)> {
+        let frames = std::mem::take(&mut self.frames);
+        let bytes = std::mem::take(&mut self.bytes);
+        let bad = std::mem::take(&mut self.damaged) || stalled;
+        let dt = now.saturating_duration_since(self.at.replace(now)?);
+        if !(Duration::from_millis(500)..=Duration::from_secs(2)).contains(&dt)
+            || (frames < 3 && !bad)
+        {
+            self.consecutive = 0;
+            self.rate_sum = 0;
+            return None;
+        }
+        let kbps = (bytes as f64 * 0.008 / dt.as_secs_f64()).round() as u32;
+        if self.last_bad != bad {
+            self.consecutive = 0;
+            self.rate_sum = 0;
+        }
+        self.rate_sum += u64::from(kbps);
+        self.last_bad = bad;
+        self.consecutive += 1;
+        if self.consecutive < 3 {
+            return None;
+        }
+        let rate = (std::mem::take(&mut self.rate_sum) / u64::from(self.consecutive)) as u32;
+        self.consecutive = 0;
+        if !bad {
+            self.useful_rate = rate;
+        }
+        Some((rate.max(self.useful_rate).max(1), bad))
+    }
+}
+
+/// Two consecutive, fresh receiver-stat intervals with packets and NACKs but no frame.
+/// After the first request, keep the fallback alive while packets still arrive.
+#[derive(Default)]
+struct PictureProgress {
+    quality: PictureQuality,
+    last_frame: Option<(Instant, u64)>,
+    sample: Option<(Instant, u64, u64)>,
+    frame_seen: bool,
+    missing: u8,
+    waiting: bool,
+}
+
+impl PictureProgress {
+    fn frame(&mut self, contiguous: bool, now: Instant, timestamp: u64) -> bool {
+        self.frame_seen = true;
+        self.missing = 0;
+        self.waiting = !contiguous;
+        // Compare spacing (no synchronized clocks required). An unchanged screen
+        // advances the RTP clock too; its intentional silence is not a network freeze.
+        let late = self
+            .last_frame
+            .replace((now, timestamp))
+            .is_some_and(|(at, before)| {
+                let Some(ticks) = timestamp.checked_sub(before) else {
+                    return false;
+                };
+                (1..=90_000).contains(&ticks)
+                    && now.saturating_duration_since(at)
+                        > Duration::from_secs_f64(ticks as f64 / 90_000.)
+                            + Duration::from_millis(120)
+            });
+        !contiguous || late
+    }
+
+    fn stalled(&mut self, at: Instant, packets: u64, nacks: u64) -> bool {
+        let frame = std::mem::take(&mut self.frame_seen);
+        let Some((last, before, requests)) = self.sample.replace((at, packets, nacks)) else {
+            return false;
+        };
+        if !(Duration::from_millis(500)..=Duration::from_secs(2))
+            .contains(&at.saturating_duration_since(last))
+            || packets <= before
+            || nacks < requests
+        {
+            self.waiting = false;
+            self.missing = 0;
+            return false;
+        }
+        if frame {
+            return false;
+        }
+        if self.waiting {
+            return true;
+        }
+        self.missing = if nacks > requests {
+            self.missing + 1
+        } else {
+            0
+        };
+        self.waiting = self.missing >= 2;
+        self.waiting
+    }
+}
+
 pub enum PeerEvent {
     /// ICE and DTLS are up.
     Connected,
@@ -111,6 +297,14 @@ pub enum PeerEvent {
         received: Instant,
         codec: VideoCodec,
     },
+    /// Incoming video and loss feedback advanced without a complete primary picture.
+    PictureStalled,
+    /// Delivered primary picture quality on an unambiguous relay path.
+    RelayPicture {
+        relay: IpAddr,
+        kbps: u32,
+        impaired: bool,
+    },
     Data(Vec<u8>),
     /// A stream's channel is open (sending on it may start).
     StreamOpen(Stream),
@@ -123,10 +317,14 @@ pub enum PeerEvent {
     /// The way the media goes now: "direct to <address>" or "relayed through <TURN server> to <address>".
     /// Sent when it is first known and whenever it changes.
     Path(String),
+    /// Only the transports on this side's selected relay leg changed; ICE kept the same path.
+    PathTransport(String, &'static str),
     /// Something worth a line in a report: ICE state changes, relay events.
     Note(String),
     /// The estimated bandwidth towards the other side, bits per second (the sender adapts its bitrate).
     Bitrate(u64),
+    /// Once per second on the sender. Loss is absent when no recent TWCC reports arrived.
+    Delivery(DeliverySample),
     /// One Opus packet of the controlled PC's sound; `time_48khz` counts samples at 48 kHz.
     Audio {
         data: Arc<[u8]>,
@@ -148,6 +346,10 @@ pub enum PeerEvent {
     Regathered,
     /// An ICE restart's offer (viewer) or answer (agent), for the other side.
     RestartSdp(String),
+    /// An additional relayed candidate, scoped to the local ICE generation.
+    RelayCandidate(String),
+    /// A new public UDP mapping on a socket already in this ICE generation.
+    DirectCandidate(String),
     /// The viewer: how the session's path went (its first direct path, or relayed after a minute), once, anonymous:
     /// for the server when it asks for such reports (`Signaling::report_path`).
     PathReport(PathReport),
@@ -183,12 +385,15 @@ enum Command {
     },
     /// The bandwidth estimate starts again from this (the bitrate the encoder gets, bit/s).
     ResetBitrate(u64),
+    DeliveryLimit(Option<u64>),
     /// After a network change, or a new relay choice: gather on these (the server connection's address now, the
     /// session's servers, the relay choice). Boxed: the servers are the largest thing a command carries, and rare.
     Regather(IpAddr, Box<IceServers>, RelayChoice),
     RestartOffer,
     RestartAnswer(String),
     AcceptRestart(String),
+    RelayCandidate(String),
+    DirectCandidate(String),
     /// Look at this side's network now, not at the next `NETWORK_CHECK` (the phone's system said its network changed).
     CheckNetwork,
     Close,
@@ -223,6 +428,8 @@ const UNCONNECTED_WAIT: Duration = Duration::from_millis(50);
 /// `Peer::round_trip`), in microseconds.
 #[derive(Default)]
 struct Sending {
+    /// Set on the network thread before the Connected event is queued.
+    connected_at: OnceLock<Instant>,
     backlog_us: AtomicU64,
     /// How many video tracks besides the picture's both sides have ([`Peer::extra_tracks`]).
     extra_tracks: AtomicU64,
@@ -242,7 +449,7 @@ pub struct Peer {
     commands: Sender<Command>,
     events: Receiver<PeerEvent>,
     /// How many of the picture's frames (`PeerEvent::Video`) are in `events`, not taken yet.
-    videos_waiting: Arc<AtomicUsize>,
+    video_backlogs: Arc<[VideoBacklog; VIDEO_QUEUE_COUNT]>,
     wake: Wake,
     thread: Option<JoinHandle<()>>,
     notes: Vec<String>,
@@ -262,7 +469,7 @@ pub struct Peer {
     /// The relay this side has an address on since its last gathering, and whether it reaches it over TCP
     /// (`TurnClient::over_tcp`), set by the network thread: a restart offer names it to the agent when the viewer
     /// chose it or it is reached over TCP, and the agent then gathers with it too.
-    relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
+    relay_now: Arc<Mutex<Option<AllocatedRelay>>>,
     /// The relays the other side has an address on (its relayed candidates' IPs), from its last offer or answer.
     remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
     /// Which way the selected path goes, set by the network thread once DTLS is up (`PeerEvent::Path` in words).
@@ -279,10 +486,58 @@ fn relay_ips(relayed: &[SocketAddr]) -> Vec<IpAddr> {
     ips
 }
 
-/// The relay `turn` has an address on, and whether over TCP.
-fn relay_of(turn: Option<&TurnClient>) -> Option<(IpAddr, bool)> {
+#[derive(Clone, Copy)]
+struct AllocatedRelay {
+    ip: IpAddr,
+    tcp: bool,
+    same_node_only: bool,
+}
+
+fn relay_of(turn: Option<&TurnClient>) -> Option<AllocatedRelay> {
     turn.filter(|turn| turn.relayed.is_some())
-        .map(|turn| (turn.remote.ip(), turn.over_tcp()))
+        .map(|turn| AllocatedRelay {
+            ip: turn.remote.ip(),
+            tcp: turn.over_tcp(),
+            same_node_only: turn.same_node_only,
+        })
+}
+
+/// ICE checks every available pair. Among validated relay paths keep the chosen node first,
+/// even if its allocation arrived late. Prefer a negotiated dual-transport allocation there:
+/// it can carry media over UDP in both directions and switch either direction during a session.
+fn rank_relay_candidates(rtc: &mut Rtc, servers: &IceServers, turns: &[TurnClient]) {
+    let mut ranks = HashMap::new();
+    for turn in turns {
+        let Some(address) = turn.relayed else {
+            continue;
+        };
+        let Some((index, server)) = servers
+            .turn
+            .iter()
+            .chain(&servers.backups)
+            .enumerate()
+            .find(|(_, server)| server.address == turn.remote)
+        else {
+            continue;
+        };
+        let transport = if turn.adaptive() {
+            0
+        } else if turn.over_tcp() == server.tcp {
+            1
+        } else {
+            2
+        };
+        ranks.insert(address, index * 3 + transport);
+    }
+    rtc.direct_api()
+        .set_ice_local_preference(move |c: &Candidate, same_kind: usize| {
+            let index = if c.kind() == str0m::CandidateKind::Relayed {
+                ranks.get(&c.addr()).copied().unwrap_or(same_kind)
+            } else {
+                same_kind
+            };
+            str0m::ice::default_local_preference(c, index)
+        });
 }
 
 /// Bulk data with a data channel of its own and flow control: a sender keeps no more in flight on each than the
@@ -388,7 +643,7 @@ impl Peer {
             bind_ip,
             extras,
             candidates: local_candidates,
-            turn,
+            turns,
             nats: local_nats,
             notes: gathering_notes,
             mapping: port_mapping,
@@ -414,6 +669,8 @@ impl Peer {
         // The other side's relayed candidates (its TURN allocations): a path to one of them goes through a relay
         // although this side sends straight to it.
         let remote_relays: Vec<SocketAddr>;
+        let remote_generation: Option<String>;
+        let direct;
         // The other side's NATs and the key punch packets are signed with (from both SDPs).
         let remote_nats: Vec<NatInfo>;
         let punch_key: Option<punch::Key>;
@@ -431,6 +688,8 @@ impl Peer {
             Bitrate::bps(start_bitrate()),
         )
         .build(Instant::now());
+        configure_checklist(&mut rtc, &local_candidates);
+        rank_relay_candidates(&mut rtc, &servers, &turns);
         for candidate in &local_candidates {
             rtc.add_local_candidate(candidate.clone());
         }
@@ -476,20 +735,36 @@ impl Peer {
                 signal.send("offer", &offer)?;
                 let answer = signal.expect("answer")?;
                 peer_quic = quic::from_sdp(&answer);
+                remote_generation = relay_generation(&answer);
+                let early;
+                (direct, early) = crate::direct::Direct::prepare(
+                    relay_only,
+                    &answer,
+                    &local_candidates,
+                    Instant::now(),
+                );
                 remote_relays = relayed_candidates(&answer);
                 remote_nats = punch::from_sdp(&answer);
                 remote_candidates = candidates_of(&answer, None);
                 punch_key = punch::Key::from_sdps(&offer, &answer);
-                let answer = SdpAnswer::from_sdp_string(&answer).map_err(err)?;
+                let answer = SdpAnswer::from_sdp_string(&early).map_err(err)?;
                 rtc.sdp_api().accept_answer(pending, answer).map_err(err)?;
             }
             Role::Agent => {
                 let offer_text = signal.expect("offer")?;
                 peer_quic = quic::from_sdp(&offer_text);
+                remote_generation = relay_generation(&offer_text);
+                let early;
+                (direct, early) = crate::direct::Direct::prepare(
+                    relay_only,
+                    &offer_text,
+                    &local_candidates,
+                    Instant::now(),
+                );
                 remote_relays = relayed_candidates(&offer_text);
                 remote_nats = punch::from_sdp(&offer_text);
                 remote_candidates = candidates_of(&offer_text, None);
-                let offer = SdpOffer::from_sdp_string(&offer_text).map_err(err)?;
+                let offer = SdpOffer::from_sdp_string(&early).map_err(err)?;
                 let answer = rtc.sdp_api().accept_offer(offer).map_err(err)?;
                 let answer = offered(&answer.to_sdp_string(), relay_only);
                 let answer = match (&identity, &peer_quic) {
@@ -582,7 +857,7 @@ impl Peer {
                 .spawn(move || receive_extra(socket, local, wake, arrivals, stop))?;
         }
         let in_flight: Arc<[InFlight; STREAMS]> = Arc::new(Default::default());
-        let videos_waiting = Arc::new(AtomicUsize::new(0));
+        let video_backlogs = Arc::new(std::array::from_fn(|_| VideoBacklog::default()));
         let flow = Flow::new();
         let flow_cap = Arc::new(AtomicUsize::new(flow.cap()));
         let sending = Arc::new(Sending::default());
@@ -597,7 +872,9 @@ impl Peer {
                 Ordering::Relaxed,
             );
         }
-        let relay_now = Arc::new(Mutex::new(relay_of(turn.as_ref())));
+        let relay_now = Arc::new(Mutex::new(relay_of(
+            turns.iter().find(|c| c.relayed.is_some()),
+        )));
         let remote_relay_ips = Arc::new(Mutex::new(relay_ips(&remote_relays)));
         let path_via = Arc::new(Mutex::new(None));
         let mut network = Network {
@@ -618,14 +895,20 @@ impl Peer {
             wake_from,
             mid,
             video_mids,
+            picture_progress: HashMap::new(),
             audio_mid,
             audio_time: AudioTime::default(),
             channel,
             events: event_sender,
-            videos_waiting: videos_waiting.clone(),
+            video_backlogs: video_backlogs.clone(),
+            video_discarded: [false; VIDEO_QUEUE_COUNT],
             commands: command_receiver,
             last_keyframe_request: Vec::new(),
-            turn,
+            turns,
+            remote_generation,
+            direct,
+            next_relay_check: Instant::now() + RELAY_CHECK_WAIT,
+            relay_poll: Instant::now(),
             extras,
             arrived,
             stop_extras,
@@ -656,6 +939,10 @@ impl Peer {
             connected: false,
             dtls_notes: (0, 0),
             path: None,
+            reported_transport: "",
+            offered_video: 0,
+            pacing_limit: None,
+            receiver_loss: None,
             clock: Instant::now(),
             streams: [None; STREAMS],
             in_flight: in_flight.clone(),
@@ -706,7 +993,7 @@ impl Peer {
             role,
             commands: command_sender,
             events: event_receiver,
-            videos_waiting,
+            video_backlogs,
             wake,
             thread: Some(thread),
             notes,
@@ -723,6 +1010,12 @@ impl Peer {
             remote_relay_ips,
             path_via,
         })
+    }
+
+    /// When the transport first connected. Its owner may still be preparing
+    /// the display and may receive the queued Connected event much later.
+    pub fn connected_at(&self) -> Option<Instant> {
+        self.sending.connected_at.get().copied()
     }
 
     /// The candidates gathered for this session, and what failed, one line each.
@@ -797,6 +1090,11 @@ impl Peer {
     /// The bitrate range the sender wants: the bandwidth estimate probes up to `desired` (str0m's BWE).
     pub fn set_bitrate_range(&self, minimum: u64, desired: u64) {
         self.command(Command::BitrateRange { minimum, desired });
+    }
+
+    /// Apply the measured ceiling to the RTP pacer, including repair traffic.
+    pub fn set_delivery_limit(&self, limit: Option<u64>) {
+        self.command(Command::DeliveryLimit(limit));
     }
 
     /// The bandwidth estimate starts again from `bitrate` (what the encoder gets, as `PeerEvent::Bitrate` gives it):
@@ -896,8 +1194,19 @@ impl Peer {
             .lock()
             .ok()
             .and_then(|relay| *relay)
-            .filter(|(_, tcp)| *tcp)
-            .map(|(ip, _)| ip)
+            .filter(|relay| relay.tcp)
+            .map(|relay| relay.ip)
+    }
+
+    /// A relay configured to forward only between its own allocations. Both ends need it,
+    /// irrespective of which transport first reached it.
+    pub(crate) fn restricted_relay(&self) -> Option<IpAddr> {
+        self.relay_now
+            .lock()
+            .ok()
+            .and_then(|r| *r)
+            .filter(|r| r.same_node_only)
+            .map(|r| r.ip)
     }
 
     /// The relays the other side has an address on, from its last offer or answer.
@@ -920,7 +1229,7 @@ impl Peer {
             .lock()
             .ok()
             .and_then(|relay| *relay)
-            .map(|(ip, _)| ip)
+            .map(|relay| relay.ip)
     }
 
     /// Whether the session was given a relay (at its start, or its last gathering): without one (a direct connection,
@@ -932,6 +1241,15 @@ impl Peer {
     /// The viewer: starts ICE again; the offer comes as [`PeerEvent::RestartSdp`], for the other side.
     pub fn restart_offer(&self) {
         self.command(Command::RestartOffer);
+    }
+
+    /// New candidates from this session's signed signalling channel.
+    pub(crate) fn relay_candidate(&self, body: String) {
+        self.command(Command::RelayCandidate(body));
+    }
+
+    pub(crate) fn direct_candidate(&self, body: String) {
+        self.command(Command::DirectCandidate(body));
     }
 
     /// The viewer: the other side's answer to its restart offer.
@@ -960,16 +1278,47 @@ impl Peer {
     }
 
     fn taken(&self, event: Option<PeerEvent>) -> Option<PeerEvent> {
-        if let Some(PeerEvent::Video { .. }) = &event {
-            self.videos_waiting.fetch_sub(1, Ordering::Relaxed);
+        if let Some(queue) = event
+            .as_ref()
+            .and_then(video_queue)
+            .and_then(|track| self.video_backlogs.get(track))
+        {
+            queue.waiting.fetch_sub(1, Ordering::Relaxed);
         }
         event
+    }
+
+    /// Bound the primary video queue for consumers which can discard its stale frames and request
+    /// a fresh keyframe. The reliable messages and other tracks keep their normal ordering.
+    pub fn limit_video_backlog(&self, frames: usize) {
+        self.video_backlogs[0]
+            .limit
+            .store(frames, Ordering::Relaxed);
+    }
+
+    /// Frames rejected at the source of the queue since the previous call.
+    pub fn take_video_overflow(&self) -> usize {
+        self.video_backlogs[0].dropped.swap(0, Ordering::AcqRel)
+    }
+
+    /// Bound each extra track for consumers with their own keyframe recovery.
+    pub fn limit_track_video_backlogs(&self, frames: usize) {
+        for queue in &self.video_backlogs[1..] {
+            queue.limit.store(frames, Ordering::Relaxed);
+        }
+    }
+
+    /// Frames dropped before reaching the consumer of this screen.
+    pub fn take_track_video_overflow(&self, track: u8) -> usize {
+        self.video_backlogs
+            .get(usize::from(track))
+            .map_or(0, |queue| queue.dropped.swap(0, Ordering::AcqRel))
     }
 
     /// How many frames of the picture (`PeerEvent::Video`) came in after the ones taken and wait to be taken: a
     /// viewer behind shows only the newest of them (it decodes them all).
     pub fn videos_waiting(&self) -> usize {
-        self.videos_waiting.load(Ordering::Relaxed)
+        self.video_backlogs[0].waiting.load(Ordering::Relaxed)
     }
 
     /// A handle another thread can send sound with (sound is captured on its own thread, and waiting for
@@ -1267,10 +1616,39 @@ fn offered(sdp: &str, relay_only: bool) -> String {
             _ => !relay_only,
         }
     };
-    sdp.split_inclusive('\n')
+    let mut result = String::new();
+    // Advertise trickle support at session level, ahead of the media sections.
+    for line in sdp
+        .split_inclusive('\n')
         .filter(|line| keep(line.trim_end()))
-        .collect()
+    {
+        if line.starts_with("t=") {
+            result.push_str(line);
+            result.push_str("a=x-queqiao-relay-trickle:1\r\n");
+            if !relay_only {
+                result.push_str(crate::direct::CAPABILITY);
+                result.push_str("\r\n");
+            }
+        } else {
+            result.push_str(line);
+        }
+    }
+    result
 }
+
+fn relay_generation(sdp: &str) -> Option<String> {
+    if !sdp
+        .lines()
+        .any(|l| l.trim_end() == "a=x-queqiao-relay-trickle:1")
+    {
+        return None;
+    }
+    sdp.lines()
+        .find_map(|line| line.trim_end().strip_prefix("a=ice-ufrag:"))
+        .map(str::to_owned)
+}
+
+const RELAY_CHECK_WAIT: Duration = Duration::from_secs(4);
 
 /// The relayed candidates of an SDP (`a=candidate:<foundation> <component> <transport> <priority> <address> <port>
 /// typ relay ...`): the other side's TURN allocations.
@@ -1497,7 +1875,7 @@ struct Gathering {
     bind_ip: Ipv4Addr,
     extras: Vec<Extra>,
     candidates: Vec<Candidate>,
-    turn: Option<TurnClient>,
+    turns: Vec<TurnClient>,
     nats: Vec<NatInfo>,
     notes: Vec<String>,
     /// The port on the router that leads to `socket` (`portmap`), removed when dropped.
@@ -1594,14 +1972,30 @@ fn gather_all(
             .iter()
             .map(|extra| {
                 let (deadline, stun) = (&deadline, &stun);
-                scope.spawn(move || gather_extra(&extra.socket, extra.local, stun, deadline))
+                scope.spawn(move || {
+                    gather_extra(
+                        &extra.socket,
+                        extra.local,
+                        stun,
+                        &servers.carrier_stun,
+                        deadline,
+                    )
+                })
             })
             .collect();
         let line_jobs: Vec<_> = line_probes
             .iter()
             .map(|probe| {
                 let (deadline, stun) = (&deadline, &stun);
-                scope.spawn(move || gather_extra(&probe.socket, probe.local, stun, deadline))
+                scope.spawn(move || {
+                    gather_extra(
+                        &probe.socket,
+                        probe.local,
+                        stun,
+                        &servers.carrier_stun,
+                        deadline,
+                    )
+                })
             })
             .collect();
         // A port on the router for the main socket; not through a VPN's or a proxy's tunnel.
@@ -1618,7 +2012,6 @@ fn gather_all(
         (gathered, found, probed)
     });
     let gathered = gathered?;
-    let main_public = gathered.nat.as_ref().map(|nat| nat.public);
     let mut notes = gathered.notes;
     notes.extend(network_notes);
     // The candidates added first are preferred (str0m's local preference goes down by the order of each kind).
@@ -1638,45 +2031,55 @@ fn gather_all(
     }
     // The main socket's candidates, then those of the sockets on other lines.
     let mut own_candidates = gathered.candidates;
-    if let Some(main_public) = main_public
-        && !line_probes.is_empty()
-    {
-        let publics: Vec<Option<SocketAddr>> = probed
+    if !line_probes.is_empty() {
+        let public = |cs: &[Candidate], nat: Option<&NatInfo>| {
+            let mut addresses: Vec<_> = cs
+                .iter()
+                .filter(|c| c.kind() == str0m::CandidateKind::ServerReflexive)
+                .map(Candidate::addr)
+                .collect();
+            if let Some(nat) = nat
+                && !addresses.contains(&nat.public)
+            {
+                addresses.push(nat.public);
+            }
+            addresses
+        };
+        let main = public(&own_candidates, nats.first().filter(|n| n.base == local));
+        let groups: Vec<_> = probed
             .iter()
             .map(|found| {
                 found
                     .as_ref()
-                    .and_then(|(_, _, nat)| nat.as_ref())
-                    .map(|nat| nat.public)
+                    .map(|(cs, _, nat)| public(cs, nat.as_ref()))
+                    .unwrap_or_default()
             })
             .collect();
-        let kept = crate::lines::keep(main_public, &publics);
-        if publics.iter().any(Option::is_some) {
+        let kept = crate::lines::keep(&main, &groups);
+        if !main.is_empty() && groups.iter().all(|g| !g.is_empty()) {
             crate::lines::learned(bind_ip, !kept.is_empty());
         }
         notes.push(format!(
-            "lines: {} more sockets on {bind_ip} seen at {}; {}",
-            publics.len(),
-            publics
-                .iter()
-                .map(|public| public.map_or("nothing".to_string(), |public| public.to_string()))
-                .collect::<Vec<_>>()
-                .join(", "),
-            if kept.is_empty() {
-                format!("no other line than {main_public}'s")
-            } else {
-                format!(
-                    "{} on other lines than {main_public}'s offered too",
-                    kept.len()
-                )
-            }
+            "lines: {} alternate sockets on {bind_ip}, kept {} after comparing all mappings",
+            groups.len(),
+            kept.len()
         ));
-        for (index, (probe, found)) in line_probes.into_iter().zip(probed).enumerate() {
-            if let Some((candidates, probe_notes, _)) = found
-                && kept.contains(&index)
-            {
-                own_candidates.extend(candidates);
-                notes.extend(probe_notes);
+        let mut lines: Vec<_> = line_probes.into_iter().zip(probed).map(Some).collect();
+        for (index, group) in groups.iter().enumerate() {
+            notes.push(format!(
+                "line {}: {group:?} ({})",
+                index + 1,
+                if kept.contains(&index) {
+                    "offered"
+                } else {
+                    "redundant or unanswered"
+                }
+            ));
+        }
+        for index in kept {
+            if let Some((probe, Some((cs, more, _)))) = lines[index].take() {
+                own_candidates.extend(cs);
+                notes.extend(more);
                 extras.push(probe);
             }
         }
@@ -1689,11 +2092,23 @@ fn gather_all(
     } else {
         (own_candidates, uplink_candidates)
     };
-    let candidates: Vec<Candidate> = first
+    let mut candidates: Vec<Candidate> = first
         .into_iter()
         .chain(then)
         .filter(|candidate| !ipv6_only || !candidate.addr().is_ipv4())
         .collect();
+    // Give native IPv6 an early checklist slot alongside IPv4, even with many
+    // alternate IPv4 sockets. All sockets feed the same ICE generation.
+    if let Some(pos) = candidates
+        .iter()
+        .position(|c| c.addr().is_ipv6() && c.kind() == str0m::CandidateKind::Host)
+    {
+        if pos > 1 {
+            let v6 = candidates.remove(pos);
+            candidates.insert(1, v6);
+        }
+        notes.push("native IPv6 host available for parallel ICE checks".into());
+    }
     if ipv6_only {
         notes.push("IPv6 candidates only (QUEQIAO_FORCE=network:ipv6)".into());
     }
@@ -1703,7 +2118,7 @@ fn gather_all(
         bind_ip,
         extras,
         candidates,
-        turn: gathered.turn,
+        turns: gathered.turns,
         nats,
         notes,
         mapping: gathered.mapping,
@@ -1741,7 +2156,7 @@ fn bind_socket(ip: IpAddr) -> Result<UdpSocket, Error> {
 
 struct Network {
     /// Shared with the peer: the relay since the last gathering, and whether over TCP.
-    relay_now: Arc<Mutex<Option<(IpAddr, bool)>>>,
+    relay_now: Arc<Mutex<Option<AllocatedRelay>>>,
     /// Shared with the peer: the relays the other side has an address on.
     remote_relay_ips: Arc<Mutex<Vec<IpAddr>>>,
     /// Shared with the peer: which way the selected path goes.
@@ -1754,6 +2169,7 @@ struct Network {
     /// Every video track in the order offered: the last is the picture's (`mid`), those before it show more of the
     /// agent's screens (track 1, 2, ...).
     video_mids: Vec<Mid>,
+    picture_progress: HashMap<Mid, PictureProgress>,
     audio_mid: Option<Mid>,
     /// The sound sent: its time never goes back (see [`AudioTime`]).
     audio_time: AudioTime,
@@ -1770,11 +2186,17 @@ struct Network {
     stream_pending: [VecDeque<Vec<u8>>; STREAMS],
     events: Sender<PeerEvent>,
     /// The picture's frames sent in `events` and not taken yet (counted up before each is sent).
-    videos_waiting: Arc<AtomicUsize>,
+    video_backlogs: Arc<[VideoBacklog; VIDEO_QUEUE_COUNT]>,
+    /// A local drop breaks prediction just like a lost network frame.
+    video_discarded: [bool; VIDEO_QUEUE_COUNT],
     commands: Receiver<Command>,
     /// When a keyframe was last asked for on each video track.
     last_keyframe_request: Vec<(Mid, Instant)>,
-    turn: Option<TurnClient>,
+    turns: Vec<TurnClient>,
+    remote_generation: Option<String>,
+    direct: crate::direct::Direct,
+    next_relay_check: Instant,
+    relay_poll: Instant,
     /// The other uplinks' sockets, what they received, and the flag that ends their threads.
     extras: Vec<Extra>,
     arrived: Receiver<Arriving>,
@@ -1793,12 +2215,16 @@ struct Network {
     /// DTLS packets noted before connecting (out, in): where the handshake goes and how long it takes.
     dtls_notes: (u32, u32),
     path: Option<String>,
+    reported_transport: &'static str,
     /// The other side's relayed candidates: a path to one of them is relayed by that side.
     remote_relays: Vec<SocketAddr>,
     /// The relays the account server named (address and name): the other side's relay is named by its address.
     relay_names: Vec<(std::net::IpAddr, String)>,
     /// The latest time given to str0m: inputs never go back in time (deadlines are served up to 1 ms early).
     clock: Instant,
+    offered_video: u64,
+    pacing_limit: Option<u64>,
+    receiver_loss: Option<(Instant, f32)>,
     /// How much the streams may have in flight, from what the path delivers ([`crate::flow`]); the cap is shared
     /// with the peer's `room`.
     flow: Flow,
@@ -1877,6 +2303,10 @@ impl Network {
                 return Ok(());
             };
             self.measure_backlog();
+            self.poll_relays(Instant::now());
+            if let Some(at) = self.poll_direct(Instant::now()) {
+                deadline = deadline.min(at);
+            }
             if let Some(at) = self.punch_tick()? {
                 deadline = deadline.min(at);
             }
@@ -1889,6 +2319,7 @@ impl Network {
                         self.path.as_deref().unwrap_or("selected"),
                         silent.as_millis()
                     ));
+                    self.picture_progress.clear();
                     let _ = self.events.send(PeerEvent::Stalled);
                 }
                 if let Some(at) = self.stall.next() {
@@ -1965,6 +2396,9 @@ impl Network {
             // layer's queue (30 packets) and ended the session: "DTLS error: receive queue full" (M4, 2026-11-23,
             // once uplinks came before a tunnel).
             if let Ok(arriving) = self.arrived.try_recv() {
+                if self.direct_reply(arriving.destination, arriving.source, &arriving.contents) {
+                    continue;
+                }
                 if self.cut_off(arriving.source) {
                     continue;
                 }
@@ -1992,10 +2426,11 @@ impl Network {
                 )?;
                 continue;
             }
-            let deadline = match self.turn.as_ref().and_then(TurnClient::next_deadline) {
-                Some(turn) => deadline.min(turn),
-                None => deadline,
-            };
+            let deadline = self
+                .turns
+                .iter()
+                .filter_map(TurnClient::next_deadline)
+                .fold(deadline, Instant::min);
             let wait = deadline
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(1));
@@ -2009,9 +2444,12 @@ impl Network {
             let input = match self.socket.recv_from(&mut buffer) {
                 Ok((_, source)) if source == self.wake_from => continue,
                 Ok((length, source))
-                    if self.turn.as_ref().is_some_and(|turn| turn.server == source) =>
+                    if self.direct_reply(self.local, source, &buffer[..length]) =>
                 {
-                    self.handle_turn_packet(&buffer[..length])?;
+                    continue;
+                }
+                Ok((length, source)) if self.turns.iter().any(|turn| turn.server == source) => {
+                    self.handle_turn_packet(source, &buffer[..length])?;
                     continue;
                 }
                 Ok((_, source)) if self.cut_off(source) => continue,
@@ -2030,10 +2468,6 @@ impl Network {
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
-                    if let Some(turn) = self.turn.as_mut() {
-                        turn.poll(Instant::now());
-                    }
-                    self.flush_turn();
                     Input::Timeout(self.clock(Instant::now()))
                 }
                 // Windows reports an earlier ICMP "port unreachable" or "time exceeded" on the next receive: not
@@ -2069,6 +2503,24 @@ impl Network {
                 Output::Transmit(packet) => {
                     let relayed =
                         self.send_datagram(packet.source, packet.destination, &packet.contents);
+                    if relayed.is_none()
+                        && !self.remote_relays.contains(&packet.destination)
+                        && let Some(note) = self.direct.observe(
+                            true,
+                            packet.source,
+                            packet.destination,
+                            &packet.contents,
+                        )
+                    {
+                        if let Some(punch) = &mut self.punch
+                            && self
+                                .direct
+                                .checked_mapping(packet.source, packet.destination)
+                        {
+                            punch.checked_mapping(packet.source, packet.destination);
+                        }
+                        self.note(note);
+                    }
                     // Parity for the video once its group is complete, the same way; not while the video waits in
                     // the pacer longer than its bursts (2026-11-28): the link is the limit then, its losses come from
                     // its own queue, and parity (beside str0m's pacing and estimate) only adds to that queue. On a 1
@@ -2110,14 +2562,16 @@ impl Network {
                             // after the address when it goes so. "(from ...)": this side's socket on it, the main
                             // one, as on the other paths (`path_source`: which network the session is on).
                             Some(server) => {
-                                let over = if self.turn.as_ref().is_some_and(TurnClient::over_tcp) {
+                                let turn = self
+                                    .turns
+                                    .iter()
+                                    .find(|turn| turn.relayed == Some(packet.source));
+                                let over = if turn.is_some_and(TurnClient::over_tcp) {
                                     " over TCP"
                                 } else {
                                     ""
                                 };
-                                match self
-                                    .turn
-                                    .as_ref()
+                                match turn
                                     .map(|turn| turn.name.as_str())
                                     .filter(|name| !name.is_empty())
                                 {
@@ -2166,11 +2620,36 @@ impl Network {
                             if via == PathVia::Direct {
                                 self.report_path(Some((packet.source, packet.destination)));
                             }
+                            if let Some(turn) = self
+                                .turns
+                                .iter()
+                                .find(|turn| turn.relayed == Some(packet.source))
+                                && let Ok(mut now) = self.relay_now.lock()
+                            {
+                                *now = relay_of(Some(turn));
+                            }
                             if let Ok(mut now) = self.path_via.lock() {
                                 *now = Some(via);
                             }
                             self.path = Some(path.clone());
+                            self.reported_transport = crate::path_transport(&path);
+                            self.picture_progress.clear();
+                            self.receiver_loss = None;
+                            self.losses.clear();
                             let _ = self.events.send(PeerEvent::Path(path));
+                        }
+                        if let Some(turn) =
+                            self.turns.iter().find(|t| t.relayed == Some(packet.source))
+                        {
+                            let transport = turn.media_transport();
+                            if transport != self.reported_transport {
+                                self.reported_transport = transport;
+                                if let Some(path) = &self.path {
+                                    let _ = self
+                                        .events
+                                        .send(PeerEvent::PathTransport(path.clone(), transport));
+                                }
+                            }
                         }
                     }
                 }
@@ -2187,6 +2666,7 @@ impl Network {
         let forward = match event {
             Event::Connected => {
                 self.connected = true;
+                self.sending.connected_at.get_or_init(Instant::now);
                 Some(PeerEvent::Connected)
             }
             // Not the end: the session waits for an ICE restart (a network change on either side), up to RESTART_LIMIT
@@ -2199,6 +2679,7 @@ impl Network {
                         RESTART_LIMIT.as_secs()
                     ));
                 }
+                self.picture_progress.clear();
                 Some(PeerEvent::Disconnected)
             }
             Event::IceConnectionStateChange(
@@ -2213,6 +2694,7 @@ impl Network {
                     "ICE {state:?} again after {} ms",
                     since.elapsed().as_millis()
                 ));
+                self.picture_progress.clear();
                 Some(PeerEvent::Reconnected)
             }
             Event::IceConnectionStateChange(state) => {
@@ -2242,6 +2724,12 @@ impl Network {
                 time_48khz: data.time.numer(),
             }),
             Event::MediaData(data) => {
+                let progress = self.picture_progress.entry(data.mid).or_default();
+                let damaged = progress.frame(data.contiguous, Instant::now(), data.time.numer());
+                progress.quality.frame(data.data.len(), damaged);
+                if damaged {
+                    self.relay_media_trouble(false);
+                }
                 let recovers = Some(data.mid) == self.mid
                     && self.sending.picture_recovers.load(Ordering::Relaxed);
                 if !data.contiguous && !recovers {
@@ -2310,6 +2798,32 @@ impl Network {
                 }
             }
             Event::PeerStats(stats) => {
+                if self.restart.role == Role::Agent {
+                    let via = self.path_via.lock().ok().and_then(|via| *via);
+                    let relay = match (via, self.quic_pair) {
+                        (Some(PathVia::Relay(ip)), Some((_, remote)))
+                            if !self.remote_relays.contains(&remote) || remote.ip() == ip =>
+                        {
+                            Some(ip)
+                        }
+                        _ => None,
+                    };
+                    let _ = self.events.send(PeerEvent::Delivery(DeliverySample {
+                        at: stats.timestamp,
+                        acknowledged: stats.acknowledged_bytes,
+                        offered_video: self.offered_video,
+                        loss: stats.egress_loss_fraction,
+                        receiver_loss: self
+                            .receiver_loss
+                            .take()
+                            .filter(|(at, _)| {
+                                stats.timestamp.saturating_duration_since(*at)
+                                    <= Duration::from_secs(2)
+                            })
+                            .map(|(_, loss)| loss),
+                        relay,
+                    }));
+                }
                 let rtt = stats
                     .selected_candidate_pair
                     .and_then(|pair| pair.current_round_trip_time);
@@ -2332,9 +2846,13 @@ impl Network {
                 }
             }
             Event::MediaEgressStats(stats) if Some(stats.mid) == self.mid => {
+                if stats.loss.is_some_and(|loss| loss >= 0.02) {
+                    self.relay_media_trouble(true);
+                }
                 // How much parity: the worst loss the other side reported in the last 10 s.
                 let now = Instant::now();
                 if let Some(loss) = stats.loss {
+                    self.receiver_loss = Some((stats.timestamp, loss));
                     self.losses.push_back((now, loss));
                     self.sending.loss_out.store(
                         (f64::from(loss.clamp(0.0, 1.0)) * 10_000.0) as u64 + 1,
@@ -2353,7 +2871,11 @@ impl Network {
                     .fold(0.0, f64::max);
                 let fec = match self.fec_tx.as_mut() {
                     Some(sender) => {
-                        sender.set_rate(fec::rate_for_loss(worst));
+                        sender.set_rate(if self.pacing_limit.is_some() {
+                            fec::MIN_RATE
+                        } else {
+                            fec::rate_for_loss(worst)
+                        });
                         format!(
                             "; parity {:.0} %: {} for {} packets ({} of them left out while the link was full, {} kept then for keyframes)",
                             sender.rate() * 100.0,
@@ -2395,7 +2917,43 @@ impl Network {
                     )
                 })
             }
-            Event::MediaIngressStats(stats) if Some(stats.mid) == self.mid => {
+            Event::MediaIngressStats(stats) if self.video_mids.contains(&stats.mid) => {
+                let connected = self.restart.disconnected_since.is_none()
+                    && self.restart.pending.is_none()
+                    && !self.restart.main_gone;
+                let progress = self.picture_progress.entry(stats.mid).or_default();
+                let stalled =
+                    connected && progress.stalled(stats.timestamp, stats.packets, stats.nacks);
+                if connected
+                    && Some(stats.mid) == self.mid
+                    && let Some((kbps, impaired)) =
+                        progress.quality.sample(stats.timestamp, stalled)
+                    && let Some(PathVia::Relay(relay)) =
+                        self.path_via.lock().ok().and_then(|via| *via)
+                    && self.quic_pair.is_some_and(|(_, remote)| {
+                        !self.remote_relays.contains(&remote) || remote.ip() == relay
+                    })
+                {
+                    let _ = self.events.send(PeerEvent::RelayPicture {
+                        relay,
+                        kbps,
+                        impaired,
+                    });
+                }
+                if stalled {
+                    self.relay_media_trouble(false);
+                    if Some(stats.mid) == self.mid {
+                        let _ = self.events.send(PeerEvent::PictureStalled);
+                    } else {
+                        self.ask_keyframe(stats.mid);
+                    }
+                }
+                if Some(stats.mid) != self.mid {
+                    return true;
+                }
+                if stats.loss.is_some_and(|loss| loss >= 0.02) {
+                    self.relay_media_trouble(false);
+                }
                 if let Some(loss) = stats.loss {
                     let hundredths = (f64::from(loss).clamp(0.0, 1.0) * 10_000.0).round() as u64;
                     self.sending
@@ -2440,9 +2998,23 @@ impl Network {
             }
             _ => None,
         };
-        if let Some(event) = forward {
-            if matches!(event, PeerEvent::Video { .. }) {
-                self.videos_waiting.fetch_add(1, Ordering::Relaxed);
+        if let Some(mut event) = forward {
+            if let Some(track) = video_queue(&event)
+                && let Some(queue) = self.video_backlogs.get(track)
+            {
+                if !queue.admit() {
+                    self.video_discarded[track] = true;
+                    return true;
+                }
+                if std::mem::take(&mut self.video_discarded[track]) {
+                    match &mut event {
+                        PeerEvent::Video { contiguous, .. }
+                        | PeerEvent::TrackVideo { contiguous, .. } => {
+                            *contiguous = false;
+                        }
+                        _ => {}
+                    }
+                }
             }
             let _ = self.events.send(event);
         }
@@ -2480,6 +3052,7 @@ impl Network {
                     return Ok(true);
                 };
                 let time = MediaTime::from_90khz(time_90khz);
+                self.offered_video += data.len() as u64;
                 writer.write(pt, now, time, data).map_err(err)?;
             }
             Command::TrackVideo {
@@ -2512,6 +3085,7 @@ impl Network {
                     return Ok(true);
                 };
                 let time = MediaTime::from_90khz(time_90khz);
+                self.offered_video += data.len() as u64;
                 writer.write(pt, now, time, data).map_err(err)?;
             }
             Command::RequestKeyframeOn(track) => {
@@ -2557,9 +3131,26 @@ impl Network {
                 self.flush_channels();
             }
             Command::BitrateRange { minimum, desired } => {
+                // The agent receives estimates after parity's share was removed. Convert its desired
+                // estimate back to wire bits, as for ResetBitrate. Keep the padding floor unchanged.
+                let parity = self.fec_tx.as_ref().map_or(0.0, fec::Sender::rate);
+                let desired = (desired as f64 * (1.0 + parity)).ceil() as u64;
                 self.rtc
                     .bwe()
                     .set_bitrate(Bitrate::bps(minimum), Bitrate::bps(desired));
+            }
+            Command::DeliveryLimit(limit) => {
+                // Reserve room for parity outside str0m. Original and RTX packets share a pacer.
+                self.pacing_limit = limit.map(|rate| rate.saturating_mul(9) / 10);
+                if self.pacing_limit.is_some() {
+                    self.losses.clear();
+                    if let Some(sender) = self.fec_tx.as_mut() {
+                        sender.set_rate(fec::MIN_RATE);
+                    }
+                }
+                self.rtc
+                    .bwe()
+                    .set_pacing_limit(self.pacing_limit.map(Bitrate::bps));
             }
             Command::ResetBitrate(bitrate) => {
                 // The estimate covers the parity too (the encoder got the rest, PeerEvent::Bitrate).
@@ -2603,20 +3194,30 @@ impl Network {
                 }
             }
             Command::RestartAnswer(answer) => match self.restart.pending.take() {
-                Some((pending, offer)) => match SdpAnswer::from_sdp_string(&answer) {
-                    Ok(sdp) => match self.rtc.sdp_api().accept_answer(pending, sdp) {
-                        Ok(()) => {
-                            // Until ICE has the other side again (then `Reconnected`), up to RESTART_LIMIT: from the
-                            // answer on (ICE says "connected" for a moment as the offer is made).
-                            self.restart
-                                .disconnected_since
-                                .get_or_insert_with(Instant::now);
-                            self.restarted(&offer, &answer, &answer);
-                        }
-                        Err(error) => self.note(format!("ICE restart: answer refused: {error}")),
-                    },
-                    Err(error) => self.note(format!("ICE restart: answer not read: {error}")),
-                },
+                Some((pending, offer)) => {
+                    let (direct, early) = crate::direct::Direct::prepare(
+                        self.restart.relay_only,
+                        &answer,
+                        &self.restart.local_candidates,
+                        Instant::now(),
+                    );
+                    match SdpAnswer::from_sdp_string(&early) {
+                        Ok(sdp) => match self.rtc.sdp_api().accept_answer(pending, sdp) {
+                            Ok(()) => {
+                                // Until ICE has the other side again (then `Reconnected`), up to RESTART_LIMIT: from the
+                                // answer on (ICE says "connected" for a moment as the offer is made).
+                                self.restart
+                                    .disconnected_since
+                                    .get_or_insert_with(Instant::now);
+                                self.restarted(&offer, &answer, &answer, direct);
+                            }
+                            Err(error) => {
+                                self.note(format!("ICE restart: answer refused: {error}"))
+                            }
+                        },
+                        Err(error) => self.note(format!("ICE restart: answer not read: {error}")),
+                    }
+                }
                 None => self.note("ICE restart: an answer without an offer, left out".into()),
             },
             Command::AcceptRestart(offer) => {
@@ -2625,9 +3226,20 @@ impl Network {
                     .get_or_insert_with(Instant::now);
                 self.accept_restart(offer);
             }
+            Command::RelayCandidate(body) => self.add_remote_relay(&body),
+            Command::DirectCandidate(body) => {
+                if !self.restart.relay_only
+                    && self.restart.pending.is_none()
+                    && let Some(c) = self.direct.remote_candidate(&body, &self.remote_candidates)
+                {
+                    self.note(format!("ICE direct candidate received: {}", c.addr()));
+                    self.remote_candidates.push(c.addr());
+                    self.rtc.add_remote_candidate(c);
+                }
+            }
             Command::Close => {
                 self.rtc.disconnect();
-                if let Some(turn) = self.turn.as_mut() {
+                for turn in &mut self.turns {
                     turn.close(Instant::now());
                 }
                 self.flush_turn();
@@ -2638,13 +3250,23 @@ impl Network {
     }
 
     /// A datagram from the TURN server: a peer's data for str0m, or the TURN client's own business.
-    fn handle_turn_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
+    fn handle_turn_packet(&mut self, source: SocketAddr, packet: &[u8]) -> Result<(), Error> {
         let now = self.clock(Instant::now());
-        let Some(turn) = self.turn.as_mut() else {
+        let Some(turn) = self.turns.iter_mut().find(|c| c.server == source) else {
             return Ok(());
         };
+        let pending = turn.relayed.is_none();
         let incoming = turn.handle(packet, now);
         let relayed = turn.relayed;
+        if pending && let Some(addr) = relayed {
+            let over = if turn.over_tcp() { " over TCP" } else { "" };
+            let note = format!(
+                "candidate relayed {addr} (TURN server {}{over})",
+                turn.remote
+            );
+            self.note(note);
+            self.add_local_relay(addr)?;
+        }
         self.flush_turn();
         if let (Incoming::Data { peer, payload }, Some(relayed)) = (incoming, relayed) {
             self.dtls_note(false, &payload, relayed, peer, true);
@@ -2810,8 +3432,187 @@ impl Network {
         next
     }
 
+    fn poll_relays(&mut self, now: Instant) {
+        if now < self.relay_poll {
+            return;
+        }
+        self.relay_poll = now + Duration::from_millis(20);
+        // An allocation alone doesn't prove that the two peers can exchange data. Give ICE
+        // both transports on the current node before introducing a lower-priority backup.
+        if now >= self.next_relay_check {
+            self.next_relay_check = now + RELAY_CHECK_WAIT;
+            let trying = self.path.is_none() || self.restart.disconnected_since.is_some();
+            if trying
+                && self.remote_generation.is_some()
+                && let Some(current) = self.turns.last().map(|c| c.remote)
+                && let Some(next) = self
+                    .restart
+                    .servers
+                    .turn
+                    .iter()
+                    .chain(&self.restart.servers.backups)
+                    .skip_while(|s| s.address != current)
+                    .nth(1)
+                && let Ok(owner) = self.socket.local_addr()
+            {
+                self.note(format!(
+                    "no working ICE path through {current}; checking backup relay {}",
+                    next.address
+                ));
+                self.turns.extend(TurnClient::race(next, owner, now));
+            }
+        }
+        for turn in &mut self.turns {
+            turn.poll(now);
+            if let Some(reason) = &turn.failure
+                && let Some(addr) = turn.relayed.take()
+            {
+                self.restart.local_candidates.retain(|candidate| {
+                    if candidate.addr() == addr && candidate.kind() == str0m::CandidateKind::Relayed
+                    {
+                        self.rtc.direct_api().invalidate_candidate(candidate);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                let _ = self.events.send(PeerEvent::Note(format!(
+                    "relay allocation {addr} lost: {reason}"
+                )));
+            }
+        }
+        self.flush_turn();
+    }
+
+    fn add_local_relay(&mut self, addr: SocketAddr) -> Result<(), Error> {
+        rank_relay_candidates(&mut self.rtc, &self.restart.servers, &self.turns);
+        let candidate = Candidate::relayed(addr, self.local, "udp").map_err(err)?;
+        if let Some(kept) = self.rtc.add_local_candidate(candidate) {
+            let kept = kept.clone();
+            self.restart.local_candidates.push(kept.clone());
+            self.signal_relay_candidate(&kept);
+        }
+        Ok(())
+    }
+
+    fn poll_direct(&mut self, now: Instant) -> Option<Instant> {
+        if self.restart.relay_only
+            || self.restart.pending.is_some()
+            || self
+                .path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("direct"))
+        {
+            return None;
+        }
+        if self.direct.next()? > now {
+            return self.direct.next();
+        }
+        if let Some(c) = self.direct.release_one(now) {
+            self.rtc.add_remote_candidate(c);
+        }
+        let first_batch = self.direct.server_count() == 0;
+        let probes = self.direct.due(now, &self.restart.servers);
+        let planned = probes.len();
+        let mut sent = 0;
+        for probe in probes {
+            let socket = if probe.local == self.local {
+                &self.socket
+            } else if let Some(extra) = self.extras.iter().find(|v| v.local == probe.local) {
+                &*extra.socket
+            } else {
+                continue;
+            };
+            if socket.send_to(&probe.packet(), probe.server).is_ok() {
+                sent += 1;
+            }
+        }
+        if first_batch && planned > 0 {
+            self.note(format!(
+                "direct discovery coverage: {}",
+                self.direct.coverage()
+            ));
+        }
+        if planned != 0 {
+            self.note(format!(
+                "direct discovery: {} distinct STUN targets, batch sent {sent}/{planned} requests",
+                self.direct.server_count()
+            ));
+        }
+        self.direct.next()
+    }
+
+    fn direct_reply(&mut self, local: SocketAddr, server: SocketAddr, bytes: &[u8]) -> bool {
+        let Some(mapped) = self.direct.mapped(local, server, bytes, Instant::now()) else {
+            return false;
+        };
+        if self.restart.relay_only || self.restart.pending.is_some() {
+            return true;
+        }
+        let fresh = self.direct.publish(mapped);
+        self.note(format!(
+            "supplementary STUN {local} via {server}: {mapped}, new={fresh}"
+        ));
+        if fresh && let Ok(c) = Candidate::server_reflexive(mapped, local, "udp") {
+            let generation = self.rtc.direct_api().local_ice_credentials().ufrag;
+            self.rtc.add_local_candidate(c.clone());
+            self.restart.local_candidates.push(c);
+            let _ = self.events.send(PeerEvent::DirectCandidate(format!(
+                "{generation}\n{mapped}"
+            )));
+        }
+        true
+    }
+
+    fn signal_relay_candidate(&mut self, local: &Candidate) {
+        if self.remote_generation.is_some() && self.restart.pending.is_none() {
+            let generation = self.rtc.direct_api().local_ice_credentials().ufrag;
+            let mut local = local.clone();
+            local.set_ufrag(&generation);
+            let _ = self.events.send(PeerEvent::RelayCandidate(format!(
+                "{generation}\n{}",
+                local.to_sdp_string()
+            )));
+        }
+    }
+
+    fn add_remote_relay(&mut self, body: &str) {
+        let Some((generation, line)) = body.split_once('\n') else {
+            return;
+        };
+        if self.remote_generation.as_deref() != Some(generation) || line.len() > 512 {
+            return;
+        }
+        let Ok(c) = Candidate::from_sdp_string(line) else {
+            return;
+        };
+        let addr = c.addr();
+        if c.kind() != str0m::CandidateKind::Relayed
+            || line.split_whitespace().nth(1) != Some("1")
+            || c.proto() != Protocol::Udp
+            || c.ufrag().is_some_and(|u| u != generation)
+            || self.remote_relays.contains(&addr)
+            || self.remote_relays.len() >= (1 + self.restart.servers.backups.len()) * 2
+            || !self
+                .restart
+                .servers
+                .turn
+                .iter()
+                .chain(&self.restart.servers.backups)
+                .any(|server| server.address.ip() == addr.ip())
+        {
+            return;
+        }
+        self.remote_relays.push(addr);
+        self.remote_candidates.push(addr);
+        if let Ok(mut ips) = self.remote_relay_ips.lock() {
+            *ips = relay_ips(&self.remote_relays);
+        }
+        self.rtc.add_remote_candidate(c);
+    }
+
     fn flush_turn(&mut self) {
-        if let Some(turn) = self.turn.as_mut() {
+        for turn in &mut self.turns {
             for datagram in turn.take_outbox() {
                 let _ = self.socket.send_to(&datagram, turn.server);
             }
@@ -2836,9 +3637,11 @@ impl Network {
             .and_then(|stream| stream.queue_info())
             .map_or((0, None), |queue| (queue.byte_size(), queue.first_unsent()));
         let waited = oldest.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
-        let ahead = Duration::from_secs_f64(
-            bytes as f64 * 8.0 / (PACING_FACTOR * self.estimate.max(1) as f64),
-        );
+        let mut pace = PACING_FACTOR * self.estimate.max(1) as f64;
+        if let Some(limit) = self.pacing_limit {
+            pace = pace.min(limit.max(1) as f64);
+        }
+        let ahead = Duration::from_secs_f64(bytes as f64 * 8.0 / pace);
         self.sending
             .backlog_us
             .store(waited.max(ahead).as_micros() as u64, Ordering::Relaxed);
@@ -2862,6 +3665,7 @@ impl Network {
                 "this PC's network changed: the session's socket on {} failed ({error})",
                 self.local
             ));
+            self.picture_progress.clear();
             let _ = self.events.send(PeerEvent::NetworkChanged);
         }
     }
@@ -2913,6 +3717,7 @@ impl Network {
             } else {
                 "this PC's network changed (QUEQIAO_FORCE=move)".into()
             });
+            self.picture_progress.clear();
             let _ = self.events.send(PeerEvent::NetworkChanged);
         }
         Ok(())
@@ -2962,7 +3767,7 @@ impl Network {
         }
         self.stop_extras.store(true, Ordering::Relaxed);
         self.stop_extras = Arc::new(AtomicBool::new(false));
-        if let Some(turn) = self.turn.as_mut() {
+        for turn in &mut self.turns {
             turn.close(Instant::now());
         }
         self.flush_turn();
@@ -2971,10 +3776,13 @@ impl Network {
         self.wake_from = wake_from;
         self.socket = gathering.socket;
         self.local = gathering.local;
-        self.turn = gathering.turn;
+        self.turns = gathering.turns;
+        self.remote_generation = None;
+        self.direct = crate::direct::Direct::default();
+        self.next_relay_check = Instant::now() + RELAY_CHECK_WAIT;
         self.port_mapping = gathering.mapping;
         if let Ok(mut relay) = self.relay_now.lock() {
-            *relay = relay_of(self.turn.as_ref());
+            *relay = relay_of(self.turns.iter().find(|c| c.relayed.is_some()));
         }
         self.extras = gathering.extras;
         for extra in &self.extras {
@@ -2989,6 +3797,8 @@ impl Network {
                 .name("queqiao-net-in".into())
                 .spawn(move || receive_extra(socket, local, wake, arrivals, stop));
         }
+        configure_checklist(&mut self.rtc, &gathering.candidates);
+        rank_relay_candidates(&mut self.rtc, &servers, &self.turns);
         for candidate in &gathering.candidates {
             self.rtc.add_local_candidate(candidate.clone());
         }
@@ -3019,7 +3829,13 @@ impl Network {
     /// The agent: the viewer's restart offer, answered (the answer goes to the session as `RestartSdp`, with this
     /// side's NATs when the viewer sent its own).
     fn accept_restart(&mut self, offer: String) {
-        let sdp = match SdpOffer::from_sdp_string(&offer) {
+        let (direct, early) = crate::direct::Direct::prepare(
+            self.restart.relay_only,
+            &offer,
+            &self.restart.local_candidates,
+            Instant::now(),
+        );
+        let sdp = match SdpOffer::from_sdp_string(&early) {
             Ok(sdp) => sdp,
             Err(error) => return self.note(format!("ICE restart: offer not read: {error}")),
         };
@@ -3032,7 +3848,7 @@ impl Network {
                     punch::add_to_sdp(&answer, &self.restart.local_nats)
                 };
                 let _ = self.events.send(PeerEvent::RestartSdp(answer.clone()));
-                self.restarted(&offer, &answer, &offer);
+                self.restarted(&offer, &answer, &offer, direct);
             }
             Err(error) => self.note(format!("ICE restart: offer refused: {error}")),
         }
@@ -3040,8 +3856,31 @@ impl Network {
 
     /// ICE started again (`offer` and `answer` of the restart, `remote` the other side's): what the other side offers
     /// now (its candidates, relays and NATs), and punching anew with the new key.
-    fn restarted(&mut self, offer: &str, answer: &str, remote: &str) {
+    fn restarted(
+        &mut self,
+        offer: &str,
+        answer: &str,
+        remote: &str,
+        direct: crate::direct::Direct,
+    ) {
+        self.picture_progress.clear();
         self.stall.restarted(Instant::now());
+        self.remote_generation = relay_generation(remote);
+        self.direct = direct;
+        self.next_relay_check = Instant::now() + RELAY_CHECK_WAIT;
+        let local_sdp = if self.restart.role == Role::Viewer {
+            offer
+        } else {
+            answer
+        };
+        let published = relayed_candidates(local_sdp);
+        for candidate in self.restart.local_candidates.clone() {
+            if candidate.kind() == str0m::CandidateKind::Relayed
+                && !published.contains(&candidate.addr())
+            {
+                self.signal_relay_candidate(&candidate);
+            }
+        }
         self.remote_relays = relayed_candidates(remote);
         if let Ok(mut ips) = self.remote_relay_ips.lock() {
             *ips = relay_ips(&self.remote_relays);
@@ -3113,8 +3952,11 @@ impl Network {
         let events = punch.receive();
         let notes = punch.take_notes();
         for (from, to, datagram) in out {
-            if !self.cut_off(to) {
-                let _ = self.socket_for(from).send_to(&datagram, to);
+            if !self.cut_off(to)
+                && let Err(error) = self.socket_for(from).send_to(&datagram, to)
+                && let Some(note) = self.direct.send_failure("retry", &error)
+            {
+                self.note(note);
             }
         }
         for note in notes {
@@ -3229,6 +4071,14 @@ impl Network {
 
     /// Sends a datagram from `source` (our address: a socket of ours, or the TURN relay's) to `destination`;
     /// the TURN server's address when it went through it.
+    fn relay_media_trouble(&self, upload: bool) {
+        if let Some((local, _)) = self.quic_pair
+            && let Some(turn) = self.turns.iter().find(|turn| turn.relayed == Some(local))
+        {
+            turn.media_trouble(upload);
+        }
+    }
+
     fn send_datagram(
         &mut self,
         source: SocketAddr,
@@ -3238,10 +4088,11 @@ impl Network {
         // Tests: through the bottleneck (QUEQIAO_FORCE=shape:...), sent when it has carried the datagram.
         if let Some(shaper) = self.shaper.as_mut() {
             shaper.offer(Instant::now(), source, destination, contents);
-            return match self.turn.as_ref() {
-                Some(turn) if turn.relayed == Some(source) => Some(turn.remote),
-                _ => None,
-            };
+            return self
+                .turns
+                .iter()
+                .find(|c| c.relayed == Some(source))
+                .map(|c| c.remote);
         }
         self.send_now(source, destination, contents)
     }
@@ -3263,8 +4114,8 @@ impl Network {
         destination: SocketAddr,
         contents: &[u8],
     ) -> Option<SocketAddr> {
-        match self.turn.as_mut() {
-            Some(turn) if turn.relayed == Some(source) => {
+        match self.turns.iter_mut().find(|c| c.relayed == Some(source)) {
+            Some(turn) => {
                 turn.send(destination, contents, Instant::now());
                 Some(turn.remote)
             }
@@ -3290,7 +4141,12 @@ impl Network {
                 };
                 match socket {
                     Some(socket) => {
-                        let _ = socket.send_to(contents, destination);
+                        if let Err(error) = socket.send_to(contents, destination)
+                            && queqiao_core::stun::is_stun(contents)
+                            && let Some(note) = self.direct.send_failure("ICE", &error)
+                        {
+                            self.note(note);
+                        }
                     }
                     None => {
                         self.stale_sends.0 += 1;
@@ -3392,6 +4248,9 @@ impl Network {
         let Ok(contents) = str0m::net::DatagramRecv::try_from(datagram) else {
             return Ok(());
         };
+        if let Some(note) = self.direct.observe(false, destination, source, datagram) {
+            self.note(note);
+        }
         self.stall.heard(destination, source, Instant::now());
         let input = Input::Receive(
             at,
@@ -3456,7 +4315,84 @@ impl Network {
 }
 
 #[cfg(test)]
+mod direct_tests;
+
+#[cfg(test)]
 mod tests {
+    use super::{Duration, Instant, PictureProgress};
+
+    #[test]
+    fn receiver_reports_delivered_motion_and_repeated_damage_but_ignores_silence() {
+        let mut q = super::PictureQuality::default();
+        let start = Instant::now();
+        assert!(q.sample(start, false).is_none());
+        for i in 1..=3 {
+            for _ in 0..10 {
+                q.frame(10_000, false);
+            }
+            assert_eq!(
+                q.sample(start + Duration::from_secs(i), false),
+                (i == 3).then_some((800, false))
+            );
+        }
+        for i in 4..=8 {
+            assert!(q.sample(start + Duration::from_secs(i), false).is_none());
+        }
+        for i in 9..=11 {
+            assert_eq!(
+                q.sample(start + Duration::from_secs(i), true),
+                (i == 11).then_some((800, true))
+            );
+        }
+    }
+
+    #[test]
+    fn delayed_motion_and_a_still_desktop_have_different_frame_spacing() {
+        let mut p = PictureProgress::default();
+        let t = Instant::now();
+        assert!(!p.frame(true, t, 0));
+        assert!(!p.frame(true, t + Duration::from_secs(2), 180_000));
+        assert!(p.frame(true, t + Duration::from_millis(2230), 183_000));
+        assert!(!p.frame(true, t + Duration::from_millis(2263), 186_000));
+    }
+
+    #[test]
+    fn repeated_missing_pictures_start_and_retry_recovery() {
+        let mut progress = PictureProgress::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!progress.stalled(start, 200, 0));
+        assert!(!progress.stalled(at(1), 350, 3));
+        assert!(progress.stalled(at(2), 500, 6));
+        // The recovery frame may itself be lost even after NACKs stop.
+        assert!(progress.stalled(at(3), 650, 6));
+        progress.frame(true, at(3), 270_000);
+        assert!(!progress.stalled(at(4), 800, 8));
+        assert!(!progress.stalled(at(5), 950, 8));
+        assert!(!progress.stalled(at(6), 1100, 10));
+    }
+
+    #[test]
+    fn silence_reset_or_stale_samples_break_a_run_of_losses() {
+        let mut progress = PictureProgress::default();
+        let start = Instant::now();
+        let mut sample =
+            |s, packets, nacks| progress.stalled(start + Duration::from_secs(s), packets, nacks);
+        assert!(!sample(0, 10, 0));
+        assert!(!sample(1, 20, 1));
+        assert!(!sample(2, 20, 5));
+        assert!(!sample(3, 30, 7));
+        assert!(!sample(7, 70, 11));
+        assert!(!sample(8, 80, 12));
+        assert!(!sample(9, 5, 0));
+        assert!(!sample(10, 15, 1));
+        assert!(!sample(11, 30, 1));
+        assert!(!sample(12, 40, 2));
+        assert!(sample(13, 50, 3));
+        assert!(!sample(14, 50, 4));
+        assert!(!sample(15, 60, 4));
+    }
+
     /// The sound's time goes on after a sender starts again from 0, never back; forward it stays as the sender's.
     #[test]
     fn audio_time_never_goes_back() {
@@ -3485,6 +4421,7 @@ mod tests {
     #[test]
     fn learned_candidates_are_never_offered_and_relay_only_offers_the_relay() {
         let sdp = "v=0\r\n\
+            t=0 0\r\n\
             a=ice-ufrag:abcd\r\n\
             a=candidate:1 1 udp 2130706431 10.0.0.2 5000 typ host\r\n\
             a=candidate:2 1 udp 1694498815 203.0.113.7 6000 typ srflx raddr 10.0.0.2 rport 5000\r\n\
@@ -3494,11 +4431,17 @@ mod tests {
         let all = offered(sdp, false);
         assert_eq!(all.matches("a=candidate:").count(), 3, "{all}");
         assert!(!all.contains("typ prflx"));
+        assert!(all.contains(crate::direct::CAPABILITY));
         let relay = offered(sdp, true);
+        assert!(!relay.contains(crate::direct::CAPABILITY));
         assert_eq!(relay.matches("a=candidate:").count(), 1, "{relay}");
         assert!(relay.contains("198.51.100.9 47248 typ relay"));
-        // Nothing else changes, line endings included.
-        assert!(relay.starts_with("v=0\r\na=ice-ufrag:abcd\r\n"));
+        // The capability is session scoped and candidate line endings are preserved.
+        assert_eq!(super::relay_generation(&relay).as_deref(), Some("abcd"));
+        assert!(
+            relay
+                .starts_with("v=0\r\nt=0 0\r\na=x-queqiao-relay-trickle:1\r\na=ice-ufrag:abcd\r\n")
+        );
         assert!(relay.ends_with("typ relay raddr 10.0.0.2 rport 5000\r\na=end-of-candidates\r\n"));
         let plain = "v=0\r\na=candidate:1 1 udp 2130706431 10.0.0.2 5000 typ host\r\n";
         assert_eq!(offered(plain, false), plain);
@@ -3613,5 +4556,26 @@ mod tests {
             ]
         );
         assert!(super::relayed_candidates("v=0\r\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod video_backlog_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_video_queue_stops_growing_and_reports_drops() {
+        let queue = VideoBacklog::default();
+        queue.limit.store(2, Ordering::Relaxed);
+        assert!(queue.admit());
+        assert!(queue.admit());
+        for _ in 0..100 {
+            assert!(!queue.admit());
+        }
+        assert_eq!(queue.waiting.load(Ordering::Relaxed), 2);
+        assert_eq!(queue.dropped.swap(0, Ordering::AcqRel), 100);
+        queue.waiting.fetch_sub(1, Ordering::Relaxed);
+        assert!(queue.admit());
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
     }
 }

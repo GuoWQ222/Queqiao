@@ -108,6 +108,7 @@ pub enum PanelItem {
         icon: PanelIcon,
         label: String,
         items: Vec<PanelItem>,
+        network: Option<Box<crate::RelayMenu>>,
     },
 }
 
@@ -141,6 +142,7 @@ impl PanelItem {
             icon,
             label: label.to_string(),
             items,
+            network: None,
         }
     }
 
@@ -199,6 +201,15 @@ impl PanelItem {
         match self {
             PanelItem::Action { id, .. } | PanelItem::Slider { id, .. } => Some(*id),
             _ => None,
+        }
+    }
+
+    /// Whether this item or a nested group offers the command right now.
+    pub fn contains_enabled_action(&self, command: u16) -> bool {
+        match self {
+            Self::Action { id, enabled, .. } => *enabled && *id == command,
+            Self::Group { items, .. } => items.iter().any(|i| i.contains_enabled_action(command)),
+            _ => false,
         }
     }
 

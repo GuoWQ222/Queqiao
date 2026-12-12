@@ -18,7 +18,7 @@ use super::presence::{Action, Shown};
 use super::theme::{self, Icon};
 use crate::model::{AccountState, MainDevice, Page};
 use crate::settings::{Control, Signal, Tab};
-use crate::tray::{MENU_FIXED_CODE, MENU_HELP};
+use crate::tray::MENU_HELP;
 
 // Layout, as Windows' (96-DPI units are egui's points). WIDTH x HEIGHT is the window's first size and its smallest:
 // dragged larger, the page's width (`content`) and the height (`height`) follow it.
@@ -93,7 +93,7 @@ pub(super) struct MainView {
     code: String,
     selected: Option<String>,
     /// More...'s menu is open (for the chosen device).
-    more_open: bool,
+    more_open: Option<String>,
     pictures: Option<Pictures>,
     /// The Devices page's painting and its size in pixels.
     painting: Option<(egui::TextureHandle, [usize; 2])>,
@@ -117,7 +117,7 @@ impl MainView {
             help_id: String::new(),
             code: String::new(),
             selected: None,
-            more_open: false,
+            more_open: None,
             pictures: None,
             painting: None,
             open,
@@ -348,7 +348,7 @@ impl MainView {
         });
         if let Some(id) = clicked {
             self.selected = Some(id);
-            self.more_open = false;
+            self.more_open = None;
             self.set_page(Page::Devices);
         }
         // Help, Transfers, Settings.
@@ -410,7 +410,7 @@ impl MainView {
                 },
             );
             if response.clicked() {
-                self.more_open = false;
+                self.more_open = None;
                 self.set_page(page);
             }
         }
@@ -827,7 +827,7 @@ impl MainView {
         }
     }
 
-    /// The tools under the painting, a card each: Send files, Command line, Wake up, More (each where it can be used
+    /// The tools under the painting, a card each: Send files, Command line, Viewing mode, More (each where it can be used
     /// now).
     fn actions(&mut self, ui: &mut egui::Ui, page: Rect, device: &MainDevice, below: f32) {
         let row = Rect::from_min_size(
@@ -839,7 +839,7 @@ impl MainView {
         let cells = [
             (Icon::Files, tr("Send files"), other && device.online),
             (Icon::Terminal, tr("Command line"), other && device.online),
-            (Icon::Wake, tr("Wake up"), other && !device.online),
+            (Icon::Watch, tr("Viewing mode"), other && device.online),
             (Icon::More, tr("More"), other),
         ];
         let gaps = TOOL_GAP * (cells.len() - 1) as f32;
@@ -899,39 +899,12 @@ impl MainView {
                 match glyph {
                     Icon::Files => self.send(Action::Files(device.id.clone())),
                     Icon::Terminal => self.send(Action::Terminal(device.id.clone())),
-                    Icon::Wake => self.send(Action::Wake(device.id.clone())),
-                    _ => self.more_open = !self.more_open,
+                    Icon::Watch => self.send(Action::Watch(device.id.clone())),
+                    _ => self.more_open = Some(device.id.clone()),
                 }
             }
         }
-        // More...'s menu, under its cell.
-        if self.more_open && other {
-            let anchor = Pos2::new(row.right() - width, row.bottom() + 4.0);
-            let area = egui::Area::new(ui.id().with("more"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(anchor)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
-                        .fill(theme::WHITE)
-                        .stroke(Stroke::new(1.0_f32, theme::DIVIDER))
-                        .corner_radius(8)
-                        .inner_margin(6.0)
-                        .show(ui, |ui| {
-                            theme::light(ui);
-                            if ui.button(tr("Rename...")).clicked() {
-                                self.send(Action::Rename(device.id.clone()));
-                                self.more_open = false;
-                            }
-                            if ui.button(tr("Remove from this account...")).clicked() {
-                                self.send(Action::Remove(device.id.clone()));
-                                self.more_open = false;
-                            }
-                        });
-                });
-            if area.response.clicked_elsewhere() {
-                self.more_open = false;
-            }
-        }
+
     }
 
     fn help(&mut self, ui: &mut egui::Ui, page: Rect, shown: &Shown) {
@@ -939,7 +912,12 @@ impl MainView {
             Rect::from_min_size(page.min + Vec2::new(x, y), Vec2::new(w, h))
         };
         let painter = ui.painter().clone();
-        self.heading(&painter, page, Page::Help.title(), Page::Help.subtitle());
+        self.heading(
+            &painter,
+            page,
+            Page::Help.title(),
+            Page::Help.subtitle(&shown.settings),
+        );
         theme::text_in(
             &painter,
             at(LEFT, 98.0, content(), 24.0),
@@ -956,6 +934,7 @@ impl MainView {
             Stroke::new(1.0_f32, theme::DIVIDER),
             StrokeKind::Inside,
         );
+        let half = content() * 0.5;
         match &shown.help {
             Some((help_id, code)) => {
                 theme::text_in(
@@ -970,13 +949,13 @@ impl MainView {
                     &painter,
                     at(LEFT + 20.0, 156.0, 280.0, 44.0),
                     Align2::LEFT_CENTER,
-                    &queqiao_core::invitation::spaced_id(help_id),
+                    help_id,
                     theme::bold(30.0),
                     theme::TEXT,
                 );
                 theme::text_in(
                     &painter,
-                    at(LEFT + 320.0, 138.0, 260.0, 18.0),
+                    at(LEFT + half + 6.0, 138.0, 260.0, 18.0),
                     Align2::LEFT_CENTER,
                     tr("Code"),
                     theme::regular(12.0),
@@ -984,7 +963,7 @@ impl MainView {
                 );
                 theme::text_in(
                     &painter,
-                    at(LEFT + 320.0, 156.0, 280.0, 44.0),
+                    at(LEFT + half + 6.0, 156.0, 280.0, 44.0),
                     Align2::LEFT_CENTER,
                     &queqiao_core::invitation::halved_code(code),
                     theme::bold(30.0),
@@ -996,10 +975,11 @@ impl MainView {
                     (tr("New help ID"), Action::NewHelpId),
                     (tr("Stop"), Action::HelpClose),
                 ];
+                let step = (content() - 28.0) / 4.0;
                 for (index, (label, action)) in buttons.into_iter().enumerate() {
                     if theme::button(
                         ui,
-                        at(LEFT + 20.0 + index as f32 * 146.0, 212.0, 134.0, 34.0),
+                        at(LEFT + 20.0 + index as f32 * step, 208.0, step - 12.0, 34.0),
                         label,
                         true,
                     ) {
@@ -1009,7 +989,7 @@ impl MainView {
             }
             None => {
                 let text = tr(
-                    "Someone of another account can control this PC with its help ID and code, after you allow it each time. Command lines, files, restarting and the sign-in screen stay closed to them.",
+                    "Copy the invitation and send it to someone you trust. The code changes after use. Select Stop to close the invitation.",
                 );
                 let galley = painter.layout(
                     text.to_string(),
@@ -1018,30 +998,17 @@ impl MainView {
                     content() - 40.0,
                 );
                 painter.galley(
-                    page.min + Vec2::new(LEFT + 20.0, 140.0),
+                    page.min + Vec2::new(LEFT + 20.0, 148.0),
                     galley,
                     theme::SECONDARY,
                 );
                 if theme::button(
                     ui,
-                    at(LEFT + 20.0, 212.0, 200.0, 34.0),
-                    tr("Let someone help me..."),
+                    at(LEFT + 20.0, 208.0, content() - 40.0, 34.0),
+                    tr("Create invitation"),
                     true,
                 ) {
                     self.send(Action::Choose(MENU_HELP));
-                }
-                let fixed = if shown.settings.fixed_code {
-                    tr("Remove the fixed help code")
-                } else {
-                    tr("Fixed help code...")
-                };
-                if theme::button(
-                    ui,
-                    at(LEFT + content() - 200.0, 212.0, 180.0, 34.0),
-                    fixed,
-                    true,
-                ) {
-                    self.send(Action::Choose(MENU_FIXED_CODE));
                 }
             }
         }
@@ -1053,9 +1020,17 @@ impl MainView {
             theme::bold(16.0),
             theme::TEXT,
         );
+        let card = at(LEFT, 320.0, content(), 120.0);
+        painter.rect_filled(card, CornerRadius::same(12), theme::CARD);
+        painter.rect_stroke(
+            card,
+            CornerRadius::same(12),
+            Stroke::new(1.0, theme::DIVIDER),
+            StrokeKind::Inside,
+        );
         theme::text_in(
             &painter,
-            at(LEFT, 334.0, 220.0, 18.0),
+            at(LEFT + 20.0, 332.0, 200.0, 18.0),
             Align2::LEFT_CENTER,
             tr("Help ID"),
             theme::regular(12.0),
@@ -1063,41 +1038,49 @@ impl MainView {
         );
         theme::text_in(
             &painter,
-            at(LEFT + 236.0, 334.0, 220.0, 18.0),
+            at(LEFT + half - 66.0, 332.0, 200.0, 18.0),
             Align2::LEFT_CENTER,
             tr("Code"),
             theme::regular(12.0),
             theme::SECONDARY,
         );
+        let fields = super::lists::help_fields(ui, &mut self.help_id, &mut self.code);
         let id_response = ui.put(
-            at(LEFT, 356.0, 220.0, 30.0),
+            at(LEFT + 20.0, 356.0, half - 98.0, 32.0),
             egui::TextEdit::singleline(&mut self.help_id)
+                .id(fields[0])
                 .font(theme::regular(14.0))
                 .margin(Vec2::new(8.0, 6.0)),
         );
         let code_response = ui.put(
-            at(LEFT + 236.0, 356.0, 220.0, 30.0),
+            at(LEFT + half - 66.0, 356.0, half - 97.0, 32.0),
             egui::TextEdit::singleline(&mut self.code)
+                .id(fields[1])
                 .font(theme::regular(14.0))
                 .margin(Vec2::new(8.0, 6.0)),
         );
         // A link opened (macOS) fills both.
         if let Some((help_id, code)) = self.shown.lock().ok().and_then(|mut s| s.fill_help.take()) {
             self.help_id = help_id;
-            self.code = code;
+            self.code = queqiao_core::invitation::halved_code(&code);
         }
-        // An invitation pasted into either field fills both.
-        for typed in [self.help_id.clone(), self.code.clone()] {
-            if let Some((help_id, code)) = queqiao_core::invitation::parse(&typed) {
-                self.help_id = help_id;
-                self.code = code;
-            }
+        // Also accept a link entered as text without a paste event.
+        let changed = if id_response.changed() {
+            Some(&self.help_id)
+        } else if code_response.changed() {
+            Some(&self.code)
+        } else {
+            None
+        };
+        if let Some((id, code)) = changed.and_then(|text| queqiao_core::invitation::parse(text)) {
+            self.help_id = id;
+            self.code = queqiao_core::invitation::halved_code(&code);
         }
         let enter = (id_response.lost_focus() || code_response.lost_focus())
             && ui.input(|input| input.key_pressed(egui::Key::Enter));
         if (theme::button(
             ui,
-            at(LEFT + 472.0, 354.0, 128.0, 34.0),
+            at(LEFT + content() - 151.0, 355.0, 131.0, 34.0),
             tr("Connect"),
             true,
         ) || enter)
@@ -1109,15 +1092,15 @@ impl MainView {
             });
         }
         let hint = tr(
-            "Pasting an invitation into either field fills in both. The person there is asked before you see their screen.",
+            "Paste their invitation into either field. Check the ID and code, then select Connect.",
         );
         let galley = painter.layout(
             hint.to_string(),
             theme::regular(12.0),
             theme::SECONDARY,
-            content(),
+            content() - 40.0,
         );
-        painter.galley(page.min + Vec2::new(LEFT, 396.0), galley, theme::SECONDARY);
+        painter.galley(page.min + Vec2::new(LEFT + 20.0, 400.0), galley, theme::SECONDARY);
     }
 
     fn transfers(&mut self, ui: &mut egui::Ui, page: Rect, shown: &Shown) {
@@ -1129,7 +1112,7 @@ impl MainView {
             &painter,
             page,
             Page::Transfers.title(),
-            Page::Transfers.subtitle(),
+            Page::Transfers.subtitle(&shown.settings),
         );
         if shown.transfers.is_empty() {
             let text = tr(
@@ -1472,7 +1455,7 @@ impl MainView {
                     Signal::Allowed => theme::SIGNAL_GREEN,
                     Signal::Missing => theme::SIGNAL_RED,
                     Signal::Optional => theme::SIGNAL_AMBER,
-                    Signal::Unknown => theme::SIGNAL_GREY,
+                    Signal::Unknown | Signal::ManualCheck => theme::SIGNAL_GREY,
                 };
                 let word = signal.word();
                 let galley = theme::fitted(&painter, word, theme::regular(13.0), ink, 200.0);
@@ -1666,6 +1649,33 @@ impl View for MainView {
                     Page::Settings => self.settings(ui, page, &shown),
                 }
             });
+        if let Some(id)=self.more_open.clone() {
+            use crate::{device_tools::{self,Tool},mapping::Hit};
+            let Some(device)=shown.devices.iter().find(|d| d.id==id && !d.this_pc) else {self.more_open=None;return true;};
+            let scene=device_tools::scene(&device.name,device.online);
+            let mut hit=None;
+            let modal=egui::Modal::new(egui::Id::new("device tools")).frame(egui::Frame::NONE).show(ctx,|ui|{
+                let (r,_)=ui.allocate_exact_size(egui::vec2(device_tools::WIDTH as f32,device_tools::HEIGHT as f32),egui::Sense::hover());
+                super::mapping::paint(ui.painter(),r.min,&scene);
+                for button in &scene.buttons {
+                    let [x,y,w,h]=button.area;
+                    let rect=Rect::from_min_size(r.min+egui::vec2(x as f32,y as f32),egui::vec2(w as f32,h as f32));
+                    if button.enabled {
+                        let response=ui.interact(rect,ui.id().with(button.hit),egui::Sense::click());
+                        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,&button.name));
+                        if response.has_focus() || response.hovered(){ui.painter().rect_stroke(rect,8,Stroke::new(1.,theme::ACCENT),StrokeKind::Inside);}
+                        if response.clicked(){hit=Some(button.hit);}
+                    }
+                }
+            });
+            if modal.should_close() || hit.is_some(){self.more_open=None;}
+            if let Some(Hit::DeviceTool(tool))=hit {
+                self.send(match tool {
+                    Tool::Mapping=>Action::PortMapping(id),Tool::Rename=>Action::Rename(id),Tool::Remove=>Action::Remove(id),
+                    Tool::Wake=>Action::Wake(id),Tool::Restart=>Action::RestartDevice(id),Tool::ShutDown=>Action::ShutDownDevice(id),
+                });
+            }
+        }
         true
     }
 

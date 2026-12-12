@@ -41,6 +41,9 @@ pub struct IceServers {
     /// STUN servers on one carrier's addresses each (`ServerMessage::IceServers::carrier_stun`): each may see this PC
     /// at another public address (its line on that carrier), offered as a candidate of its own.
     pub carrier_stun: Vec<SocketAddr>,
+    /// Public UDP relay endpoints already advertised for RTT measurement.
+    /// Binding only, after SDP. Never used for gathering or TURN allocations.
+    pub supplementary_stun: Vec<SocketAddr>,
 }
 
 impl IceServers {
@@ -122,6 +125,7 @@ pub(crate) struct TurnClient {
     pub remote: SocketAddr,
     /// The connection to the relay, when over TCP.
     shim: Option<TcpShim>,
+    pub same_node_only: bool,
     /// The relay's name (TurnServer::name).
     pub name: String,
     username: String,
@@ -148,6 +152,11 @@ pub(crate) struct TurnClient {
     refused: HashSet<SocketAddr>,
     /// Over TCP: whether the notes last said the data goes to the relay over UDP (TcpShim::sending_udp).
     sending_udp: bool,
+    receiving_udp: bool,
+    tcp_paths: (
+        queqiao_core::relay_path::TcpPath,
+        queqiao_core::relay_path::TcpPath,
+    ),
 }
 
 impl TurnClient {
@@ -157,6 +166,7 @@ impl TurnClient {
             server: server.address,
             remote: server.address,
             shim: None,
+            same_node_only: server.tcp,
             name: server.name.clone(),
             username: server.username.clone(),
             password: server.password.clone(),
@@ -176,44 +186,65 @@ impl TurnClient {
             heard_from: Vec::new(),
             refused: HashSet::new(),
             sending_udp: false,
+            receiving_udp: false,
+            tcp_paths: Default::default(),
         };
         client.request(Request::Allocate, now);
         client
     }
 
-    /// As `new`, over TCP when the relay wants it: through a shim for the network thread's socket bound at `owner`
-    /// (over UDP when the shim cannot be made, which a note says).
-    pub fn start(server: &TurnServer, owner: SocketAddr, now: Instant) -> TurnClient {
-        if !server.tcp {
-            return TurnClient::new(server, now);
+    /// Start both transports on the same node. The ordering is the node's legacy preference
+    /// until the allocations negotiate their capabilities.
+    pub fn race(server: &TurnServer, owner: SocketAddr, now: Instant) -> Vec<TurnClient> {
+        let mut udp = Self::new(server, now);
+        if queqiao_core::forced("tcp").as_deref() == Some("off") {
+            return vec![udp];
         }
-        match TcpShim::start(server.address, owner) {
-            Ok(shim) => {
-                let mut client = TurnClient::new(
-                    &TurnServer {
-                        address: shim.local,
-                        ..server.clone()
-                    },
-                    now,
-                );
-                client.remote = server.address;
-                client.shim = Some(shim);
-                client
-            }
+        let shim = match TcpShim::start(server.address, owner) {
+            Ok(shim) => shim,
             Err(error) => {
-                let mut client = TurnClient::new(server, now);
-                client.notes.push(format!(
+                udp.notes.push(format!(
                     "TURN over TCP to {}: {error}; over UDP",
                     server.address
                 ));
-                client
+                return vec![udp];
             }
+        };
+        let mut tcp = Self::new(server, now);
+        tcp.server = shim.local;
+        tcp.shim = Some(shim);
+        if server.tcp {
+            vec![tcp, udp]
+        } else {
+            vec![udp, tcp]
         }
     }
 
     /// Whether it reaches the relay over TCP.
     pub fn over_tcp(&self) -> bool {
         self.shim.is_some()
+    }
+
+    pub fn media_trouble(&self, upload: bool) {
+        if let Some(shim) = &self.shim {
+            shim.media_trouble(upload);
+        }
+    }
+
+    pub fn adaptive(&self) -> bool {
+        self.shim.as_ref().is_some_and(TcpShim::adaptive)
+    }
+
+    pub fn media_transport(&self) -> &'static str {
+        if !self.over_tcp() {
+            return "UDP";
+        }
+        match (self.sending_udp, self.receiving_udp) {
+            (true, true) => "UDP",
+            (true, false) => "↑UDP ↓TCP",
+            (false, true) => "↑TCP ↓UDP",
+            (false, false) => "TCP",
+        }
     }
 
     pub fn take_outbox(&mut self) -> Vec<Vec<u8>> {
@@ -312,6 +343,19 @@ impl TurnClient {
             (request, Class::Error) => self.on_error(request, &message, now),
             (Request::Allocate, Class::Success) => {
                 self.relayed = message.address(attr::XOR_RELAYED_ADDRESS);
+                if let Some(shim) = &self.shim
+                    && self.relayed.is_some()
+                    && self.key.is_some()
+                    && message.get(attr::PATH_PROBE) == Some(&[][..])
+                    && let Some(token) = message.get(attr::UP_TOKEN).and_then(|v| v.try_into().ok())
+                {
+                    if message.get(attr::PATH_STREAM) == Some(&[][..])
+                        && let Some(key) = self.key
+                    {
+                        shim.enable_streams(key);
+                    }
+                    shim.enable_directions(token);
+                }
                 // Over TCP the relay saw the TCP connection's address, no use for UDP.
                 if self.shim.is_none() {
                     self.mapped = message.address(attr::XOR_MAPPED_ADDRESS);
@@ -343,24 +387,44 @@ impl TurnClient {
 
     /// Retransmissions, the allocation refresh and channel renewals that are due.
     pub fn poll(&mut self, now: Instant) {
+        if let Some(paths) = self.shim.as_ref().map(TcpShim::tcp_paths)
+            && self.tcp_paths != paths
+        {
+            self.tcp_paths = paths;
+            self.notes.push(format!(
+                "TURN: TCP stream selection: upload {:?}, download {:?}",
+                paths.0, paths.1
+            ));
+        }
         if let Some(sending_udp) = self.shim.as_ref().map(TcpShim::sending_udp)
             && sending_udp != self.sending_udp
         {
             self.sending_udp = sending_udp;
             self.notes.push(
                 if sending_udp {
-                    "TURN: data to the relay goes over UDP now (what comes from it over TCP)"
+                    "TURN: data to the relay goes over UDP now"
                 } else {
-                    "TURN: data to the relay goes over TCP again (no answer over UDP)"
+                    "TURN: data to the relay goes over TCP again"
                 }
                 .into(),
             );
         }
+        if let Some(down) = self.shim.as_ref().map(TcpShim::receiving_udp)
+            && self.receiving_udp != down
+        {
+            self.receiving_udp = down;
+            self.notes.push(format!(
+                "TURN: data from the relay goes over {} now",
+                if down { "UDP" } else { "TCP" }
+            ));
+        }
         if self.failure.is_none()
-            && self.relayed.is_none()
             && let Some(why) = self.shim.as_ref().and_then(TcpShim::failure)
         {
             self.failure = Some(why);
+        }
+        if self.failure.is_some() {
+            return;
         }
         let due: Vec<[u8; 12]> = self
             .pending
@@ -412,6 +476,9 @@ impl TurnClient {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
+        if self.failure.is_some() {
+            return None;
+        }
         let pending = self.pending.values().map(Pending::due);
         let channels = self.channels.values().map(|channel| channel.renew_at);
         pending.chain(channels).chain(self.refresh_at).min()
@@ -443,6 +510,13 @@ impl TurnClient {
                     .with(attr::CHANNEL_NUMBER, [high, low, 0, 0])
                     .with_address(attr::XOR_PEER_ADDRESS, peer)
             }
+        };
+        let message = if request == Request::Allocate && self.over_tcp() {
+            message
+                .with(attr::PATH_PROBE, [])
+                .with(attr::PATH_STREAM, [])
+        } else {
+            message
         };
         let bytes = match self.key {
             Some(key) => message
