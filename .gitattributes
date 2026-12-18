@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+update/*.json -text
+update/*.sig -text
+*.txt -text
