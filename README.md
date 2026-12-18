@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.3.5**
+**What's new in 0.4.0**
 
-Add up to three temporary displays when controlling a supported Mac or Linux computer. On a Mac, drag a display tab into its own window to view desktops side by side. On phones and tablets, choose a photo, animation or video for the privacy screen. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.3.5)
+On phones and tablets, long-press to drag, tap with two fingers to right-click, and create custom keyboard shortcuts. Smart Mouse gives you finer control over camera movement in games. Queqiao now remembers Super Screen and scaling settings for each display. Direct connections and recovery on unstable networks have also improved. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.0)
 
 ## Contents
 
