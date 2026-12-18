@@ -1,50 +1,184 @@
-<p align="center"><img src="docs/images/logo.png" width="92" alt="鹊桥"></p>
+<p align="center">
+  <img src="docs/images/logo.png" alt="" width="120">
+</p>
+
 <h1 align="center">鹊桥</h1>
-<p align="center"><b>简体中文</b> &nbsp; · &nbsp; <a href="README.md">English</a></p>
-<p align="center"><strong>用电脑、手机或平板，远程控制自己的电脑。</strong></p>
-<p align="center"><a href="https://github.com/GuoWQ222/Queqiao/releases/latest">下载最新版</a> &nbsp; · &nbsp; <a href="update/README.md">验证下载</a> &nbsp; · &nbsp; <a href="https://github.com/GuoWQ222/Queqiao/issues/new/choose">提交反馈</a> &nbsp; · &nbsp; <a href="community/README.md">社区键位</a></p>
 
-## 下载鹊桥 0.4.0
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-| 平台 | 下载 | 系统要求 |
-| --- | --- | --- |
-| **Windows** | [EXE · 48.3 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/queqiao-setup-0.4.0.exe) | Windows 10 1809+ / 11 · x64 |
-| **macOS** | [PKG · 42.4 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/Queqiao-0.4.0.pkg) | macOS 11+ · Apple Silicon / Intel |
-| **Linux · DEB** | [DEB · 24.9 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/queqiao_0.4.0_amd64.deb) | Ubuntu 20.04+ / Debian 11+ · amd64 |
-| **Linux · RPM** | [RPM · 34.3 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/queqiao-0.4.0-1.x86_64.rpm) | x86_64 · glibc ≥ 2.35 · libwlroots.so.10 |
-| **Android** | [APK · 79.8 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/queqiao-0.4.0.apk) | Android 8+ · arm64-v8a / armeabi-v7a / x86_64 |
-| **iPhone / iPad** | [IPA · 30.0 MiB](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/Queqiao-0.4.0.ipa) | iOS / iPadOS 15+ |
+<p align="center">
+  <b>用电脑或手机，远程控制自己的电脑。</b><br>
+  登录后即可查看自己的设备，选择一台发起连接。设备优先直连，也支持中转服务器中转。
+</p>
 
-[清华云盘备用下载](https://cloud.tsinghua.edu.cn/d/08a0afc06f5b4a21a71a/) · [iPhone 和 iPad 安装教程](https://github.com/GuoWQ222/Queqiao/releases/download/v0.4.0/Queqiao-iPhone-Installation-Guide.pdf) · [历史版本](releases/README.md) · [SHA-256](releases/v0.4.0/SHA256SUMS.txt)
+<p align="center">
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20HarmonyOS-3D5FAE" alt="支持 Windows、Linux、macOS、Android、iOS 和 HarmonyOS">
+  <img src="https://img.shields.io/badge/%E5%BC%80%E5%8F%91%E8%AF%AD%E8%A8%80-Rust-E3B45A?logo=rust&logoColor=white" alt="使用 Rust 开发">
+  <img src="https://img.shields.io/badge/%E7%95%8C%E9%9D%A2%E8%AF%AD%E8%A8%80-%E8%8B%B1%E8%AF%AD%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2FBF71" alt="支持英文和简体中文">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-%E4%BF%9D%E7%95%99%E6%89%80%E6%9C%89%E6%9D%83%E5%88%A9-141A3B" alt="保留所有权利">
+</p>
 
-请从上表或 [Releases](https://github.com/GuoWQ222/Queqiao/releases/latest) 选择安装包。GitHub 自动生成的 **Source code** 压缩包只包含公开工具、文档和配套文件。完整客户端和服务端在独立仓库开发。
+<p align="center">
+  <img src="docs/images/main-window-zh-CN.png" alt="鹊桥主窗口，左侧列出账号下的设备，右侧显示台式机正由家用电脑控制" width="760">
+</p>
 
-- **首次使用**　在需要被远控的电脑上安装鹊桥并登录。再在另一台电脑、手机或平板登录同一账号，选中在线设备，点击「连接」。手机和平板用作主控端。
-- **升级**　Windows、macOS、Linux 和 Android 可在应用内检查更新。多屏使用时建议两端都升级到 0.4.0。
-- **安装提示**　Windows 程序和 Mac 应用使用项目自签名证书。PKG 外层未签名且未经 Apple 公证。IPA 需自行签名安装。安装前可用[离线工具](update/README.md)核对下载文件。
+<p align="center"><i>“鹊桥”一名取自七夕传说。喜鹊在银河上架起桥，让牛郎和织女得以相会。</i></p>
 
-## 0.4.0 使用提示
+---
 
-| 想做什么 | 操作 |
-| --- | --- |
-| 手机上拖动文件 | 单指长按约 300 毫秒后拖动。双指轻点可点击右键，双指滑动可滚动，捏合可缩放。 |
-| 调整鼠标或转向 | 手机智能鼠标可选自动、随光标、始终转向或桌面。多台电脑和不同键位方案可分别设置。 |
-| 独立控制多个显示器 | 将屏幕标签拖到单独窗口。每个窗口只切换对应屏幕的超级屏幕，重连时按屏恢复开关和缩放。 |
-| 快速发送组合键 | 打开「键盘 → 快捷键」，添加常用组合键。也可以试试[演示翻页和文档阅读键位](community/README.md)。 |
-| 再次邀请远程帮助 | 可设置、更换或关闭固定验证码。每次仍需要主动发起邀请，切勿在公开 Issue 中贴出验证码。 |
+**0.3.5 更新**
 
-本版还改进了弱网恢复、P2P 直连和 AMD 显卡编码，修复了多屏切换、竖屏采集和断开后桌面恢复等问题。[查看发布说明](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.0)
+在支持的 Mac 和 Linux 电脑上，远控时最多可临时增加三块屏幕。Mac 主控可以把屏幕标签拖出窗口，并排查看多个桌面。手机和平板也能用图片、动图或视频自定义隐私屏。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.3.5)
 
-![鹊桥设备列表与连接窗口](docs/images/main-window-zh-CN.png)
+## 目录
 
-## 反馈与社区
+- [主要功能](#主要功能)
+- [快速上手](#快速上手)
+- [兼容性](#兼容性)
+- [问题与反馈](#问题与反馈)
+- [许可](#许可)
 
-[报告问题](https://github.com/GuoWQ222/Queqiao/issues/new?template=bug.yml) · [提出建议](https://github.com/GuoWQ222/Queqiao/issues/new?template=idea.yml) · [分享原创键位](https://github.com/GuoWQ222/Queqiao/issues/new?template=layout.yml) · [浏览已有讨论](https://github.com/GuoWQ222/Queqiao/issues)
+---
 
-反馈时请注明两端系统、鹊桥版本和复现步骤。请遮住账号、设备标识、验证码、IP 地址和私人画面。想试用新版本，可查看 [QQ 内测群](docs/images/qq-beta-group.png)或[小红书内测群](docs/images/xiaohongshu-beta-group.jpg)。
+## 主要功能
 
-## 许可与配套源码
+### 延迟
 
-[许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [Windows 隐私视频组件源码包](https://cloud.tsinghua.edu.cn/d/08a0afc06f5b4a21a71a/files/?dl=1&p=/Queqiao-privacy-video-source.zip) · [构建说明](third_party/privacy-video/FFmpeg-SOURCE.txt)
+<img src="docs/images/relay-server-locations-zh-CN.png" width="900" alt="8 台中转服务器分布在 6 座城市。北京、上海、广州、成都及香港一号的峰值带宽均为 200 Mbps。香港二号和洛杉矶的两台服务器均使用中国优化线路，每台带宽为 200 Mbps。">
 
-© 2026 GuoWQ222。保留所有权利。第三方组件按各自的许可使用。
+<img src="docs/images/latency-zh-CN.png" width="900" alt="P2P 直连时，同一局域网内通过 Wi-Fi 连接为 7 ms，不同区域的局域网之间通过 Wi-Fi 连接为 10 ms，4G/5G 手机热点与电脑 Wi-Fi 之间为 35 ms。从北京局域网到香港 2 号中转服务器为 38 ms，到洛杉矶中转服务器为 160 ms。">
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🔗 跨网络连接</h4>
+      通过 NAT 穿透建立点对点连接，支持 IPv4 和 IPv6。无法直连时，通过服务器中转。端口映射可经由会话访问另一台电脑上的端口（如 SSH、网页）。
+    </td>
+    <td width="33%" valign="top">
+      <h4>🎞️ 高清低延迟画面</h4>
+      可用 NVIDIA、Intel 和 AMD 显卡进行硬件编码。支持 H.264、H.265（含 4:4:4 色度采样和 10 位色深）、AV1 及自适应码率。没有可用的硬件编码器时，可使用软件编码。会话中可调整被控电脑的分辨率，结束后自动恢复。“超级屏幕”可在被控电脑上建立你所选大小的虚拟屏幕，画面按此分辨率清晰绘制（Windows；Linux 的 GNOME；macOS）。
+    </td>
+    <td width="33%" valign="top">
+      <h4>🌐 中转服务器</h4>
+      共 7 台中转服务器。北京、上海、广州、成都各 1 台，国内连接延迟约 5–20 ms。<br>
+      香港有 1 台，与国内的连接延迟约 10–45 ms。<br>
+      美国洛杉矶有 2 台，国内与海外之间的连接延迟约 150 ms。
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>📁 文件与剪贴板</h4>
+      在双栏文件传输窗口中拖放文件，可新建文件夹、重命名、删除和查看文件夹大小，也可以通过剪贴板双向传送文字、图片和文件。
+    </td>
+    <td valign="top">
+      <h4>🤝 远程协助</h4>
+      使用对方提供的帮助 ID 和验证码，即可跨账号发起协助。对方可以看到谁在协助，也可以随时结束会话。
+    </td>
+    <td valign="top">
+      <h4>🔒 连接安全</h4>
+      设备用各自的密钥为连接信令签名，并校验预先指定的服务器证书。被控端可以要求连接前征得同意，也可以启用隐私屏。保存的登录信息会加密存储。
+    </td>
+  </tr>
+</table>
+
+---
+
+## 快速上手
+
+<table>
+  <tr>
+    <td width="300" valign="top"><img src="docs/images/login-zh-CN.png" alt="鹊桥登录窗口" width="280"></td>
+    <td valign="top">
+
+1. **注册或登录。** 打开 Queqiao。第一次使用？选择「还没有账号？注册一个」，设置用户名并输入两次密码。已有账号则直接用用户名和密码登录。
+2. **添加电脑。** 在每台电脑上安装 Queqiao，用同一账号登录。它们会出现在「我的设备」中。
+3. **发起连接。** 选择目标设备，点击「连接」。如果你的另一台设备正在控制它，系统会询问是否接管，确认后才会结束原会话。
+4. **使用工具栏。** 从顶部会话栏打开「控制中心」调整画面、声音、显示器和输入设置，或使用远程工具。也可以打开「文件传输」、切换全屏，或点击「结束」断开连接。
+5. **帮助别人。** 请对方选择「让别人帮助我……」，把帮助 ID 和验证码告诉你。在你的设备上选择「帮助别人」，输入对方提供的信息。
+
+</td>
+  </tr>
+</table>
+
+在手机上同样是选择设备后点「连接」。轻点或拖动屏幕即可移动指针，也可以切换到鼠标模式。点击悬浮球可调出键盘、快捷键和工具。
+
+---
+
+## 兼容性
+
+### 平台
+
+| 平台 | 版本 | 作为主控端 | 作为被控端 |
+|---|---|:---:|:---:|
+| **Windows** | Windows 10（1809 或更高版本）、Windows 11，x64 | ✅ | ✅ 安装服务后也可访问登录界面 |
+| **Linux** | glibc 2.31 或更高版本（Ubuntu 20.04+、Debian 11+、Fedora 32+），x86_64 | ✅ | ✅ 支持 X11 和 Wayland（Wayland 需要 PipeWire 0.3，即 Ubuntu 22.04+），安装服务后也可访问登录界面 |
+| **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | ✅ | ✅ 也可访问锁屏界面 |
+| **Android** | Android 8.0 或更高版本 | ✅ | ❌ 不支持 |
+| **iOS / iPadOS** | iOS 15 或更高版本 | ✅ | ❌ 不支持 |
+| **HarmonyOS NEXT** | HarmonyOS 5（API 12）或更高版本 | ✅ | ❌ 不支持 |
+
+Mac 安装包尚未经过 Apple 公证。如果 macOS 提示无法验证开发者，请在「系统设置 › 隐私与安全性」中点击「仍要打开」。
+作为被控端时，鹊桥需要几项 macOS 权限（屏幕录制、辅助功能等）：「设置 › 系统权限」列出了这些权限，点击「全部允许...」会在系统设置中逐项打开尚未允许的权限。
+
+### Linux 桌面环境（Beta）
+
+| 会话类型 | 画面采集与输入 |
+|---|---|
+| X11（任意桌面） | ✅ 通过 MIT-SHM 采集画面，通过 XTest 处理输入 |
+| Wayland（GNOME） | ✅ 通过 GNOME 自带的远程桌面和屏幕录制采集画面并处理输入，支持每个显示器和超级屏幕，GNOME 不会弹出询问（由 Queqiao 自己的权限设置决定）。桌面门户作为备用方式 |
+| Wayland（wlroots，如 Sway） | ✅ 通过桌面门户采集画面，通过合成器的虚拟指针和键盘处理输入 |
+| Wayland（KDE Plasma） | ⚠️不稳定，未测试 |
+
+在普通控制会话中，点击顶部的「＋」可保留原屏并追加最多三块虚拟屏。将标签拖出主窗口可同时查看多块屏幕，点击新增标签旁的「×」可移除该屏。断开连接或开启超级屏幕会收回本次新增的屏幕。X11 需要空闲的虚拟输出或本机预留的输出。Wayland 需要鹊桥自带的合成器或支持虚拟显示器的 GNOME Mutter。仅通过桌面门户连接、临时远程帮助和登录界面均不提供加屏功能。
+
+### 显卡与编解码器
+
+Queqiao 默认选择两端都支持的视频格式，也可在会话控制中心手动指定。可用格式取决于显卡型号和驱动。
+
+| 平台 | 显卡厂商 | 编码（被控端） | 解码（主控端） |
+|---|---|---|---|
+| **Windows** | NVIDIA | NVENC（H.264、H.265、AV1） | NVDEC（H.264、H.265） |
+| **Windows** | Intel | Quick Sync / oneVPL（H.264、H.265） | oneVPL（H.264、H.265） |
+| **Windows** | AMD | AMF（H.264、H.265） | AMF（H.264、H.265） |
+| **Windows** | 各厂商通用 | Media Foundation（H.264、H.265、AV1） | Media Foundation（H.264、H.265、AV1） |
+| **Linux** | NVIDIA | NVENC（H.264、H.265、AV1） | NVDEC（H.264、H.265、AV1） |
+| **Linux** | Intel、AMD 及其他 | OpenH264（H.264，软件） | OpenH264（H.264，软件） |
+| **macOS** | Apple 芯片和 Intel | VideoToolbox（H.264、H.265） | VideoToolbox（H.264、H.265） |
+
+Windows 上，AV1 解码统一使用 Media Foundation。各桌面平台都可以用 OpenH264 在 CPU 上编解码 H.264。
+
+Android 和 iOS/iPadOS 主控端分别使用系统的 MediaCodec 和 VideoToolbox 解码。
+
+#### 色彩
+
+| 会话编码 | 色度采样与色深 |
+|---|---|
+| H.264 | 4:2:0，8 位 |
+| H.265（NVIDIA NVENC/NVDEC、Intel oneVPL） | 4:2:0 或 4:4:4，均支持 8 位或 10 位 |
+| H.265（AMD AMF） | 4:2:0，8 位或 10 位 |
+| H.265（Windows Media Foundation） | 4:2:0，8 位 |
+| AV1 | 4:2:0，8 位 |
+
+桌面视频采用 BT.709 有限范围。两端都支持时，可在会话控制中心开启 H.265 的 4:4:4，保留彩色小字和细线的边缘细节。
+
+### 网络
+
+在大多数家庭和办公网络中，设备可通过 IPv4 或 IPv6 直连。如果网络条件限制直连（例如使用手机热点时），会话会通过你的服务器中转。连接服务器时，Queqiao 会绕过本机代理和 VPN 网卡。
+
+---
+
+## 问题与反馈
+
+- 如有疑问、遇到故障或有改进建议，欢迎[提交 Issue](https://github.com/GuoWQ222/Queqiao/issues)。报告故障时，请附上操作步骤、实际结果、操作系统和 Queqiao 版本（运行 `queqiao-agent --version` 查看）。
+- 关注[鹊桥 Telegram 频道](https://t.me/Queqiaolink)获取项目动态，或加入 [Telegram 交流群（Queqiao Chat）](https://t.me/+EmCu4csdMnZiYmQ1)提问、分享使用经验。
+- 在 QQ 中搜索群名 **鹊桥交流群** 即可找到 QQ 群。
+
+---
+
+## 许可
+
+© 2026 GuoWQ222。**版权所有，侵权必究。**
+
+你可以下载、安装并运行 Queqiao 供自己使用。未经著作权人事先书面许可，禁止二次分发或商业销售 Queqiao 的全部或部分内容，包括免费分发、提供下载镜像，以及单独或捆绑销售。原版和修改版均适用。详见[许可文件](LICENSE)。
+
+第三方组件各自遵循原有许可证，包括打过补丁的 sctp-proto、从 NVIDIA、Intel 和 AMD 以 MIT 许可证发布的头文件生成的绑定，以及编译进程序的 Rust 依赖。详见[第三方声明](THIRD_PARTY_NOTICES.md)。
