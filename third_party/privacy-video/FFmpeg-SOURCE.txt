@@ -1,0 +1,20 @@
+Queqiao privacy video decoder for Windows
+
+queqiao-video.exe is a separate, read-only video decoder based on FFmpeg
+8.1.4. Copyright the FFmpeg developers. The decoder and its wrapper are
+provided under the GNU Lesser General Public License version 2.1 or later.
+See FFmpeg-LICENSE.txt. This component has no warranty.
+
+The companion source archive Queqiao-privacy-video-source.zip includes
+decode.c, build.sh and the original, unmodified FFmpeg release source.
+Distribute that source archive alongside the Windows installer.
+Upstream source https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+SHA-256 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+
+To rebuild, put the tarball, decode.c and build.sh in an empty directory.
+Run bash build.sh using GNU Make, nasm and the x86_64-w64-mingw32
+cross toolchain on Linux. This build used Ubuntu 22.04, GCC 10.3.0 (posix),
+binutils 2.38 and mingw-w64 headers 8.0.0. The build has no FFmpeg programs,
+encoders, network support or file protocols. It reads one inherited MP4
+stream and writes raw BGRA pixels to stdout. To integrate a rebuild, update
+sha256.txt in third_party/privacy-video before compiling the Windows agent.

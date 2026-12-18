@@ -5,7 +5,7 @@ Queqiao itself is All Rights Reserved (LICENSE). These parts are not Queqiao's a
 ## Windows privacy video decoder
 
 The independent queqiao-video.exe includes FFmpeg 8.1.4, copyright the FFmpeg developers.
-It is distributed under LGPL-2.1-or-later. See FFmpeg-LICENSE.txt and FFmpeg-SOURCE.txt
+It is distributed under LGPL-2.1-or-later. See [FFmpeg-LICENSE.txt](third_party/privacy-video/FFmpeg-LICENSE.txt) and [FFmpeg-SOURCE.txt](third_party/privacy-video/FFmpeg-SOURCE.txt)
 for the license, source distribution and build instructions.
 
 ## Linux virtual desktop packages
@@ -14,17 +14,45 @@ Linux builds with the virtual desktop include xf86-video-dummy 0.4.0 for Xorg vi
 See /usr/share/doc/queqiao/copyright.dummy for the upstream notices and permission terms.
 The source and SDK package checksums are in scripts/build_xorg_dummy_linux.sh.
 
-## In this repository
+## Third-party components used by Queqiao
+
+### crates/queqiao-transport/src/carriers
+
+China operator IPv4 prefixes from [china-operator-ip](https://github.com/gaoyifan/china-operator-ip)
+(chinanet.txt, unicom.txt, cmcc.txt, retrieved 2026-12-12 from https://gaoyifan.github.io/china-operator-ip/).
+Used offline only to rank configured STUN servers. The lists are routing hints, not a guarantee of reachability.
+
+MIT License
+
+Copyright (c) 2017 Yifan Gao
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ### third_party/sctp-proto
 
 sctp-proto 0.10.8 (github.com/algesten/sctp-proto), MIT OR Apache-2.0: its own LICENSE-MIT and LICENSE-APACHE in
-that folder. Queqiao's change to it is described in third_party/sctp-proto/QUEQIAO.md.
+that folder.
 
 ### third_party/str0m
 
 str0m 0.25.0 (github.com/algesten/str0m), MIT OR Apache-2.0: its own LICENSE-MIT.txt in that folder and
-LICENSE-APACHE.txt in its src/packet. Queqiao's change to it is described in third_party/str0m/QUEQIAO.md.
+LICENSE-APACHE.txt in its src/packet.
 
 ### Generated bindings (crates/queqiao-codec/src/*_sys.rs)
 

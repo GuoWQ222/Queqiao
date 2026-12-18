@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1585 732" role="img">
+  <title>演示翻页 · Slides</title>
+  <rect width="1585" height="732" rx="34" fill="#101934"/>
+  <g font-family="sans-serif" fill="white" text-anchor="middle"><g transform="translate(159 110)">
+    <title>Esc</title>
+    <rect x="-95" y="-51" width="190" height="102" rx="22" fill="#284681" stroke="#86adee" stroke-width="2"/>
+    <text font-size="36" dy=".35em">Esc</text>
+  </g>
+  <g transform="translate(1427 110)">
+    <title>F5</title>
+    <rect x="-95" y="-51" width="190" height="102" rx="22" fill="#284681" stroke="#86adee" stroke-width="2"/>
+    <text font-size="36" dy=".35em">F5</text>
+  </g>
+  <g transform="translate(301 527)">
+    <title>PgUp</title>
+    <rect x="-206" y="-117" width="412" height="234" rx="22" fill="#284681" stroke="#86adee" stroke-width="2"/>
+    <text font-size="36" dy=".35em">上一页</text>
+  </g>
+  <g transform="translate(1284 527)">
+    <title>PgDn</title>
+    <rect x="-206" y="-117" width="412" height="234" rx="22" fill="#284681" stroke="#86adee" stroke-width="2"/>
+    <text font-size="36" dy=".35em">下一页</text>
+  </g></g>
+</svg>

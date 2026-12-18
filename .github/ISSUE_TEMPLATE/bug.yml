@@ -1,0 +1,31 @@
+name: 故障反馈 · Bug report
+description: 安装、连接、画面、声音或操作异常 · Installation, connection, display, audio or controls
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: "这是公开页面。请隐去账号、设备 ID、验证码、IP 地址和私人画面。Remove private details, codes and device identifiers before posting."
+  - type: input
+    id: controller
+    attributes:
+      label: 主控系统和鹊桥版本 · Controller OS and app version
+      placeholder: Android 15 · 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: 被控系统和鹊桥版本 · Host OS and app version
+      placeholder: Windows 11 · 0.4.0
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 · Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际与预期结果 · Actual and expected results
+    validations:
+      required: true

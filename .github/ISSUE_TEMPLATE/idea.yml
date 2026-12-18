@@ -1,0 +1,16 @@
+name: 功能建议 · Feature request
+description: 描述使用场景与希望改进的地方 · Share a use case and an improvement
+title: "[Idea] "
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: 使用场景和平台 · Use case and platforms
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: 希望怎样操作 · Proposed experience
+    validations:
+      required: true

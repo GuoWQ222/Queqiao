@@ -1,0 +1,13 @@
+{
+  "id": "community-reading",
+  "name": "文档阅读 · Reading",
+  "pad": false,
+  "image": 0,
+  "swipeRule": "desktop",
+  "keys": [
+    ["首页", "Home", 0.1, 0.17, 0.14, 0.16],
+    ["末页", "End", 0.1, 0.83, 0.14, 0.16],
+    ["向上", "WheelUp", 0.88, 0.32, 0.16, 0.24],
+    ["向下", "WheelDown", 0.88, 0.68, 0.16, 0.24]
+  ]
+}

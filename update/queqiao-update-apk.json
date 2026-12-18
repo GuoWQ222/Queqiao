@@ -1,0 +1,9 @@
+{
+  "version": "0.4.0",
+  "installer": "queqiao-0.4.0.apk",
+  "size": 83630000,
+  "sha256": "e65c82def2c4ce09af81e8d90f64a8796c6072ce17b33ab142361cdc8450ef5c",
+  "notes": "鹊桥 0.4.0\n· 多屏远控时，每个独立窗口只切换当前屏幕的超级屏幕。鹊桥会按设备和屏幕分别记住开关和缩放设置。\n· 修复 Windows 竖屏识别和断开后的桌面恢复问题，改善 Linux Wayland 竖屏采集，修复 Mac 切屏时短暂多出一块屏幕导致的断线。\n· 改进弱网重连、TCP 端口映射、锁屏后的画面恢复和混合显卡采集。修复部分 H.264 解码卡顿，Windows 上的 AMD 显卡优先使用 AMF 编码。\n· 手机上和平板上可在「键盘 → 快捷键」中添加、删除和保存自定义组合键。建议同时更新主控和被控端。\n\nQueqiao 0.4.0\n· Each detached window now toggles Super Screen only for its own display. Queqiao remembers scaling and Super Screen settings for each display on each computer.\n· Fixed portrait display detection and desktop restoration on Windows, improved portrait capture on Wayland, and fixed disconnects when switching displays on a Mac.\n· Improved recovery on unstable networks, TCP port forwarding, video after screen lock and hybrid GPU capture. Fixed H.264 decoding stalls. Windows now prefers AMF encoding on AMD GPUs.\n· On phones and tablets, open Keyboard → Shortcuts to add, delete and save key combinations. Update both the viewer and host for the best results.",
+  "published": 1797568994,
+  "url": "https://cloud.tsinghua.edu.cn/d/08a0afc06f5b4a21a71a/files/?dl=1&p=/queqiao-0.4.0.apk"
+}

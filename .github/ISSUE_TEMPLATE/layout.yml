@@ -1,0 +1,26 @@
+name: 键位分享 · Share a layout
+description: 分享你设计的手机或平板键位 · Share an original phone or tablet layout
+title: "[Layout] "
+body:
+  - type: markdown
+    attributes:
+      value: "请分享自己的作品并移除个人信息。Only share your own work. Remove personal information. [示例与预览工具 · Examples and previewer](https://github.com/GuoWQ222/Queqiao/tree/main/community)"
+  - type: input
+    id: app
+    attributes:
+      label: 适用应用和设备 · Target app and device
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: 操作说明、测试版本及预览 · Usage, tested versions and preview
+    validations:
+      required: true
+  - type: textarea
+    id: layout
+    attributes:
+      label: 键位方案 · Layout JSON
+      render: json
+    validations:
+      required: true
