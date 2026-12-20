@@ -1,9 +1,9 @@
 {
-  "version": "0.4.0",
-  "installer": "Queqiao-0.4.0.pkg",
-  "size": 44482894,
-  "sha256": "7b058aac358abf23e5adead195088a0bd9c93031e2edf6db21e41a75ad966f57",
-  "notes": "鹊桥 0.4.0\n· 多屏远控时，每个独立窗口只切换当前屏幕的超级屏幕。鹊桥会按设备和屏幕分别记住开关和缩放设置。\n· 修复 Windows 竖屏识别和断开后的桌面恢复问题，改善 Linux Wayland 竖屏采集，修复 Mac 切屏时短暂多出一块屏幕导致的断线。\n· 改进弱网重连、TCP 端口映射、锁屏后的画面恢复和混合显卡采集。修复部分 H.264 解码卡顿，Windows 上的 AMD 显卡优先使用 AMF 编码。\n· 手机上和平板上可在「键盘 → 快捷键」中添加、删除和保存自定义组合键。建议同时更新主控和被控端。\n\nQueqiao 0.4.0\n· Each detached window now toggles Super Screen only for its own display. Queqiao remembers scaling and Super Screen settings for each display on each computer.\n· Fixed portrait display detection and desktop restoration on Windows, improved portrait capture on Wayland, and fixed disconnects when switching displays on a Mac.\n· Improved recovery on unstable networks, TCP port forwarding, video after screen lock and hybrid GPU capture. Fixed H.264 decoding stalls. Windows now prefers AMF encoding on AMD GPUs.\n· On phones and tablets, open Keyboard → Shortcuts to add, delete and save key combinations. Update both the viewer and host for the best results.",
-  "published": 1797568994,
-  "url": "https://cloud.tsinghua.edu.cn/d/08a0afc06f5b4a21a71a/files/?dl=1&p=/Queqiao-0.4.0.pkg"
+  "version": "0.4.1",
+  "installer": "Queqiao-0.4.1.pkg",
+  "size": 44953434,
+  "sha256": "48156e107eee5cc32a9a7ad496b70a71810d77e836eb5f4c393450db4da7119e",
+  "notes": "鹊桥 0.4.1\n· 修复网络好转后视频码率仍长时间偏低的问题。快速拖动或切换窗口后，Windows 被控端会逐步补清静止画面。优化 Intel、AMD 和 NVIDIA 显卡的编码表现。\n· 修复 Windows 设置页滚动时设备列表闪烁的问题，改善多窗口键盘焦点、鼠标拖动和菜单滚动。\n· 桌面端可录制快捷键、检查按键冲突，在高级网络设置中指定被控端的 IPv4 UDP 端口。改善多网络出口下的直连和重连。\n· 手机和平板新增手势动画演示，改善重连后的画面恢复和刷新率切换。Android 回到前台后，若画面仍未恢复，可手动重连。\n建议同时更新主控端和被控端。要使用画质和码率恢复改进，请更新被控电脑及其系统服务。\n\nQueqiao 0.4.1\n· Fixed low video bitrates that could persist after a connection recovered. Windows hosts now refine still text after a drag or window switch. Improved encoding on Intel, AMD and NVIDIA GPUs.\n· Fixed device list flicker while scrolling Windows settings. Improved keyboard focus across windows, mouse dragging and menu scrolling.\n· Record desktop shortcuts and check for conflicts. Advanced network settings now let you choose a fixed IPv4 UDP port on the host. Improved direct connections and reconnection across multiple network paths.\n· Added animated gesture instructions on phones and tablets. Improved video recovery and refresh rate changes after reconnecting. Android offers a manual reconnect option if video does not resume after you return to the app.\nUpdate both ends. The video improvements require updating the host computer and its system service.",
+  "published": 1797732083,
+  "url": "https://cloud.tsinghua.edu.cn/d/50411ab5445c44b8b805/files/?dl=1&p=/Queqiao-0.4.1.pkg"
 }

@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.4.0**
+**What's new in 0.4.1**
 
-On phones and tablets, long-press to drag, tap with two fingers to right-click, and create custom keyboard shortcuts. Smart Mouse gives you finer control over camera movement in games. Queqiao now remembers Super Screen and scaling settings for each display. Direct connections and recovery on unstable networks have also improved. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.0)
+Windows hosts restore fine text after you finish dragging a window, and video bitrate recovers more reliably after a network slowdown. The Windows device list stays steady while you scroll through settings. The mobile apps add an animated gesture guide and improve playback after reconnecting. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.1)
 
 ## Contents
 
