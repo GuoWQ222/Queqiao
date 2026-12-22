@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.4.1**
+**What's new in 0.4.2**
 
-Windows hosts restore fine text after you finish dragging a window, and video bitrate recovers more reliably after a network slowdown. The Windows device list stays steady while you scroll through settings. The mobile apps add an animated gesture guide and improve playback after reconnecting. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.1)
+This update fixes a problem opening Super Screen on multi-display hosts. Phones now leave the session when another device takes over. The mobile relay list shows latency and utilization again, and groups Zhangjiakou under North China. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.2)
 
 ## Contents
 

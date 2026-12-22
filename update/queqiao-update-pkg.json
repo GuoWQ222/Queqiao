@@ -1,9 +1,9 @@
 {
-  "version": "0.4.1",
-  "installer": "Queqiao-0.4.1.pkg",
-  "size": 44953434,
-  "sha256": "48156e107eee5cc32a9a7ad496b70a71810d77e836eb5f4c393450db4da7119e",
-  "notes": "鹊桥 0.4.1\n· 修复网络好转后视频码率仍长时间偏低的问题。快速拖动或切换窗口后，Windows 被控端会逐步补清静止画面。优化 Intel、AMD 和 NVIDIA 显卡的编码表现。\n· 修复 Windows 设置页滚动时设备列表闪烁的问题，改善多窗口键盘焦点、鼠标拖动和菜单滚动。\n· 桌面端可录制快捷键、检查按键冲突，在高级网络设置中指定被控端的 IPv4 UDP 端口。改善多网络出口下的直连和重连。\n· 手机和平板新增手势动画演示，改善重连后的画面恢复和刷新率切换。Android 回到前台后，若画面仍未恢复，可手动重连。\n建议同时更新主控端和被控端。要使用画质和码率恢复改进，请更新被控电脑及其系统服务。\n\nQueqiao 0.4.1\n· Fixed low video bitrates that could persist after a connection recovered. Windows hosts now refine still text after a drag or window switch. Improved encoding on Intel, AMD and NVIDIA GPUs.\n· Fixed device list flicker while scrolling Windows settings. Improved keyboard focus across windows, mouse dragging and menu scrolling.\n· Record desktop shortcuts and check for conflicts. Advanced network settings now let you choose a fixed IPv4 UDP port on the host. Improved direct connections and reconnection across multiple network paths.\n· Added animated gesture instructions on phones and tablets. Improved video recovery and refresh rate changes after reconnecting. Android offers a manual reconnect option if video does not resume after you return to the app.\nUpdate both ends. The video improvements require updating the host computer and its system service.",
-  "published": 1797732083,
-  "url": "https://cloud.tsinghua.edu.cn/d/50411ab5445c44b8b805/files/?dl=1&p=/Queqiao-0.4.1.pkg"
+  "version": "0.4.2",
+  "installer": "Queqiao-0.4.2.pkg",
+  "size": 45143126,
+  "sha256": "6ceddf40a7399d7e55988bf8cb248cd14f07ea2925630ae807059a964c6ee8e7",
+  "notes": "鹊桥 0.4.2\n· 修复部分手机在多屏环境下无法打开超级屏幕的问题。\n· 其他设备接管远控后，原手机端会退出该会话，避免画面停留在 0 FPS。\n· 修复手机端中转服务器列表长时间不显示延迟和占用率的问题。张家口节点归入华北。\n· 改进接管连接的超时重试，修复部分 Windows 虚拟机无法读取刷新率时画面被限制为每秒 1 帧的问题。\n建议同时更新主控端和被控端。更新被控电脑前，请先结束远程会话。\n\nQueqiao 0.4.2\n· Fixed a problem opening Super Screen from a phone on some multi-display setups.\n· The phone now leaves the session when another device takes over, instead of showing a frozen frame at 0 FPS.\n· Fixed missing latency and utilization readings on the mobile relay list. Zhangjiakou is now grouped under North China.\n· Improved retries after a takeover times out. Fixed a 1 FPS limit on Windows VMs that do not report a refresh rate.\nUpdate both devices. End the remote session before upgrading the host.",
+  "published": 1797927952,
+  "url": "https://cloud.tsinghua.edu.cn/d/a5bc5984df4b48d4a560/files/?dl=1&p=/Queqiao-0.4.2.pkg"
 }

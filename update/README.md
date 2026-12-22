@@ -6,8 +6,8 @@ Download an installer from Releases and keep its original name. Extract the [pub
 
 ~~~sh
 node tools/verify.mjs --manifests
-node tools/verify.mjs "queqiao-setup-0.4.1.exe"
-node tools/verify.mjs "/path/to/queqiao-0.4.1.apk"
+node tools/verify.mjs "queqiao-setup-0.4.2.exe"
+node tools/verify.mjs "/path/to/queqiao-0.4.2.apk"
 ~~~
 
 将示例文件名换成实际路径。第一条命令只验证清单。传入文件路径才会读取安装包。工具离线运行，不执行安装包。校验失败时退出码为 1，请先核对文件名、版本和来源。
@@ -21,7 +21,7 @@ Replace the example path with your download. The first command checks only the m
 | Linux DEB | [JSON](queqiao-update-deb.json) · [Ed25519](queqiao-update-deb.json.sig) |
 | Linux RPM | [JSON](queqiao-update-rpm.json) · [Ed25519](queqiao-update-rpm.json.sig) |
 | Android APK | [JSON](queqiao-update-apk.json) · [Ed25519](queqiao-update-apk.json.sig) |
-| iOS IPA / PDF / Queqiao-privacy-video-source.zip | [仅 SHA-256 · checksum only](../releases/v0.4.1/SHA256SUMS.txt) |
+| iOS IPA / PDF / Queqiao-privacy-video-source.zip | [仅 SHA-256 · checksum only](../releases/v0.4.2/SHA256SUMS.txt) |
 
 前五项先验证原始 JSON 字节的 Ed25519 签名，再核对安装包名称、大小与 SHA-256。签名验证不代表系统公证，也不检查是否有更新版本。历史版本的附件哈希见[版本索引](../releases/README.md)。
 

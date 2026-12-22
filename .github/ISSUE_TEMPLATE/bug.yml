@@ -9,14 +9,14 @@ body:
     id: controller
     attributes:
       label: 主控系统和鹊桥版本 · Controller OS and app version
-      placeholder: Android 15 · 0.4.1
+      placeholder: Android 15 · 0.4.2
     validations:
       required: true
   - type: input
     id: host
     attributes:
       label: 被控系统和鹊桥版本 · Host OS and app version
-      placeholder: Windows 11 · 0.4.1
+      placeholder: Windows 11 · 0.4.2
   - type: textarea
     id: steps
     attributes:
