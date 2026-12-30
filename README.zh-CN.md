@@ -26,9 +26,9 @@
 
 ---
 
-**0.4.2 更新**
+**0.5.0 更新**
 
-手机连接多屏电脑时，超级屏幕更容易正常打开。其他设备接管后，手机会退出原会话。中转服务器列表恢复显示延迟和占用率，张家口节点已归入华北。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.2)
+桌面端新增五种浅色主题。手机上点电脑壁纸就能连接或尝试唤醒，Linux ARM64 也有了独立的 DEB 安装包。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.0)
 
 ## 目录
 
@@ -111,7 +111,7 @@
 | 平台 | 版本 | 作为主控端 | 作为被控端 |
 |---|---|:---:|:---:|
 | **Windows** | Windows 10（1809 或更高版本）、Windows 11，x64 | ✅ | ✅ 安装服务后也可访问登录界面 |
-| **Linux** | glibc 2.31 或更高版本（Ubuntu 20.04+、Debian 11+、Fedora 32+），x86_64 | ✅ | ✅ 支持 X11 和 Wayland（Wayland 需要 PipeWire 0.3，即 Ubuntu 22.04+），安装服务后也可访问登录界面 |
+| **Linux** | x86_64 DEB · glibc ≥ 2.31 / ARM64 DEB · glibc ≥ 2.35 / x86_64 RPM · glibc ≥ 2.35 | ✅ | ✅ 支持 X11 和 Wayland（Wayland 需要 PipeWire 0.3，即 Ubuntu 22.04+），安装服务后也可访问登录界面 |
 | **macOS**（测试版） | macOS 12.3 或更高版本；Apple 芯片和 Intel | ✅ | ✅ 也可访问锁屏界面 |
 | **Android** | Android 8.0 或更高版本 | ✅ | ❌ 不支持 |
 | **iOS / iPadOS** | iOS 15 或更高版本 | ✅ | ❌ 不支持 |

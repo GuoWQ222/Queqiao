@@ -1,9 +1,9 @@
 {
-  "version": "0.4.2",
-  "installer": "queqiao_0.4.2_amd64.deb",
-  "size": 26305692,
-  "sha256": "310ede8cd01f2e5c10808ee258451f516cff63db879a56a035fbd03e0b7240ca",
-  "notes": "鹊桥 0.4.2\n· 修复部分手机在多屏环境下无法打开超级屏幕的问题。\n· 其他设备接管远控后，原手机端会退出该会话，避免画面停留在 0 FPS。\n· 修复手机端中转服务器列表长时间不显示延迟和占用率的问题。张家口节点归入华北。\n· 改进接管连接的超时重试，修复部分 Windows 虚拟机无法读取刷新率时画面被限制为每秒 1 帧的问题。\n建议同时更新主控端和被控端。更新被控电脑前，请先结束远程会话。\n\nQueqiao 0.4.2\n· Fixed a problem opening Super Screen from a phone on some multi-display setups.\n· The phone now leaves the session when another device takes over, instead of showing a frozen frame at 0 FPS.\n· Fixed missing latency and utilization readings on the mobile relay list. Zhangjiakou is now grouped under North China.\n· Improved retries after a takeover times out. Fixed a 1 FPS limit on Windows VMs that do not report a refresh rate.\nUpdate both devices. End the remote session before upgrading the host.",
-  "published": 1797927952,
-  "url": "https://cloud.tsinghua.edu.cn/d/a5bc5984df4b48d4a560/files/?dl=1&p=/queqiao_0.4.2_amd64.deb"
+  "version": "0.5.0",
+  "installer": "queqiao_0.5.0_amd64.deb",
+  "size": 122905484,
+  "sha256": "70c45686b6a827bf69daee48eb4daa2584c59714de935c9b1d37b67ba96ee45f",
+  "notes": "鹊桥 0.5.0\n· 桌面端重新设计了设备列表、登录与账号页面，新增五种浅色主题。\n· 手机端设备卡片可显示电脑壁纸。设备离线时，已缓存的壁纸会变成灰色。点壁纸可连接或尝试唤醒电脑，点右侧信息可查看详情。\n· 改进手机端导航、终端输入和远程开机。修复账号失效后桌面仍显示旧设备的问题。\n· 改进超级屏幕长时间连接后的重连，新增 Linux ARM64 的 DEB 安装包。\n建议同时更新主控端和被控端。更新被控电脑前，请先结束远程会话。\n\nQueqiao 0.5.0\n· Redesigned the desktop device list, sign-in and account screens. Choose from five light themes.\n· Phone device cards show the computer’s wallpaper. Cached wallpapers turn gray when a device goes offline. Tap the wallpaper to connect or wake the computer, or tap the details on the right.\n· Improved mobile navigation, terminal input and Wake-on-LAN. Fixed stale devices remaining on the desktop after sign-out.\n· Improved reconnection during long Super Screen sessions. Added a Linux ARM64 DEB.\nUpdate both devices. End the remote session before upgrading the host.",
+  "published": 1798647991,
+  "url": "https://cloud.tsinghua.edu.cn/d/514c0e09d6284a748bab/files/?dl=1&p=/queqiao_0.5.0_amd64.deb"
 }

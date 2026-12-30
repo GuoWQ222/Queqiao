@@ -15,6 +15,7 @@ const platforms = {
   '': v => 'queqiao-setup-' + v + '.exe',
   '-pkg': v => 'Queqiao-' + v + '.pkg',
   '-deb': v => 'queqiao_' + v + '_amd64.deb',
+  '-deb-arm64': v => 'queqiao_' + v + '_arm64.deb',
   '-rpm': v => 'queqiao-' + v + '-1.x86_64.rpm',
   '-apk': v => 'queqiao-' + v + '.apk'
 }
@@ -75,7 +76,7 @@ async function main(args) {
     let method = 'Ed25519 + size + SHA-256'
     if (!expected) {
       const row = rows.split(/\r?\n/).find(line => line.slice(66) === name)
-      if (!row || !['Queqiao-' + version + '.ipa', 'Queqiao-iPhone-Installation-Guide.pdf', 'Queqiao-privacy-video-source.zip'].includes(name)) {
+      if (!row || !['Queqiao-' + version + '.ipa', 'Queqiao-iPhone-iPad-Installation-Guide.pdf', 'Queqiao-privacy-video-source.zip'].includes(name)) {
         throw new Error('Unknown file. Keep the original GitHub asset name.')
       }
       expected = { sha256: row.slice(0, 64) }

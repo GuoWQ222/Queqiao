@@ -1,0 +1,9 @@
+{
+  "version": "0.5.0",
+  "installer": "queqiao_0.5.0_arm64.deb",
+  "size": 120662900,
+  "sha256": "8d895bd7ecc5931f4ad8233fcc1f6df72465c369c9b120394260911ee4d29fa1",
+  "notes": "鹊桥 0.5.0\n· 桌面端重新设计了设备列表、登录与账号页面，新增五种浅色主题。\n· 手机端设备卡片可显示电脑壁纸。设备离线时，已缓存的壁纸会变成灰色。点壁纸可连接或尝试唤醒电脑，点右侧信息可查看详情。\n· 改进手机端导航、终端输入和远程开机。修复账号失效后桌面仍显示旧设备的问题。\n· 改进超级屏幕长时间连接后的重连，新增 Linux ARM64 的 DEB 安装包。\n建议同时更新主控端和被控端。更新被控电脑前，请先结束远程会话。\n\nQueqiao 0.5.0\n· Redesigned the desktop device list, sign-in and account screens. Choose from five light themes.\n· Phone device cards show the computer’s wallpaper. Cached wallpapers turn gray when a device goes offline. Tap the wallpaper to connect or wake the computer, or tap the details on the right.\n· Improved mobile navigation, terminal input and Wake-on-LAN. Fixed stale devices remaining on the desktop after sign-out.\n· Improved reconnection during long Super Screen sessions. Added a Linux ARM64 DEB.\nUpdate both devices. End the remote session before upgrading the host.",
+  "published": 1798647991,
+  "url": "https://cloud.tsinghua.edu.cn/d/514c0e09d6284a748bab/files/?dl=1&p=/queqiao_0.5.0_arm64.deb"
+}

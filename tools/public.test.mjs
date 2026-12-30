@@ -8,9 +8,9 @@ import { preview } from './layout.mjs'
 const file = name => new URL('../' + name, import.meta.url)
 const load = name => readFile(file(name), 'utf8')
 
-test('all five signed manifests agree with the GitHub checksums', async () => {
+test('all six signed manifests agree with the GitHub checksums', async () => {
   const { entries, version } = await readFeed()
-  assert.equal(entries.size, 5)
+  assert.equal(entries.size, 6)
   const sums = (await load('releases/v' + version + '/SHA256SUMS.txt')).split(/\r?\n/)
   for (const [name, m] of entries) assert.ok(sums.includes(m.sha256 + '  ' + name))
 })

@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.4.2**
+**What's new in 0.5.0**
 
-This update fixes a problem opening Super Screen on multi-display hosts. Phones now leave the session when another device takes over. The mobile relay list shows latency and utilization again, and groups Zhangjiakou under North China. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.2)
+Choose from five light themes on desktop. On your phone, tap a computer’s wallpaper to connect or wake it. Linux ARM64 now has a DEB package. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.0)
 
 ## Contents
 
@@ -111,7 +111,7 @@ Sessions on a phone work the same way. Choose a device and tap **Connect**. Tap 
 | Platform | Versions | Control other devices | Be controlled |
 |---|---|:---:|:---:|
 | **Windows** | Windows 10 (1809 or later), Windows 11; x64 | ✅ | ✅ including the sign-in screen, with the service |
-| **Linux** | glibc 2.31 or later (Ubuntu 20.04+, Debian 11+, Fedora 32+); x86_64 | ✅ | ✅ on X11 and Wayland (Wayland needs PipeWire 0.3: Ubuntu 22.04+), including the sign-in screen, with the service |
+| **Linux** | x86_64 DEB · glibc ≥ 2.31 / ARM64 DEB · glibc ≥ 2.35 / x86_64 RPM · glibc ≥ 2.35 | ✅ | ✅ on X11 and Wayland (Wayland needs PipeWire 0.3: Ubuntu 22.04+), including the sign-in screen, with the service |
 | **macOS** (Beta) | macOS 12.3 or later; Apple silicon and Intel | ✅ | ✅ including the lock screen |
 | **Android** | Android 8.0 or later | ✅ | ❌ Not supported |
 | **iOS / iPadOS** | iOS 15 or later | ✅ | ❌ Not supported |
