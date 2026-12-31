@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.5.0**
+**What's new in 0.5.1**
 
-Choose from five light themes on desktop. On your phone, tap a computer’s wallpaper to connect or wake it. Linux ARM64 now has a DEB package. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.0)
+Rename your account from desktop settings. Try Mist White, Graphite or Black & Gold on your computer and phone. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.1)
 
 ## Contents
 

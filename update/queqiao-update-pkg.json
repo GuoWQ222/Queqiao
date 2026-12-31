@@ -1,9 +1,9 @@
 {
-  "version": "0.5.0",
-  "installer": "Queqiao-0.5.0.pkg",
-  "size": 232789929,
-  "sha256": "14f7ede3737b4f0657be299fed8fc6c45c911117bcec895673336649551fc4fd",
-  "notes": "鹊桥 0.5.0\n· 桌面端重新设计了设备列表、登录与账号页面，新增五种浅色主题。\n· 手机端设备卡片可显示电脑壁纸。设备离线时，已缓存的壁纸会变成灰色。点壁纸可连接或尝试唤醒电脑，点右侧信息可查看详情。\n· 改进手机端导航、终端输入和远程开机。修复账号失效后桌面仍显示旧设备的问题。\n· 改进超级屏幕长时间连接后的重连，新增 Linux ARM64 的 DEB 安装包。\n建议同时更新主控端和被控端。更新被控电脑前，请先结束远程会话。\n\nQueqiao 0.5.0\n· Redesigned the desktop device list, sign-in and account screens. Choose from five light themes.\n· Phone device cards show the computer’s wallpaper. Cached wallpapers turn gray when a device goes offline. Tap the wallpaper to connect or wake the computer, or tap the details on the right.\n· Improved mobile navigation, terminal input and Wake-on-LAN. Fixed stale devices remaining on the desktop after sign-out.\n· Improved reconnection during long Super Screen sessions. Added a Linux ARM64 DEB.\nUpdate both devices. End the remote session before upgrading the host.",
-  "published": 1798647991,
-  "url": "https://cloud.tsinghua.edu.cn/d/514c0e09d6284a748bab/files/?dl=1&p=/Queqiao-0.5.0.pkg"
+  "version": "0.5.1",
+  "installer": "Queqiao-0.5.1.pkg",
+  "size": 98539956,
+  "sha256": "0b1f3f71be394ec6f183b624e1c9bf70033edb27df86eddf1fd55acd659343d7",
+  "notes": "鹊桥 0.5.1\r\n· 在电脑端的「设置 → 账号」中可以更改账户名。改名后，已绑定的邮箱、设备和登录状态都会保留。\r\n· 电脑和手机新增雾白、石墨灰和黑金主题。远控菜单、虚拟键盘和文件传输界面会跟随主题配色。\r\n· 优化电脑重命名和账户名编辑窗口，修复更改账户名时意外切换到粉色主题的问题。\r\n· 修复 Windows 调整窗口大小后设备列表错位，以及 macOS 和 Linux 登录页显示不完整的问题。\r\n· 修复 X11 确认弹窗的黑色边角和 iOS 手势引导动画静止的问题。\r\n建议同时更新主控端和被控端，更新前请先结束远程会话。",
+  "published": 1798729332,
+  "url": "https://cloud.tsinghua.edu.cn/d/f4f230fd13d14c04be2e/files/?dl=1&p=/Queqiao-0.5.1.pkg"
 }

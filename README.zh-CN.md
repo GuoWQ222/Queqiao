@@ -26,9 +26,9 @@
 
 ---
 
-**0.5.0 更新**
+**0.5.1 更新**
 
-桌面端新增五种浅色主题。手机上点电脑壁纸就能连接或尝试唤醒，Linux ARM64 也有了独立的 DEB 安装包。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.0)
+现在可以在电脑上更改账户名。电脑和手机都新增了雾白、石墨灰和黑金主题。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.1)
 
 ## 目录
 
