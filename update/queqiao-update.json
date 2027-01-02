@@ -1,9 +1,9 @@
 {
-  "version": "0.5.1",
-  "installer": "queqiao-setup-0.5.1.exe",
-  "size": 95285904,
-  "sha256": "b1f3c2da5f1f6439cc24ef4b9c7c51eeba5ec16194669e373f81650860dfd9df",
-  "notes": "鹊桥 0.5.1\r\n· 在电脑端的「设置 → 账号」中可以更改账户名。改名后，已绑定的邮箱、设备和登录状态都会保留。\r\n· 电脑和手机新增雾白、石墨灰和黑金主题。远控菜单、虚拟键盘和文件传输界面会跟随主题配色。\r\n· 优化电脑重命名和账户名编辑窗口，修复更改账户名时意外切换到粉色主题的问题。\r\n· 修复 Windows 调整窗口大小后设备列表错位，以及 macOS 和 Linux 登录页显示不完整的问题。\r\n· 修复 X11 确认弹窗的黑色边角和 iOS 手势引导动画静止的问题。\r\n建议同时更新主控端和被控端，更新前请先结束远程会话。",
-  "published": 1798729331,
-  "url": "https://cloud.tsinghua.edu.cn/d/f4f230fd13d14c04be2e/files/?dl=1&p=/queqiao-setup-0.5.1.exe"
+  "version": "0.5.2",
+  "installer": "queqiao-setup-0.5.2.exe",
+  "size": 95633040,
+  "sha256": "d4a4d03a5ce71168869fc12a1c964edd9bc47777573ab4e66e8f6c5b69b863e9",
+  "notes": "鹊桥 0.5.2\n· Windows 安装时可以选择安装目录，也可以一键恢复推荐位置。\n· 优化 Windows 远控的文字清晰度和 Intel 核显编码，减少暂停远控时的桌面采集开销。\n· 修复 iPad 和 Android 平板部分窗口顶部点按无响应的问题。\n· 改进手机端协助邀请的粘贴和收藏删除操作。\n· 新用户默认使用雾白主题，已选择的主题保留不变。\n建议先结束远程会话，更新被控电脑及系统服务，再更新手机或其他主控设备。",
+  "published": 1798911489,
+  "url": "https://cloud.tsinghua.edu.cn/d/c9e7b92bb1ed4c519622/files/?dl=1&p=/queqiao-setup-0.5.2.exe"
 }

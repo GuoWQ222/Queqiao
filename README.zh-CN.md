@@ -26,9 +26,9 @@
 
 ---
 
-**0.5.1 更新**
+**0.5.2 更新**
 
-现在可以在电脑上更改账户名。电脑和手机都新增了雾白、石墨灰和黑金主题。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.1)
+Windows 支持自选安装目录。新版优化了远控文字显示和 Intel 核显编码，并修复了平板顶部触控问题。[查看全部更新](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.2)
 
 ## 目录
 

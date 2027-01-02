@@ -5,6 +5,7 @@ Choose by file name. Some early releases changed a single platform and reused ot
 
 | 版本 · Release | 发布日 · UTC | 附件 · Files | 校验 · Checksums |
 | --- | --- | ---: | --- |
+| [v0.5.2](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.2) | 2027-01-02 | 9 | [SHA-256](v0.5.2/SHA256SUMS.txt) |
 | [v0.5.1](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.1) | 2026-12-31 | 9 | [SHA-256](v0.5.1/SHA256SUMS.txt) |
 | [v0.5.0](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.0) | 2026-12-30 | 9 | [SHA-256](v0.5.0/SHA256SUMS.txt) |
 | [v0.4.2](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.4.2) | 2026-12-22 | 8 | [SHA-256](v0.4.2/SHA256SUMS.txt) |

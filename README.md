@@ -26,9 +26,9 @@
 
 ---
 
-**What's new in 0.5.1**
+**What's new in 0.5.2**
 
-Rename your account from desktop settings. Try Mist White, Graphite or Black & Gold on your computer and phone. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.1)
+Choose where to install Queqiao on Windows. This release also improves remote text clarity and Intel GPU encoding, and fixes taps near the top edge of tablet screens. [See all changes](https://github.com/GuoWQ222/Queqiao/releases/tag/v0.5.2)
 
 ## Contents
 
